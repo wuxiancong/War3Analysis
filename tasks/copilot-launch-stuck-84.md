@@ -36,3 +36,12 @@
 - 虚拟机现在没有 3D 加速：Launcher 用 `Scripts\Start-War3LauncherAdmin-SoftGL.ps1` 启动（`QT_OPENGL=software`），否则报「Failed to create OpenGL context」。
 - 测试局禁止玩家接管；小鸡死亡 = 本轮结束（`ai-autostart.md` §2.4）。
 - 同一台机器同时只能有一个测试：开局前确认没有别的智能体（Claude / Gemini / Grok）正在用 war3 和 6120。
+
+## 4. 2026-12-04 02:04 / 02:07 又一种：房间在列表里，war3 不点加入（Claude Opus 5.5 记录）
+
+- 配置全对（`DebugConfig.ini` 五段都在、IP 三处一致、来源服务器 `172.16.0.4:6112`），Bot 真的建了房（bnetd `_client_startgame4` 创建成功），war3 也登录了（bnetd `[824] logged in`）。
+- war3 每 1~3 秒收到一次游戏列表，里面就有 `[AP83] AI_B5DBL4`（`War3Hook.log` 载荷 150 字节，`game_list.log` 解析出 1 间、重定向 172.16.0.4:6295）。
+- **84% = `Progress:215`（`LSC_NET_EVENT_GETADVLISTEX`，215/256）**：卡在「收到列表、等加入」。
+- 但 `War3Hook.log` 一次也没有 `📂 [FindRoom] 开始处理回调条目`：`GameCustomGameFillMyList` 钩子装上了，回调却从没触发，所以没发加入。bnetd 里也没有 `_client_joingame`（01:51 正常那局开房 25s 后就有 `joined game`）。
+- 4 分钟后 Bot 启动保护超时，房间回到 Lobby、从列表消失（之后列表 8 字节 = 0 间），脚本结束 war3 重来；3 次都失败。
+- 判断方法：bnetd 里有 `startgame4 创建完成`、war3 连接 `logged in`、但没有 `joined game`，且 `War3Hook.log` 没有 `[FindRoom]` → 就是这种。原因还没查到（不是配置）。
