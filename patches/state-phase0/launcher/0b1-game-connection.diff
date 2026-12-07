@@ -1,0 +1,73 @@
+diff --git a/orig/managers/NetworkManager.cpp b/new/managers/NetworkManager.cpp
+index 6fe9216..8b3d36a 100644
+--- a/orig/managers/NetworkManager.cpp
++++ b/new/managers/NetworkManager.cpp
+@@ -5821,8 +5821,8 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet) {
+       DebugHelper::recordTreeLog(
+           logFile, "└─ ⚔ 游戏进程状态: 战斗正式打响，切换至对局状态", 0, true);
+       RoomManager::instance().confirmGameConnection();
+-      RoomManager::instance().setIsLaunching(
+-          false, "NetworkManager Game Started Launch Finished");
++      RoomManager::instance().finishLaunch(
++          "NetworkManager Game Started Launch Finished");
+       RoomManager::instance().setIsInGame(
+           true, "NetworkManager Change Game State Started");
+       RoomManager::instance().setIsEditingSettings(
+diff --git a/orig/managers/RoomManager.cpp b/new/managers/RoomManager.cpp
+index b807f88..3cb77ab 100644
+--- a/orig/managers/RoomManager.cpp
++++ b/new/managers/RoomManager.cpp
+@@ -2455,6 +2455,27 @@ void RoomManager::confirmGameConnection()
+     DebugHelper::recordTreeLog("connect", "游戏连接接管已确认，旧虚拟连接不再决定房间存续", 0, true);
+ }
+ 
++void RoomManager::finishLaunch(const QString &setFrom)
++{
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, setFrom]() {
++            finishLaunch(setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
++    const bool wasLaunching = this->isLaunching();
++    m_launchState.finishLaunch();
++    if (wasLaunching) {
++        QString logMsg = QStringLiteral("🚀 [RoomManager] 启动流程正常完成 (保留游戏连接接管标记): TRUE -> FALSE");
++        if (!setFrom.isEmpty()) {
++            logMsg += QString(" | 来源: [%1]").arg(setFrom);
++        }
++        DebugHelper::recordTreeLog("game_launch", logMsg, 0, true);
++        emit isLaunchingChanged(false);
++    }
++}
++
+ void RoomManager::expireLaunchProtection()
+ {
+     if (QThread::currentThread() != this->thread()) {
+diff --git a/orig/managers/RoomManager.h b/new/managers/RoomManager.h
+index 9c6c59b..2d5eb71 100644
+--- a/orig/managers/RoomManager.h
++++ b/new/managers/RoomManager.h
+@@ -124,6 +124,13 @@ public:
+         m_pendingDisconnect = false;
+     }
+ 
++    // 对局已正式开始：仅结束启动中状态，必须保留 m_gameConnection，避免后续旧虚拟连接断开误判掉线
++    void finishLaunch()
++    {
++        m_launching = false;
++        m_pendingDisconnect = false;
++    }
++
+     // keepReplaceProtection 为 true 时，槽位替换或已接管的旧连接不能把玩家踢出房间。
+     // 返回 true 表示房间连接已经丢失，需要退房。
+     bool fail(bool keepReplaceProtection)
+@@ -335,6 +342,7 @@ public:
+     Q_INVOKABLE int             getLocalPlayerSlot() const;
+     void                        expireLaunchProtection();
+     void                        confirmGameConnection();
++    void                        finishLaunch(const QString &setFrom = QString());
+     void                        beginReplaceSlot(const QString &setFrom = QString());
+     Q_INVOKABLE QString         selectedMapName() const;
+     Q_INVOKABLE QVariantList    getGameSlots() const;

@@ -1,0 +1,398 @@
+diff --git a/orig/managers/ClientManager.cpp b/new/managers/ClientManager.cpp
+index 6fd9c4f..b073cce 100644
+--- a/orig/managers/ClientManager.cpp
++++ b/new/managers/ClientManager.cpp
+@@ -50,7 +50,12 @@ ClientManager::ClientManager(QObject *parent)
+ {
+     const QString logFile = "client_manager";
+ 
+-    // 1. 线程安全防护与迁移检查
++    // 1. 内部资源与信号槽组装（必须在 moveToThread 之前创建子对象，否则跨线程设父对象会失败）
++    m_socket = new QTcpSocket(this);
++    m_gameListUpdateTimer = new QTimer(this);
++    m_roomPingRefreshTimer = new QTimer(this);
++
++    // 2. 线程安全防护与迁移检查（子对象已挂载到 this，随 this 一同迁移到主线程）
+     QThread *mainThread = qApp->thread();
+     if (QThread::currentThread() != mainThread) {
+         DebugHelper::recordTreeLog(logFile, "┌─ ⚠ [严重线程告警] ClientManager 在子线程中被初始化！", 0);
+@@ -61,10 +66,6 @@ ClientManager::ClientManager(QObject *parent)
+         this->moveToThread(mainThread);
+     }
+ 
+-    // 2. 内部资源与信号槽组装
+-    m_socket = new QTcpSocket(this);
+-    m_gameListUpdateTimer = new QTimer(this);
+-    m_roomPingRefreshTimer = new QTimer(this);
+     m_roomPingRefreshTimer->setInterval(5000);
+     connect(m_roomPingRefreshTimer, &QTimer::timeout, this, [this]() {
+         if (m_authState != AuthState::Authenticated || m_preserveRoomListDuringLogin || m_currentRoomList.isEmpty()) {
+diff --git a/orig/managers/NetworkManager.cpp b/new/managers/NetworkManager.cpp
+index 113654d..39e16f3 100644
+--- a/orig/managers/NetworkManager.cpp
++++ b/new/managers/NetworkManager.cpp
+@@ -4382,8 +4382,11 @@ void NetworkManager::handlePreJoinRoomResponse(
+         Q_ARG(quint32, serverCrc),
+         Q_ARG(QString, QStringLiteral("Handle Pre Join Room Response Fail")));
+ 
+-    emit RoomManager::instance().showMessage(tr("无法加入房间: ") + errorMsg,
+-                                             3);
++    const QString failMsg = tr("无法加入房间: ") + errorMsg;
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(),
++        [failMsg]() { emit RoomManager::instance().showMessage(failMsg, 3); },
++        Qt::QueuedConnection);
+     RoomManager::instance().cleanup();
+   }
+ }
+@@ -5535,7 +5538,10 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet) {
+             .arg(newHostName.isEmpty() ? "空" : newHostName),
+         1);
+ 
+-    emit RoomManager::instance().slotUpdated();
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(),
++        []() { emit RoomManager::instance().slotUpdated(); },
++        Qt::QueuedConnection);
+     if (newHostName.isEmpty()) {
+       DebugHelper::recordTreeLog(
+           logFile, "└─ ❌ 获取新房主名称失败，中止变更派发", 0, true);
+@@ -5544,7 +5550,12 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet) {
+ 
+     DebugHelper::recordTreeLog(
+         logFile, "└─ ✅ 房主状态变更完毕，派发 roomHostChanged 信号", 0, true);
+-    emit RoomManager::instance().roomHostChanged(amIHeir, newHostName);
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(),
++        [amIHeir, newHostName]() {
++          emit RoomManager::instance().roomHostChanged(amIHeir, newHostName);
++        },
++        Qt::QueuedConnection);
+   } else if (msgCode == MSG_ROOM_SETTINGS_CHANGED) {
+     QString serverRoomName;
+     const QString roomTagPrefix = "ROOM:";
+@@ -5624,8 +5635,13 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet) {
+     }
+     RoomManager::instance().setRoomName(serverRoomName,
+                                         "NetworkManager Room Settings Changed");
+-    emit RoomManager::instance().roomSettingsUpdated(serverRoomName,
+-                                                     hasPassword);
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(),
++        [serverRoomName, hasPassword]() {
++          emit RoomManager::instance().roomSettingsUpdated(serverRoomName,
++                                                           hasPassword);
++        },
++        Qt::QueuedConnection);
+   } else if (msgCode == MSG_PLAYER_REPLACE_OK) {
+     if (!RoomManager::instance().isLaunching())
+       return;
+@@ -6002,7 +6018,10 @@ void NetworkManager::handleErrorResponse(const SCMessagePacket *packet) {
+       RoomManager::instance().cleanup();
+     }
+ 
+-    emit RoomManager::instance().showMessage(errorMsg, 2); // 警告级别
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(),
++        [errorMsg]() { emit RoomManager::instance().showMessage(errorMsg, 2); },
++        Qt::QueuedConnection); // 警告级别（排队在 cleanup 之后）
+     break;
+   }
+ 
+@@ -8399,13 +8418,11 @@ void NetworkManager::dispatchIpcBufferMessage(const MessageSlot &messageSlot,
+       RoomManager::instance().setGameMode(modeShortString,
+                                           "Ipc Msg Game Mode Changed");
+       QString modeString = gameModeToString(newMode);
++      const QString normalizedMode = modeShortString.trimmed().toUpper();
+       DebugHelper::recordTreeLog(
+           "game_mode",
+-          QString("🎮 [IPC Buffer] DLL模式校准: [%1] → runtime=%2 effective=%3 (host=%4)")
+-              .arg(modeString,
+-                   RoomManager::instance().runtimeMode(),
+-                   RoomManager::instance().effectiveMode(),
+-                   RoomManager::instance().selectedMode()),
++          QString("🎮 [IPC Buffer] DLL模式校准: [%1] → runtime=%2 (已排队同步至 RoomManager)")
++              .arg(modeString, normalizedMode),
+           0, true);
+       // 非 NM 时清掉阵营英雄池，避免 AP 误闪 NM 后残留池干扰
+       if (newMode != GameMode::NM) {
+diff --git a/orig/managers/RoomManager.cpp b/new/managers/RoomManager.cpp
+index 8176039..c5c67a3 100644
+--- a/orig/managers/RoomManager.cpp
++++ b/new/managers/RoomManager.cpp
+@@ -45,18 +45,7 @@ RoomManager::RoomManager(QObject *parent)
+ {
+     const QString logFile = "room_manager";
+ 
+-    // 1. 线程安全防护与强制归属迁移
+-    QThread *mainThread = qApp->thread();
+-    if (QThread::currentThread() != mainThread) {
+-        DebugHelper::recordTreeLog(logFile, "┌─ ⚠ [严重线程告警] RoomManager 在子线程中被初始化！", 0);
+-        DebugHelper::recordTreeLog(logFile, QString("├─ 当前执行线程: %1").arg(QString::asprintf("%p", QThread::currentThread())), 1);
+-        DebugHelper::recordTreeLog(logFile, QString("└─ 目标主线程: %1，正在强制迁移对象属主 (moveToThread)...")
+-                                                .arg(QString::asprintf("%p", mainThread)), 0, true);
+-
+-        this->moveToThread(mainThread);
+-    }
+-
+-    // 2. 定时器与网络资源初始化
++    // 1. 定时器与网络资源初始化（必须在 moveToThread 之前创建子对象，否则跨线程设父对象会失败）
+     m_mapCheckTimer = new QTimer(this);
+     m_mapCheckTimer->setInterval(1000);
+     connect(m_mapCheckTimer, &QTimer::timeout, this, &RoomManager::onMapCheckTimeout);
+@@ -78,6 +67,17 @@ RoomManager::RoomManager(QObject *parent)
+     m_vSocket->setProxy(QNetworkProxy::NoProxy);
+     m_networkMgr = new QNetworkAccessManager(this);
+ 
++    // 2. 线程安全防护与强制归属迁移（子对象已挂载到 this，随 this 一同迁移到主线程）
++    QThread *mainThread = qApp->thread();
++    if (QThread::currentThread() != mainThread) {
++        DebugHelper::recordTreeLog(logFile, "┌─ ⚠ [严重线程告警] RoomManager 在子线程中被初始化！", 0);
++        DebugHelper::recordTreeLog(logFile, QString("├─ 当前执行线程: %1").arg(QString::asprintf("%p", QThread::currentThread())), 1);
++        DebugHelper::recordTreeLog(logFile, QString("└─ 目标主线程: %1，正在强制迁移对象属主 (moveToThread)...")
++                                                .arg(QString::asprintf("%p", mainThread)), 0, true);
++
++        this->moveToThread(mainThread);
++    }
++
+     // 3. 套接字信号绑定
+     connect(m_vSocket, &QTcpSocket::connected,          this, &RoomManager::onConnected);
+     connect(m_vSocket, &QTcpSocket::readyRead,          this, &RoomManager::onReadyRead);
+@@ -2132,6 +2132,13 @@ void RoomManager::updateOnHostStatus()
+ 
+ void RoomManager::updateHostByPid(int pid)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, pid]() {
++            updateHostByPid(pid);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     static const QString LOG_TAG = "room_host";
+ 
+     QString newHostName = getPlayerName(static_cast<quint8>(pid));
+@@ -2163,6 +2170,13 @@ void RoomManager::updateHostByPid(int pid)
+ 
+ void RoomManager::setIsScorePopupVisible(bool isScorePopupVisible, const QString &setFrom)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, isScorePopupVisible, setFrom]() {
++            setIsScorePopupVisible(isScorePopupVisible, setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     if (m_isScorePopupVisible != isScorePopupVisible) {
+         m_isScorePopupVisible = isScorePopupVisible;
+ 
+@@ -2178,6 +2192,13 @@ void RoomManager::setIsScorePopupVisible(bool isScorePopupVisible, const QString
+ 
+ void RoomManager::setIsChatPopupVisible(bool isChatPopupVisible, const QString &setFrom)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, isChatPopupVisible, setFrom]() {
++            setIsChatPopupVisible(isChatPopupVisible, setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     if (m_isChatPopupVisible != isChatPopupVisible) {
+         m_isChatPopupVisible = isChatPopupVisible;
+ 
+@@ -2237,6 +2258,13 @@ void RoomManager::setIsNetworkConnected(bool isNetworkConnected, const QString &
+ 
+ void RoomManager::setIsEditingSettings(bool isEditingSettings, const QString &setFrom)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, isEditingSettings, setFrom]() {
++            setIsEditingSettings(isEditingSettings, setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     if (m_isEditingSettings != isEditingSettings) {
+         m_isEditingSettings = isEditingSettings;
+ 
+@@ -2252,6 +2280,13 @@ void RoomManager::setIsEditingSettings(bool isEditingSettings, const QString &se
+ 
+ void RoomManager::setIsLaunchFailed(bool isFailed, const QString &setFrom)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, isFailed, setFrom]() {
++            setIsLaunchFailed(isFailed, setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     if (m_isLaunchFailed != isFailed) {
+         m_isLaunchFailed = isFailed;
+         DebugHelper::recordTreeLog("game_launch", QString("🚨 [RoomManager] 启动失败标记变更: %1 | 来源: [%2]")
+@@ -2292,6 +2327,13 @@ void RoomManager::setIsMapMissing(bool isMapMissing, const QString &setFrom)
+ 
+ void RoomManager::setIsLaunching(bool isLaunching, const QString &setFrom)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, isLaunching, setFrom]() {
++            setIsLaunching(isLaunching, setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     const bool wasLaunching = this->isLaunching();
+     const bool wasReplacing = this->isReplacingSlot();
+     bool lostConnection = false;
+@@ -2341,6 +2383,13 @@ void RoomManager::beginReplaceSlot(const QString &setFrom)
+ 
+ void RoomManager::confirmGameConnection()
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this]() {
++            confirmGameConnection();
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     if (!m_isInRoom && !isLaunching() && !isReplacingSlot() && !m_launchState.hasGameConnection()) return;
+     if (!m_isInRoom) {
+         m_isInRoom = true;
+@@ -2354,6 +2403,13 @@ void RoomManager::confirmGameConnection()
+ 
+ void RoomManager::expireLaunchProtection()
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this]() {
++            expireLaunchProtection();
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     if (!m_launchState.hasGameConnection()) {
+         DebugHelper::recordTreeLog("connect", "服务端启动保护已结束，尚未确认游戏接管，结束本地等待并处理暂存断开", 0, true);
+         setIsLaunching(false, "Expire Launch Protection");
+@@ -2470,6 +2526,13 @@ void RoomManager::setIsInGame(bool inGame, const QString &setFrom)
+ 
+ void RoomManager::setIsOnHost(bool onHost, const QString &setFrom)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, onHost, setFrom]() {
++            setIsOnHost(onHost, setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     if (m_isOnHost != onHost) {
+         QString logMsg = QString("📢 [RoomManager] 管理权限变更 (isOnHost): %1 -> %2")
+                              .arg(m_isOnHost ? "TRUE" : "FALSE", onHost ? "TRUE" : "FALSE");
+@@ -2551,6 +2614,13 @@ void RoomManager::setServerMapCrc(quint32 crc, const QString &setFrom)
+ 
+ void RoomManager::setSendName(const QString &name, const QString &setFrom)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, name, setFrom]() {
++            setSendName(name, setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     QString sendName = name.section(QChar('\0'), 0, 0).trimmed();
+     if (m_sendName != sendName) {
+         QString logMsg = QString("👑 [RoomManager] 发送房名变更: %1 -> %2").arg(m_sendName, sendName);
+@@ -2566,6 +2636,13 @@ void RoomManager::setSendName(const QString &name, const QString &setFrom)
+ 
+ void RoomManager::setSendPassword(const QString &passWord, const QString &setFrom)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, passWord, setFrom]() {
++            setSendPassword(passWord, setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     QString sanitized = passWord.section(QChar('\0'), 0, 0);
+     sanitized.remove(QLatin1Char('|'));
+     if (m_sendPassword == sanitized) {
+@@ -2586,6 +2663,13 @@ void RoomManager::setSendPassword(const QString &passWord, const QString &setFro
+ 
+ void RoomManager::setRoomName(const QString &name, const QString &setFrom)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, name, setFrom]() {
++            setRoomName(name, setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     QString roomName = name.section(QChar('\0'), 0, 0).trimmed();
+ 
+     if (m_roomName != roomName) {
+@@ -2619,6 +2703,13 @@ void RoomManager::setHostName(const QString &name, const QString &setFrom)
+ 
+ void RoomManager::setUserName(const QString &name, const QString &setFrom)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, name, setFrom]() {
++            setUserName(name, setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     static const QString LOG_TAG = "room_username";
+ 
+     QString userName = name.section(QChar('\0'), 0, 0).trimmed();
+@@ -2641,6 +2732,13 @@ void RoomManager::setUserName(const QString &name, const QString &setFrom)
+ 
+ void RoomManager::setJoinSource(JoinSource source, const QString &setFrom)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, source, setFrom]() {
++            setJoinSource(source, setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     if (m_joinSource != source) {
+         QString logMsg = QString("📥 [RoomManager] 进房来源变更: %1 -> %2")
+                              .arg(static_cast<int>(m_joinSource))
+@@ -2682,6 +2780,13 @@ void RoomManager::clearRuntimeMode(const QString &setFrom)
+ 
+ void RoomManager::setGameMode(const QString &mode, const QString &setFrom)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, mode, setFrom]() {
++            setGameMode(mode, setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     // DLL IPC 校准真实对局模式：只更新 runtimeMode，不改 ComboBox 的 selectedMode
+     QString gameMode = mode.section(QChar('\0'), 0, 0).trimmed().toUpper();
+     if (gameMode.isEmpty())
+@@ -2724,6 +2829,13 @@ void RoomManager::setSelectedServer(const QString &selectedServer, const QString
+ 
+ void RoomManager::setSelectedMode(const QString &selectedMode, const QString &setFrom)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, selectedMode, setFrom]() {
++            setSelectedMode(selectedMode, setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     QString cleanMode = selectedMode.trimmed().toUpper();
+     if (m_selectedMode != cleanMode) {
+         m_selectedMode = cleanMode;
+@@ -2742,6 +2854,13 @@ void RoomManager::setSelectedMode(const QString &selectedMode, const QString &se
+ 
+ void RoomManager::setSelectedMap(const QString &selectedMap, const QString &setFrom)
+ {
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, selectedMap, setFrom]() {
++            setSelectedMap(selectedMap, setFrom);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
+     if (m_selectedMap != selectedMap) {
+         m_selectedMap = selectedMap;
+ 

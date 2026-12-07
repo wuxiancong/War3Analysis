@@ -1,0 +1,63 @@
+diff --git a/orig/managers/NetworkManager.cpp b/new/managers/NetworkManager.cpp
+index 39e16f3..adb2e61 100644
+--- a/orig/managers/NetworkManager.cpp
++++ b/new/managers/NetworkManager.cpp
+@@ -1436,6 +1436,11 @@ void NetworkManager::resetLaunchingState() {
+ }
+ 
+ void NetworkManager::resetLaunchProtection() {
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(
++        this, [this]() { resetLaunchingState(); }, Qt::QueuedConnection);
++    return;
++  }
+   resetLaunchingState();
+ }
+ 
+@@ -1465,12 +1470,28 @@ void NetworkManager::cleanupAfterGameExitOnce(const QString &source) {
+       QString("🧹 [GameExit] 由 %1 触发统一房间退出处理").arg(source), 0,
+       true);
+ 
+-  // 启动阶段留房可重开；超过 120s 保护或已进对局则退房清理。
+-  // 若进程监控已先退房，handle 可能返回 false，需结合 isInRoom 判断是否真的留房。
+-  const bool leftRoom = RoomManager::instance().handleWar3ProcessExited(source);
+-  const bool stayedForRelaunch =
+-      !leftRoom && RoomManager::instance().isInRoom()
+-      && RoomManager::instance().isLaunchFailed();
++  // 异步投递至主线程执行 handleWar3ProcessExited，彻底避免 networkThread -> MainThread 的 BlockingQueuedConnection AB-BA 死锁。
++  // 主线程算出结果后再排队回 networkThread 完成 finishGameExitCleanup。
++  QMetaObject::invokeMethod(
++      &RoomManager::instance(),
++      [this, source]() {
++        const bool leftRoom =
++            RoomManager::instance().handleWar3ProcessExited(source);
++        const bool stayedForRelaunch =
++            !leftRoom && RoomManager::instance().isInRoom()
++            && RoomManager::instance().isLaunchFailed();
++        QMetaObject::invokeMethod(
++            this,
++            [this, source, stayedForRelaunch]() {
++              finishGameExitCleanup(source, stayedForRelaunch);
++            },
++            Qt::QueuedConnection);
++      },
++      Qt::QueuedConnection);
++}
++
++void NetworkManager::finishGameExitCleanup(const QString &source,
++                                           bool stayedForRelaunch) {
+   if (stayedForRelaunch) {
+     // 留房重开：放行下一轮 GameExit 去重；120s 保护仍由 m_isLaunchProtecting 维持。
+     m_gameExitCleanupDone.storeRelease(0);
+diff --git a/orig/managers/NetworkManager.h b/new/managers/NetworkManager.h
+index 5678779..769a66f 100644
+--- a/orig/managers/NetworkManager.h
++++ b/new/managers/NetworkManager.h
+@@ -183,6 +183,7 @@ public:
+     bool commandNeedInRoom(const QString &command);
+     void resetGameExitCleanupGuard();
+     void cleanupAfterGameExitOnce(const QString &source);
++    void finishGameExitCleanup(const QString &source, bool stayedForRelaunch);
+     bool isLaunchProtecting() const { return m_isLaunchProtecting; }
+     void resetLaunchProtection();
+ 

@@ -1,0 +1,258 @@
+diff --git a/orig/include/bot.h b/new/include/bot.h
+index cd20ae0..c6eb454 100644
+--- a/orig/include/bot.h
++++ b/new/include/bot.h
+@@ -154,7 +154,16 @@ public:
+     void reconnectToHost();
+     void resetAuditCounts();
+     bool isOccupied() const;
+-    bool isUnderway() const;
++    static bool isConnectedToBnet(BotState s);
++    static bool isInLobbyPhase(BotState s);
++    static bool hasRoom(BotState s);
++    static bool isGameLaunched(BotState s);
++    static bool isClosingRoom(BotState s);
++    bool isConnectedToBnet() const { return isConnectedToBnet(state); }
++    bool isInLobbyPhase() const    { return isInLobbyPhase(state); }
++    bool hasRoom() const           { return hasRoom(state); }
++    bool isGameLaunched() const    { return isGameLaunched(state); }
++    bool isClosingRoom() const     { return isClosingRoom(state); }
+     void enterCriticalOperation();
+     void leaveCriticalOperation();
+     void setState(const BotState newState);
+diff --git a/orig/src/bot.cpp b/new/src/bot.cpp
+index 15c230d..c4ed420 100644
+--- a/orig/src/bot.cpp
++++ b/new/src/bot.cpp
+@@ -95,10 +95,6 @@ void Bot::resetGame(bool disconnectFlag, const QString &reason, const bool isFor
+             LOG_CMD_CANCEL(lockMsg.arg(reason, "正在执行建房指令 (Creating)"), userName);
+             return;
+         }
+-        else if (state == BotState::Loading) {
+-            LOG_CMD_CANCEL(lockMsg.arg(reason, "正在加载地图数据 (Loading)"), userName);
+-            return;
+-        }
+     }
+ 
+     // 3. 递归拦截校验
+@@ -219,35 +215,39 @@ void Bot::setupPendingTask(const QString &hostName, const QString &roomName, con
+     LOG_BOT_INFO(QString("│   └─ 📅 戳记时间: %1").arg(pendingTask.requestTime));
+ }
+ 
+-bool Bot::isOccupied() const
++bool Bot::isConnectedToBnet(BotState s)
+ {
+-    if (pendingTask.hasTask) {
+-        return true;
+-    }
++    return s != BotState::Unregistered &&
++           s != BotState::Disconnected &&
++           s != BotState::Connecting;
++}
+ 
+-    switch (state) {
+-    case BotState::Creating:
+-    case BotState::Reserved:
+-    case BotState::Waiting:
+-    case BotState::Starting:
+-    case BotState::Loading:
+-    case BotState::Started:
+-    case BotState::Finishing:
+-        return true;
++bool Bot::isInLobbyPhase(BotState s)
++{
++    return s == BotState::Creating ||
++           s == BotState::Reserved ||
++           s == BotState::Waiting;
++}
+ 
+-    default:
+-        return false;
+-    }
++bool Bot::hasRoom(BotState s)
++{
++    return isInLobbyPhase(s) || isGameLaunched(s);
++}
++
++bool Bot::isGameLaunched(BotState s)
++{
++    return s == BotState::Starting ||
++           s == BotState::Started;
+ }
+ 
+-bool Bot::isUnderway() const
++bool Bot::isClosingRoom(BotState s)
++{
++    return s == BotState::Finishing;
++}
++
++bool Bot::isOccupied() const
+ {
+-    return (state == BotState::Creating ||
+-            state == BotState::Reserved ||
+-            state == BotState::Waiting  ||
+-            state == BotState::Starting ||
+-            state == BotState::Loading  ||
+-            state == BotState::Started);
++    return pendingTask.hasTask || hasRoom() || isClosingRoom();
+ }
+ 
+ bool Bot::isOwner(const QString &senderClientId, const QString &senderUserName) const
+@@ -850,7 +850,7 @@ void Bot::afterDisconnected(const QString &clientId, const QString &hostName, co
+     // 非房间活跃阶段（Connecting/Connected/Authenticated/Idle/Finishing/Unregistered）的真实断线：
+     // 必须将状态同步回 Disconnected，避免在线池保留已离线 Bot，但无需清理房间映射；
+     // 随后按指数退避自动重连（不限次数，单次间隔上限 MAX_RECONNECT_DELAY_MS），否则在线池只会越来越小
+-    if (!isUnderway()) {
++    if (!hasRoom()) {
+         needRemove = false;
+         setState(BotState::Disconnected);
+         reconnectToHost();
+@@ -1128,13 +1128,13 @@ void Bot::afterSocketError(const QAbstractSocket::SocketError error, const QStri
+         taskOwnerClientId.clear();
+     }
+ 
+-    // 5. 已经在游戏内、准备中遇到错误
+-    if (state != BotState::Starting && state != BotState::Loading && state != BotState::Started) {
++    // 5. 未开局阶段遇到错误
++    if (!isGameLaunched()) {
+         LOG_BOT_INFO(QString("⚠ [大厅中断] 🛑 Bot-%1 在大厅阶段连接断开，重置状态").arg(id));
+         needRemove = false;
+         // 纯大厅态（未挂房间）断线后自动重连；随后到达的 disconnected 信号会因状态已是 Disconnected 被当作过期信号忽略，
+-        // 所以重连必须在这里发起。房间阶段（Creating/Reserved/Waiting）的处理留到后续阶段（清点报告 E-16）。
+-        const bool wasInRoomPhase = isUnderway();
++        // 所以重连必须在这里发起。房间阶段（Creating/Reserved/Waiting）的处理见 1e (E-16)。
++        const bool wasInRoomPhase = hasRoom();
+         setState(BotState::Disconnected);
+         if (!wasInRoomPhase) {
+             reconnectToHost();
+@@ -1834,7 +1834,8 @@ QString Bot::botStateToString(const BotState botState)
+     case BotState::Reserved:      return "已预留";
+     case BotState::Waiting:       return "等待中";
+     case BotState::Starting:      return "启动中";
+-    case BotState::Started:        return "游戏中";
++    case BotState::Loading:       return "加载中";
++    case BotState::Started:       return "游戏中";
+     case BotState::Finishing:     return "清理中";
+     default:                      return QString("未知状态 (%1)").arg(static_cast<quint8>(botState));
+     }
+diff --git a/orig/src/botmanager.cpp b/new/src/botmanager.cpp
+index 7ead8b7..1ed8dce 100644
+--- a/orig/src/botmanager.cpp
++++ b/new/src/botmanager.cpp
+@@ -1405,7 +1405,7 @@ bool BotManager::isGhostRoom(QPointer<Bot> bot, const QString &mappedName, quint
+     }
+ 
+     // 2. Bot 不在任何正常业务的进行中状态
+-    if (!bot->isUnderway()) {
++    if (!bot->hasRoom()) {
+         return true;
+     }
+ 
+@@ -2225,11 +2225,7 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                               .arg(commandFlagToString(commandFlag), QString::number(commandFlag)));
+ 
+             if (isHost) {
+-                const bool isGameLaunched =
+-                    (bot->state == BotState::Starting ||
+-                     bot->state == BotState::Loading ||
+-                     bot->state == BotState::Started);
+-                if (!isGameLaunched) {
++                if (!bot->isGameLaunched()) {
+                     // 游戏还未真正进入战斗画面，房主退出了（无论是因为点击退出，还是魔兽进程意外关闭）
+                     LOG_CMD_LEAVE("│   ├─ 🚨 [房主防护触发] 房主在未开局状态下离线！");
+                     LOG_CMD_LEAVE("│   └─ 🛑 策略决策: 坚决拒绝房主过户给其他玩家，立即执行全房间彻底解散！");
+@@ -2297,7 +2293,7 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+ 
+             // 2. 状态机深度安全拦截：游戏中、读条中、启动中绝对禁止解散
+             PlayerState hostState = NetManager::instance() ? NetManager::instance()->getPlayerState(clientId) : PlayerState::Lobby;
+-            bool isBotInGame = (bot->state == BotState::Started || bot->state == BotState::Starting || bot->state == BotState::Loading);
++            bool isBotInGame = bot->isGameLaunched();
+             bool isPlayerInGame = (hostState == PlayerState::InGame || hostState == PlayerState::Loading || hostState == PlayerState::Starting);
+ 
+             if (isBotInGame || isPlayerInGame) {
+@@ -2437,10 +2433,7 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                 return;
+             }
+ 
+-            if (bot->state == BotState::Starting ||
+-                bot->state == BotState::Loading ||
+-                bot->state == BotState::Started ||
+-                bot->state == BotState::Finishing) {
++            if (bot->isGameLaunched() || bot->isClosingRoom()) {
+                 LOG_WARNING(QString("│   └─ 🛑 [/roomset] 房间 [%1] 已进入启动/对局阶段，拒绝热更新").arg(bot->gameCreateInfo.roomName));
+                 if (NetManager::instance()) {
+                     NetManager::instance()->sendMessageToClient(clientId, S_C_ERROR, ERR_GAME_STARTED, 0,
+@@ -3152,7 +3145,7 @@ void BotManager::onBotSocketError(QPointer<Bot> bot, const QAbstractSocket::Sock
+             }
+             LOG_ERROR(QString("│   ├─ 📡 协议反馈: 已向 %1 个终端下发房间异常解散通知").arg(targetClientIds.size()));
+         }
+-        else if (botState == BotState::Starting || botState == BotState::Loading) {
++        else if (botState == BotState::Starting) {
+             // 启动或载入中崩溃，下发开局中断通知
+             for (const QString &targetId : targetClientIds) {
+                 NetManager::instance()->sendMessageToClient(targetId, S_C_ERROR, ERR_TASK_INTERRUPTED, 0,
+@@ -3192,10 +3185,8 @@ void BotManager::onBotSocketError(QPointer<Bot> bot, const QAbstractSocket::Sock
+     const qint64 ALERT_COOLDOWN_MS = 20000;     // 告警抑制期 20 秒 (防止一秒内弹窗十次)
+     const int DISCONNECT_THRESHOLD = 3;         // 3 秒内断开 >= 3 台即视为异常突发
+ 
+-    // 只有非正在游戏加载/进行中的断开才纳入异常池
+-    bool isIdleOrLobby = (botState != BotState::Starting &&
+-                          botState != BotState::Loading  &&
+-                          botState != BotState::Started);
++    // 只有非正在游戏启动/进行中的断开才纳入异常池
++    bool isIdleOrLobby = !Bot::isGameLaunched(botState);
+ 
+     if (isIdleOrLobby) {
+         m_recentDisconnectTimestamps.append(now);
+@@ -4245,10 +4236,7 @@ void BotManager::onBotClientExpired(const QString &clientId)
+     }
+ 
+     const bool isOwner = (ownerBot != nullptr);
+-    const bool isGameLaunched =
+-        (bot->state == BotState::Starting ||
+-         bot->state == BotState::Loading ||
+-         bot->state == BotState::Started);
++    const bool isGameLaunched = bot->isGameLaunched();
+ 
+     LOG_INFO(QString("🧹 [自动回收] 检测到 ClientId %1 (%2) 会话已过期 | Bot-%3 状态: %4")
+                  .arg(clientId, isOwner ? "房主" : "成员").arg(bot->id).arg(Bot::botStateToString(bot->state)));
+diff --git a/orig/src/war3bot.cpp b/new/src/war3bot.cpp
+index 905b95f..32c25c3 100644
+--- a/orig/src/war3bot.cpp
++++ b/new/src/war3bot.cpp
+@@ -968,7 +968,6 @@ void War3Bot::updateData()
+                 idle++;
+                 break;
+             case BotState::Starting:
+-            case BotState::Loading:
+             case BotState::Started:
+             case BotState::Finishing:
+                 gaming++;
+@@ -1340,12 +1339,8 @@ void War3Bot::rebuildGameList()
+ 
+             // 判断是否处于建房等待中或游戏中
+             bool isHosting = (!selfRoom.isEmpty()) && (
+-                bot->state == BotState::Reserved ||
+-                bot->state == BotState::Waiting ||
+-                bot->state == BotState::Starting ||
+-                bot->state == BotState::Loading ||
+-                bot->state == BotState::Started ||
+-                bot->state == BotState::Finishing ||
++                (bot->hasRoom() && bot->state != BotState::Creating) ||
++                bot->isClosingRoom() ||
+                 bot->gameState == GAME_STATE_INROOM ||
+                 bot->gameState == GAME_STATE_STARTING ||
+                 bot->gameState == GAME_STATE_LOADING ||
+@@ -1368,10 +1363,8 @@ void War3Bot::rebuildGameList()
+             }
+             item["ip"] = addr;
+ 
+-            bool isGaming = (bot->state == BotState::Starting ||
+-                             bot->state == BotState::Loading ||
+-                             bot->state == BotState::Started ||
+-                             bot->state == BotState::Finishing ||
++            bool isGaming = (bot->isGameLaunched() ||
++                             bot->isClosingRoom() ||
+                              bot->gameState == GAME_STATE_STARTING ||
+                              bot->gameState == GAME_STATE_LOADING ||
+                              bot->gameState == GAME_STATE_STARTED ||

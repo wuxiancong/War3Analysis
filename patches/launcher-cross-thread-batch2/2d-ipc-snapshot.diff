@@ -1,0 +1,206 @@
+diff --git a/orig/managers/IpcManager.cpp b/new/managers/IpcManager.cpp
+index a2fac05..026844f 100644
+--- a/orig/managers/IpcManager.cpp
++++ b/new/managers/IpcManager.cpp
+@@ -1,5 +1,6 @@
+ #include "IpcManager.h"
+ #include "../GlobalConfig.h"
++#include <QCoreApplication>
+ #include <QHostAddress>
+ #include "../helpers/DebugHelper.h"
+ #include "../managers/RoomManager.h"
+@@ -201,8 +202,28 @@ void IpcManager::updateGlobalConfigToSharedMemory(const QString &updateFrom)
+     // 1. 获取数据
+     // selectedMode 字段只写建房/主机意图，供 DLL fallback 识别 AP83 等；
+     // 对局真实模式走 MSG_TYPE_GAME_MODE_CHANGED → runtimeMode，勿用 effectiveMode 回写以免短暂误标 NM 盖掉 host=AP
+-    QString selectedMode = RoomManager::instance().selectedMode();
+-    QString roomname     = RoomManager::instance().roomName();
++    // 仅在主线程读取 RoomManager 并刷新快照；IpcBackendThread 等非主线程直接读取已缓存快照，禁止跨线程调 RoomManager。
++    QString selectedMode;
++    QString roomname;
++    QString runtimeMode;
++    QString effectiveMode;
++    if (qApp && QThread::currentThread() == qApp->thread()) {
++        selectedMode  = RoomManager::instance().selectedMode();
++        roomname      = RoomManager::instance().roomName();
++        runtimeMode   = RoomManager::instance().runtimeMode();
++        effectiveMode = RoomManager::instance().effectiveMode();
++        QMutexLocker snapLock(&m_roomSnapshotMutex);
++        m_cachedSelectedMode  = selectedMode;
++        m_cachedRoomName      = roomname;
++        m_cachedRuntimeMode   = runtimeMode;
++        m_cachedEffectiveMode = effectiveMode;
++    } else {
++        QMutexLocker snapLock(&m_roomSnapshotMutex);
++        selectedMode  = m_cachedSelectedMode;
++        roomname      = m_cachedRoomName;
++        runtimeMode   = m_cachedRuntimeMode;
++        effectiveMode = m_cachedEffectiveMode;
++    }
+     QString userName     = globalConfig.userName();
+     QString clientId     = globalConfig.clientId();
+     QString passWord     = globalConfig.savedPassword();
+@@ -216,10 +237,10 @@ void IpcManager::updateGlobalConfigToSharedMemory(const QString &updateFrom)
+     DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 静默模式: %1").arg(silentMode ? "True" : "False"), 1, false);
+     DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 地图模式(host意图): %1 (runtime=%2 effective=%3)")
+                                                  .arg(selectedMode,
+-                                                      RoomManager::instance().runtimeMode().isEmpty()
++                                                      runtimeMode.isEmpty()
+                                                           ? QStringLiteral("(空)")
+-                                                          : RoomManager::instance().runtimeMode(),
+-                                                      RoomManager::instance().effectiveMode()), 1, false);
++                                                          : runtimeMode,
++                                                      effectiveMode), 1, false);
+     DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 房间名称: %1").arg(roomname), 1, false);
+     DebugHelper::recordTreeLog(LOG_TAG, QString("└─ 客户端ID: %1").arg(clientId), 1, true);
+ 
+@@ -400,6 +421,7 @@ void IpcManager::syncLoadingPanelTitle(const QString &customTitle)
+ {
+     static const QString LOG_TAG = "ipc_manager";
+ 
++    QMutexLocker locker(&m_panelTitleMutex);
+     if (!m_pSharedData) {
+         DebugHelper::recordTreeLog(LOG_TAG, "❌ [IpcManager] 同步地图加载标题失败: 共享内存未初始化", 0, true);
+         return;
+@@ -420,6 +442,7 @@ void IpcManager::syncLaunchingPanelTitle(const QString &customTitle)
+ {
+     static const QString LOG_TAG = "ipc_manager";
+ 
++    QMutexLocker locker(&m_panelTitleMutex);
+     if (!m_pSharedData) {
+         DebugHelper::recordTreeLog(LOG_TAG, "❌ [IpcManager] 同步游戏启动标题失败: 共享内存未初始化", 0, true);
+         return;
+diff --git a/orig/managers/IpcManager.h b/new/managers/IpcManager.h
+index 3a487a0..c1e18b5 100644
+--- a/orig/managers/IpcManager.h
++++ b/new/managers/IpcManager.h
+@@ -64,6 +64,12 @@ private:
+     bool m_isLaunchProtecting = false;
+     QTimer *m_uiCleanupTimer = nullptr;
+     mutable QMutex m_playerListWriteMutex;
++    mutable QMutex m_roomSnapshotMutex;
++    mutable QMutex m_panelTitleMutex;
++    QString m_cachedSelectedMode;
++    QString m_cachedRoomName;
++    QString m_cachedRuntimeMode;
++    QString m_cachedEffectiveMode;
+ };
+ 
+ #endif // IPCMANAGER_H
+diff --git a/orig/managers/NetworkManager.cpp b/new/managers/NetworkManager.cpp
+index adb2e61..6fe9216 100644
+--- a/orig/managers/NetworkManager.cpp
++++ b/new/managers/NetworkManager.cpp
+@@ -11402,7 +11402,7 @@ QStringList NetworkManager::buildBotStatusContextLines() const
+     const QString hostName = RoomManager::instance().hostName().trimmed();
+     // PID 2 为房间机器人/Host，不计入真人人数
+     int players = 0;
+-    const auto &names = RoomManager::instance().playerNames();
++    const QMap<quint8, QString> names = RoomManager::instance().playerNames();
+     for (auto it = names.constBegin(); it != names.constEnd(); ++it) {
+       if (it.key() == 2)
+         continue;
+diff --git a/orig/managers/RoomManager.cpp b/new/managers/RoomManager.cpp
+index c5c67a3..5f05869 100644
+--- a/orig/managers/RoomManager.cpp
++++ b/new/managers/RoomManager.cpp
+@@ -476,7 +476,10 @@ void RoomManager::cleanup(bool force)
+ 
+     // 8. 清空所有数据容器
+     m_gameSlots.clear();
+-    m_playerNames.clear();
++    {
++        QMutexLocker locker(&m_playerNamesMutex);
++        m_playerNames.clear();
++    }
+     m_gamePings.clear();
+     m_playerReadyStates.clear();
+     m_statsCache.clear();
+@@ -638,7 +641,10 @@ void RoomManager::requestPreJoin(const QString &host, quint16 port, const QStrin
+         m_vSocket->abort();
+     }
+     m_gameSlots.clear();
+-    m_playerNames.clear();
++    {
++        QMutexLocker locker(&m_playerNamesMutex);
++        m_playerNames.clear();
++    }
+     m_isInRoom = false;
+     m_isOnHost = false;
+     setIsJoining(true, "Request Pre Join");
+@@ -1053,7 +1059,10 @@ void RoomManager::handleSlotInfoJoin(const QByteArray &payload)
+         setUserName(effectiveUserName, "Handle Slot Info Join");
+     }
+ 
+-    m_playerNames.insert(m_myPid, effectiveUserName);
++    {
++        QMutexLocker locker(&m_playerNamesMutex);
++        m_playerNames.insert(m_myPid, effectiveUserName);
++    }
+ 
+     // 2. 规范树状日志闭环
+     DebugHelper::recordTreeLog(logFile, "┌─ 🆔 [进入房间确认] 捕获 W3GS_SLOTINFOJOIN (0x04) 报文", 0);
+@@ -1143,8 +1152,12 @@ void RoomManager::parsePlayerInfo(const QByteArray &payload)
+     DebugHelper::recordTreeLog(logFile, "└─ 🔗 已更新 m_playerNames 映射表并同步至共享内存", 0, true);
+ 
+     // 6. 更新内存映射
+-    bool isNewPlayer = !m_playerNames.contains(pid);
+-    m_playerNames.insert(pid, cleanName);
++    bool isNewPlayer = false;
++    {
++        QMutexLocker locker(&m_playerNamesMutex);
++        isNewPlayer = !m_playerNames.contains(pid);
++        m_playerNames.insert(pid, cleanName);
++    }
+     IpcManager::instance().updatePidMapping(pid, cleanName);
+     if (m_isInRoom && isNewPlayer && pid != m_myPid && pid != 2 && !cleanName.isEmpty()) {
+         emit systemMessageReceived(tr("玩家 [%1] 加入了房间").arg(cleanName));
+@@ -1167,7 +1180,10 @@ void RoomManager::handlePlayerLeft(const QByteArray &payload)
+                                             .arg(pid).arg(playerName.isEmpty() ? "(未记录)" : playerName), 0, true);
+ 
+     // 1. 移除名字映射
+-    m_playerNames.remove(pid);
++    {
++        QMutexLocker locker(&m_playerNamesMutex);
++        m_playerNames.remove(pid);
++    }
+     IpcManager::instance().updatePidMapping(pid, "");
+     // 彻底移除准备状态缓存
+     m_playerReadyStates.remove(QString::number(pid));
+@@ -1942,6 +1958,7 @@ int RoomManager::getPlayerGamePing(int pid) const
+ 
+ QString RoomManager::getPlayerName(int pid) const
+ {
++    QMutexLocker locker(&m_playerNamesMutex);
+     return m_playerNames.value(static_cast<quint8>(pid), "");
+ }
+ 
+diff --git a/orig/managers/RoomManager.h b/new/managers/RoomManager.h
+index b1dee69..2ee89f9 100644
+--- a/orig/managers/RoomManager.h
++++ b/new/managers/RoomManager.h
+@@ -7,6 +7,7 @@
+ #include <QObject>
+ #include <QVector>
+ #include <QTimer>
++#include <QMutex>
+ #include <QMap>
+ 
+ #include "../GlobalConfig.h"
+@@ -257,7 +258,7 @@ public:
+ 
+ 
+     JoinSource                  joinSource() const { return m_joinSource; }
+-    const QMap<quint8, QString> &playerNames() const { return m_playerNames; }
++    QMap<quint8, QString>       playerNames() const { QMutexLocker locker(&m_playerNamesMutex); return m_playerNames; }
+     QVariantMap                 ladderProfile() const { return m_ladderProfile; }
+     QVariantMap                 detailedPlayerStats() const { return m_detailedPlayerStats; }
+     QString                     statsQueryUser() const { return m_statsQueryUser; }
+@@ -524,6 +525,7 @@ private:
+     QString                     m_pendingCommand;
+     QTcpSocket                  *m_vSocket;
+     QVector<GameSlot>           m_gameSlots;
++    mutable QMutex              m_playerNamesMutex;
+     QMap<quint8, QString>       m_playerNames;
+     QNetworkAccessManager       *m_networkMgr;
+     QVariantMap                 m_statsCache;

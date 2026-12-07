@@ -1,0 +1,65 @@
+diff --git a/orig/src/botmanager.cpp b/new/src/botmanager.cpp
+index 7e47605..e9fce0e 100644
+--- a/orig/src/botmanager.cpp
++++ b/new/src/botmanager.cpp
+@@ -4277,15 +4277,52 @@ void BotManager::onBotRoomPingReceived(const QHostAddress &address, quint16 port
+ 
+ void BotManager::onBotClientExpired(const QString &clientId)
+ {
+-    QPointer<Bot> bot = findBotByOwnerClientId(clientId);
+-    if (!bot) bot = findBotByMemberClientId(clientId);
++    QPointer<Bot> ownerBot = findBotByOwnerClientId(clientId);
++    QPointer<Bot> bot = ownerBot ? ownerBot : findBotByMemberClientId(clientId);
+ 
+-    if (bot) {
+-        LOG_INFO(QString("🧹 [自动回收] 检测到 ClientId %1 会话已过期！").arg(clientId));
+-        LOG_INFO(QString("🧹 [状态确认] 正在强制解除不在游戏中的机器人映射 | 当前状态: %1").arg(Bot::botStateToString(bot->state)));
+-        if (bot->state != BotState::Started) {
+-            LOG_BOT_FIND(QString("🧹 [移除映射] 检测到 ClientId %1 会话已过期！").arg(clientId));
+-            unregisterHostBotMapping(bot->gameCreateInfo.clientId, bot->gameCreateInfo.hostName, bot->gameCreateInfo.roomName, "onBotClientExpired");
++    if (!bot) {
++        return;
++    }
++
++    const bool isOwner = (ownerBot != nullptr);
++    const bool isGameLaunched =
++        (bot->state == BotState::Starting ||
++         bot->state == BotState::Loading ||
++         bot->state == BotState::Started);
++
++    LOG_INFO(QString("🧹 [自动回收] 检测到 ClientId %1 (%2) 会话已过期 | Bot-%3 状态: %4")
++                 .arg(clientId, isOwner ? "房主" : "成员").arg(bot->id).arg(Bot::botStateToString(bot->state)));
++
++    // 已开局（Starting/Loading/Started）：保持现状，不因控制连接 60s 超时打断正在进行的 W3GS 对局
++    if (isGameLaunched) {
++        LOG_INFO(QString("ℹ [跳过回收] Bot-%1 已开局 (%2)，保留房间与映射交由对局结束流程清理")
++                     .arg(bot->id).arg(Bot::botStateToString(bot->state)));
++        return;
++    }
++
++    if (isOwner) {
++        // 房主未开局过期：复用房主 /leave 未开局解散路径，先注销本 Bot 映射再触发 unhost/reset
++        const QString hostName = bot->gameCreateInfo.hostName;
++        unregisterHostBotMapping(bot, "onBotClientExpired-Host");
++        if (bot->state == BotState::Creating || bot->state == BotState::Reserved) {
++            emit resetGame(bot, false, "房主会话超时回收", true);
++            emit setIdle(bot);
++        } else {
++            emit unhost(bot, clientId, hostName);
++        }
++    } else {
++        // 普通成员未开局过期：仅移除该成员自身映射，不碰房主映射与房间本身
++        bool removed = false;
++        {
++            QWriteLocker locker(&m_botMapLock);
++            auto it = m_memberClientIdToBot.find(clientId);
++            if (it != m_memberClientIdToBot.end() && it.value() == bot) {
++                m_memberClientIdToBot.erase(it);
++                removed = true;
++            }
++        }
++        if (removed) {
++            emit memberClientIdMapChanged(bot->client, m_memberClientIdToBot, "onBotClientExpired-Member");
+         }
+     }
+ }

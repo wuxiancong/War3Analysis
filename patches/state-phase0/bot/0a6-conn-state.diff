@@ -1,0 +1,97 @@
+diff --git a/orig/include/bot.h b/new/include/bot.h
+index 7812dba..26b81a1 100644
+--- a/orig/include/bot.h
++++ b/new/include/bot.h
+@@ -78,6 +78,8 @@ public:
+     quint64 allocatedRamBytes      = 0;
+     quint32 activeOperations       = 0;
+     quint32 osThreadId             = 0;
++    int     m_reconnectAttempts    = 0;
++    static constexpr int MAX_RECONNECT_ATTEMPTS = 5;
+ 
+     QString displayName = "CC.Dota.XXX";
+ 
+diff --git a/orig/src/bot.cpp b/new/src/bot.cpp
+index 1944f8a..7ae84cc 100644
+--- a/orig/src/bot.cpp
++++ b/new/src/bot.cpp
+@@ -662,9 +662,16 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+ 
+ void Bot::reconnectToHost()
+ {
+-    int retryDelay = 500 + (id * 100);
++    if (m_reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
++        LOG_WARNING(QString("🛑 [自动重连] Bot-%1 (%2) 已达最大重连次数 (%3)，停止自动重连")
++                        .arg(id).arg(userName).arg(MAX_RECONNECT_ATTEMPTS));
++        return;
++    }
++    ++m_reconnectAttempts;
++    int retryDelay = (500 + (id * 100)) * m_reconnectAttempts;
+ 
+-    LOG_BOT_INFO(QString("└─ 🔄 [重新连接] 链路符合自动恢复条件，计划于 %1 ms 后发起削峰重连尝试").arg(retryDelay));
++    LOG_BOT_INFO(QString("└─ 🔄 [重新连接] 链路符合自动恢复条件，第 %1/%2 次计划于 %3 ms 后发起削峰重连尝试")
++                     .arg(m_reconnectAttempts).arg(MAX_RECONNECT_ATTEMPTS).arg(retryDelay));
+ 
+     QTimer::singleShot(retryDelay, this, [this]() {
+         // 延时到达后，二次检查状态，防止延时期间状态已被外部改变
+@@ -782,6 +789,7 @@ void Bot::incrementSignalCount(const QString &sigName)
+ 
+ void Bot::afterConnected()
+ {
++    m_reconnectAttempts = 0;
+     setState(BotState::Connected);
+ }
+ 
+@@ -790,10 +798,11 @@ void Bot::afterDisconnected(const QString &clientId, const QString &hostName, co
+     LOG_BOT_INFO(QString("🔍 [网络中断] Bot-%1 收到断开后续处理请求 | 客户端:%2 | 房主:%3 | 房间:%4")
+                      .arg(id).arg(clientId.isEmpty() ? "空" : clientId, hostName.isEmpty() ? "空" : hostName, roomName.isEmpty() ? "空" : roomName));
+ 
+-    if (!isUnderway())
++    // 判断是否为过期断开信号：若底层 Client 已经重新连上，或当前本就是 Disconnected，说明是旧连接残留信号
++    if ((client && client->isConnected()) || state == BotState::Disconnected)
+     {
+-        LOG_WARNING(QString("🛡 [安全策略] 拦截延迟/过时断开信号: Bot-%1 当前处于新生命周期 [%2]，拒绝重置状态！")
+-                        .arg(id).arg(botStateToString(state)));
++        LOG_WARNING(QString("🛡 [安全策略] 拦截过期断开信号: Bot-%1 当前状态 [%2] (connected=%3)，拒绝重复重置！")
++                        .arg(id).arg(botStateToString(state)).arg(client && client->isConnected() ? "true" : "false"));
+         needRemove = false;
+         return;
+     }
+@@ -801,6 +810,14 @@ void Bot::afterDisconnected(const QString &clientId, const QString &hostName, co
+     LOG_BOT_INFO(QString("🔌 [链路断开] Bot-%1 (%2) 物理连接确认失效，历史状态: %3")
+                      .arg(id).arg(userName, botStateToString(state)));
+ 
++    // 非房间活跃阶段（Connecting/Connected/Authenticated/Idle/Finishing/Unregistered）的真实断线：
++    // 必须将状态同步回 Disconnected，避免在线池保留已离线 Bot，但无需清理房间映射
++    if (!isUnderway()) {
++        needRemove = false;
++        setState(BotState::Disconnected);
++        return;
++    }
++
+     if (pendingTask.hasTask) {
+         LOG_WARNING(QString("⚠ [任务中断] Bot-%1 断开时存在未决任务！目标房间: %2 | 申请人: %3 | 任务请求时间: %4")
+                         .arg(id).arg(pendingTask.roomName, pendingTask.hostName, QDateTime::fromMSecsSinceEpoch(pendingTask.requestTime).toString("yyyy-MM-dd HH:mm:ss.zzz")));
+@@ -1052,10 +1069,11 @@ void Bot::afterSocketError(const QAbstractSocket::SocketError error, const QStri
+     // 3. 只有在真正主动发起连接期间遇到网络闪断，才允许重试
+     if (state == BotState::Connecting)
+     {
+-        LOG_BOT_INFO(QString("⚠ [连接中断] 🛑 Bot-%1 在建立链路阶段遇到错误，触发自动重连机制...").arg(id));
++        LOG_BOT_INFO(QString("⚠ [连接中断] 🛑 Bot-%1 在建立链路阶段遇到错误，先切回 Disconnected 再触发自动重连...").arg(id));
+         needRemove = false;
+         taskInterrupted = false;
+         taskOwnerClientId.clear();
++        setState(BotState::Disconnected);
+         reconnectToHost();
+         return;
+     }
+@@ -1454,7 +1472,8 @@ void Bot::onBotConnectToHost(QPointer<Bot> targetBot, const QString &server, qui
+     if (this != targetBot) {
+         return;
+     }
+-    setState(BotState::Unregistered);
++    m_reconnectAttempts = 0;
++    setState(BotState::Connecting);
+ 
+     LOG_BOT_INFO(QString("🔌 [%1] 收到连接指令，正在连接 %2:%3...").arg(userName, server).arg(port));
+ 

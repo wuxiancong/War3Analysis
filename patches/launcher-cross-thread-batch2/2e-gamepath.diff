@@ -1,0 +1,65 @@
+diff --git a/orig/monitors/GameMonitor.cpp b/new/monitors/GameMonitor.cpp
+index d90f776..922e066 100644
+--- a/orig/monitors/GameMonitor.cpp
++++ b/new/monitors/GameMonitor.cpp
+@@ -47,11 +47,28 @@ GameMonitor::GameMonitor(QObject *parent)
+     connect(m_gameStatusTimer, &QTimer::timeout, this, &GameMonitor::checkGameStatus);
+     m_gameStatusTimer->start();
+ 
++    // 在主线程构造期先按值缓存游戏路径，并监听后续变更（moveToThread 后自动走 QueuedConnection）
++    m_gamePath = SettingsManager::instance().getGamePath();
++    connect(&SettingsManager::instance(), &SettingsManager::gamePathChanged,
++            this, &GameMonitor::onGamePathChanged, Qt::QueuedConnection);
++
+     initGameMonitor();
+     setObjectName("GameMonitor");
+     ThreadManager::instance().registerInstance(this, "GameMonitor");
+ }
+ 
++void GameMonitor::onGamePathChanged(const QString &newPath)
++{
++    const QString nativePath = newPath.isEmpty() ? QString() : QDir::toNativeSeparators(newPath);
++    if (m_gamePath == nativePath) {
++        return;
++    }
++    m_gamePath = nativePath;
++    if (m_enableMonitor && !m_gamePath.isEmpty()) {
++        startMonitoring(m_gamePath);
++    }
++}
++
+ GameMonitor::~GameMonitor()
+ {
+     cleanup();
+@@ -144,8 +161,9 @@ void GameMonitor::initGameMonitor()
+         DebugHelper::recordTreeLog(LOG_TAG, "❓ [GameMonitor] 未在任何配置源中找到配置，默认不启用", 0, true);
+     }
+ 
+-    // 3. 获取游戏路径
+-    QString gamePath = SettingsManager::instance().getGamePath();
++    // 3. 使用主线程预缓存的游戏路径，避免在 GameMonitorBackendThread 跨线程触发 SettingsManager::loadGamePath()
++    m_enableMonitor = enableMonitor;
++    const QString gamePath = m_gamePath;
+ 
+     // 4. 执行启动逻辑
+     if (enableMonitor) {
+diff --git a/orig/monitors/GameMonitor.h b/new/monitors/GameMonitor.h
+index 6a526d7..b292403 100644
+--- a/orig/monitors/GameMonitor.h
++++ b/new/monitors/GameMonitor.h
+@@ -48,6 +48,7 @@ private slots:
+     void onTimerTimeout() { checkHookStatusAndInstall(false); }
+     void onWmiProcessStarted(unsigned long pid);
+     void onWmiProcessFinished();
++    void onGamePathChanged(const QString &newPath);
+ 
+ signals:
+     void gameStateChanged(bool isRunning, int stateFlag);
+@@ -59,6 +60,7 @@ private:
+     int m_installRetryCount;
+     int m_injectionDelay;
+     int m_monitorInterval;
++    bool m_enableMonitor = false;
+     bool m_lastGameRunning;
+     bool m_isFullyInitialized;
+     std::atomic<bool> m_isInjecting{false};

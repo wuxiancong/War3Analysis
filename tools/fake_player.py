@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+"""
+War3Bot 本地第二客户端模拟脚本 (fake_player.py)
+
+用途：
+  在仅有一台本地测试机的情况下，模拟第二个 Launcher 客户端与 W3GS 玩家连接本地 War3Bot，
+  用于复现并验证阶段 1（PlayerSession + roomGeneration + 状态谓词）相关的多端与跨房竞态：
+    - A5(a) 房主/成员跨房伪造 roomName 命令路由
+    - A5(b) 非房主发送房主指令 (/unhost /start /roomset /rkick 等) 权限拦截
+    - A5(c) 同账号多 clientId 并发会话告警 (E-18)
+    - A5(d) 客户端停止心跳触发 60s onBotClientExpired 回收（房主 vs 成员）
+    - E-5 / E-6 旧房迟到事件（如 playerLeft / gameCancelled）不误清玩家新房状态
+    - 普通成员 /leave 与 W3GS REQJOIN (0x1E) 进退房
+
+安全约束：
+  - 默认且仅建议连接本地回环地址 127.0.0.1:6116，禁止用于远程生产服务器。
+  - 脚本内不包含任何明文密码或密钥；请通过 --secret 或环境变量 WAR3BOT_APP_SECRET 传入签名密钥。
+
+示例（Windows PowerShell）：
+  $env:WAR3BOT_APP_SECRET = "<从本地 War3Bot 源码或配置获取>"
+
+  # 1. 交互模式（推荐）：注册为 playerB 并保持心跳，可随时发命令 / prejoin / w3gs / 断心跳
+  python fake_player.py interactive --user playerB --client-id cid-playerB
+
+  # 2. 单发命令（复现 A5(a)/(b)：playerB 携带他人房名发 /unhost 或 /roomset）
+  python fake_player.py cmd --user playerB --client-id cid-playerB --room "HostARoom" --command "/unhost"
+
+  # 3. 预加入 + W3GS 进房 5 秒后断开（复现成员进退房 / E-5 / E-6）
+  python fake_player.py join-and-leave --user playerB --client-id cid-playerB --room "HostARoom" --host-name "HostA" --w3gs-port 6113 --hold 5
+
+  # 4. 注册后停止心跳等待 65 秒（复现 A5(d) onBotClientExpired）
+  python fake_player.py cmd --user playerB --client-id cid-playerB --room "HostARoom" --command "/ready" --no-heartbeat --wait 65
+"""
+
+import argparse
+import hashlib
+import os
+import socket
+import struct
+import sys
+import threading
+import time
+import uuid
+
+# ==================== War3Bot 控制协议常量 (include/protocol.h) ====================
+PROTOCOL_MAGIC = 0xF801
+PROTOCOL_VERSION = 0x01
+
+PKT_S_C_SERVERINFO = 0x01
+PKT_C_S_HEARTBEAT = 0x02
+PKT_C_S_REGISTER = 0x03
+PKT_S_C_REGISTER = 0x04
+PKT_C_S_UNREGISTER = 0x05
+PKT_C_S_COMMAND = 0x09
+PKT_S_C_COMMAND = 0x0A
+PKT_C_S_PING = 0x0D
+PKT_S_C_PONG = 0x0E
+PKT_S_C_ERROR = 0x0F
+PKT_S_C_MESSAGE = 0x10
+PKT_C_S_PREJOINROOM = 0x14
+PKT_S_C_PREJOINROOM = 0x15
+PKT_S_C_REPORT_BOT_INFO = 0x29
+
+PKT_NAMES = {
+    0x01: "S_C_SERVERINFO",
+    0x02: "C_S_HEARTBEAT",
+    0x03: "C_S_REGISTER",
+    0x04: "S_C_REGISTER",
+    0x05: "C_S_UNREGISTER",
+    0x06: "S_C_UNREGISTER",
+    0x09: "C_S_COMMAND",
+    0x0A: "S_C_COMMAND",
+    0x0D: "C_S_PING",
+    0x0E: "S_C_PONG",
+    0x0F: "S_C_ERROR",
+    0x10: "S_C_MESSAGE",
+    0x12: "S_C_GAME_PING_LIST",
+    0x13: "S_C_READY_LIST",
+    0x14: "C_S_PREJOINROOM",
+    0x15: "S_C_PREJOINROOM",
+    0x17: "S_C_ROOM_PONG",
+    0x29: "S_C_REPORT_BOT_INFO",
+}
+
+# PacketHeader: <H B B I Q H H 16s  (总计 36 字节)
+HEADER_FMT = "<HBBIQHH16s"
+HEADER_SIZE = struct.calcsize(HEADER_FMT)
+assert HEADER_SIZE == 36
+
+# SCMessagePacket: <B B Q 64s  (74 字节)
+SC_MSG_FMT = "<BBQ64s"
+# SCRegisterPacket: <I B  (5 字节)
+SC_REG_FMT = "<IB"
+# SCPreJoinRoomPacket: <32s 32s B B I  (70 字节)
+SC_PREJOIN_FMT = "<32s32sBBI"
+
+
+def pad_bytes(text: str, size: int) -> bytes:
+    raw = text.encode("utf-8")[: size - 1] if size > 0 else b""
+    return raw + b"\x00" * (size - len(raw))
+
+
+def cstr(raw: bytes) -> str:
+    return raw.split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+
+
+def calculate_standard_crc16(data: bytes) -> int:
+    """与 War3Bot/src/calculate.cpp::calculateStandardCRC16 完全一致的 CRC-16/CCITT-FALSE"""
+    crc = 0xFFFF
+    for byte in data:
+        x = ((crc >> 8) ^ byte) & 0xFF
+        x ^= (x >> 4)
+        crc = ((crc << 8) ^ (x << 12) ^ (x << 5) ^ x) & 0xFFFF
+    return crc
+
+
+def build_control_packet(
+    cmd: int,
+    payload: bytes,
+    secret: bytes,
+    session_id: int = 0,
+    seq: int = 1,
+) -> bytes:
+    """
+    构造符合 NetManager::processPacket (netmanager.cpp:1025-1060) 校验顺序的数据包：
+      1. checksum = 0, signature = 0x00*16
+      2. signature = SHA256(header_with_zeros + payload + secret)[:16]
+      3. checksum  = CRC16(header_with_signature_and_zero_crc + payload)
+    """
+    zero_sig = b"\x00" * 16
+    hdr_zero = struct.pack(
+        HEADER_FMT,
+        PROTOCOL_MAGIC,
+        PROTOCOL_VERSION,
+        cmd,
+        session_id,
+        seq,
+        len(payload),
+        0,
+        zero_sig,
+    )
+    sig = hashlib.sha256(hdr_zero + payload + secret).digest()[:16]
+    hdr_signed = struct.pack(
+        HEADER_FMT,
+        PROTOCOL_MAGIC,
+        PROTOCOL_VERSION,
+        cmd,
+        session_id,
+        seq,
+        len(payload),
+        0,
+        sig,
+    )
+    crc = calculate_standard_crc16(hdr_signed + payload)
+    hdr_final = struct.pack(
+        HEADER_FMT,
+        PROTOCOL_MAGIC,
+        PROTOCOL_VERSION,
+        cmd,
+        session_id,
+        seq,
+        len(payload),
+        crc,
+        sig,
+    )
+    return hdr_final + payload
+
+
+class FakeControlClient:
+    def __init__(self, host: str, port: int, secret: str, user_name: str, client_id: str, hw_id: str = ""):
+        self.host = host
+        self.port = port
+        self.secret = secret.encode("utf-8")
+        self.user_name = user_name
+        self.client_id = client_id
+        self.hw_id = hw_id or f"FAKE-HW-{uuid.uuid4().hex[:16]}"
+        self.sock: socket.socket | None = None
+        self.session_id = 0
+        self.seq = 0
+        self._stop = threading.Event()
+        self._hb_enabled = threading.Event()
+        self._hb_enabled.set()
+        self._lock = threading.Lock()
+        self._recv_thread: threading.Thread | None = None
+        self._hb_thread: threading.Thread | None = None
+
+    def connect(self, enable_heartbeat: bool = True):
+        self.sock = socket.create_connection((self.host, self.port), timeout=5.0)
+        self.sock.settimeout(1.0)
+        if not enable_heartbeat:
+            self._hb_enabled.clear()
+        print(f"[CTRL] 已连接 {self.host}:{self.port} | user={self.user_name} | cid={self.client_id}")
+
+        self._recv_thread = threading.Thread(target=self._recv_loop, daemon=True)
+        self._recv_thread.start()
+
+        self._hb_thread = threading.Thread(target=self._heartbeat_loop, daemon=True)
+        self._hb_thread.start()
+
+    def close(self):
+        self._stop.set()
+        if self.sock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+    def set_heartbeat(self, enabled: bool):
+        if enabled:
+            self._hb_enabled.set()
+            print("[HB] 心跳已开启")
+        else:
+            self._hb_enabled.clear()
+            print("[HB] 心跳已停止（可用于触发 War3Bot 60s 客户端过期回收）")
+
+    def _send(self, cmd: int, payload: bytes):
+        with self._lock:
+            if not self.sock:
+                raise RuntimeError("控制连接未建立")
+            self.seq += 1
+            pkt = build_control_packet(cmd, payload, self.secret, self.session_id, self.seq)
+            self.sock.sendall(pkt)
+
+    def register(self, local_ip: str = "127.0.0.1", local_port: int = 6112):
+        # CSRegisterPacket: char[40] cid, char[65] hwid, char[32] user, char[16] localIp,
+        #                   char[16] publicIp, uint16 localPort, uint16 publicPort, uint8 natType
+        payload = struct.pack(
+            "<40s65s32s16s16sHHB",
+            pad_bytes(self.client_id, 40),
+            pad_bytes(self.hw_id, 65),
+            pad_bytes(self.user_name, 32),
+            pad_bytes(local_ip, 16),
+            pad_bytes(local_ip, 16),
+            local_port,
+            local_port,
+            0,
+        )
+        self._send(PKT_C_S_REGISTER, payload)
+        print(f"[SEND] C_S_REGISTER user={self.user_name} cid={self.client_id}")
+
+    def send_command(self, command: str, text: str = "", room_name: str = "", flag: int = 0):
+        # CSCommandPacket: char[40] cid, char[32] user, char[32] room, char[16] cmd, char[200] text, uint8 flag
+        payload = struct.pack(
+            "<40s32s32s16s200sB",
+            pad_bytes(self.client_id, 40),
+            pad_bytes(self.user_name, 32),
+            pad_bytes(room_name, 32),
+            pad_bytes(command, 16),
+            pad_bytes(text, 200),
+            flag,
+        )
+        self._send(PKT_C_S_COMMAND, payload)
+        print(f"[SEND] C_S_COMMAND cmd={command!r} text={text!r} room={room_name!r} flag={flag}")
+
+    def pre_join_room(self, room_name: str, host_name: str, password: str = "", join_source: int = 1):
+        # CSPreJoinRoomPacket: uint8 joinSource, char[32] user, char[32] room, char[32] host, char[64] cid, char[16] pwd
+        payload = struct.pack(
+            "<B32s32s32s64s16s",
+            join_source,
+            pad_bytes(self.user_name, 32),
+            pad_bytes(room_name, 32),
+            pad_bytes(host_name, 32),
+            pad_bytes(self.client_id, 64),
+            pad_bytes(password, 16),
+        )
+        self._send(PKT_C_S_PREJOINROOM, payload)
+        print(f"[SEND] C_S_PREJOINROOM room={room_name!r} host={host_name!r} pwd={'***' if password else ''}")
+
+    def _heartbeat_loop(self):
+        while not self._stop.is_set():
+            self._stop.wait(10.0)
+            if self._stop.is_set():
+                break
+            if self._hb_enabled.is_set() and self.session_id != 0:
+                try:
+                    self._send(PKT_C_S_HEARTBEAT, b"")
+                except OSError:
+                    break
+
+    def _recv_loop(self):
+        buf = bytearray()
+        while not self._stop.is_set() and self.sock:
+            try:
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    print("[CTRL] 服务端已关闭连接")
+                    self._stop.set()
+                    break
+                buf.extend(chunk)
+                while len(buf) >= HEADER_SIZE:
+                    magic, ver, cmd, sid, seq, plen, crc, sig = struct.unpack_from(HEADER_FMT, buf, 0)
+                    if magic != PROTOCOL_MAGIC:
+                        del buf[0]
+                        continue
+                    total = HEADER_SIZE + plen
+                    if len(buf) < total:
+                        break
+                    payload = bytes(buf[HEADER_SIZE:total])
+                    del buf[:total]
+                    self._handle_packet(cmd, sid, seq, payload)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    def _handle_packet(self, cmd: int, sid: int, seq: int, payload: bytes):
+        name = PKT_NAMES.get(cmd, f"0x{cmd:02X}")
+        if cmd == PKT_S_C_REGISTER and len(payload) >= struct.calcsize(SC_REG_FMT):
+            new_sid, status = struct.unpack_from(SC_REG_FMT, payload, 0)
+            self.session_id = new_sid
+            print(f"[RECV] {name} sessionId={new_sid} status={status}")
+        elif cmd in (PKT_S_C_MESSAGE, PKT_S_C_ERROR) and len(payload) >= struct.calcsize(SC_MSG_FMT):
+            msg_type, code, data, tag_raw = struct.unpack_from(SC_MSG_FMT, payload, 0)
+            print(f"[RECV] {name} type={msg_type} code={code} data={data} tag={cstr(tag_raw)!r}")
+        elif cmd == PKT_S_C_PREJOINROOM and len(payload) >= struct.calcsize(SC_PREJOIN_FMT):
+            u, h, status, err, crc = struct.unpack_from(SC_PREJOIN_FMT, payload, 0)
+            print(
+                f"[RECV] {name} user={cstr(u)!r} host={cstr(h)!r} "
+                f"status={status} errorCode={err} mapCRC=0x{crc:08X}"
+            )
+        elif cmd == PKT_S_C_PONG:
+            pass
+        else:
+            print(f"[RECV] {name} sid={sid} seq={seq} len={len(payload)}")
+
+
+class FakeW3GSClient:
+    """最小化 W3GS 客户端：发送 REQJOIN (0xF7 0x1E) 并可按需保持或断开连接（参考 War3Bot/test/tcp.py）"""
+
+    def __init__(self, host: str, port: int, player_name: str, host_counter: int = 1):
+        self.host = host
+        self.port = port
+        self.player_name = player_name
+        self.host_counter = host_counter
+        self.sock: socket.socket | None = None
+
+    def connect_and_join(self):
+        self.sock = socket.create_connection((self.host, self.port), timeout=5.0)
+        self.sock.settimeout(2.0)
+
+        name_bytes = self.player_name.encode("utf-8") + b"\x00"
+        # 与 War3Bot client.cpp W3GS_REQJOIN 解析一致：
+        # HostCounter(4) EntryKey(4) Unknown8(1) ListenPort(2) PeerKey(4) Name\0 Unknown32(4) InternalPort(2) InternalIP(4)
+        body = (
+            struct.pack("<IIBHI", self.host_counter, 0, 0, 6112, 0)
+            + name_bytes
+            + struct.pack("<IH", 0, 6112)
+            + socket.inet_aton("127.0.0.1")
+        )
+        total_len = 4 + len(body)
+        pkt = struct.pack("<BBH", 0xF7, 0x1E, total_len) + body
+        self.sock.sendall(pkt)
+        print(f"[W3GS] 已发送 REQJOIN -> {self.host}:{self.port} player={self.player_name!r} len={total_len}")
+        try:
+            resp = self.sock.recv(1024)
+            if resp and resp[0] == 0xF7:
+                print(f"[W3GS] 收到响应 opcode=0x{resp[1]:02X} len={len(resp)}")
+            else:
+                print(f"[W3GS] 收到响应 len={len(resp)}")
+        except socket.timeout:
+            print("[W3GS] 等待响应超时（连接仍保持）")
+
+    def disconnect(self):
+        if self.sock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+            print("[W3GS] 已断开 W3GS 连接")
+
+
+def resolve_secret(args_secret: str) -> str:
+    secret = args_secret or os.environ.get("WAR3BOT_APP_SECRET", "")
+    if not secret:
+        print("错误：缺少协议签名密钥，请通过 --secret 或环境变量 WAR3BOT_APP_SECRET 传入。", file=sys.stderr)
+        sys.exit(2)
+    return secret
+
+
+def check_local_host(host: str, allow_non_local: bool):
+    if host not in ("127.0.0.1", "localhost", "::1") and not allow_non_local:
+        print(
+            f"安全拦截：目标地址 {host!r} 不是本地回环地址。本脚本仅用于本地测试，严禁连远程服务器。",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+
+def run_interactive(ctrl: FakeControlClient):
+    w3gs: FakeW3GSClient | None = None
+    print(
+        "\n交互命令：\n"
+        "  cmd <command> [text]        发送 C_S_COMMAND（当前 roomName 可用 room <name> 设置）\n"
+        "  room <roomName>             设置后续命令携带的 roomName 字段（空表示不带）\n"
+        "  prejoin <room> <host> [pwd] 发送 C_S_PREJOINROOM\n"
+        "  w3gs join <port> [counter]  发送 W3GS REQJOIN (0x1E) 到本地 Bot 端口\n"
+        "  w3gs drop                   断开当前 W3GS 连接\n"
+        "  hb on | hb off              开启/关闭控制连接心跳（测试 60s 超时回收）\n"
+        "  quit                        退出\n"
+    )
+    current_room = ""
+    while True:
+        try:
+            line = input("fake_player> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not line:
+            continue
+        parts = line.split()
+        op = parts[0].lower()
+        if op in ("quit", "exit"):
+            break
+        elif op == "room":
+            current_room = line[len("room") :].strip()
+            print(f"[STATE] current_room={current_room!r}")
+        elif op == "cmd" and len(parts) >= 2:
+            cmd_name = parts[1]
+            cmd_text = line.split(None, 2)[2] if len(parts) >= 3 else ""
+            ctrl.send_command(cmd_name, cmd_text, current_room)
+        elif op == "prejoin" and len(parts) >= 3:
+            pwd = parts[3] if len(parts) >= 4 else ""
+            ctrl.pre_join_room(parts[1], parts[2], pwd)
+        elif op == "hb" and len(parts) == 2:
+            ctrl.set_heartbeat(parts[1].lower() == "on")
+        elif op == "w3gs" and len(parts) >= 2:
+            if parts[1] == "join" and len(parts) >= 3:
+                if w3gs:
+                    w3gs.disconnect()
+                counter = int(parts[3]) if len(parts) >= 4 else 1
+                w3gs = FakeW3GSClient(ctrl.host, int(parts[2]), ctrl.user_name, counter)
+                w3gs.connect_and_join()
+            elif parts[1] == "drop":
+                if w3gs:
+                    w3gs.disconnect()
+                    w3gs = None
+        else:
+            print("未知指令，请输入 cmd / room / prejoin / w3gs / hb / quit")
+
+    if w3gs:
+        w3gs.disconnect()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="War3Bot 本地第二客户端模拟工具")
+    parser.add_argument("--host", default="127.0.0.1", help="War3Bot 地址（默认 127.0.0.1）")
+    parser.add_argument("--port", type=int, default=6116, help="War3Bot 控制端口（默认 6116）")
+    parser.add_argument("--secret", default="", help="协议签名密钥（也可通过环境变量 WAR3BOT_APP_SECRET 传入）")
+    parser.add_argument("--user", required=True, help="玩家用户名")
+    parser.add_argument("--client-id", default="", help="客户端 ID（默认自动生成）")
+    parser.add_argument("--allow-non-local", action="store_true", help="显式允许非回环地址（默认禁止）")
+
+    sub = parser.add_subparsers(dest="mode", required=True)
+
+    p_int = sub.add_parser("interactive", help="交互模式")
+    p_int.add_argument("--no-heartbeat", action="store_true", help="启动时即关闭心跳")
+
+    p_cmd = sub.add_parser("cmd", help="注册并发送单条 C_S_COMMAND")
+    p_cmd.add_argument("--room", default="", help="包内附带的 roomName（可用于测试跨房伪造）")
+    p_cmd.add_argument("--command", required=True, help="命令，如 /unhost /leave /roomset")
+    p_cmd.add_argument("--text", default="", help="命令参数")
+    p_cmd.add_argument("--flag", type=int, default=0, help="CommandFlag")
+    p_cmd.add_argument("--no-heartbeat", action="store_true", help="不发送心跳")
+    p_cmd.add_argument("--wait", type=float, default=3.0, help="发送后等待接收响应的秒数")
+
+    p_jl = sub.add_parser("join-and-leave", help="PreJoin + W3GS REQJOIN 进房并保持若干秒后断开")
+    p_jl.add_argument("--room", required=True, help="目标房间名")
+    p_jl.add_argument("--host-name", required=True, help="目标房主名")
+    p_jl.add_argument("--password", default="", help="房间密码")
+    p_jl.add_argument("--w3gs-port", type=int, required=True, help="Bot 监听的 W3GS TCP 端口")
+    p_jl.add_argument("--host-counter", type=int, default=1, help="W3GS HostCounter")
+    p_jl.add_argument("--hold", type=float, default=5.0, help="保持在房间内的秒数")
+    p_jl.add_argument("--send-leave", action="store_true", help="断开前发送控制命令 /leave")
+
+    args = parser.parse_args()
+    check_local_host(args.host, args.allow_non_local)
+    secret = resolve_secret(args.secret)
+    cid = args.client_id or f"fake-{args.user}-{uuid.uuid4().hex[:8]}"
+
+    ctrl = FakeControlClient(args.host, args.port, secret, args.user, cid)
+    try:
+        ctrl.connect(enable_heartbeat=not getattr(args, "no_heartbeat", False))
+        ctrl.register()
+        time.sleep(0.5)
+
+        if args.mode == "interactive":
+            run_interactive(ctrl)
+        elif args.mode == "cmd":
+            ctrl.send_command(args.command, args.text, args.room, args.flag)
+            time.sleep(args.wait)
+        elif args.mode == "join-and-leave":
+            ctrl.pre_join_room(args.room, args.host_name, args.password)
+            time.sleep(0.5)
+            w3gs = FakeW3GSClient(args.host, args.w3gs_port, args.user, args.host_counter)
+            w3gs.connect_and_join()
+            time.sleep(args.hold)
+            if args.send_leave:
+                ctrl.send_command("/leave", "", args.room)
+                time.sleep(0.5)
+            w3gs.disconnect()
+            time.sleep(1.0)
+    finally:
+        ctrl.close()
+
+
+if __name__ == "__main__":
+    main()

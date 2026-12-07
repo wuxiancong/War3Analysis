@@ -1,0 +1,516 @@
+diff --git a/orig/include/botmanager.h b/new/include/botmanager.h
+index ed3edca..8eef39a 100644
+--- a/orig/include/botmanager.h
++++ b/new/include/botmanager.h
+@@ -155,10 +155,6 @@ signals:
+     void swapSlots(const Client *targetClient, const QString &clientId, const QString &userName, const int slot1, const int slot2);
+     void updateRoomSettings(const Client *targetClient, const QString &roomName, const QString &passWord, const QString &gameMode);
+     void setReadyState(const Client *targetClient, const QString &clientId, const QString &userName, const bool isReady);
+-    void memberClientIdMapChanged(Client *targetClient, const QHash<QString, QPointer<Bot>> &map, const QString &where);
+-    void memberUserNameMapChanged(Client *targetClient, const QHash<QString, QPointer<Bot>> &map, const QString &where);
+-    void ownerClientIdMapChanged(Client *targetClient, const QHash<QString, QPointer<Bot>> &map, const QString &where);
+-    void ownerHostNameMapChanged(Client *targetClient, const QHash<QString, QPointer<Bot>> &map, const QString &where);
+     void kickPlayer(const Client *targetClient, const QString &clientId, const QString &userName, const QString &text);
+     // 房间槽位管理：/close /open /hold /comp（电脑）/rban（封禁）。2026-11-25 Launcher 槽位右键菜单
+     void roomSlotCommand(const Client *targetClient, const QString &clientId, const QString &userName, const QString &command, const QString &text);
+diff --git a/orig/include/client.h b/new/include/client.h
+index 5b7d36c..e6eb997 100644
+--- a/orig/include/client.h
++++ b/new/include/client.h
+@@ -848,10 +848,6 @@ public slots:
+ 
+   // --- 3. 机器人与玩家路由映射 ---
+   void onClientPreJoinDataReceived(const Client *targetClient, const QString &userName, const PreJoinData &preJoinData);                                                                                        // 预加入数据就绪
+-  void onClientOwnerHostNameMapChanged(const Client *targetClient, const QHash<QString, QPointer<Bot>> &map, const QString &where);                                                                             // 房主名映射变更
+-  void onClientOwnerClientIdMapChanged(const Client *targetClient, const QHash<QString, QPointer<Bot>> &map, const QString &where);                                                                             // 房主客户端ID映射变更
+-  void onClientMemberUserNameMapChanged(const Client *targetClient, const QHash<QString, QPointer<Bot>> &map, const QString &where);                                                                            // 成员用户名映射变更
+-  void onClientMemberClientIdMapChanged(const Client *targetClient, const QHash<QString, QPointer<Bot>> &map, const QString &where);                                                                            // 成员客户端ID映射变更
+ 
+   // --- 4. 客户端进度与动作响应 ---
+   void onClientDesignatedAction(const Client *targetClient, const QString &clientId, const QString &userName, const quint8 actionId, const QString &data, const quint32 dataSize);                              // 接收指定动作包
+@@ -1067,19 +1063,7 @@ private:
+       {"/leave", 500}, {"/swap", 500},   {"/ready", 1000}, {"/unready", 1000},
+       {"/kick", 500},  {"/swapself", 5}};
+ 
+-  // --- 9. 客户端与机器人映射路由表 ---
+-  mutable QReadWriteLock m_botMapLock;
+-  QHash<QString, QPointer<Bot>> m_ownerClientIdToBot;
+-  QHash<QString, QPointer<Bot>> m_ownerHostNameToBot;
+-  QHash<QString, QPointer<Bot>> m_memberClientIdToBot;
+-  QHash<QString, QPointer<Bot>> m_memberUserNameToBot;
+-
+-  mutable QReadWriteLock m_ownerClientMapLock;
+-  QHash<QString, Client *> m_ownerClientIdToClient;
+-  QHash<QString, Client *> m_ownerHostNameToClient;
+-  QHash<QString, Client *> m_ownerRoomNameToClient;
+-
+-  // --- 10. 地图数据与 War3 文件路径 ---
++  // --- 9. 地图数据与 War3 文件路径 ---
+   War3Map m_war3Map;
+   QByteArray m_mapData;
+   quint32 m_mapSize                = 0;
+diff --git a/orig/src/botmanager.cpp b/new/src/botmanager.cpp
+index a1902ce..69d60de 100644
+--- a/orig/src/botmanager.cpp
++++ b/new/src/botmanager.cpp
+@@ -519,47 +519,13 @@ void BotManager::cleanup()
+     m_activeLaunchGames.clear();
+ 
+     // 4. 清理底层 Bot 映射与锁保护
+-    bool bOwnerClientIdMapChanged = false;
+-    bool bOwnerHostNameMapChanged = false;
+-    bool bMemberClientIdMapChanged = false;
+-    bool bMemberUserNameMapChanged = false;
+     {
+         QWriteLocker locker(&m_botMapLock);
+         m_roomNameToBot.clear();
+-
+-        if (!m_ownerHostNameToBot.isEmpty()) {
+-            m_ownerHostNameToBot.clear();
+-            bOwnerHostNameMapChanged = true;
+-        }
+-
+-        if (!m_ownerClientIdToBot.isEmpty()) {
+-            m_ownerClientIdToBot.clear();
+-            bOwnerClientIdMapChanged = true;
+-        }
+-
+-        if (!m_memberClientIdToBot.isEmpty()) {
+-            m_memberClientIdToBot.clear();
+-            bMemberClientIdMapChanged = true;
+-        }
+-
+-        if (!m_memberUserNameToBot.isEmpty()) {
+-            m_memberUserNameToBot.clear();
+-            bMemberUserNameMapChanged = true;
+-        }
+-    }
+-
+-    // 锁释放后发射信号
+-    if (bOwnerClientIdMapChanged) {
+-        emit ownerClientIdMapChanged(nullptr, m_ownerClientIdToBot, "cleanup");
+-    }
+-    if (bOwnerHostNameMapChanged) {
+-        emit ownerHostNameMapChanged(nullptr, m_ownerHostNameToBot, "cleanup");
+-    }
+-    if (bMemberClientIdMapChanged) {
+-        emit memberClientIdMapChanged(nullptr, m_memberClientIdToBot, "cleanup");
+-    }
+-    if (bMemberUserNameMapChanged) {
+-        emit memberUserNameMapChanged(nullptr, m_memberUserNameToBot, "cleanup");
++        m_ownerHostNameToBot.clear();
++        m_ownerClientIdToBot.clear();
++        m_memberClientIdToBot.clear();
++        m_memberUserNameToBot.clear();
+     }
+ 
+     // 5. 清理底层 Client 映射与锁保护
+@@ -1011,20 +977,12 @@ void BotManager::registerHostBotMapping(QPointer<Bot> bot, const QString &where)
+ 
+     LOG_BOT_FIND(QString("🔗 [注册映射] 来自: %1").arg(where));
+ 
+-    bool bOwnerClientIdMapChanged = false;
+-    bool bOwnerHostNameMapChanged = false;
+-    bool bMemberClientIdMapChanged = false;
+-    bool bMemberUserNameMapChanged = false;
+-    Client *targetClient = bot->client;
+-
+     // 1. 映射 ClientId
+     if (!bot->gameCreateInfo.clientId.isEmpty()) {
+         {
+             QWriteLocker locker(&m_botMapLock);
+             m_ownerClientIdToBot.insert(bot->gameCreateInfo.clientId, bot);
+             m_memberClientIdToBot.insert(bot->gameCreateInfo.clientId, bot);
+-            bMemberClientIdMapChanged = true;
+-            bOwnerClientIdMapChanged = true;
+         }
+         LOG_BOT_FIND(QString("│   ├─ 🆔 映射 ID: %1 -> Bot:%2").arg(bot->gameCreateInfo.clientId, bot->userName));
+     } else {
+@@ -1038,8 +996,6 @@ void BotManager::registerHostBotMapping(QPointer<Bot> bot, const QString &where)
+             QWriteLocker locker(&m_botMapLock);
+             m_ownerHostNameToBot.insert(lowerName, bot);
+             m_memberUserNameToBot.insert(lowerName, bot);
+-            bMemberUserNameMapChanged = true;
+-            bOwnerHostNameMapChanged = true;
+         }
+         LOG_BOT_FIND(QString("│   ├─ 👤 映射房主: %1 -> Bot:%2").arg(lowerName, bot->userName));
+     } else {
+@@ -1056,33 +1012,14 @@ void BotManager::registerHostBotMapping(QPointer<Bot> bot, const QString &where)
+         LOG_BOT_FIND("│   └─ 🏠 房间名为空，跳过映射建立");
+     }
+ 
+-    // 锁释放后发射信号
+-    if (bOwnerClientIdMapChanged) {
+-        emit ownerClientIdMapChanged(targetClient, m_ownerClientIdToBot, where);
+-    }
+-    if (bOwnerHostNameMapChanged) {
+-        emit ownerHostNameMapChanged(targetClient, m_ownerHostNameToBot, where);
+-    }
+-    if (bMemberClientIdMapChanged) {
+-        emit memberClientIdMapChanged(targetClient, m_memberClientIdToBot, where);
+-    }
+-    if (bMemberUserNameMapChanged) {
+-        emit memberUserNameMapChanged(targetClient, m_memberUserNameToBot, where);
+-    }
+-
+     registerHostClientMapping(bot->gameCreateInfo.clientId, bot->gameCreateInfo.hostName, bot->gameCreateInfo.roomName, bot->client);
+ }
+ 
+ void BotManager::unregisterHostBotMapping(QPointer<Bot> bot, const QString &where)
+ {
++    Q_UNUSED(where);
+     if (!bot) return;
+ 
+-    bool bOwnerClientIdMapChanged = false;
+-    bool bOwnerHostNameMapChanged = false;
+-    bool bMemberClientIdMapChanged = false;
+-    bool bMemberUserNameMapChanged = false;
+-    Client *targetClient = bot->client;
+-
+     {
+         QWriteLocker locker(&m_botMapLock);
+ 
+@@ -1091,7 +1028,6 @@ void BotManager::unregisterHostBotMapping(QPointer<Bot> bot, const QString &wher
+         while (itClient != m_ownerClientIdToBot.end()) {
+             if (itClient.value() == bot) {
+                 itClient = m_ownerClientIdToBot.erase(itClient);
+-                bOwnerClientIdMapChanged = true;
+             } else {
+                 ++itClient;
+             }
+@@ -1102,7 +1038,6 @@ void BotManager::unregisterHostBotMapping(QPointer<Bot> bot, const QString &wher
+         while (itHost != m_ownerHostNameToBot.end()) {
+             if (itHost.value() == bot) {
+                 itHost = m_ownerHostNameToBot.erase(itHost);
+-                bOwnerHostNameMapChanged = true;
+             } else {
+                 ++itHost;
+             }
+@@ -1120,7 +1055,6 @@ void BotManager::unregisterHostBotMapping(QPointer<Bot> bot, const QString &wher
+         while (itMemC != m_memberClientIdToBot.end()) {
+             if (itMemC.value() == bot) {
+                 itMemC = m_memberClientIdToBot.erase(itMemC);
+-                bMemberClientIdMapChanged = true;
+             } else {
+                 ++itMemC;
+             }
+@@ -1130,27 +1064,12 @@ void BotManager::unregisterHostBotMapping(QPointer<Bot> bot, const QString &wher
+         while (itMemU != m_memberUserNameToBot.end()) {
+             if (itMemU.value() == bot) {
+                 itMemU = m_memberUserNameToBot.erase(itMemU);
+-                bMemberUserNameMapChanged = true;
+             } else {
+                 ++itMemU;
+             }
+         }
+     }
+ 
+-    // 锁释放后发射信号
+-    if (bOwnerClientIdMapChanged) {
+-        emit ownerClientIdMapChanged(targetClient, m_ownerClientIdToBot, where);
+-    }
+-    if (bOwnerHostNameMapChanged) {
+-        emit ownerHostNameMapChanged(targetClient, m_ownerHostNameToBot, where);
+-    }
+-    if (bMemberClientIdMapChanged) {
+-        emit memberClientIdMapChanged(targetClient, m_memberClientIdToBot, where);
+-    }
+-    if (bMemberUserNameMapChanged) {
+-        emit memberUserNameMapChanged(targetClient, m_memberUserNameToBot, where);
+-    }
+-
+     // 5. 清理底层的 Client 映射
+     if (bot->client) {
+         QWriteLocker locker(&m_ownerClientMapLock);
+@@ -1176,32 +1095,12 @@ void BotManager::unregisterHostBotMapping(const QString &clientId, const QString
+ {
+     LOG_BOT_FIND(QString("🔗 [清理映射] 房间: %1 | 房主: %2 | 房主客户端: %3 | 来源: %4").arg(roomName, hostName, clientId, where));
+ 
+-    bool clientIdMapChanged = false;
+-    bool bOwnerHostNameMapChanged = false;
+-    bool bMemberClientIdMapChanged = false;
+-    bool bMemberUserNameMapChanged = false;
+-    Client *targetClient = expectedBot ? expectedBot->client : nullptr;
+-
+-    // 在抹去前预先提取目标 Client 指针
+-    if (!targetClient && !hostName.isEmpty()) {
+-        QReadLocker locker(&m_botMapLock);
+-        QPointer<Bot> bot = m_ownerHostNameToBot.value(hostName.toLower(), nullptr);
+-        if (bot) {
+-            targetClient = bot->client;
+-        }
+-    }
+-    if (!targetClient && !clientId.isEmpty()) {
+-        QReadLocker locker(&m_ownerClientMapLock);
+-        targetClient = m_ownerClientIdToClient.value(clientId.toLower(), nullptr);
+-    }
+-
+     // 1. 清理 ClientId 映射（若提供 expectedBot 则 compare-and-remove）
+     if (!clientId.isEmpty()) {
+         QWriteLocker locker(&m_botMapLock);
+         auto itOwner = m_ownerClientIdToBot.find(clientId);
+         if (itOwner != m_ownerClientIdToBot.end() && (!expectedBot || itOwner.value() == expectedBot)) {
+             m_ownerClientIdToBot.erase(itOwner);
+-            clientIdMapChanged = true;
+             LOG_BOT_FIND(QString("│   ├─ 🆔 移除房主客户端: %1 -> ✅ 成功").arg(clientId));
+         } else {
+             LOG_BOT_FIND(QString("│   ├─ 🆔 移除房主客户端: %1 -> ⚪ 无需清理").arg(clientId));
+@@ -1210,7 +1109,6 @@ void BotManager::unregisterHostBotMapping(const QString &clientId, const QString
+         auto itMember = m_memberClientIdToBot.find(clientId);
+         if (itMember != m_memberClientIdToBot.end() && (!expectedBot || itMember.value() == expectedBot)) {
+             m_memberClientIdToBot.erase(itMember);
+-            bMemberClientIdMapChanged = true;
+             LOG_BOT_FIND(QString("│   ├─ 🆔 移除成员客户端: %1 -> ✅ 成功").arg(clientId));
+         } else {
+             LOG_BOT_FIND(QString("│   ├─ 🆔 移除成员客户端: %1 -> ⚪ 无需清理").arg(clientId));
+@@ -1227,7 +1125,6 @@ void BotManager::unregisterHostBotMapping(const QString &clientId, const QString
+             auto itHost = m_ownerHostNameToBot.find(lowerName);
+             if (itHost != m_ownerHostNameToBot.end() && (!expectedBot || itHost.value() == expectedBot)) {
+                 m_ownerHostNameToBot.erase(itHost);
+-                bOwnerHostNameMapChanged = true;
+                 LOG_BOT_FIND(QString("│   ├─ 👤 移除房主名: %1 -> ✅ 成功").arg(lowerName));
+             } else {
+                 LOG_BOT_FIND(QString("│   ├─ 👤 移除房主名: %1 -> ⚪ 无需清理").arg(lowerName));
+@@ -1236,7 +1133,6 @@ void BotManager::unregisterHostBotMapping(const QString &clientId, const QString
+             auto itMemberUser = m_memberUserNameToBot.find(lowerName);
+             if (itMemberUser != m_memberUserNameToBot.end() && (!expectedBot || itMemberUser.value() == expectedBot)) {
+                 m_memberUserNameToBot.erase(itMemberUser);
+-                bMemberUserNameMapChanged = true;
+                 LOG_BOT_FIND(QString("│   ├─ 👤 移除成员用户名: %1 -> ✅ 成功").arg(lowerName));
+             } else {
+                 LOG_BOT_FIND(QString("│   ├─ 👤 移除成员用户名: %1 -> ⚪ 无需清理").arg(lowerName));
+@@ -1261,20 +1157,6 @@ void BotManager::unregisterHostBotMapping(const QString &clientId, const QString
+         LOG_BOT_FIND("│   └─ 🏠 房间名为空，跳过映射清理");
+     }
+ 
+-    // 锁释放后发射信号
+-    if (clientIdMapChanged) {
+-        emit ownerClientIdMapChanged(targetClient, m_ownerClientIdToBot, where);
+-    }
+-    if (bOwnerHostNameMapChanged) {
+-        emit ownerHostNameMapChanged(targetClient, m_ownerHostNameToBot, where);
+-    }
+-    if (bMemberClientIdMapChanged) {
+-        emit memberClientIdMapChanged(targetClient, m_memberClientIdToBot, where);
+-    }
+-    if (bMemberUserNameMapChanged) {
+-        emit memberUserNameMapChanged(targetClient, m_memberUserNameToBot, where);
+-    }
+-
+     unregisterHostClientMapping(clientId, hostName, roomName, expectedBot ? expectedBot->client : nullptr);
+ }
+ 
+@@ -3350,30 +3232,18 @@ void BotManager::onBotPlayerJoined(QPointer<Bot> bot, const QString &clientId, c
+                  .arg(userName, clientId.isEmpty() ? "无" : clientId)
+                  .arg(bot->id).arg(bot->gameCreateInfo.roomName));
+ 
+-    bool bMemberClientIdMapChanged = false;
+-    bool bMemberUserNameMapChanged = false;
+     Client *targetClient = bot->client;
+ 
+     {
+         QWriteLocker locker(&m_botMapLock);
+         if (!clientId.isEmpty()) {
+             m_memberClientIdToBot.insert(clientId, bot);
+-            bMemberClientIdMapChanged = true;
+         }
+         if (!userName.isEmpty()) {
+             m_memberUserNameToBot.insert(userName.toLower(), bot);
+-            bMemberUserNameMapChanged = true;
+         }
+     }
+ 
+-    // 锁释放后发射信号
+-    if (bMemberClientIdMapChanged) {
+-        emit memberClientIdMapChanged(targetClient, m_memberClientIdToBot, "onBotPlayerJoined");
+-    }
+-    if (bMemberUserNameMapChanged) {
+-        emit memberUserNameMapChanged(targetClient, m_memberUserNameToBot, "onBotPlayerJoined");
+-    }
+-
+     if (NetManager::instance() && !clientId.isEmpty()) {
+         NetManager::instance()->setPlayerState(clientId, PlayerState::InRoom,
+                                                bot->gameCreateInfo.roomName,
+@@ -3399,9 +3269,8 @@ void BotManager::onBotPlayerLeft(QPointer<Bot> bot, const QString &clientId, con
+     LOG_CMD_LEAVE(QString("🔗 [成员注销] 玩家 %1 | 客户端: %2 | 决策: 移除映射")
+                       .arg(userName, clientId.isEmpty() ? "无" : clientId));
+ 
+-    bool bMemberClientIdMapChanged = false;
+-    bool bMemberUserNameMapChanged = false;
+-    Client *targetClient = bot ? bot->client : nullptr;
++    bool removedMemberClientId = false;
++    bool removedMemberUserName = false;
+ 
+     {
+         QWriteLocker locker(&m_botMapLock);
+@@ -3409,30 +3278,27 @@ void BotManager::onBotPlayerLeft(QPointer<Bot> bot, const QString &clientId, con
+             auto itCid = m_memberClientIdToBot.find(clientId);
+             if (itCid != m_memberClientIdToBot.end() && (!bot || itCid.value() == bot)) {
+                 m_memberClientIdToBot.erase(itCid);
+-                bMemberClientIdMapChanged = true;
++                removedMemberClientId = true;
+             }
+         }
+         if (!userName.isEmpty()) {
+             auto itUser = m_memberUserNameToBot.find(userName.toLower());
+             if (itUser != m_memberUserNameToBot.end() && (!bot || itUser.value() == bot)) {
+                 m_memberUserNameToBot.erase(itUser);
+-                bMemberUserNameMapChanged = true;
++                removedMemberUserName = true;
+             }
+         }
+     }
+ 
+-    // 锁释放后发射信号
+-    if (bMemberClientIdMapChanged) {
+-        emit memberClientIdMapChanged(targetClient, m_memberClientIdToBot, "onBotPlayerLeft");
++    if (removedMemberClientId) {
+         LOG_BOT_FIND(QString("🧹 [移除映射] 客户端: %1").arg(clientId.isEmpty() ? "无" : clientId));
+     }
+-    if (bMemberUserNameMapChanged) {
+-        emit memberUserNameMapChanged(targetClient, m_memberUserNameToBot, "onBotPlayerLeft");
++    if (removedMemberUserName) {
+         LOG_BOT_FIND(QString("🧹 [移除映射] 用户名: %1").arg(userName.isEmpty() ? "无" : userName));
+     }
+ 
+     // 仅当成员映射确实属于本 bot（或无 bot 上下文）时才将玩家状态重置为大厅，防止旧房迟到事件误清玩家在新房的状态
+-    const bool belongsToThisBot = (!bot || bMemberClientIdMapChanged || bMemberUserNameMapChanged);
++    const bool belongsToThisBot = (!bot || removedMemberClientId || removedMemberUserName);
+     if (NetManager::instance() && belongsToThisBot) {
+         if (!clientId.isEmpty()) {
+             LOG_PLAYER_STATE(QString("🚪 [离开房间] 玩家: %1 | 客户端: %2 | 决策: 通过客户端将状态重置为大厅").arg(userName, clientId));
+@@ -4367,18 +4233,13 @@ void BotManager::onBotClientExpired(const QString &clientId)
+         }
+     } else {
+         // 普通成员未开局过期：仅移除该成员自身映射，不碰房主映射与房间本身
+-        bool removed = false;
+         {
+             QWriteLocker locker(&m_botMapLock);
+             auto it = m_memberClientIdToBot.find(clientId);
+             if (it != m_memberClientIdToBot.end() && it.value() == bot) {
+                 m_memberClientIdToBot.erase(it);
+-                removed = true;
+             }
+         }
+-        if (removed) {
+-            emit memberClientIdMapChanged(bot->client, m_memberClientIdToBot, "onBotClientExpired-Member");
+-        }
+     }
+ }
+ 
+diff --git a/orig/src/client.cpp b/new/src/client.cpp
+index f2da778..a1e90c1 100644
+--- a/orig/src/client.cpp
++++ b/new/src/client.cpp
+@@ -179,10 +179,6 @@ Client::Client(QObject *parent, const quint32 id, const QString &userName, const
+     connect(BotManager::instance(), &BotManager::queryGameTickInterval, this, &Client::onClientQueryGameTickInterval, Qt::QueuedConnection);
+     connect(BotManager::instance(), &BotManager::rejectUnhostWithNotice, this, &Client::onClientRejectUnhostWithNotice, Qt::QueuedConnection);
+     connect(BotManager::instance(), &BotManager::rejectCommandWithNotice, this, &Client::onClientRejectCommandWithNotice, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::memberClientIdMapChanged, this, &Client::onClientMemberClientIdMapChanged, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::memberUserNameMapChanged, this, &Client::onClientMemberUserNameMapChanged, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::ownerClientIdMapChanged,  this, &Client::onClientOwnerClientIdMapChanged,  Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::ownerHostNameMapChanged,  this, &Client::onClientOwnerHostNameMapChanged,  Qt::QueuedConnection);
+ 
+     connect(NetManager::instance(), &NetManager::preJoinDataReceived, this, &Client::onClientPreJoinDataReceived, Qt::QueuedConnection);
+     connect(NetManager::instance(), &NetManager::updateProgressResponse, this, &Client::onClientUpdateProgressResponse, Qt::QueuedConnection);
+@@ -8106,28 +8102,6 @@ quint64 Client::calculateRamUsage(bool needLog) const
+         }
+     }
+ 
+-    // 跨对象映射表 (仅统计哈希表自身与键字符串，值为外部对象指针)
+-    {
+-        QReadLocker locker(&m_botMapLock);
+-        containerBytes += MemoryMeasurer::measureHeap(m_ownerClientIdToBot)
+-                          + MemoryMeasurer::measureHeap(m_ownerHostNameToBot)
+-                          + MemoryMeasurer::measureHeap(m_memberClientIdToBot)
+-                          + MemoryMeasurer::measureHeap(m_memberUserNameToBot);
+-        for (auto it = m_ownerClientIdToBot.constBegin(); it != m_ownerClientIdToBot.constEnd(); ++it) containerBytes += MemoryMeasurer::measureHeap(it.key());
+-        for (auto it = m_ownerHostNameToBot.constBegin(); it != m_ownerHostNameToBot.constEnd(); ++it) containerBytes += MemoryMeasurer::measureHeap(it.key());
+-        for (auto it = m_memberClientIdToBot.constBegin(); it != m_memberClientIdToBot.constEnd(); ++it) containerBytes += MemoryMeasurer::measureHeap(it.key());
+-        for (auto it = m_memberUserNameToBot.constBegin(); it != m_memberUserNameToBot.constEnd(); ++it) containerBytes += MemoryMeasurer::measureHeap(it.key());
+-    }
+-    {
+-        QReadLocker locker(&m_ownerClientMapLock);
+-        containerBytes += MemoryMeasurer::measureHeap(m_ownerClientIdToClient)
+-                          + MemoryMeasurer::measureHeap(m_ownerHostNameToClient)
+-                          + MemoryMeasurer::measureHeap(m_ownerRoomNameToClient);
+-        for (auto it = m_ownerClientIdToClient.constBegin(); it != m_ownerClientIdToClient.constEnd(); ++it) containerBytes += MemoryMeasurer::measureHeap(it.key());
+-        for (auto it = m_ownerHostNameToClient.constBegin(); it != m_ownerHostNameToClient.constEnd(); ++it) containerBytes += MemoryMeasurer::measureHeap(it.key());
+-        for (auto it = m_ownerRoomNameToClient.constBegin(); it != m_ownerRoomNameToClient.constEnd(); ++it) containerBytes += MemoryMeasurer::measureHeap(it.key());
+-    }
+-
+     // 局内全量动作归档 (整场动作序列，随比赛时长持续增长)
+     quint64 matchLogBytes = MemoryMeasurer::measureHeap(m_playerMatchLogs) + MemoryMeasurer::measureHeap(m_currentMatchId);
+     for (auto it = m_playerMatchLogs.constBegin(); it != m_playerMatchLogs.constEnd(); ++it) {
+@@ -9281,71 +9255,6 @@ void Client::onClientRejectUnhostWithNotice(const Client *targetClient, const QS
+     }
+ }
+ 
+-void Client::onClientMemberClientIdMapChanged(const Client *targetClient, const QHash<QString, QPointer<Bot>> &map, const QString &where)
+-{
+-    // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+-    // 2. 线程安全地覆盖本地镜像
+-    {
+-        QWriteLocker locker(&m_botMapLock);
+-        m_memberClientIdToBot = map;
+-    }
+-
+-    LOG_BOT_FIND(QString("🗺 [映射同步] Client-%1 同步 MemberClientId 完成 (共 %2 条记录) | 来源: %3")
+-                 .arg(m_botId).arg(map.size()).arg(where));
+-}
+-
+-void Client::onClientMemberUserNameMapChanged(const Client *targetClient, const QHash<QString, QPointer<Bot>> &map, const QString &where)
+-{
+-    // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+-    {
+-        QWriteLocker locker(&m_botMapLock);
+-        m_memberUserNameToBot = map;
+-    }
+-
+-    LOG_BOT_FIND(QString("🗺 [映射同步] Client-%1 同步 MemberUserName 完成 (共 %2 条记录) | 来源: %3")
+-                 .arg(m_botId).arg(map.size()).arg(where));
+-}
+-
+-void Client::onClientOwnerClientIdMapChanged(const Client *targetClient, const QHash<QString, QPointer<Bot>> &map, const QString &where)
+-{
+-    // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+-    {
+-        QWriteLocker locker(&m_botMapLock);
+-        m_ownerClientIdToBot = map;
+-    }
+-
+-    LOG_BOT_FIND(QString("🗺 [映射同步] Client-%1 同步 OwnerClientId 完成 (共 %2 条记录) | 来源: %3")
+-                 .arg(m_botId).arg(map.size()).arg(where));
+-}
+-
+-void Client::onClientOwnerHostNameMapChanged(const Client *targetClient, const QHash<QString, QPointer<Bot>> &map, const QString &where)
+-{
+-    // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+-    {
+-        QWriteLocker locker(&m_botMapLock);
+-        m_ownerHostNameToBot = map;
+-    }
+-
+-    LOG_BOT_FIND(QString("🗺 [映射同步] Client-%1 同步 OwnerHostName 完成 (共 %2 条记录) | 来源: %3")
+-                 .arg(m_botId).arg(map.size()).arg(where));
+-}
+-
+ void Client::onClientPreJoinDataReceived(const Client *targetClient, const QString &userName, const PreJoinData &preJoinData)
+ {
+     // 1. 过滤：判断是不是发给自己

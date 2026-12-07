@@ -1,0 +1,186 @@
+diff --git a/orig/src/bot.cpp b/new/src/bot.cpp
+index c4ed420..1d21ecf 100644
+--- a/orig/src/bot.cpp
++++ b/new/src/bot.cpp
+@@ -1130,15 +1130,25 @@ void Bot::afterSocketError(const QAbstractSocket::SocketError error, const QStri
+ 
+     // 5. 未开局阶段遇到错误
+     if (!isGameLaunched()) {
++        if (isInLobbyPhase()) {
++            // E-16：Creating/Reserved/Waiting 阶段断线必须走 resetGame 彻底回收 Client 与房间资源，
++            // 并设 needRemove = true 通知 BotManager 清理会话映射与房间内玩家状态，随后按大厅重连规则重连
++            LOG_BOT_INFO(QString("⚠ [房间大厅中断/E-16] 🛑 Bot-%1 在房间等待阶段 (%2) 发生连接异常，执行 resetGame 回收并重连")
++                             .arg(id).arg(botStateToString(state)));
++            needRemove = true;
++            resetGame(false, "SocketError-LobbyPhase", true);
++            if (state == BotState::Disconnected) {
++                reconnectToHost();
++            }
++            return;
++        }
++
+         LOG_BOT_INFO(QString("⚠ [大厅中断] 🛑 Bot-%1 在大厅阶段连接断开，重置状态").arg(id));
+         needRemove = false;
+         // 纯大厅态（未挂房间）断线后自动重连；随后到达的 disconnected 信号会因状态已是 Disconnected 被当作过期信号忽略，
+-        // 所以重连必须在这里发起。房间阶段（Creating/Reserved/Waiting）的处理见 1e (E-16)。
+-        const bool wasInRoomPhase = hasRoom();
++        // 所以重连必须在这里发起。
+         setState(BotState::Disconnected);
+-        if (!wasInRoomPhase) {
+-            reconnectToHost();
+-        }
++        reconnectToHost();
+         return;
+     }
+ 
+diff --git a/orig/src/botmanager.cpp b/new/src/botmanager.cpp
+index 1ed8dce..838f949 100644
+--- a/orig/src/botmanager.cpp
++++ b/new/src/botmanager.cpp
+@@ -1319,12 +1319,15 @@ bool BotManager::isRoomExist(const QString &roomName)
+     if (roomName.isEmpty()) return false;
+ 
+     QString lowerName = roomName.toLower();
+-
+-    if (!m_roomNameToBot.contains(lowerName)) {
+-        return false;
++    QPointer<Bot> bot = nullptr;
++    {
++        QReadLocker locker(&m_botMapLock);
++        auto it = m_roomNameToBot.constFind(lowerName);
++        if (it == m_roomNameToBot.constEnd()) {
++            return false;
++        }
++        bot = it.value();
+     }
+-
+-    QPointer<Bot> bot = m_roomNameToBot.value(lowerName);
+     quint64 now = QDateTime::currentMSecsSinceEpoch();
+ 
+     if (isGhostRoom(bot, lowerName, now)) {
+@@ -3145,16 +3148,16 @@ void BotManager::onBotSocketError(QPointer<Bot> bot, const QAbstractSocket::Sock
+             }
+             LOG_ERROR(QString("│   ├─ 📡 协议反馈: 已向 %1 个终端下发房间异常解散通知").arg(targetClientIds.size()));
+         }
+-        else if (botState == BotState::Starting) {
+-            // 启动或载入中崩溃，下发开局中断通知
++        else if (Bot::isGameLaunched(botState)) {
++            // 启动中或已开局（Starting / Started）崩溃：下发开局/对局中断通知并解锁全员状态回大厅（E-17）
+             for (const QString &targetId : targetClientIds) {
+                 NetManager::instance()->sendMessageToClient(targetId, S_C_ERROR, ERR_TASK_INTERRUPTED, 0,
+                                                             makeErrorTraceTag(Flag_Unknown, "bot-game-interrupted"));
+                 NetManager::instance()->sendMessageToClient(targetId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME);
+-                LOG_PLAYER_STATE(QString("🚨 [开局中断] 客户端: %1 | 决策: 恢复玩家状态为大厅").arg(targetId));
++                LOG_PLAYER_STATE(QString("🚨 [对局中断] 客户端: %1 | 决策: 恢复玩家状态为大厅").arg(targetId));
+                 syncPlayerStateForRoom(targetId, bot, generation, PlayerState::Lobby, QString(), QString(), true);
+             }
+-            LOG_ERROR(QString("│   ├─ 📡 协议反馈: 已向 %1 个终端下发开局阶段崩溃/解散通知").arg(targetClientIds.size()));
++            LOG_ERROR(QString("│   ├─ 📡 协议反馈: 已向 %1 个终端下发开局/对局阶段崩溃解散通知").arg(targetClientIds.size()));
+         }
+ 
+         // 预约任务被中断时的申请人通知
+@@ -3898,14 +3901,17 @@ void BotManager::onBotPeriodicCheck()
+ 
+         QVector<QPair<QString, QPointer<Bot>>> candidates;
+         QSet<Bot*> seenBots;
+-        for (auto it = m_roomNameToBot.constBegin(); it != m_roomNameToBot.constEnd(); ++it) {
+-            QPointer<Bot> bot = it.value();
+-            if (!bot || !bot->client || seenBots.contains(bot.data())) {
+-                continue;
+-            }
++        {
++            QReadLocker locker(&m_botMapLock);
++            for (auto it = m_roomNameToBot.constBegin(); it != m_roomNameToBot.constEnd(); ++it) {
++                QPointer<Bot> bot = it.value();
++                if (!bot || !bot->client || seenBots.contains(bot.data())) {
++                    continue;
++                }
+ 
+-            seenBots.insert(bot.data());
+-            candidates.append(qMakePair(it.key(), bot));
++                seenBots.insert(bot.data());
++                candidates.append(qMakePair(it.key(), bot));
++            }
+         }
+ 
+         if (!candidates.isEmpty()) {
+diff --git a/orig/src/main.cpp b/new/src/main.cpp
+index 319dd0d..849d9ed 100644
+--- a/orig/src/main.cpp
++++ b/new/src/main.cpp
+@@ -1077,9 +1077,13 @@ int main(int argc, char *argv[])
+                 bool isTarget = targetUser.isEmpty() || (bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0);
+ 
+                 if (isTarget && bot->state != BotState::Idle && bot->state != BotState::Disconnected) {
+-                    bot->resetGame(false, "Cancel Command");
++                    QMetaObject::invokeMethod(bot, [bot]() {
++                        if (bot) {
++                            bot->resetGame(false, "Cancel Command");
++                        }
++                    }, Qt::QueuedConnection);
+                     count++;
+-                    LOG_APP_RUN(QString("✅ 已重置: Bot-%1 (%2) 的房间").arg(bot->id).arg(bot->userName));
++                    LOG_APP_RUN(QString("✅ 已投递重置任务: Bot-%1 (%2) 的房间").arg(bot->id).arg(bot->userName));
+ 
+                     // 如果指定了单个目标，处理完直接退出循环
+                     if (!targetUser.isEmpty()) break;
+@@ -1178,46 +1182,21 @@ int main(int argc, char *argv[])
+                         break;
+                     }
+ 
+-                    LOG_APP_RUN(QString("⚔ [服务端指令] 机器人 [%1] 强制开始游戏！").arg(targetUser));
+-
+-                    // 1. 设置状态
+-                    bot->state = BotState::Starting;
+-
+-                    // 2. 广播开局消息
+-                    MultiLangMsg startMsg;
+-                    startMsg.add("zh_CN", bot->client->coloredGreenText("服务端下发强制开局指令，游戏开始！"))
+-                        .add("en",    bot->client->coloredGreenText("Server forced game start!"));
+-                    bot->client->broadcastChatMessage(startMsg);
+-
+-                    // 3. 执行物理开局
+-                    bot->client->startGame();
+-
+-                    QSet<QString> clientIds;
++                    LOG_APP_RUN(QString("⚔ [服务端指令] 正在向 Bot-%1 (%2) 投递异步强制开局指令...").arg(bot->id).arg(targetUser));
+ 
+-                    if (!bot->gameCreateInfo.clientId.isEmpty()) {
+-                        clientIds.insert(bot->gameCreateInfo.clientId);
+-                    }
+-
+-                    const QHash<quint8, PlayerData> players = bot->client->getPlayers();
+-                    for (const auto &player : players) {
+-                        if (!player.clientId.isEmpty()) {
+-                            clientIds.insert(player.clientId);
++                    // E-20：禁止在控制台线程直接修改 bot->state 或跨线程调用 bot->client->startGame()，
++                    // 统一投递回 BotManager 线程经由标准 startGame 信号流执行
++                    QMetaObject::invokeMethod(BotManager::instance(), [bot]() {
++                        if (!bot || !bot->client || !BotManager::instance()) {
++                            return;
+                         }
+-                    }
+-
+-                    // 4. 触发状态变更通知
+-                    BotManager::instance()->onBotGameStateChanged(
+-                        bot,
+-                        GAME_STATE_INROOM,
+-                        GAME_STATE_STARTING,
+-                        QStringList(clientIds.begin(), clientIds.end()),
+-                        bot->gameCreateInfo.clientId,
+-                        bot->gameCreateInfo.roomName,
+-                        bot->gameCreateInfo.hostName,
+-                        bot->currentRoomGeneration()
+-                        );
+-
+-                    LOG_APP_RUN(QString("✅ 机器人 [%1] 游戏已正式开始 (进入加载界面)").arg(targetUser));
++                        emit BotManager::instance()->startGame(
++                            bot->client,
++                            bot->gameCreateInfo.clientId,
++                            bot->gameCreateInfo.hostName,
++                            bot->gameCreateInfo.roomName,
++                            true);
++                    }, Qt::QueuedConnection);
+                     break;
+                 }
+             }

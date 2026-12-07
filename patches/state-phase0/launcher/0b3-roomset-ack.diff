@@ -1,0 +1,306 @@
+diff --git a/orig/components/RoomComponent.qml b/new/components/RoomComponent.qml
+index 4103f40..1e34b66 100644
+--- a/orig/components/RoomComponent.qml
++++ b/new/components/RoomComponent.qml
+@@ -943,10 +943,7 @@ Item {
+             }
+         }
+ 
+-        RoomManager.sendName = customName;
+-        RoomManager.sendPassword = roomPass;
+         RoomManager.updateGameRoomSettings(modeAndMap, customName, roomPass);
+-        roomComponent.refreshRoomTitle();
+         return true;
+     }
+ 
+@@ -2034,6 +2031,27 @@ Item {
+             }
+         }
+ 
++        // 房间设置热更新确认（服务端下发 MSG_ROOM_SETTINGS_CHANGED）
++        function onRoomSettingsUpdated(serverRoomName, hasPassword) {
++            roomComponent.refreshRoomTitle();
++            if (settingsView.isSavingSettings) {
++                roomSettingsSaveTimer.stop();
++                settingsView.isSavingSettings = false;
++                MessagePopupComponent.show(qsTr("房间设置已更新"), MessageType.Success, true);
++                RoomManager.isEditingSettings = false;
++                roomComponent.popAndRestoreFocus();
++            }
++        }
++
++        // 房间设置热更新失败（保留弹窗与用户输入，给出错误提示）
++        function onRoomSettingsUpdateFailed(errorMessage, errorCode) {
++            if (settingsView.isSavingSettings) {
++                roomSettingsSaveTimer.stop();
++                settingsView.isSavingSettings = false;
++                MessagePopupComponent.show(errorMessage || qsTr("房间设置更新失败"), MessageType.Error, true);
++            }
++        }
++
+         // 创建失败
+         function onRoomCreatedFailed(errorMessage, errorCode) {
+             console.log("❌ 创建失败:", errorMessage, "错误码:", errorCode);
+@@ -8372,14 +8390,34 @@ Item {
+             scale: RoomManager.isEditingSettings ? 1 : 1.05
+             z: 200
+ 
++            property bool isSavingSettings: false
++
++            Timer {
++                id: roomSettingsSaveTimer
++                interval: 5000
++                repeat: false
++                onTriggered: {
++                    if (settingsView.isSavingSettings) {
++                        settingsView.isSavingSettings = false;
++                        MessagePopupComponent.show(qsTr("保存房间设置超时，请重试"), MessageType.Warning, true);
++                    }
++                }
++            }
++
+             function close(isConfirm) {
+                 if (isConfirm) {
++                    if (settingsView.isSavingSettings)
++                        return;
+                     if (roomComponent.hasSettingsChanged()) {
+                         if (!roomComponent.applyRoomSettingsUpdate())
+                             return;
+-                        MessagePopupComponent.show(qsTr("房间设置已更新"), MessageType.Success, true);
++                        settingsView.isSavingSettings = true;
++                        roomSettingsSaveTimer.restart();
++                        return;
+                     }
+                 } else {
++                    roomSettingsSaveTimer.stop();
++                    settingsView.isSavingSettings = false;
+                     if (RoomManager.isOnHost)
+                         roomComponent.revertSettings();
+                 }
+@@ -8397,6 +8435,9 @@ Item {
+                             debugFocus();
+                         }
+                     });
++                } else {
++                    roomSettingsSaveTimer.stop();
++                    settingsView.isSavingSettings = false;
+                 }
+             }
+ 
+@@ -8976,9 +9017,9 @@ Item {
+                     RippleButtonComponent {
+                         width: 300
+                         height: 50
+-                        text: qsTr("确认修改")
++                        text: settingsView.isSavingSettings ? qsTr("保存中...") : qsTr("确认修改")
+                         visible: RoomManager.isOnHost
+-                        enabled: roomComponent.hasSettingsChanged()
++                        enabled: !settingsView.isSavingSettings && roomComponent.hasSettingsChanged()
+                         needDelayEnableClick: true
+                         opacity: enabled ? 1.0 : 0.5
+                         btnColor: enabled ? ThemeManager.accentColor : ThemeManager.backgroundDisabledColor
+diff --git a/orig/managers/NetworkManager.cpp b/new/managers/NetworkManager.cpp
+index 6fe9216..bd78f61 100644
+--- a/orig/managers/NetworkManager.cpp
++++ b/new/managers/NetworkManager.cpp
+@@ -5615,6 +5615,7 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet) {
+       clearGameState(oldRoomName);
+     }
+     setGameState(serverRoomName, GAME_STATE_INROOM);
++    setExpectedHostRoomName(serverRoomName);
+ 
+     QString bracketToken;
+     QString customName = serverRoomName;
+@@ -5656,6 +5657,8 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet) {
+     }
+     RoomManager::instance().setRoomName(serverRoomName,
+                                         "NetworkManager Room Settings Changed");
++    RoomManager::instance().syncConfirmedRoomSettings(serverRoomName,
++                                                      hasPassword);
+     QMetaObject::invokeMethod(
+         &RoomManager::instance(),
+         [serverRoomName, hasPassword]() {
+@@ -5953,6 +5956,18 @@ void NetworkManager::handleErrorResponse(const SCMessagePacket *packet) {
+     m_validatedHostRoomName.clear();
+   }
+ 
++  const bool isRoomsetError = tag.contains("cmd=/roomset", Qt::CaseInsensitive);
++  if (isRoomsetError) {
++    RoomManager::instance().clearPendingRoomSettingsPassword();
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(),
++        [errorMsg, code]() {
++          emit RoomManager::instance().roomSettingsUpdateFailed(
++              errorMsg, static_cast<int>(code));
++        },
++        Qt::QueuedConnection);
++  }
++
+   // 1. 致命异常捕获与会话重置
+   if (code == ERR_DUPLICATE_CLIENTID) {
+     DebugHelper::recordTreeLog(logFile,
+@@ -6193,8 +6208,10 @@ void NetworkManager::handleErrorResponse(const SCMessagePacket *packet) {
+                 "(地图不支持/名称过长/重名: %1)")
+             .arg(getErrorMessage(code)),
+         1);
+-    emit RoomManager::instance().roomCreatedFailed(errorMsg,
+-                                                   static_cast<int>(code));
++    if (!isRoomsetError) {
++      emit RoomManager::instance().roomCreatedFailed(errorMsg,
++                                                     static_cast<int>(code));
++    }
+     break;
+   }
+ 
+@@ -7471,6 +7488,7 @@ void NetworkManager::handleChatCommand(const QString &fullText,
+       return;
+     }
+ 
++    const QString currentRoomName = roomName;
+     QString mode = args.value(1);
+ 
+     // B. 提取房名（可选 |密码）
+@@ -7543,7 +7561,9 @@ void NetworkManager::handleChatCommand(const QString &fullText,
+ 
+     const QString expectedRoomName =
+         QString("[%1] %2").arg(mode.toUpper(), roomName);
+-    setExpectedHostRoomName(expectedRoomName);
++    if (cmd == "/host") {
++      setExpectedHostRoomName(expectedRoomName);
++    }
+     DebugHelper::recordTreeLog(
+         logTarget,
+         QString("├─ 🧾 [%1一致性校验] 来源: %2 | 本地预期房名: [%3] | 密码: %4")
+@@ -7558,6 +7578,9 @@ void NetworkManager::handleChatCommand(const QString &fullText,
+         1);
+     if (cmd == "/host") {
+       emit hostCommandReceived(fullText);
++    } else if (cmd == "/roomset") {
++      // /roomset 的 C_S_COMMAND 包必须携带当前（旧）房名供服务端精准路由
++      roomName = currentRoomName;
+     }
+   } else if (cmd == "/unhost") {
+     qint64 now = QDateTime::currentMSecsSinceEpoch();
+diff --git a/orig/managers/RoomManager.cpp b/new/managers/RoomManager.cpp
+index b807f88..f22fb8e 100644
+--- a/orig/managers/RoomManager.cpp
++++ b/new/managers/RoomManager.cpp
+@@ -3040,7 +3040,7 @@ void RoomManager::updateGameRoomSettings(const QString &modeAndMap, const QStrin
+ 
+     if (!m_isOnHost || !m_isInRoom || m_isInGame || m_launchState.isLaunching()) {
+         DebugHelper::recordTreeLog(LOG_TAG, "└─ 🚫 [UpdateRoom] 当前不可热更新房间设置", 0, true);
+-        emit showMessage(tr("当前状态无法修改房间设置"), MessageType::Warning);
++        emit roomSettingsUpdateFailed(tr("当前状态无法修改房间设置"), static_cast<int>(ERR_GAME_STARTED));
+         return;
+     }
+ 
+@@ -3048,36 +3048,21 @@ void RoomManager::updateGameRoomSettings(const QString &modeAndMap, const QStrin
+     const QString customName = roomName.trimmed();
+     const QString modeUpper = modeAndMap.trimmed().toUpper();
+     if (customName.isEmpty() || modeUpper.isEmpty()) {
+-        emit showMessage(tr("房间名称或模式无效"), MessageType::Warning);
++        emit roomSettingsUpdateFailed(tr("房间名称或模式无效"), static_cast<int>(ERR_PARAM_ERROR));
+         return;
+     }
+ 
+-    const QString oldRoomName = m_roomName;
+-    const QString newFullName = QString("[%1] %2").arg(modeUpper, customName);
+-
+-    setSendName(customName, "Update Game Room");
+-    setSendPassword(sanitizedPass, "Update Game Room");
+-    setSelectedMode(modeUpper, "Update Game Room");
+-    setRoomName(newFullName, "Update Game Room");
+-    {
+-        QWriteLocker locker(&m_stateLock);
+-        m_lastRoomName = newFullName;
+-    }
+-
+-    if (!oldRoomName.isEmpty() && oldRoomName.compare(newFullName, Qt::CaseInsensitive) != 0) {
+-        NetworkManager::instance().clearGameState(oldRoomName);
+-    }
+-    NetworkManager::instance().setGameState(newFullName, GAME_STATE_INROOM);
+-    NetworkManager::instance().setExpectedHostRoomName(newFullName);
++    // 暂存待确认密码（MSG_ROOM_SETTINGS_CHANGED 仅回传 hasPassword 布尔位，待服务端确认后再落库）；
++    // 不再乐观修改本地房名 / 模式 / 密码 / m_lastRoomName / GameState，等服务端确认后再统一更新。
++    m_pendingRoomSettingsPassword = sanitizedPass;
+ 
+     QString command = QString("/roomset %1 %2").arg(modeUpper, customName);
+     // 始终附带 |，无密码时表示清空密码
+     command += QLatin1Char('|') + sanitizedPass;
+ 
+-    DebugHelper::recordTreeLog(LOG_TAG, "♻ [UI->NetworkManager] 发起房间设置热更新", 0, false);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🗺 地图模式: %1").arg(modeUpper), 1, false);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🏠 发送房名: %1").arg(customName), 1, false);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🏠 最终房名: %1").arg(newFullName), 1, false);
++    DebugHelper::recordTreeLog(LOG_TAG, "♻ [UI->NetworkManager] 发起房间设置热更新（等待服务端确认）", 0, false);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🗺 目标模式: %1").arg(modeUpper), 1, false);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🏠 目标房名: %1").arg(customName), 1, false);
+     DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🔐 房间密码: %1").arg(sanitizedPass.isEmpty() ? "无" : "有"), 1, false);
+     DebugHelper::recordTreeLog(LOG_TAG, QString("└─ 🚀 执行动作: 发送控制指令 [/roomset ...]"), 1, true);
+ 
+@@ -3087,6 +3072,36 @@ void RoomManager::updateGameRoomSettings(const QString &modeAndMap, const QStrin
+                 "Update Game Room Settings");
+ }
+ 
++void RoomManager::syncConfirmedRoomSettings(const QString &serverRoomName, bool hasPassword)
++{
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, serverRoomName, hasPassword]() {
++            syncConfirmedRoomSettings(serverRoomName, hasPassword);
++        }, Qt::QueuedConnection);
++        return;
++    }
++
++    if (!serverRoomName.isEmpty()) {
++        QWriteLocker locker(&m_stateLock);
++        m_lastRoomName = serverRoomName;
++    }
++    if (hasPassword && !m_pendingRoomSettingsPassword.isEmpty()) {
++        setSendPassword(m_pendingRoomSettingsPassword, "NetworkManager Room Settings Changed");
++    }
++    m_pendingRoomSettingsPassword.clear();
++}
++
++void RoomManager::clearPendingRoomSettingsPassword()
++{
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this]() {
++            clearPendingRoomSettingsPassword();
++        }, Qt::QueuedConnection);
++        return;
++    }
++    m_pendingRoomSettingsPassword.clear();
++}
++
+ void RoomManager::joinGameRoom(const QString &roomName, quint16 controlPort)
+ {
+     static const QString LOG_TAG = "join_room";
+diff --git a/orig/managers/RoomManager.h b/new/managers/RoomManager.h
+index 9c6c59b..44dec9e 100644
+--- a/orig/managers/RoomManager.h
++++ b/new/managers/RoomManager.h
+@@ -310,6 +310,8 @@ public:
+ 
+     Q_INVOKABLE void            requestPreJoin(const QString &host, quint16 port, const QString &userName, const QString &hostName, const QString &roomName, const QString &passWord = QString());
+     Q_INVOKABLE void            updateGameRoomSettings(const QString &modeAndMap, const QString &roomName, const QString &passWord = "");
++    void                        syncConfirmedRoomSettings(const QString &serverRoomName, bool hasPassword);
++    void                        clearPendingRoomSettingsPassword();
+     Q_INVOKABLE void            createGameRoom(const QString &modeAndMap, const QString &roomName, const QString &passWord = "");
+     Q_INVOKABLE void            startWar3(bool success, const QString &errorMsg, const QStringList &playerList);
+     Q_INVOKABLE void            switchServerForRoom(const QString &serverName, const QString &fallbackIp);
+@@ -458,6 +460,7 @@ signals:
+     void                        statsErrorChanged();
+     /** QML：切到战绩 Tab（mainWindow 监听） */
+     void                        viewPlayerStatsRequested(const QString &userName);
++    void                        roomSettingsUpdateFailed(const QString &reason, int errorCode);
+ 
+ private slots:
+     void                        onConnected();
+@@ -517,6 +520,7 @@ private:
+     QString                     m_userName;
+     QString                     m_sendName;
+     QString                     m_sendPassword;
++    QString                     m_pendingRoomSettingsPassword;
+     QString                     m_roomName;
+     QString                     m_hostName;
+     QString                     m_currentHost;

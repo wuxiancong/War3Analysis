@@ -1,0 +1,840 @@
+diff --git a/orig/include/bot.h b/new/include/bot.h
+index f24cf08..cd20ae0 100644
+--- a/orig/include/bot.h
++++ b/new/include/bot.h
+@@ -1,6 +1,8 @@
+ #ifndef BOT_H
+ #define BOT_H
+ 
++#include <atomic>
++
+ #include <QString>
+ #include <QObject>
+ #include <QPointer>
+@@ -17,6 +19,7 @@ class NetManager;
+ struct PendingTask {
+     QPointer<Bot> targetBot = nullptr;
+     bool    hasTask         = false;
++    quint16 generation      = 0;
+     qint64  requestTime     = 0;
+     QString hostName;
+     QString clientId;
+@@ -89,6 +92,17 @@ public:
+ 
+     CommandSource commandSource = From_Server;
+     GameCreateInfo gameCreateInfo;
++    std::atomic<quint16> roomGeneration{0};
++
++    quint16 currentRoomGeneration() const { return roomGeneration.load(std::memory_order_acquire); }
++    quint16 advanceRoomGeneration() {
++        quint16 next = static_cast<quint16>(roomGeneration.load(std::memory_order_relaxed) + 1);
++        if (next == 0) {
++            next = 1; // 跳过 0，兼容阶段 2 roomId = (botId << 16) | generation
++        }
++        roomGeneration.store(next, std::memory_order_release);
++        return next;
++    }
+ 
+     bool pendingRemoval = false;
+     bool pendingDisconnectFlag = false;
+@@ -152,8 +166,8 @@ public:
+     bool checkBotClient(const QString &context = QString()) const;
+     bool isOwner(const QString &senderClientId, const QString &senderUserName = "") const;
+     void resetGame(bool disconnectFlag, const QString &context = "", const bool isForceReset = false);
+-    void setupGameInfo(const QString &clientId, const QString &hostName, const QString &gamename, const QString &gameMode, CommandSource commandSource, bool isSolo = false, const QString &passWord = "");
+-    void setupPendingTask(const QString &hostName, const QString &roomName, const QString &gameMode, const QString &clientId, CommandSource commandSource, bool isSolo = false, const QString &displayName = "CC.Dota.XXX", const QString &passWord = "");
++    void setupGameInfo(const QString &clientId, const QString &hostName, const QString &gamename, const QString &gameMode, CommandSource commandSource, bool isSolo = false, const QString &passWord = "", quint16 generation = 0);
++    void setupPendingTask(const QString &hostName, const QString &roomName, const QString &gameMode, const QString &clientId, CommandSource commandSource, bool isSolo = false, const QString &displayName = "CC.Dota.XXX", const QString &passWord = "", quint16 generation = 0);
+ 
+ signals:
+     void connected();
+@@ -164,11 +178,11 @@ signals:
+     void playerCountChanged(const quint8 count);
+     void clientSetupCompleted(QPointer<Bot> targetBot);
+     void gameListUpdated(const QVector<GameListInfo> &gameList);
+-    void playerLeft(const QString &clientId, const QString &userName);
+-    void playerJoined(const QString &clientId, const QString &userName);
++    void playerLeft(const QString &clientId, const QString &userName, quint16 generation);
++    void playerJoined(const QString &clientId, const QString &userName, quint16 generation);
+     void rejoinRejected(const QString &clientId, const quint32 remainingMs);
+-    void gameStarted(const QString &roomName, const QStringList &clientIds);
+-    void gameStarting(const QString &roomName, const QStringList &clientIds);
++    void gameStarted(const QString &roomName, const QStringList &clientIds, quint16 generation);
++    void gameStarting(const QString &roomName, const QStringList &clientIds, quint16 generation);
+     void protectionTick(const quint8 remaining, const QStringList &clientIds);
+     void protectionTimeout(const QHash<quint8, PlayerData> &players, const quint8 botPid);
+     void gameCreateInfoChanged(Client *targetClient, const GameCreateInfo &gameCreateInfo);
+@@ -176,25 +190,25 @@ signals:
+     void mapLoadSuccess(const QString &mapPath, const QString &mapName, const quint32 mapCRC);
+     void playerTransitioned(const quint8 pid, const QString &clientId, const QString &playerName);
+     void authenticationFailed(const QString &botUserName, const QString &botPassWord, const QString &reason);
+-    void disconnected(const QString &clientId, const QString &hostName, const QString &roomName, const bool needRemove);
++    void disconnected(const QString &clientId, const QString &hostName, const QString &roomName, const bool needRemove, quint16 generation);
+     void readyStateChanged(const QVariantMap &inReadyData, const QVariantMap &outReadyData, const QSet<QString> &clientIds);
+     void hostJoinedGame(const QString &clientId, const QString &hostName, const quint64 joinedTime, const bool needResponse);
+-    void gameCancelled(const QString &clientId, const QString &hostName, const QString &roomName, const QStringList &clientIds);
++    void gameCancelled(const QString &clientId, const QString &hostName, const QString &roomName, const QStringList &clientIds, quint16 generation);
+     void startLagFinished(const QHash<quint8, PlayerData> &players, const QString &userName, const QString &roomName, const QString &gameMode);
+     void gamePingsUpdated(const QHash<quint8, quint32> &pings, const QVariantMap &outPings, const QSet<QString> &clientIds, const QString &clientId);
+     void playerInRoomCheckCompleted(const QString &clientId, const QString &userName, const QString &text, quint8 flag, bool inRoom, const QString &roomName);
+     void designatedActionReceived(const quint8 actionId, const quint8 pid, const QString &playerName, const quint32 interval, const QString &data, const QStringList &clientIds);
+-    void gameLoadedSelf(const quint8 pid, const QString &clientId, const QHash<quint8, PlayerData> &players, const QString &hostName, const QString &roomName, const bool needResponse);
++    void gameLoadedSelf(const quint8 pid, const QString &clientId, const QHash<quint8, PlayerData> &players, const QString &hostName, const QString &roomName, const bool needResponse, quint16 generation);
+     void stateChanged(const Protocol::BotState oldState, const Protocol::BotState newState, const QString &userName, const QString &threadName, const QString &threadCode, const quint16 port);
+-    void roomHostChanged(const QHash<quint8, PlayerData> &players, const quint8 heirPid, const quint8 botPid, const QString &oldClientId, const QString &oldHostName, const bool needResponse);
++    void roomHostChanged(const QHash<quint8, PlayerData> &players, const quint8 heirPid, const quint8 botPid, const QString &oldClientId, const QString &oldHostName, const bool needResponse, quint16 generation);
+     void cooldownCheckCompleted(const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, const quint8 flag, const bool success);
+-    void gameStateChanged(const Protocol::GameState oldState, const Protocol::GameState newState, const QStringList &clientIds, const QString &clientId, const QString &roomName, const QString &hostName);
++    void gameStateChanged(const Protocol::GameState oldState, const Protocol::GameState newState, const QStringList &clientIds, const QString &clientId, const QString &roomName, const QString &hostName, quint16 generation);
+     void requestReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const Protocol::BotState botState, const bool isLocal);
+-    void gameCreateFail(const GameCreationStatus gameCreationStatus, const Protocol::ErrorCode &errorCode, const QString &reason, const QString &clientId, const QString &hostName, const QString &roomName, const bool needRemove);
+-    void gameCreateSuccess(const bool isHotRefresh, const quint16 controlPort, const quint32 serverMapCrc, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, const CommandSource commandSource);
+-    void visualHostLeft(const QHash<quint8, PlayerData> &players, const QString &clientId, const QString &hostName, const QString &roomName, const QString &newClientId, const QString &newHostName, const quint8 &newHostPid, const bool needRemove);
++    void gameCreateFail(const GameCreationStatus gameCreationStatus, const Protocol::ErrorCode &errorCode, const QString &reason, const QString &clientId, const QString &hostName, const QString &roomName, const bool needRemove, quint16 generation);
++    void gameCreateSuccess(const bool isHotRefresh, const quint16 controlPort, const quint32 serverMapCrc, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, const CommandSource commandSource, quint16 generation);
++    void visualHostLeft(const QHash<quint8, PlayerData> &players, const QString &clientId, const QString &hostName, const QString &roomName, const QString &newClientId, const QString &newHostName, const quint8 &newHostPid, const bool needRemove, quint16 generation);
+     void addressAndPortChanged(const Protocol::BotState botState, const QString &roomName, const QString &hostName, const QString &username, const QString &threadName, const QString &threadCode, const QString &address, const quint16 port, const bool isLocal);
+-    void socketError(const QAbstractSocket::SocketError error, const QString &errorString, const QString &userName, const QString &clientId, const QString &hostName, const QString &roomName, Protocol::BotState botState, bool needRemove, bool taskInterrupted, const QString &taskOwnerClientId);
++    void socketError(const QAbstractSocket::SocketError error, const QString &errorString, const QString &userName, const QString &clientId, const QString &hostName, const QString &roomName, Protocol::BotState botState, bool needRemove, bool taskInterrupted, const QString &taskOwnerClientId, quint16 generation);
+ 
+ public slots:
+     void onBotSetIdle(QPointer<Bot> targetBot);
+@@ -205,7 +219,7 @@ public slots:
+     void onBotConnectToHost(QPointer<Bot> targetBot, const QString &server, quint16 port);
+     void onBotUnhost(QPointer<Bot> targetBot, const QString &clientId, const QString &userName);
+     void onBotResetGame(QPointer<Bot> targetBot, const bool disconnectFlag, const QString &reason = "", const bool isForceReset = false);
+-    void onBotCreateGame(QPointer<Bot> targetBot, const QString &clientId, const QString &hostName, const QString &gamename, const QString &gameMode, CommandSource commandSource, const bool isSolo, const QString &displayName = "CC.Dota.XXX", const QString &passWord = "");
++    void onBotCreateGame(QPointer<Bot> targetBot, quint16 generation, const QString &clientId, const QString &hostName, const QString &gamename, const QString &gameMode, CommandSource commandSource, const bool isSolo, const QString &displayName = "CC.Dota.XXX", const QString &passWord = "");
+ 
+ private:
+     QHash<QString, quint32> m_triggerCounts;
+diff --git a/orig/include/botmanager.h b/new/include/botmanager.h
+index 8eef39a..31de988 100644
+--- a/orig/include/botmanager.h
++++ b/new/include/botmanager.h
+@@ -101,24 +101,24 @@ public:
+     bool selectBotAndCreateGame(const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, const CommandSource commandSource, const bool isSolo = false, const QString &passWord = "");
+     
+ public slots:
+-    void onBotSocketError(QPointer<Bot> bot, const QAbstractSocket::SocketError error, const QString &errorString, const QString &userName, const QString &clientId, const QString &hostName, const QString &roomName, const Protocol::BotState botState, bool needRemove, bool taskInterrupted, const QString &taskOwnerClientId);
++    void onBotSocketError(QPointer<Bot> bot, const QAbstractSocket::SocketError error, const QString &errorString, const QString &userName, const QString &clientId, const QString &hostName, const QString &roomName, const Protocol::BotState botState, bool needRemove, bool taskInterrupted, const QString &taskOwnerClientId, quint16 generation);
+     void onBotAddressAndPortChanged(QPointer<Bot> bot, const Protocol::BotState botState, const QString &roomName, const QString &hostName, const QString &userName, const QString &threadName, const QString &threadCode, const QString &address, const quint16 port, const bool isLocal = false);
+-    void onBotVisualHostLeft(QPointer<Bot> bot, const QHash<quint8, PlayerData> &players, const QString &clientId, const QString &hostName, const QString &roomName, const QString &newClientId, const QString &newHostName, const quint8 &newHostPid, const bool needRemove);
+-    void onBotGameCreateSuccess(QPointer<Bot> bot, const bool isHotRefresh, const quint16 controlPort, const quint32 serverMapCrc, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, const CommandSource commandSource);
+-    void onBotGameCreateFail(QPointer<Bot> bot, const GameCreationStatus gameCreationStatus, const Protocol::ErrorCode errorCode, const QString &reason, const QString &clientId, const QString &hostName, const QString &roomName, const bool needRemove);
++    void onBotVisualHostLeft(QPointer<Bot> bot, const QHash<quint8, PlayerData> &players, const QString &clientId, const QString &hostName, const QString &roomName, const QString &newClientId, const QString &newHostName, const quint8 &newHostPid, const bool needRemove, quint16 generation);
++    void onBotGameCreateSuccess(QPointer<Bot> bot, const bool isHotRefresh, const quint16 controlPort, const quint32 serverMapCrc, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, const CommandSource commandSource, quint16 generation);
++    void onBotGameCreateFail(QPointer<Bot> bot, const GameCreationStatus gameCreationStatus, const Protocol::ErrorCode errorCode, const QString &reason, const QString &clientId, const QString &hostName, const QString &roomName, const bool needRemove, quint16 generation);
+     void onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, const quint8 flag, const bool success);
+-    void onBotRoomHostChanged(QPointer<Bot> bot, const QHash<quint8, PlayerData> &players, const quint8 heirPid, const quint8 botPid, const QString &oldClientId, const QString &oldHostName, const bool needResponse);
++    void onBotRoomHostChanged(QPointer<Bot> bot, const QHash<quint8, PlayerData> &players, const quint8 heirPid, const quint8 botPid, const QString &oldClientId, const QString &oldHostName, const bool needResponse, quint16 generation);
+     void onBotStateChanged(QPointer<Bot> bot, const Protocol::BotState oldState, const Protocol::BotState newState, const QString &userName, const QString &threadName, const QString &threadCode, const quint16 port);
+-    void onBotGameStateChanged(QPointer<Bot> bot, Protocol::GameState oldState, Protocol::GameState newState, const QStringList &clientIds, const QString &clientId, const QString &roomName, const QString &hostName);
+-    void onBotGameLoadedSelf(QPointer<Bot> bot, const quint8 pid, const QString &clientId, const QHash<quint8, PlayerData> &players, const QString &hostName, const QString &roomName, const bool needResponse);
++    void onBotGameStateChanged(QPointer<Bot> bot, Protocol::GameState oldState, Protocol::GameState newState, const QStringList &clientIds, const QString &clientId, const QString &roomName, const QString &hostName, quint16 generation);
++    void onBotGameLoadedSelf(QPointer<Bot> bot, const quint8 pid, const QString &clientId, const QHash<quint8, PlayerData> &players, const QString &hostName, const QString &roomName, const bool needResponse, quint16 generation);
+     void onBotDesignatedActionReceived(QPointer<Bot> bot, const quint8 actionId, const quint8 pid, const QString &playerName, const quint32 interval, const QString &data, const QStringList &clientIds);
+     void onBotPlayerInRoomCheckCompleted(QPointer<Bot> bot, const QString &clientId, const QString &userName, const QString &text, quint8 flag, bool inRoom, const QString &roomName);
+     void onBotStartLagFinished(QPointer<Bot> bot, const QHash<quint8, PlayerData> &players, const QString &userName, const QString &roomName, const QString &gameMode);
+     void onBotCommandReceived(const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, quint8 flag);
+     void onBotRoomPingReceived(const QHostAddress &address, quint16 port, const QString &identifier, quint64 probeId, PingSearchMode mode = ByHostName);
+-    void onBotGameCancelled(QPointer<Bot> bot, const QString &clientId, const QString &hostName, const QString &roomName, const QStringList &clientIds);
++    void onBotGameCancelled(QPointer<Bot> bot, const QString &clientId, const QString &hostName, const QString &roomName, const QStringList &clientIds, quint16 generation);
+     void onBotHostJoinedGame(QPointer<Bot> bot, const QString &clientId, const QString &hostName, const quint64 joinedTime, const bool needResponse);
+-    void onBotDisconnected(QPointer<Bot> bot, const QString &clientId, const QString &hostName, const QString &roomName, const bool needRemove);
++    void onBotDisconnected(QPointer<Bot> bot, const QString &clientId, const QString &hostName, const QString &roomName, const bool needRemove, quint16 generation);
+     void onBotGamePingsUpdated(QPointer<Bot> bot, const QVariantMap &outPings, const QSet<QString> &clientIds, const QString &clientId);
+     void onBotAuthenticationFailed(QPointer<Bot> bot, const QString &botUserName, const QString &botPassWord, const QString &reason);
+     void onBotGameListResponse(QPointer<Bot> requesterBot, const QStringList &roomNames, quint32 responseCount, bool authoritative);
+@@ -128,11 +128,11 @@ public slots:
+     void onBotReadyStateChanged(QPointer<Bot> bot, const QVariantMap &outReadyData, const QSet<QString> &clientIds);
+     void onBotProtectionTimeout(QPointer<Bot> bot, const QHash<quint8, PlayerData> &players, const quint8 botPid);
+     void onBotProtectionTick(QPointer<Bot> bot, const quint8 remaining, const QStringList &clientIds);
+-    void onBotGameStarting(QPointer<Bot> bot, const QString &roomName, const QStringList &clientIds);
+-    void onBotGameStarted(QPointer<Bot> bot, const QString &roomName, const QStringList &clientIds);
++    void onBotGameStarting(QPointer<Bot> bot, const QString &roomName, const QStringList &clientIds, quint16 generation);
++    void onBotGameStarted(QPointer<Bot> bot, const QString &roomName, const QStringList &clientIds, quint16 generation);
+     void onBotRejoinRejected(QPointer<Bot> bot, const QString &clientId, const quint32 remainingMs);
+-    void onBotPlayerJoined(QPointer<Bot> bot, const QString &clientId, const QString &userName);
+-    void onBotPlayerLeft(QPointer<Bot> bot, const QString &clientId, const QString &userName);
++    void onBotPlayerJoined(QPointer<Bot> bot, const QString &clientId, const QString &userName, quint16 generation);
++    void onBotPlayerLeft(QPointer<Bot> bot, const QString &clientId, const QString &userName, quint16 generation);
+     void onBotPlayerCountChanged(QPointer<Bot> bot, const int count);
+     void onBotClientSetupCompleted(QPointer<Bot> bot);
+     void onBotClientExpired(const QString &clientId);
+@@ -143,7 +143,7 @@ public slots:
+     void onBotDestroyed();
+ 
+ signals:
+-    void createGame(QPointer<Bot> targetBot, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, CommandSource commandSource, const bool isSolo, const QString &botDisplayName, const QString &passWord);
++    void createGame(QPointer<Bot> targetBot, quint16 generation, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, CommandSource commandSource, const bool isSolo, const QString &botDisplayName, const QString &passWord);
+     void checkCooldown(const Client *targetClient, const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, const quint8 flag);
+     void designatedAction(const Client *targetClient, const QString &clientId, const QString &userName, const quint8 actionId, const QString &data, const quint32 dataSize);
+     void botStateChanged(const Protocol::BotState botState, const QString &username, const QString &threadName, const QString &threadCode, const quint16 port);
+@@ -201,6 +201,7 @@ private:
+     void registerHostBotMapping(QPointer<Bot> bot, const QString &where);
+     bool checkBotClient(QPointer<Bot> bot, const QString &context);
+     bool checkBotExists(QPointer<Bot> bot, const QString &context);
++    bool isStaleRoomEvent(QPointer<Bot> bot, quint16 generation, const QString &where) const;
+     bool cancelPendingGameRequest(const QString &clientId);
+     void rejectPendingGameRequests(const QString &reason);
+     void setupBotConnections(QPointer<Bot> bot);
+diff --git a/orig/include/client.h b/new/include/client.h
+index e6eb997..d464cd2 100644
+--- a/orig/include/client.h
++++ b/new/include/client.h
+@@ -359,6 +359,7 @@ struct GameSlot {
+ // 游戏创建信息
+ struct GameCreateInfo {
+   quint32 botId               = 0;
++  quint16 generation          = 0;
+   QString clientId            = "";
+   QString hostName            = "";
+   QString roomName            = "";
+diff --git a/orig/src/bot.cpp b/new/src/bot.cpp
+index 18bb363..15c230d 100644
+--- a/orig/src/bot.cpp
++++ b/new/src/bot.cpp
+@@ -164,11 +164,12 @@ void Bot::resetGame(bool disconnectFlag, const QString &reason, const bool isFor
+     LOG_CMD_CANCEL(QString("│   └─ ✅ 重置完成: 游戏数据已完全清空 | 最终状态: %1").arg(finalStateStr), userName);
+ }
+ 
+-void Bot::setupGameInfo(const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, CommandSource commandSource, bool isSolo, const QString &passWord)
++void Bot::setupGameInfo(const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, CommandSource commandSource, bool isSolo, const QString &passWord, quint16 generation)
+ {
+-    LOG_BOT_INFO(QString("📋 [游戏设置] Bot-%1: 正在初始化房间设置...").arg(id));
++    LOG_BOT_INFO(QString("📋 [游戏设置] Bot-%1: 正在初始化房间设置 (gen=%2)...").arg(id).arg(generation));
+ 
+     gameCreateInfo.botId            = id;
++    gameCreateInfo.generation       = generation;
+     gameCreateInfo.isSolo           = isSolo;
+     gameCreateInfo.clientId         = clientId;
+     gameCreateInfo.hostName         = hostName;
+@@ -195,11 +196,12 @@ void Bot::setupGameInfo(const QString &clientId, const QString &hostName, const
+     LOG_BOT_INFO(QString("│   └─ 👤 视觉房主: %1 | 客户端: %2").arg(hostName, clientId));
+ }
+ 
+-void Bot::setupPendingTask(const QString &hostName, const QString &roomName, const QString &gameMode, const QString &clientId, CommandSource commandSource, bool isSolo, const QString &displayName, const QString &passWord)
++void Bot::setupPendingTask(const QString &hostName, const QString &roomName, const QString &gameMode, const QString &clientId, CommandSource commandSource, bool isSolo, const QString &displayName, const QString &passWord, quint16 generation)
+ {
+     setState(BotState::Creating);
+ 
+     pendingTask.hasTask         = true;
++    pendingTask.generation      = generation;
+     pendingTask.isSolo          = isSolo;
+     pendingTask.clientId        = clientId;
+     pendingTask.hostName        = hostName;
+@@ -367,9 +369,10 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+                    const QString cachedClientId = gameCreateInfo.clientId;
+                    const QString cachedHostName = gameCreateInfo.hostName;
+                    const QString cachedRoomName = gameCreateInfo.roomName;
++                   const quint16 cachedGen      = gameCreateInfo.generation;
+                    bool needRemove = true;
+                    afterDisconnected(cachedClientId, cachedHostName, cachedRoomName, needRemove);
+-                   emit disconnected(cachedClientId, cachedHostName, cachedRoomName, needRemove);
++                   emit disconnected(cachedClientId, cachedHostName, cachedRoomName, needRemove, cachedGen);
+                }), "disconnected");
+ 
+     // 3. 认证结果
+@@ -422,9 +425,10 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+                    QString hostName = gameCreateInfo.hostName;
+                    QString roomName = gameCreateInfo.roomName;
+                    QString gameMode = gameCreateInfo.gameMode;
++                   const quint16 cachedGen = gameCreateInfo.generation;
+                    relayLog(QString("gameCreateSuccess (CommandSource: %1 HotRefresh: %2)").arg(commandSourceString, isHotRefreshString));
+                    afterGameCreateSuccess(isHotRefresh, controlPort, serverMapCrc, clientId, hostName, roomName, gameMode, commandSource);
+-                   emit gameCreateSuccess(isHotRefresh, controlPort, serverMapCrc, clientId, hostName, roomName, gameMode, commandSource);
++                   emit gameCreateSuccess(isHotRefresh, controlPort, serverMapCrc, clientId, hostName, roomName, gameMode, commandSource, cachedGen);
+                }), "gameCreateSuccess");
+ 
+     // 8. 游戏取消
+@@ -434,24 +438,27 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+                    const QString cachedClientId = gameCreateInfo.clientId;
+                    const QString cachedHostName = gameCreateInfo.hostName;
+                    const QString cachedRoomName = gameCreateInfo.roomName;
++                   const quint16 cachedGen      = gameCreateInfo.generation;
+                    afterGameCancelled(cachedClientId, cachedHostName, cachedRoomName, clientIds);
+-                   emit gameCancelled(cachedClientId, cachedHostName, cachedRoomName, clientIds);
++                   emit gameCancelled(cachedClientId, cachedHostName, cachedRoomName, clientIds, cachedGen);
+                }), "gameCancelled");
+ 
+     // 9. 游戏启动
+     checkRelay(connect(client, &Client::gameStarting, this, [this, relayLog](const QStringList &clientIds){
+                    incrementSignalCount("gameStarting");
+                    relayLog("gameStarting");
++                   const quint16 cachedGen = gameCreateInfo.generation;
+                    afterGameStarting(gameCreateInfo.roomName, clientIds);
+-                   emit gameStarting(gameCreateInfo.roomName, clientIds);
++                   emit gameStarting(gameCreateInfo.roomName, clientIds, cachedGen);
+                }), "gameStarting");
+ 
+     // 10. 游戏开始
+     checkRelay(connect(client, &Client::gameStarted, this, [this, relayLog](const QStringList &clientIds){
+                    incrementSignalCount("gameStarted");
+                    relayLog("gameStarted");
++                   const quint16 cachedGen = gameCreateInfo.generation;
+                    afterGameStarted(gameCreateInfo.roomName, clientIds);
+-                   emit gameStarted(gameCreateInfo.roomName, clientIds);
++                   emit gameStarted(gameCreateInfo.roomName, clientIds, cachedGen);
+                }), "gameStarted");
+ 
+     // 11. 账号创建
+@@ -468,13 +475,14 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+                    const QString cachedClientId = gameCreateInfo.clientId;
+                    const QString cachedHostName = gameCreateInfo.hostName;
+                    const QString cachedRoomName = gameCreateInfo.roomName;
++                   const quint16 cachedGen      = gameCreateInfo.generation;
+                    QString newHostName = "";
+                    QString newClientId = "";
+                    quint8 newHostPid = 0;
+                    bool needRemove = false;
+                    QHash<quint8, PlayerData> players;
+                    afterVisualHostLeft(players, cachedClientId, cachedHostName, cachedRoomName, newClientId, newHostName, newHostPid, needRemove);
+-                   emit visualHostLeft(players, cachedClientId, cachedHostName, cachedRoomName, newClientId, newHostName, newHostPid, needRemove);
++                   emit visualHostLeft(players, cachedClientId, cachedHostName, cachedRoomName, newClientId, newHostName, newHostPid, needRemove, cachedGen);
+                }), "visualHostLeft");
+ 
+     // 13. Socket错误
+@@ -484,12 +492,13 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+                    const QString cachedClientId = gameCreateInfo.clientId;
+                    const QString cachedHostName = gameCreateInfo.hostName;
+                    const QString cachedRoomName = gameCreateInfo.roomName;
++                   const quint16 cachedGen      = gameCreateInfo.generation;
+                    const BotState cachedState = state;
+                    QString taskOwnerClientId = pendingTask.clientId;
+                    bool needRemove = false;
+                    bool taskInterrupted = false;
+                    afterSocketError(error, errorString, userName, cachedClientId, cachedHostName, cachedRoomName, cachedState, needRemove, taskInterrupted, taskOwnerClientId);
+-                   emit socketError(error, errorString, userName, cachedClientId, cachedHostName, cachedRoomName, cachedState, needRemove, taskInterrupted, taskOwnerClientId);
++                   emit socketError(error, errorString, userName, cachedClientId, cachedHostName, cachedRoomName, cachedState, needRemove, taskInterrupted, taskOwnerClientId, cachedGen);
+                }), "socketError");
+ 
+     // 14. 人数变动
+@@ -504,16 +513,18 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+     checkRelay(connect(client, &Client::playerJoined, this, [this, relayLog](const QString &clientId, const QString &userName){
+                    incrementSignalCount("playerJoined");
+                    relayLog("playerJoined");
++                   const quint16 cachedGen = gameCreateInfo.generation;
+                    afterPlayerJoined(clientId, userName);
+-                   emit playerJoined(clientId, userName);
++                   emit playerJoined(clientId, userName, cachedGen);
+                }), "playerJoined");
+ 
+     // 16. 玩家离开
+     checkRelay(connect(client, &Client::playerLeft, this, [this, relayLog](const QString &clientId, const QString &userName){
+                    incrementSignalCount("playerLeft");
+                    relayLog("playerLeft");
++                   const quint16 cachedGen = gameCreateInfo.generation;
+                    afterPlayerLeft(clientId, userName);
+-                   emit playerLeft(clientId, userName);
++                   emit playerLeft(clientId, userName, cachedGen);
+                }), "playerLeft");
+ 
+     // 17. 房主进场
+@@ -529,11 +540,12 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+     checkRelay(connect(client, &Client::roomHostChanged, this, [this, relayLog](const quint8 heirPid){
+                    incrementSignalCount("roomHostChanged");
+                    relayLog("roomHostChanged");
++                   const quint16 cachedGen = gameCreateInfo.generation;
+                    bool needResponse = false;
+                    quint8 botPid = 2;
+                    QHash<quint8, PlayerData> players;
+                    afterRoomHostChanged(players, heirPid, botPid, oldClientId, oldHostName, needResponse);
+-                   emit roomHostChanged(players, heirPid, botPid, oldClientId, oldHostName, needResponse);
++                   emit roomHostChanged(players, heirPid, botPid, oldClientId, oldHostName, needResponse, cachedGen);
+                }), "roomHostChanged");
+ 
+     // 19. 创建失败
+@@ -543,9 +555,10 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+                    const QString cachedClientId = gameCreateInfo.clientId;
+                    const QString cachedHostName = gameCreateInfo.hostName;
+                    const QString cachedRoomName = gameCreateInfo.roomName;
++                   const quint16 cachedGen      = gameCreateInfo.generation;
+                    bool needRemove = false;
+                    afterGameCreateFail(gameCreationstatus, lastGameCreateFailErrorCode, lastGameCreateFailReason, cachedClientId, cachedHostName, cachedRoomName, needRemove);
+-                   emit gameCreateFail(gameCreationstatus, lastGameCreateFailErrorCode, lastGameCreateFailReason, cachedClientId, cachedHostName, cachedRoomName, needRemove);
++                   emit gameCreateFail(gameCreationstatus, lastGameCreateFailErrorCode, lastGameCreateFailReason, cachedClientId, cachedHostName, cachedRoomName, needRemove, cachedGen);
+                }), "gameCreateFail");
+ 
+     checkRelay(connect(client, &Client::gamePingsUpdated, this, [this, relayLog](const QHash<quint8, quint32> &inPings){
+@@ -561,9 +574,10 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+     checkRelay(connect(client, &Client::gameStateChanged, this, [this, relayLog](const GameState gameState, const QStringList &clientIds, const QString &clientId, const QString &roomName, const QString &hostName){
+                    incrementSignalCount("gameStateChanged");
+                    relayLog("gameStateChanged");
++                   const quint16 cachedGen = gameCreateInfo.generation;
+                    GameState oldState = this->gameState;
+                    afterGameStateChanged(oldState, gameState, clientIds, clientId, roomName, hostName);
+-                   emit gameStateChanged(oldState, gameState, clientIds, clientId, roomName, hostName);
++                   emit gameStateChanged(oldState, gameState, clientIds, clientId, roomName, hostName, cachedGen);
+                }), "gameStateChanged");
+ 
+     // 22. 准备状态
+@@ -604,9 +618,10 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+     checkRelay(connect(client, &Client::gameLoadedSelf, this, [this, relayLog](const quint8 pid, const QString &clientId, const QHash<quint8, PlayerData> &players){
+                    incrementSignalCount("gameLoadedSelf");
+                    relayLog("gameLoadedSelf");
++                   const quint16 cachedGen = gameCreateInfo.generation;
+                    bool needResponse = false;
+                    afterGameLoadedSelf(pid, clientId, players, gameCreateInfo.hostName, gameCreateInfo.roomName, needResponse);
+-                   emit gameLoadedSelf(pid, clientId, players, gameCreateInfo.hostName, gameCreateInfo.roomName, needResponse);
++                   emit gameLoadedSelf(pid, clientId, players, gameCreateInfo.hostName, gameCreateInfo.roomName, needResponse, cachedGen);
+                }), "gameLoadedSelf");
+ 
+     // 27. 进入选人
+@@ -891,14 +906,15 @@ void Bot::afterEnteredChat()
+             return;
+         }
+ 
+-        // 设置游戏信息
++        // 设置游戏信息（沿用预约时已分配的房间代数，不二次递增）
+         setupGameInfo(pendingTask.clientId,
+                       pendingTask.hostName,
+                       pendingTask.roomName,
+                       pendingTask.gameMode,
+                       pendingTask.commandSource,
+                       pendingTask.isSolo,
+-                      pendingTask.passWord);
++                      pendingTask.passWord,
++                      pendingTask.generation);
+ 
+         client->setBotFlag(true);
+         client->setIsLaunching(false);
+@@ -1726,7 +1742,7 @@ void Bot::onBotResetGame(QPointer<Bot> targetBot, const bool disconnectFlag, con
+     resetGame(disconnectFlag, reason, isForceReset);
+ }
+ 
+-void Bot::onBotCreateGame(QPointer<Bot> targetBot, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, CommandSource commandSource, const bool isSolo, const QString &displayName, const QString &passWord)
++void Bot::onBotCreateGame(QPointer<Bot> targetBot, quint16 generation, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, CommandSource commandSource, const bool isSolo, const QString &displayName, const QString &passWord)
+ {
+     // 1. 过滤：判断是不是发给自己
+     if (this != targetBot) {
+@@ -1741,8 +1757,8 @@ void Bot::onBotCreateGame(QPointer<Bot> targetBot, const QString &clientId, cons
+     LOG_APP_MEMORY(QString("🏁 -------------------- [创建游戏前] Bot-%1 内存占用情况 --------------------").arg(id));
+     calculateRamUsage(true);
+ 
+-    // 3. 状态与信息初始化
+-    setupGameInfo(clientId, hostName, roomName, gameMode, commandSource, isSolo, passWord);
++    // 3. 状态与信息初始化（携带 BotManager 分配的房间代数）
++    setupGameInfo(clientId, hostName, roomName, gameMode, commandSource, isSolo, passWord, generation);
+ 
+     // 4. 检查连接状态并分发处理
+     if (client && client->isConnected()) {
+@@ -1767,14 +1783,14 @@ void Bot::onBotCreateGame(QPointer<Bot> targetBot, const QString &clientId, cons
+             // 设置状态
+             setState(BotState::Creating);
+             // 未认证完成，挂起任务排队
+-            setupPendingTask(hostName, roomName, gameMode, clientId, commandSource, isSolo, displayName, passWord);
++            setupPendingTask(hostName, roomName, gameMode, clientId, commandSource, isSolo, displayName, passWord, generation);
+             LOG_CMD_HOST(QString("⏳ [创建游戏] 机器人 [%1] 状态为 %2，任务已加入预约")
+                              .arg(userName, botStateToString(state)));
+         }
+     }
+     else {
+         // 未建立连接，触发断线重连并挂起任务
+-        setupPendingTask(hostName, roomName, gameMode, clientId, commandSource, isSolo, displayName, passWord);
++        setupPendingTask(hostName, roomName, gameMode, clientId, commandSource, isSolo, displayName, passWord, generation);
+         client->connectToHost(BotManager::instance()->m_targetServer, BotManager::instance()->m_targetPort);
+         LOG_CMD_HOST(QString("🔌 [创建游戏] 机器人 [%1] 正在重新连接并预约任务").arg(userName));
+     }
+diff --git a/orig/src/botmanager.cpp b/new/src/botmanager.cpp
+index 69d60de..30b0ef7 100644
+--- a/orig/src/botmanager.cpp
++++ b/new/src/botmanager.cpp
+@@ -394,6 +394,23 @@ bool BotManager::checkBotExists(QPointer<Bot> bot, const QString &context)
+     return true;
+ }
+ 
++bool BotManager::isStaleRoomEvent(QPointer<Bot> bot, quint16 generation, const QString &where) const
++{
++    if (!bot) {
++        return true;
++    }
++    const quint16 currentGen = bot->currentRoomGeneration();
++    if (generation == 0 || generation != currentGen) {
++        LOG_WARNING(QString("⏭ [过时事件] 丢弃 Bot-%1 过时事件: %2 (eventGen=%3, currentGen=%4)")
++                        .arg(bot->id)
++                        .arg(where)
++                        .arg(generation)
++                        .arg(currentGen));
++        return true;
++    }
++    return false;
++}
++
+ bool BotManager::checkBotClient(QPointer<Bot> bot, const QString &context)
+ {
+     // 1. 第一层：内存与容器校验
+@@ -675,33 +692,33 @@ void BotManager::setupBotConnections(QPointer<Bot> bot)
+                  }), "mapLoadSuccess");
+ 
+     // 6. 游戏创建成功
+-    checkConnect(connect(bot, &Bot::gameCreateSuccess, this, [this, bot, arrivalLog](const bool isHotRefresh, const quint16 controlPort, const quint32 serverMapCrc, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, const CommandSource commandSource) {
+-                     arrivalLog(QString("gameCreateSuccess (HotRefresh: %1)").arg(isHotRefresh));
+-                     onBotGameCreateSuccess(bot, isHotRefresh, controlPort, serverMapCrc, clientId, hostName, roomName, gameMode, commandSource);
++    checkConnect(connect(bot, &Bot::gameCreateSuccess, this, [this, bot, arrivalLog](const bool isHotRefresh, const quint16 controlPort, const quint32 serverMapCrc, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, const CommandSource commandSource, quint16 generation) {
++                     arrivalLog(QString("gameCreateSuccess (HotRefresh: %1, gen: %2)").arg(isHotRefresh).arg(generation));
++                     onBotGameCreateSuccess(bot, isHotRefresh, controlPort, serverMapCrc, clientId, hostName, roomName, gameMode, commandSource, generation);
+                  }), "gameCreateSuccess");
+ 
+     // 7. 断开连接
+-    checkConnect(connect(bot, &Bot::disconnected, this, [this, bot, arrivalLog](const QString &clientId, const QString &hostName, const QString &roomName, const bool needRemove) {
++    checkConnect(connect(bot, &Bot::disconnected, this, [this, bot, arrivalLog](const QString &clientId, const QString &hostName, const QString &roomName, const bool needRemove, quint16 generation) {
+                      arrivalLog("disconnected");
+-                     onBotDisconnected(bot, clientId, hostName, roomName, needRemove);
++                     onBotDisconnected(bot, clientId, hostName, roomName, needRemove, generation);
+                  }), "disconnected");
+ 
+     // 8. 游戏取消
+-    checkConnect(connect(bot, &Bot::gameCancelled, this, [this, bot, arrivalLog](const QString &clientId, const QString &hostName, const QString &roomName, const QStringList &clientIds) {
++    checkConnect(connect(bot, &Bot::gameCancelled, this, [this, bot, arrivalLog](const QString &clientId, const QString &hostName, const QString &roomName, const QStringList &clientIds, quint16 generation) {
+                      arrivalLog("gameCancelled");
+-                     onBotGameCancelled(bot, clientId, hostName, roomName, clientIds);
++                     onBotGameCancelled(bot, clientId, hostName, roomName, clientIds, generation);
+                  }), "gameCancelled");
+ 
+     // 9. 游戏启动
+-    checkConnect(connect(bot, &Bot::gameStarting, this, [this, bot, arrivalLog](const QString &roomName, const QStringList &clientIds) {
++    checkConnect(connect(bot, &Bot::gameStarting, this, [this, bot, arrivalLog](const QString &roomName, const QStringList &clientIds, quint16 generation) {
+                      arrivalLog("gameStarting");
+-                     onBotGameStarting(bot, roomName, clientIds);
++                     onBotGameStarting(bot, roomName, clientIds, generation);
+                  }), "gameStarting");
+ 
+     // 10. 游戏开始
+-    checkConnect(connect(bot, &Bot::gameStarted, this, [this, bot, arrivalLog](const QString &roomName, const QStringList &clientIds) {
++    checkConnect(connect(bot, &Bot::gameStarted, this, [this, bot, arrivalLog](const QString &roomName, const QStringList &clientIds, quint16 generation) {
+                      arrivalLog("gameStarted");
+-                     onBotGameStarted(bot, roomName, clientIds);
++                     onBotGameStarted(bot, roomName, clientIds, generation);
+                  }), "gameStarted");
+ 
+     // 11. 账号创建
+@@ -711,15 +728,15 @@ void BotManager::setupBotConnections(QPointer<Bot> bot)
+                  }), "accountCreated");
+ 
+     // 12. 视觉房主离开
+-    checkConnect(connect(bot, &Bot::visualHostLeft, this, [this, bot, arrivalLog](const QHash<quint8, PlayerData> &players, const QString &clientId, const QString &hostName, const QString &roomName, const QString &newClientId, const QString &newHostName, const quint8 &newHostPid, const bool needRemove) {
++    checkConnect(connect(bot, &Bot::visualHostLeft, this, [this, bot, arrivalLog](const QHash<quint8, PlayerData> &players, const QString &clientId, const QString &hostName, const QString &roomName, const QString &newClientId, const QString &newHostName, const quint8 &newHostPid, const bool needRemove, quint16 generation) {
+                      arrivalLog("visualHostLeft");
+-                     onBotVisualHostLeft(bot, players, clientId, hostName, roomName, newClientId, newHostName, newHostPid, needRemove);
++                     onBotVisualHostLeft(bot, players, clientId, hostName, roomName, newClientId, newHostName, newHostPid, needRemove, generation);
+                  }), "visualHostLeft");
+ 
+     // 13. Socket 错误
+-    checkConnect(connect(bot, &Bot::socketError, this, [this, bot, arrivalLog](const QAbstractSocket::SocketError error, const QString &errorString, const QString &userName, const QString &clientId, const QString &hostName, const QString &roomName, const BotState botState, bool needRemove, bool taskInterrupted, const QString &taskOwnerClientId) {
++    checkConnect(connect(bot, &Bot::socketError, this, [this, bot, arrivalLog](const QAbstractSocket::SocketError error, const QString &errorString, const QString &userName, const QString &clientId, const QString &hostName, const QString &roomName, const BotState botState, bool needRemove, bool taskInterrupted, const QString &taskOwnerClientId, quint16 generation) {
+                      arrivalLog("socketError (" + errorString + ")");
+-                     onBotSocketError(bot, error, errorString, userName, clientId, hostName, roomName, botState, needRemove, taskInterrupted, taskOwnerClientId);
++                     onBotSocketError(bot, error, errorString, userName, clientId, hostName, roomName, botState, needRemove, taskInterrupted, taskOwnerClientId, generation);
+                  }), "socketError");
+ 
+     // 14. 玩家人数变动
+@@ -729,15 +746,15 @@ void BotManager::setupBotConnections(QPointer<Bot> bot)
+                  }), "playerCountChanged");
+ 
+     // 15. 玩家加入
+-    checkConnect(connect(bot, &Bot::playerJoined, this, [this, bot, arrivalLog](const QString &clientId, const QString &userName) {
++    checkConnect(connect(bot, &Bot::playerJoined, this, [this, bot, arrivalLog](const QString &clientId, const QString &userName, quint16 generation) {
+                      arrivalLog("playerJoined");
+-                     onBotPlayerJoined(bot, clientId, userName);
++                     onBotPlayerJoined(bot, clientId, userName, generation);
+                  }), "playerJoined");
+ 
+     // 16. 玩家离开
+-    checkConnect(connect(bot, &Bot::playerLeft, this, [this, bot, arrivalLog](const QString &clientId, const QString &userName) {
++    checkConnect(connect(bot, &Bot::playerLeft, this, [this, bot, arrivalLog](const QString &clientId, const QString &userName, quint16 generation) {
+                      arrivalLog("playerLeft");
+-                     onBotPlayerLeft(bot, clientId, userName);
++                     onBotPlayerLeft(bot, clientId, userName, generation);
+                  }), "playerLeft");
+ 
+     // 17. 房主进入游戏
+@@ -747,15 +764,15 @@ void BotManager::setupBotConnections(QPointer<Bot> bot)
+                  }), "hostJoinedGame");
+ 
+     // 18. 房主权限交接
+-    checkConnect(connect(bot, &Bot::roomHostChanged, this, [this, bot, arrivalLog](const QHash<quint8, PlayerData> &players, const quint8 heirPid, const quint8 botPid, const QString &oldClientId, const QString &oldHostName, const bool needResponse) {
++    checkConnect(connect(bot, &Bot::roomHostChanged, this, [this, bot, arrivalLog](const QHash<quint8, PlayerData> &players, const quint8 heirPid, const quint8 botPid, const QString &oldClientId, const QString &oldHostName, const bool needResponse, quint16 generation) {
+                      arrivalLog("roomHostChanged");
+-                     onBotRoomHostChanged(bot, players, heirPid, botPid, oldClientId, oldHostName, needResponse);
++                     onBotRoomHostChanged(bot, players, heirPid, botPid, oldClientId, oldHostName, needResponse, generation);
+                  }), "roomHostChanged");
+ 
+     // 19. 游戏创建失败
+-    checkConnect(connect(bot, &Bot::gameCreateFail, this, [this, bot, arrivalLog](const GameCreationStatus gameCreationStatus, const ErrorCode errorCode, const QString &reason, const QString &clientId, const QString &hostName, const QString &roomName, bool needRemove) {
++    checkConnect(connect(bot, &Bot::gameCreateFail, this, [this, bot, arrivalLog](const GameCreationStatus gameCreationStatus, const ErrorCode errorCode, const QString &reason, const QString &clientId, const QString &hostName, const QString &roomName, bool needRemove, quint16 generation) {
+                      arrivalLog("gameCreateFail");
+-                     onBotGameCreateFail(bot, gameCreationStatus, errorCode, reason, clientId, hostName, roomName, needRemove);
++                     onBotGameCreateFail(bot, gameCreationStatus, errorCode, reason, clientId, hostName, roomName, needRemove, generation);
+                  }), "gameCreateFail");
+ 
+     checkConnect(connect(bot, &Bot::gamePingsUpdated, this, [this, bot, arrivalLog](const QHash<quint8, quint32> &inPings, const QVariantMap &outPings, const QSet<QString> &clientIds, const QString &clientId) {
+@@ -764,9 +781,9 @@ void BotManager::setupBotConnections(QPointer<Bot> bot)
+                  }), "gamePingsUpdated");
+ 
+     // 21. 游戏状态改变
+-    checkConnect(connect(bot, &Bot::gameStateChanged, this, [this, bot, arrivalLog](GameState oldState, GameState newState, const QStringList &clientIds, const QString &clientId, const QString &roomName, const QString &hostName) {
++    checkConnect(connect(bot, &Bot::gameStateChanged, this, [this, bot, arrivalLog](GameState oldState, GameState newState, const QStringList &clientIds, const QString &clientId, const QString &roomName, const QString &hostName, quint16 generation) {
+                      arrivalLog("gameStateChanged");
+-                     onBotGameStateChanged(bot, oldState, newState, clientIds, clientId, roomName, hostName);
++                     onBotGameStateChanged(bot, oldState, newState, clientIds, clientId, roomName, hostName, generation);
+                  }), "gameStateChanged");
+ 
+     // 22. 准备状态改变
+@@ -794,9 +811,9 @@ void BotManager::setupBotConnections(QPointer<Bot> bot)
+                  }), "protectionTimeout");
+ 
+     // 26. 正式开始通知
+-    checkConnect(connect(bot, &Bot::gameLoadedSelf, this, [this, bot, arrivalLog](const quint8 pid, const QString &clientId, const QHash<quint8, PlayerData> &players, const QString &hostName, const QString &roomName, const bool needResponse){
++    checkConnect(connect(bot, &Bot::gameLoadedSelf, this, [this, bot, arrivalLog](const quint8 pid, const QString &clientId, const QHash<quint8, PlayerData> &players, const QString &hostName, const QString &roomName, const bool needResponse, quint16 generation){
+                      arrivalLog("gameLoadedSelf");
+-                     onBotGameLoadedSelf(bot, pid, clientId, players, hostName, roomName, needResponse);
++                     onBotGameLoadedSelf(bot, pid, clientId, players, hostName, roomName, needResponse, generation);
+                  }), "gameLoadedSelf");
+ 
+     // 27. 正式开始通知
+@@ -905,9 +922,10 @@ bool BotManager::selectBotAndCreateGame(const QString &clientId, const QString &
+         return false;
+     }
+ 
+-    emit createGame(targetBot, clientId, hostName, roomName, gameMode, commandSource, isSolo, m_botDisplayName, passWord);
+-    LOG_CMD_HOST(QString("   📥 [任务分发] 信号已发送至 Bot-%1 (%2) 的专属线程")
+-                     .arg(targetBot->id).arg(targetBot->userName));
++    const quint16 generation = targetBot->advanceRoomGeneration();
++    emit createGame(targetBot, generation, clientId, hostName, roomName, gameMode, commandSource, isSolo, m_botDisplayName, passWord);
++    LOG_CMD_HOST(QString("   📥 [任务分发] 信号已发送至 Bot-%1 (%2) 的专属线程 (gen=%3)")
++                     .arg(targetBot->id).arg(targetBot->userName).arg(generation));
+     LOG_CMD_HOST("----------------------------------------");
+     return true;
+ }
+@@ -946,8 +964,9 @@ bool BotManager::addBotAndCreateGame(const QString &clientId, const QString &hos
+     QPointer<Bot> bot(rawBot);
+     // m_initializingBotIds.insert(bot->id);
+ 
+-    // 3. 挂起建房任务
+-    bot->setupPendingTask(hostName, roomName, gameMode, clientId, commandSource, isSolo, m_botDisplayName, passWord);
++    // 3. 挂起建房任务（分配初始房间代数）
++    const quint16 generation = bot->advanceRoomGeneration();
++    bot->setupPendingTask(hostName, roomName, gameMode, clientId, commandSource, isSolo, m_botDisplayName, passWord, generation);
+ 
+     // 4. 添加到机器池
+     if (!m_busyBots.contains(bot)) {
+@@ -2726,11 +2745,13 @@ void BotManager::dispatchPendingGameRequests()
+         }
+ 
+         const PendingGameRequest request = m_pendingGameRequests.dequeue();
+-        LOG_CMD_HOST(QString("⏳ [排队建房] Bot-%1 已就绪，开始处理房间 [%2] (剩余请求: %3)")
++        const quint16 generation = targetBot->advanceRoomGeneration();
++        LOG_CMD_HOST(QString("⏳ [排队建房] Bot-%1 已就绪，开始处理房间 [%2] (gen=%3, 剩余请求: %4)")
+                          .arg(targetBot->id)
+                          .arg(request.roomName)
++                         .arg(generation)
+                          .arg(m_pendingGameRequests.size()));
+-        emit createGame(targetBot, request.clientId, request.hostName, request.roomName,
++        emit createGame(targetBot, generation, request.clientId, request.hostName, request.roomName,
+                         request.gameMode, request.commandSource, request.isSolo,
+                         m_botDisplayName, request.passWord);
+     }
+@@ -2881,9 +2902,10 @@ void BotManager::onBotMapLoadSuccess(QPointer<Bot> bot, const QString &mapPath,
+     LOG_CMD_HOST(QString("│   └─ 🚀 校验通过: 正在下发房间创建指令..."));
+ }
+ 
+-void BotManager::onBotGameCreateSuccess(QPointer<Bot> bot, const bool isHotRefresh, const quint16 controlPort, const quint32 serverMapCrc, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, const CommandSource commandSource)
++void BotManager::onBotGameCreateSuccess(QPointer<Bot> bot, const bool isHotRefresh, const quint16 controlPort, const quint32 serverMapCrc, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, const CommandSource commandSource, quint16 generation)
+ {
+     if (!checkBotClient(bot, "GameCreateSuccess")) return;
++    if (isStaleRoomEvent(bot, generation, "onBotGameCreateSuccess")) return;
+ 
+     if (!isHotRefresh) {
+         registerHostBotMapping(bot, "onBotGameCreateSuccess");
+@@ -2974,12 +2996,17 @@ void BotManager::onBotGameCreateSuccess(QPointer<Bot> bot, const bool isHotRefre
+     }
+ }
+ 
+-void BotManager::onBotDisconnected(QPointer<Bot> bot, const QString &clientId, const QString &hostName, const QString &roomName, const bool needRemove)
++void BotManager::onBotDisconnected(QPointer<Bot> bot, const QString &clientId, const QString &hostName, const QString &roomName, const bool needRemove, quint16 generation)
+ {
+     if (!checkBotExists(bot, "Disconnected")) return;
+ 
+-    LOG_INFO(QString("🔌 [连接断开] Bot-%1 与战网断开连接 | 房间: %2 | 房主: %3")
+-                 .arg(bot->id).arg(roomName, hostName));
++    LOG_INFO(QString("🔌 [连接断开] Bot-%1 与战网断开连接 | 房间: %2 | 房主: %3 | gen=%4")
++                 .arg(bot->id).arg(roomName, hostName).arg(generation));
++
++    // 连接级日志始终执行；房间级通知与映射清理仅针对当前代数的活跃房间
++    if (generation == 0 || isStaleRoomEvent(bot, generation, "onBotDisconnected")) {
++        return;
++    }
+ 
+     if (NetManager::instance()) {
+         QStringList notifyList;
+@@ -3019,9 +3046,10 @@ void BotManager::onBotDisconnected(QPointer<Bot> bot, const QString &clientId, c
+     }
+ }
+ 
+-void BotManager::onBotGameCancelled(QPointer<Bot> bot, const QString &clientId, const QString &hostName, const QString &roomName, const QStringList &clientIds)
++void BotManager::onBotGameCancelled(QPointer<Bot> bot, const QString &clientId, const QString &hostName, const QString &roomName, const QStringList &clientIds, quint16 generation)
+ {
+     if (!checkBotExists(bot, "GameCancelled")) return;
++    if (isStaleRoomEvent(bot, generation, "onBotGameCancelled")) return;
+     unregisterHostBotMapping(clientId, hostName, roomName, "onBotGameCancelled", bot);
+     if (NetManager::instance()) {
+         for (const QString &clientId : clientIds) {
+@@ -3033,9 +3061,10 @@ void BotManager::onBotGameCancelled(QPointer<Bot> bot, const QString &clientId,
+     LOG_INFO(QString("🧹 [移除映射] Bot-%1 已经取消了游戏 | 房间: %2 | 房主: %3") .arg(bot->id).arg(roomName, hostName));
+ }
+ 
+-void BotManager::onBotGameStarting(QPointer<Bot> bot, const QString &roomName, const QStringList &clientIds)
++void BotManager::onBotGameStarting(QPointer<Bot> bot, const QString &roomName, const QStringList &clientIds, quint16 generation)
+ {
+     if (!checkBotClient(bot, "GameStarting")) return;
++    if (isStaleRoomEvent(bot, generation, "onBotGameStarting")) return;
+     if (NetManager::instance()) {
+         for (const QString &clientId : clientIds) {
+             if (!clientId.isEmpty()) {
+@@ -3045,9 +3074,10 @@ void BotManager::onBotGameStarting(QPointer<Bot> bot, const QString &roomName, c
+     }
+ }
+ 
+-void BotManager::onBotGameStarted(QPointer<Bot> bot, const QString &roomName, const QStringList &clientIds)
++void BotManager::onBotGameStarted(QPointer<Bot> bot, const QString &roomName, const QStringList &clientIds, quint16 generation)
+ {
+     if (!checkBotClient(bot, "GameStarted")) return;
++    if (isStaleRoomEvent(bot, generation, "onBotGameStarted")) return;
+     if (NetManager::instance()) {
+         for (const QString &clientId : clientIds) {
+             if (!clientId.isEmpty()) {
+@@ -3063,9 +3093,10 @@ void BotManager::onBotAccountCreated(QPointer<Bot> bot)
+     LOG_INFO(QString("│   └─ 🆕 [%1] 账号注册成功，正在尝试登录...").arg(bot->userName));
+ }
+ 
+-void BotManager::onBotVisualHostLeft(QPointer<Bot> bot, const QHash<quint8, PlayerData> &players, const QString &clientId, const QString &hostName, const QString &roomName, const QString &newClientId, const QString &newHostName, const quint8 &newHostPid, const bool needRemove)
++void BotManager::onBotVisualHostLeft(QPointer<Bot> bot, const QHash<quint8, PlayerData> &players, const QString &clientId, const QString &hostName, const QString &roomName, const QString &newClientId, const QString &newHostName, const quint8 &newHostPid, const bool needRemove, quint16 generation)
+ {
+     if (!checkBotClient(bot, "VisualHostLeft")) return;
++    if (isStaleRoomEvent(bot, generation, "onBotVisualHostLeft")) return;
+ 
+     if (!newClientId.isEmpty()) {
+         LOG_INFO(QString("👑 [房主转移] 房间: %1 | 新房主: %2 (PID: %3)")
+@@ -3088,19 +3119,23 @@ void BotManager::onBotVisualHostLeft(QPointer<Bot> bot, const QHash<quint8, Play
+     }
+ }
+ 
+-void BotManager::onBotSocketError(QPointer<Bot> bot, const QAbstractSocket::SocketError error, const QString &errorString, const QString &userName, const QString &clientId, const QString &hostName, const QString &roomName, const BotState botState, bool needRemove, bool taskInterrupted, const QString &taskOwnerClientId)
++void BotManager::onBotSocketError(QPointer<Bot> bot, const QAbstractSocket::SocketError error, const QString &errorString, const QString &userName, const QString &clientId, const QString &hostName, const QString &roomName, const BotState botState, bool needRemove, bool taskInterrupted, const QString &taskOwnerClientId, quint16 generation)
+ {
+     if (!checkBotClient(bot, "Error")) return;
+ 
+     LOG_ERROR(QString("🌐 [网络故障] 机器人: %1 (ID: %2) 报告异常").arg(userName).arg(bot->id));
+     LOG_ERROR(QString("│   ├─ ❌ 错误代码: %1").arg(error));
+     LOG_ERROR(QString("│   ├─ ❌ 错误根源: %1").arg(errorString.isEmpty() ? "未知物理连接重置" : errorString));
+-    LOG_ERROR(QString("│   └─  📍  场景上下文: 房间[%1] | 房主:%2 | 状态:%3")
++    LOG_ERROR(QString("│   └─  📍  场景上下文: 房间[%1] | 房主:%2 | 状态:%3 | gen=%4")
+                   .arg(roomName.isEmpty() ? "N/A" : roomName,
+                        hostName.isEmpty() ? "未指派" : hostName,
+-                       Bot::botStateToString(botState)));
++                       Bot::botStateToString(botState))
++                  .arg(generation));
++
++    // 房间级通知与映射清理仅对当前房间代数执行；连接级断线告警始终执行
++    const bool isCurrentRoomEvent = (generation != 0 && !isStaleRoomEvent(bot, generation, "onBotSocketError"));
+ 
+-    if (NetManager::instance() && botState != BotState::Connecting) {
++    if (isCurrentRoomEvent && NetManager::instance() && botState != BotState::Connecting) {
+         // 提取当前房间内的所有玩家 ClientId (包括房主和其他成员)
+         QStringList targetClientIds;
+         if (!clientId.isEmpty()) {
+@@ -3156,7 +3191,7 @@ void BotManager::onBotSocketError(QPointer<Bot> bot, const QAbstractSocket::Sock
+         }
+     }
+ 
+-    if (needRemove){
++    if (isCurrentRoomEvent && needRemove){
+         LOG_BOT_FIND(QString("🧹 [移除映射] 机器人: %1 (ID: %2) 报告异常").arg(userName).arg(bot->id));
+         LOG_BOT_FIND(QString("│   ├─ ❌ 错误代码: %1").arg(error));
+         LOG_BOT_FIND(QString("│   ├─ ❌ 错误根源: %1").arg(errorString.isEmpty() ? "未知物理连接重置" : errorString));
+@@ -3224,9 +3259,10 @@ void BotManager::onBotPlayerCountChanged(QPointer<Bot> bot, const int count)
+                      .arg(bot->id).arg(bot->userName).arg(count));
+ }
+ 
+-void BotManager::onBotPlayerJoined(QPointer<Bot> bot, const QString &clientId, const QString &userName)
++void BotManager::onBotPlayerJoined(QPointer<Bot> bot, const QString &clientId, const QString &userName, quint16 generation)
+ {
+     if (!bot) return;
++    if (isStaleRoomEvent(bot, generation, "onBotPlayerJoined")) return;
+ 
+     LOG_INFO(QString("🔗 [成员登记] 玩家 [%1] (CID: %2) 关联到 Bot-%3 (房间: %4)")
+                  .arg(userName, clientId.isEmpty() ? "无" : clientId)
+@@ -3261,8 +3297,9 @@ void BotManager::onBotPlayerJoined(QPointer<Bot> bot, const QString &clientId, c
+     LOG_BOT_FIND(QString("│   └─ 👉 Client:   %1").arg(ptrStr));
+ }
+ 
+-void BotManager::onBotPlayerLeft(QPointer<Bot> bot, const QString &clientId, const QString &userName)
++void BotManager::onBotPlayerLeft(QPointer<Bot> bot, const QString &clientId, const QString &userName, quint16 generation)
+ {
++    if (bot && isStaleRoomEvent(bot, generation, "onBotPlayerLeft")) return;
+     if (bot) {
+         MatchManager::instance()->onPlayerLeftRoom(bot->gameCreateInfo.roomName, clientId);
+     }
+@@ -3329,9 +3366,10 @@ void BotManager::onBotHostJoinedGame(QPointer<Bot> bot, const QString &clientId,
+     }
+ }
+ 
+-void BotManager::onBotRoomHostChanged(QPointer<Bot> bot, const QHash<quint8, PlayerData> &players, const quint8 heirPid, const quint8 botPid, const QString &oldClientId, const QString &oldHostName, const bool needResponse)
++void BotManager::onBotRoomHostChanged(QPointer<Bot> bot, const QHash<quint8, PlayerData> &players, const quint8 heirPid, const quint8 botPid, const QString &oldClientId, const QString &oldHostName, const bool needResponse, quint16 generation)
+ {
+     if (!checkBotClient(bot, "RoomHostChanged")) return;
++    if (isStaleRoomEvent(bot, generation, "onBotRoomHostChanged")) return;
+ 
+     if (!oldClientId.isEmpty() && !oldHostName.isEmpty()) {
+         unregisterHostBotMapping(oldClientId, oldHostName, "", "onBotRoomHostChanged-OldHost", bot);
+@@ -3357,9 +3395,10 @@ void BotManager::onBotRoomHostChanged(QPointer<Bot> bot, const QHash<quint8, Pla
+     }
+ }
+ 
+-void BotManager::onBotGameCreateFail(QPointer<Bot> bot, const GameCreationStatus gameCreationStatus, const ErrorCode errorCode, const QString &reason, const QString &clientId, const QString &hostName, const QString &roomName, bool needRemove)
++void BotManager::onBotGameCreateFail(QPointer<Bot> bot, const GameCreationStatus gameCreationStatus, const ErrorCode errorCode, const QString &reason, const QString &clientId, const QString &hostName, const QString &roomName, bool needRemove, quint16 generation)
+ {
+     if (!checkBotExists(bot, "CreateFail")) return;
++    if (isStaleRoomEvent(bot, generation, "onBotGameCreateFail")) return;
+ 
+     LOG_INFO(QString("🔍 [创建失败] 房间: %1 | 房主: %2 | 原因: %3 原始错误码: %4")
+                  .arg(roomName, hostName, reason, clientId).arg(static_cast<quint8>(gameCreationStatus)));
+@@ -3427,9 +3466,10 @@ void BotManager::onBotGamePingsUpdated(QPointer<Bot> bot, const QVariantMap &out
+                  .arg(clientIds.size()));
+ }
+ 
+-void BotManager::onBotGameStateChanged(QPointer<Bot> bot, GameState oldState, GameState newState, const QStringList &clientIds, const QString &clientId, const QString &roomName, const QString &hostName)
++void BotManager::onBotGameStateChanged(QPointer<Bot> bot, GameState oldState, GameState newState, const QStringList &clientIds, const QString &clientId, const QString &roomName, const QString &hostName, quint16 generation)
+ {
+     if (!checkBotClient(bot, "GameStateChanged")) return;
++    if (isStaleRoomEvent(bot, generation, "onBotGameStateChanged")) return;
+ 
+     LOG_GAME_STATE(QString("🔍 [游戏状态] 房间: %1 | 房主: %2 | 主机客户端: %3 | 游戏状态: [%4] -> [%5] | 待发射目标数: %6")
+                  .arg(roomName, hostName,
+@@ -3531,9 +3571,10 @@ void BotManager::onBotProtectionTimeout(QPointer<Bot> bot, const QHash<quint8, P
+     }
+ }
+ 
+-void BotManager::onBotGameLoadedSelf(QPointer<Bot> bot, const quint8 pid, const QString &clientId, const QHash<quint8, PlayerData> &players, const QString &hostName, const QString &roomName, const bool needResponse)
++void BotManager::onBotGameLoadedSelf(QPointer<Bot> bot, const quint8 pid, const QString &clientId, const QHash<quint8, PlayerData> &players, const QString &hostName, const QString &roomName, const bool needResponse, quint16 generation)
+ {
+     if (!checkBotClient(bot, "GameLoadedSelf")) return;
++    if (isStaleRoomEvent(bot, generation, "onBotGameLoadedSelf")) return;
+ 
+     const PlayerData &loadedPlayer = players.value(pid);
+     QString loadedUserName = loadedPlayer.name;
+diff --git a/orig/src/main.cpp b/new/src/main.cpp
+index f609b41..319dd0d 100644
+--- a/orig/src/main.cpp
++++ b/new/src/main.cpp
+@@ -1213,7 +1213,8 @@ int main(int argc, char *argv[])
+                         QStringList(clientIds.begin(), clientIds.end()),
+                         bot->gameCreateInfo.clientId,
+                         bot->gameCreateInfo.roomName,
+-                        bot->gameCreateInfo.hostName
++                        bot->gameCreateInfo.hostName,
++                        bot->currentRoomGeneration()
+                         );
+ 
+                     LOG_APP_RUN(QString("✅ 机器人 [%1] 游戏已正式开始 (进入加载界面)").arg(targetUser));

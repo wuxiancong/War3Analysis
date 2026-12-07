@@ -1,0 +1,46 @@
+diff --git a/orig/managers/NetworkManager.cpp b/new/managers/NetworkManager.cpp
+index 6fe9216..4397783 100644
+--- a/orig/managers/NetworkManager.cpp
++++ b/new/managers/NetworkManager.cpp
+@@ -7495,16 +7495,31 @@ void NetworkManager::handleChatCommand(const QString &fullText,
+       return;
+     }
+ 
+-    // C. 校验目标房间名是否在本地已被标记为占用（仅创建时）
+-    if (cmd == "/host" && gameState(roomName) != GAME_STATE_IDLE) {
+-      DebugHelper::recordTreeLog(
+-          logTarget,
+-          QString("└─ 🚫 [Host拦截] 房间 [%1] 当前处于非空闲状态，拒绝重复创建")
+-              .arg(roomName),
+-          0, true);
+-      emit RoomManager::instance().showMessage(
+-          tr("该房间名当前正在使用中，无法重复创建！"), 2);
+-      return;
++    // C. 校验目标房间名是否在本地已被标记为占用（仅创建时，使用与 m_roomGameStates 一致的完整键 [MODE] name）
++    if (cmd == "/host") {
++      const QString targetFullRoomName =
++          QString("[%1] %2").arg(mode.toUpper(), roomName);
++      if (gameState(targetFullRoomName) != GAME_STATE_IDLE) {
++        if (!RoomManager::instance().isInRoom() &&
++            !RoomManager::instance().isInGame()) {
++          // 玩家已不在任何房间/对局（如 killgame 刚清理完毕，旧房间状态映射尚未清掉），自动清除陈旧条目放行重建
++          clearGameState(targetFullRoomName);
++          DebugHelper::recordTreeLog(
++              logTarget,
++              QString("├─ 🧹 [Host自愈] 目标房间 [%1] 残留非空闲映射但本地已不在房/局，已清除并放行")
++                  .arg(targetFullRoomName),
++              1);
++        } else {
++          DebugHelper::recordTreeLog(
++              logTarget,
++              QString("└─ 🚫 [Host拦截] 房间 [%1] 当前处于非空闲状态，拒绝重复创建")
++                  .arg(targetFullRoomName),
++              0, true);
++          emit RoomManager::instance().showMessage(
++              tr("该房间名当前正在使用中，无法重复创建！"), 2);
++          return;
++        }
++      }
+     }
+ 
+     // D. 校验长度 (>15)

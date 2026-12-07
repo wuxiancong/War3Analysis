@@ -1,0 +1,431 @@
+diff --git a/orig/managers/RoomManager.cpp b/new/managers/RoomManager.cpp
+index 5f05869..b807f88 100644
+--- a/orig/managers/RoomManager.cpp
++++ b/new/managers/RoomManager.cpp
+@@ -446,7 +446,6 @@ void RoomManager::cleanup(bool force)
+     m_myPid               = 0;
+     m_launchProgress      = 0.0;
+     m_launchStatusText    = tr("开始游戏");
+-    m_runtimeMode.clear();
+ 
+     for (int i = 1; i < MAX_SLOT; ++i) {
+         PingHelper::instance().removeGamePing(i);
+@@ -454,18 +453,25 @@ void RoomManager::cleanup(bool force)
+ 
+     if (preserveCreateDialog) {
+         m_sendName = preservedSendName;
+-        m_sendPassword = preservedSendPassword;
+         m_selectedMap = preservedSelectedMap;
+-        m_selectedMode = preservedSelectedMode;
+-        m_selectedServer = preservedSelectedServer;
+         m_hasMap = preservedHasMap;
+     }
+ 
+-    // 6. 清除房间标识信息
+-    m_roomName.clear();
+-    m_hostName.clear();
+-    m_roomActiveSince = QDateTime();
+-    m_userName.clear();
++    // 6. 清除房间标识信息与槽位（短时持 m_stateLock 写锁，不与 m_playerNamesMutex 嵌套，不持锁发信号）
++    {
++        QWriteLocker locker(&m_stateLock);
++        m_runtimeMode.clear();
++        if (preserveCreateDialog) {
++            m_sendPassword = preservedSendPassword;
++            m_selectedMode = preservedSelectedMode;
++            m_selectedServer = preservedSelectedServer;
++        }
++        m_roomName.clear();
++        m_hostName.clear();
++        m_roomActiveSince = QDateTime();
++        m_userName.clear();
++        m_gameSlots.clear();
++    }
+     m_mapName.clear();
+ 
+     // 7. 清除物理连接参数
+@@ -474,8 +480,7 @@ void RoomManager::cleanup(bool force)
+     m_pendingHost.clear();
+     m_pendingPort = 0;
+ 
+-    // 8. 清空所有数据容器
+-    m_gameSlots.clear();
++    // 8. 清空其余数据容器
+     {
+         QMutexLocker locker(&m_playerNamesMutex);
+         m_playerNames.clear();
+@@ -640,7 +645,10 @@ void RoomManager::requestPreJoin(const QString &host, quint16 port, const QStrin
+     if (m_vSocket->state() != QAbstractSocket::UnconnectedState) {
+         m_vSocket->abort();
+     }
+-    m_gameSlots.clear();
++    {
++        QWriteLocker locker(&m_stateLock);
++        m_gameSlots.clear();
++    }
+     {
+         QMutexLocker locker(&m_playerNamesMutex);
+         m_playerNames.clear();
+@@ -1250,7 +1258,8 @@ void RoomManager::handlePlayerSlotInfo(const QByteArray &payload)
+     DebugHelper::recordTreeLog(logFile, QString("┌─ 📥 [W3GS 槽位同步] 收到全员槽位信息 (0x09) | 报文长: %1 字节 | 槽位数: %2")
+                                             .arg(internalDataLen).arg(numSlots), 0);
+ 
+-    m_gameSlots.clear();
++    QVector<GameSlot> parsedSlots;
++    parsedSlots.reserve(numSlots);
+     for (int i = 0; i < numSlots; ++i) {
+         GameSlot slot;
+         in >> slot.pid;
+@@ -1263,7 +1272,7 @@ void RoomManager::handlePlayerSlotInfo(const QByteArray &payload)
+         in >> slot.computerType;
+         in >> slot.handicap;
+ 
+-        m_gameSlots.append(slot);
++        parsedSlots.append(slot);
+ 
+         // 处理已占用的真人玩家槽位映射 (slotStatus == 2)
+         if (slot.slotStatus == 2 && slot.pid < MAX_SLOT) {
+@@ -1287,6 +1296,11 @@ void RoomManager::handlePlayerSlotInfo(const QByteArray &payload)
+         }
+     }
+ 
++    {
++        QWriteLocker locker(&m_stateLock);
++        m_gameSlots = parsedSlots;
++    }
++
+     // 3. 发出信号并同步战绩
+     emit slotUpdated();
+     fetchPlayersStats();
+@@ -1968,13 +1982,16 @@ int RoomManager::getPlayerSlot(int pid) const
+         return -1;
+     }
+ 
+-    for (int i = 0; i < m_gameSlots.size(); ++i) {
+-        if (m_gameSlots[i].pid == static_cast<quint8>(pid) && m_gameSlots[i].slotStatus == 2) {
+-            if (i >= 0 && i <= 4) {
+-                return i + 1;
+-            }
+-            else if (i >= 5 && i <= 9) {
+-                return i + 2;
++    {
++        QReadLocker locker(&m_stateLock);
++        for (int i = 0; i < m_gameSlots.size(); ++i) {
++            if (m_gameSlots[i].pid == static_cast<quint8>(pid) && m_gameSlots[i].slotStatus == 2) {
++                if (i >= 0 && i <= 4) {
++                    return i + 1;
++                }
++                else if (i >= 5 && i <= 9) {
++                    return i + 2;
++                }
+             }
+         }
+     }
+@@ -1994,22 +2011,31 @@ int RoomManager::getLocalPlayerSlot() const
+ {
+     static const QString LOG_TAG = "room_local_player_slot";
+ 
+-    // 1. 获取有效用户名 (m_userName 为空时自动回退至 GlobalConfig)
+-    QString myName = m_userName.trimmed();
++    // 1. 短时持读锁快照 m_userName 与 m_gameSlots，释放后再调用 GlobalConfig / getPlayerName 避免锁嵌套
++    QString rawUserName;
++    QVector<GameSlot> slotsSnapshot;
++    {
++        QReadLocker locker(&m_stateLock);
++        rawUserName = m_userName;
++        slotsSnapshot = m_gameSlots;
++    }
++
++    // 获取有效用户名 (m_userName 为空时自动回退至 GlobalConfig)
++    QString myName = rawUserName.trimmed();
+     if (myName.isEmpty()) {
+         myName = GlobalConfig::instance().userName().trimmed();
+     }
+ 
+     DebugHelper::recordTreeLog(LOG_TAG, "🔍 [发起本地玩家槽位查询]", 0, false);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 👤 本地目标用户名: \"%1\" (m_userName: \"%2\")").arg(myName, m_userName), 1, false);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 👤 本地目标用户名: \"%1\" (m_userName: \"%2\")").arg(myName, rawUserName), 1, false);
+     DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🆔 本地 PID: %1").arg(m_myPid), 1, false);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 📊 当前房间槽位数: %1").arg(m_gameSlots.size()), 1, false);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 📊 当前房间槽位数: %1").arg(slotsSnapshot.size()), 1, false);
+ 
+-    // 2. 优先通过用户名遍历 m_gameSlots 匹配槽位
++    // 2. 优先通过用户名遍历槽位快照匹配
+     if (!myName.isEmpty()) {
+-        for (int i = 0; i < m_gameSlots.size(); ++i) {
+-            if (m_gameSlots[i].slotStatus == 2) {
+-                QString slotPlayerName = getPlayerName(m_gameSlots[i].pid).trimmed();
++        for (int i = 0; i < slotsSnapshot.size(); ++i) {
++            if (slotsSnapshot[i].slotStatus == 2) {
++                QString slotPlayerName = getPlayerName(slotsSnapshot[i].pid).trimmed();
+                 if (slotPlayerName.compare(myName, Qt::CaseInsensitive) == 0) {
+                     int logicalSlot = (i <= 4) ? (i + 1) : (i + 2);
+                     DebugHelper::recordTreeLog(LOG_TAG, QString("✅ [用户名匹配成功] 物理索引: %1 | 玩家名: \"%2\" ➔ 逻辑槽位: %3")
+@@ -2031,8 +2057,8 @@ int RoomManager::getLocalPlayerSlot() const
+     }
+ 
+     if (targetPid != 0) {
+-        for (int i = 0; i < m_gameSlots.size(); ++i) {
+-            if (m_gameSlots[i].pid == targetPid && m_gameSlots[i].slotStatus == 2) {
++        for (int i = 0; i < slotsSnapshot.size(); ++i) {
++            if (slotsSnapshot[i].pid == targetPid && slotsSnapshot[i].slotStatus == 2) {
+                 int logicalSlot = (i <= 4) ? (i + 1) : (i + 2);
+                 DebugHelper::recordTreeLog(LOG_TAG, QString("✅ [PID匹配成功] 物理索引: %1 | PID: %2 ➔ 逻辑槽位: %3")
+                                                         .arg(i).arg(targetPid).arg(logicalSlot), 1, false);
+@@ -2062,9 +2088,14 @@ int RoomManager::getLocalPlayerSlot() const
+ QVariantList RoomManager::getGameSlots() const
+ {
+     PERF_FUNCTION();
+-    PERF_PARAMETER("slotCount", QString::number(m_gameSlots.size()));
++    QVector<GameSlot> slotsSnapshot;
++    {
++        QReadLocker locker(&m_stateLock);
++        slotsSnapshot = m_gameSlots;
++    }
++    PERF_PARAMETER("slotCount", QString::number(slotsSnapshot.size()));
+     QVariantList list;
+-    for (const auto &slot : qAsConst(m_gameSlots)) {
++    for (const auto &slot : qAsConst(slotsSnapshot)) {
+         QVariantMap map;
+         map["pid"] = slot.pid;
+         map["downloadStatus"] = slot.downloadStatus;
+@@ -2162,7 +2193,10 @@ void RoomManager::updateHostByPid(int pid)
+ 
+     if (!newHostName.isEmpty()) {
+         if (m_hostName != newHostName) {
+-            m_hostName = newHostName;
++            {
++                QWriteLocker locker(&m_stateLock);
++                m_hostName = newHostName;
++            }
+             updateOnHostStatus();
+ 
+             DebugHelper::recordTreeLog(LOG_TAG, "👑 [RoomManager] 识别到房主权限转移", 0, false);
+@@ -2410,8 +2444,11 @@ void RoomManager::confirmGameConnection()
+     if (!m_isInRoom && !isLaunching() && !isReplacingSlot() && !m_launchState.hasGameConnection()) return;
+     if (!m_isInRoom) {
+         m_isInRoom = true;
+-        if (!m_roomActiveSince.isValid())
+-            m_roomActiveSince = QDateTime::currentDateTime();
++        {
++            QWriteLocker locker(&m_stateLock);
++            if (!m_roomActiveSince.isValid())
++                m_roomActiveSince = QDateTime::currentDateTime();
++        }
+         emit isInRoomChanged(true);
+     }
+     m_launchState.confirmHandover();
+@@ -2492,9 +2529,13 @@ void RoomManager::setIsInRoom(bool inRoom, const QString &setFrom)
+ 
+         m_isInRoom = inRoom;
+         if (inRoom) {
++            QWriteLocker locker(&m_stateLock);
+             m_roomActiveSince = QDateTime::currentDateTime();
+         } else {
+-            m_roomActiveSince = QDateTime();
++            {
++                QWriteLocker locker(&m_stateLock);
++                m_roomActiveSince = QDateTime();
++            }
+             const bool wasLaunching = isLaunching();
+             const bool wasReplacing = isReplacingSlot();
+             m_launchState.reset();
+@@ -2674,7 +2715,10 @@ void RoomManager::setSendPassword(const QString &passWord, const QString &setFro
+     }
+     DebugHelper::recordTreeLog("room_info", logMsg, 0, true);
+ 
+-    m_sendPassword = sanitized;
++    {
++        QWriteLocker locker(&m_stateLock);
++        m_sendPassword = sanitized;
++    }
+     emit sendPasswordChanged(sanitized);
+ }
+ 
+@@ -2696,7 +2740,10 @@ void RoomManager::setRoomName(const QString &name, const QString &setFrom)
+         }
+         DebugHelper::recordTreeLog("room_info", logMsg, 0, true);
+ 
+-        m_roomName = roomName;
++        {
++            QWriteLocker locker(&m_stateLock);
++            m_roomName = roomName;
++        }
+         emit roomNameChanged(roomName);
+         IpcManager::instance().updateGlobalConfigToSharedMemory("Set Room Name");
+     }
+@@ -2712,7 +2759,10 @@ void RoomManager::setHostName(const QString &name, const QString &setFrom)
+         }
+         DebugHelper::recordTreeLog("room_host", logMsg, 0, true);
+ 
+-        m_hostName = hostName;
++        {
++            QWriteLocker locker(&m_stateLock);
++            m_hostName = hostName;
++        }
+         updateOnHostStatus();
+         emit hostNameChanged(hostName);
+     }
+@@ -2742,7 +2792,10 @@ void RoomManager::setUserName(const QString &name, const QString &setFrom)
+         }
+         DebugHelper::recordTreeLog(LOG_TAG, QString("└─ 🌐 全局登录名备份: %1").arg(GlobalConfig::instance().userName()), 1, true);
+ 
+-        m_userName = userName;
++        {
++            QWriteLocker locker(&m_stateLock);
++            m_userName = userName;
++        }
+         emit userNameChanged(userName);
+     }
+ }
+@@ -2776,6 +2829,7 @@ void RoomManager::setJoinSource(JoinSource source, const QString &setFrom)
+ 
+ QString RoomManager::effectiveMode() const
+ {
++    QReadLocker locker(&m_stateLock);
+     return m_runtimeMode.isEmpty() ? m_selectedMode : m_runtimeMode;
+ }
+ 
+@@ -2789,8 +2843,11 @@ void RoomManager::clearRuntimeMode(const QString &setFrom)
+         logMsg += QString(" | 来源: [%1]").arg(setFrom);
+     DebugHelper::recordTreeLog("room_info", logMsg, 0, true);
+ 
+-    m_runtimeMode.clear();
+-    emit runtimeModeChanged(m_runtimeMode);
++    {
++        QWriteLocker locker(&m_stateLock);
++        m_runtimeMode.clear();
++    }
++    emit runtimeModeChanged(QString());
+     emit effectiveModeChanged(effectiveMode());
+     IpcManager::instance().updateGlobalConfigToSharedMemory("Clear Runtime Mode");
+ }
+@@ -2819,8 +2876,11 @@ void RoomManager::setGameMode(const QString &mode, const QString &setFrom)
+         }
+         DebugHelper::recordTreeLog("room_info", logMsg, 0, true);
+ 
+-        m_runtimeMode = gameMode;
+-        emit runtimeModeChanged(m_runtimeMode);
++        {
++            QWriteLocker locker(&m_stateLock);
++            m_runtimeMode = gameMode;
++        }
++        emit runtimeModeChanged(gameMode);
+         emit effectiveModeChanged(effectiveMode());
+         IpcManager::instance().updateGlobalConfigToSharedMemory("Set Runtime Game Mode");
+     }
+@@ -2830,7 +2890,10 @@ void RoomManager::setSelectedServer(const QString &selectedServer, const QString
+ {
+     QString cleanServer = selectedServer.trimmed().toUpper();
+     if (m_selectedServer != cleanServer) {
+-        m_selectedServer = cleanServer;
++        {
++            QWriteLocker locker(&m_stateLock);
++            m_selectedServer = cleanServer;
++        }
+ 
+         SettingsManager::instance().setSelectedServer(cleanServer);
+ 
+@@ -2855,15 +2918,18 @@ void RoomManager::setSelectedMode(const QString &selectedMode, const QString &se
+ 
+     QString cleanMode = selectedMode.trimmed().toUpper();
+     if (m_selectedMode != cleanMode) {
+-        m_selectedMode = cleanMode;
++        {
++            QWriteLocker locker(&m_stateLock);
++            m_selectedMode = cleanMode;
++        }
+ 
+-        QString logMsg = QString("🕹 [RoomManager] 游戏模式变更为: %1").arg(m_selectedMode);
++        QString logMsg = QString("🕹 [RoomManager] 游戏模式变更为: %1").arg(cleanMode);
+         if (!setFrom.isEmpty()) {
+             logMsg += QString(" | 来源: [%1]").arg(setFrom);
+         }
+         DebugHelper::recordTreeLog("room_info", logMsg, 0, true);
+ 
+-        emit selectedModeChanged(m_selectedMode);
++        emit selectedModeChanged(cleanMode);
+         emit effectiveModeChanged(effectiveMode());
+         IpcManager::instance().updateGlobalConfigToSharedMemory("Set Room Mode");
+     }
+@@ -2893,6 +2959,7 @@ void RoomManager::setSelectedMap(const QString &selectedMap, const QString &setF
+ 
+ QString RoomManager::lastRoomName() const
+ {
++    QReadLocker locker(&m_stateLock);
+     return m_lastRoomName;
+ }
+ 
+@@ -2934,7 +3001,11 @@ void RoomManager::createGameRoom(const QString &modeAndMap, const QString &roomN
+         NetworkManager::instance().clearGameState(m_roomName);
+     }
+ 
+-    m_lastRoomName = QString("[%1] %2").arg(modeAndMap.toUpper(), roomName);
++    const QString nextLastRoomName = QString("[%1] %2").arg(modeAndMap.toUpper(), roomName);
++    {
++        QWriteLocker locker(&m_stateLock);
++        m_lastRoomName = nextLastRoomName;
++    }
+     m_pendingCommand = QString("/host %1 %2").arg(modeAndMap, roomName);
+     if (!sanitizedPass.isEmpty()) {
+         m_pendingCommand += QLatin1Char('|') + sanitizedPass;
+@@ -2988,7 +3059,10 @@ void RoomManager::updateGameRoomSettings(const QString &modeAndMap, const QStrin
+     setSendPassword(sanitizedPass, "Update Game Room");
+     setSelectedMode(modeUpper, "Update Game Room");
+     setRoomName(newFullName, "Update Game Room");
+-    m_lastRoomName = newFullName;
++    {
++        QWriteLocker locker(&m_stateLock);
++        m_lastRoomName = newFullName;
++    }
+ 
+     if (!oldRoomName.isEmpty() && oldRoomName.compare(newFullName, Qt::CaseInsensitive) != 0) {
+         NetworkManager::instance().clearGameState(oldRoomName);
+diff --git a/orig/managers/RoomManager.h b/new/managers/RoomManager.h
+index 2ee89f9..9c6c59b 100644
+--- a/orig/managers/RoomManager.h
++++ b/new/managers/RoomManager.h
+@@ -8,6 +8,7 @@
+ #include <QVector>
+ #include <QTimer>
+ #include <QMutex>
++#include <QReadWriteLock>
+ #include <QMap>
+ 
+ #include "../GlobalConfig.h"
+@@ -290,19 +291,19 @@ public:
+     QString                     transitionMessage() const { return m_transitionMessage; }
+     Q_INVOKABLE void            setTransitionMessage(const QString &message);
+ 
+-    QString                     selectedServer() const { return m_selectedServer; }
+-    QString                     selectedMode() const { return m_selectedMode; }
+-    QString                     runtimeMode() const { return m_runtimeMode; }
++    QString                     selectedServer() const { QReadLocker locker(&m_stateLock); return m_selectedServer; }
++    QString                     selectedMode() const { QReadLocker locker(&m_stateLock); return m_selectedMode; }
++    QString                     runtimeMode() const { QReadLocker locker(&m_stateLock); return m_runtimeMode; }
+     QString                     effectiveMode() const;
+     QString                     selectedMap() const { return m_selectedMap; }
+     quint32                     serverMapCrc() const { return m_serverMapCrc; }
+     QString                     sendName() const { return m_sendName; }
+-    QString                     sendPassword() const { return m_sendPassword; }
+-    QString                     roomName() const { return m_roomName; }
+-    QString                     hostName() const { return m_hostName; }
+-    QString                     userName() const { return m_userName; }
++    QString                     sendPassword() const { QReadLocker locker(&m_stateLock); return m_sendPassword; }
++    QString                     roomName() const { QReadLocker locker(&m_stateLock); return m_roomName; }
++    QString                     hostName() const { QReadLocker locker(&m_stateLock); return m_hostName; }
++    QString                     userName() const { QReadLocker locker(&m_stateLock); return m_userName; }
+     /** 进入当前房间的本地时刻（用于 /bot 状态中的「创建时间」展示） */
+-    QDateTime                   roomActiveSince() const { return m_roomActiveSince; }
++    QDateTime                   roomActiveSince() const { QReadLocker locker(&m_stateLock); return m_roomActiveSince; }
+     QString                     host() const { return m_currentHost; }
+     quint16                     port() const { return m_currentPort; }
+     quint8                      myPid() const { return m_myPid; }
+@@ -524,6 +525,7 @@ private:
+     quint16                     m_pendingPort;
+     QString                     m_pendingCommand;
+     QTcpSocket                  *m_vSocket;
++    mutable QReadWriteLock      m_stateLock;
+     QVector<GameSlot>           m_gameSlots;
+     mutable QMutex              m_playerNamesMutex;
+     QMap<quint8, QString>       m_playerNames;

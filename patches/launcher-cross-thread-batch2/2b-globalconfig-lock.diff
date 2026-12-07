@@ -1,0 +1,242 @@
+diff --git a/orig/GlobalConfig.cpp b/new/GlobalConfig.cpp
+index 8a9d057..1663f21 100644
+--- a/orig/GlobalConfig.cpp
++++ b/new/GlobalConfig.cpp
+@@ -58,33 +58,33 @@ void GlobalConfig::initializeclientId()
+         return settings.value("Client/uuid").toString();
+     };
+ 
+-    m_clientId = loadFromIni(localPath);
+-    if (m_clientId.isEmpty()) {
++    QString loadedClientId = loadFromIni(localPath);
++    if (loadedClientId.isEmpty()) {
+         QSettings settings(regClientPath, QSettings::NativeFormat);
+-        m_clientId = settings.value("uuid").toString();
++        loadedClientId = settings.value("uuid").toString();
+     }
+-    if (m_clientId.isEmpty()) m_clientId = loadFromIni(appDataPath);
++    if (loadedClientId.isEmpty()) loadedClientId = loadFromIni(appDataPath);
+ 
+     // --- 2. 生成逻辑 ---
+-    if (m_clientId.isEmpty()) {
+-        m_clientId = QUuid::createUuid().toString(QUuid::WithoutBraces);
++    if (loadedClientId.isEmpty()) {
++        loadedClientId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+     }
+-    m_hardwareId = HardwareHelper::instance().generateHardwareID();
++    const QString generatedHardwareId = HardwareHelper::instance().generateHardwareID();
+ 
+-    // --- 3. 写入逻辑 ---
++    // --- 3. 写入逻辑（先完成磁盘/注册表写入，再短时持写锁发布到内存，避免持锁期间执行 I/O）---
+ 
+     // A. 写入注册表
+     QSettings regSettings(regClientPath, QSettings::NativeFormat);
+-    regSettings.setValue("uuid", m_clientId);
+-    regSettings.setValue("hwid", m_hardwareId);
++    regSettings.setValue("uuid", loadedClientId);
++    regSettings.setValue("hwid", generatedHardwareId);
+     regSettings.sync();
+ 
+     // B. 写入本地 INI
+     QSettings localSettings(localPath, QSettings::IniFormat);
+     localSettings.setIniCodec("UTF-8");
+     localSettings.beginGroup("Client");
+-    localSettings.setValue("uuid", m_clientId);
+-    localSettings.setValue("hwid", m_hardwareId);
++    localSettings.setValue("uuid", loadedClientId);
++    localSettings.setValue("hwid", generatedHardwareId);
+     localSettings.endGroup();
+     localSettings.sync();
+ 
+@@ -92,23 +92,31 @@ void GlobalConfig::initializeclientId()
+     QSettings appSettings(appDataPath, QSettings::IniFormat);
+     appSettings.setIniCodec("UTF-8");
+     appSettings.beginGroup("Client");
+-    appSettings.setValue("uuid", m_clientId);
+-    appSettings.setValue("hwid", m_hardwareId);
++    appSettings.setValue("uuid", loadedClientId);
++    appSettings.setValue("hwid", generatedHardwareId);
+     appSettings.endGroup();
+     appSettings.sync();
+ 
++    {
++        QWriteLocker locker(&m_configLock);
++        m_clientId = loadedClientId;
++        m_hardwareId = generatedHardwareId;
++    }
++
+     DebugHelper::recordTreeLog(LOG_TAG, "🛡 软件/硬件ID已通过全量同步 (本地 / 注册表 / AppData)", 0, false);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🆔 ClientID: %1").arg(m_clientId), 1, false);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("└─ 💻 HWID: %1").arg(m_hardwareId), 1, true);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🆔 ClientID: %1").arg(loadedClientId), 1, false);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("└─ 💻 HWID: %1").arg(generatedHardwareId), 1, true);
+ }
+ 
+ QString GlobalConfig::clientId() const
+ {
++    QReadLocker locker(&m_configLock);
+     return m_clientId;
+ }
+ 
+ QString GlobalConfig::hardwareId() const
+ {
++    QReadLocker locker(&m_configLock);
+     return m_hardwareId;
+ }
+ 
+@@ -254,15 +262,23 @@ void GlobalConfig::setWar3TargetLanguage(const QString &version)
+ 
+ QString GlobalConfig::userName() const
+ {
++    QReadLocker locker(&m_configLock);
+     return m_userName;
+ }
+ 
+ void GlobalConfig::setUserName(const QString &name)
+ {
+-    if (m_userName != name) {
+-        m_userName = name;
++    bool changed = false;
++    {
++        QWriteLocker locker(&m_configLock);
++        if (m_userName != name) {
++            m_userName = name;
++            changed = true;
++        }
++    }
++    if (changed) {
+         emit userNameChanged();
+-        DebugHelper::recordTreeLog("global_config", QString("👤 全局用户名已更新为: %1").arg(m_userName), 0, true);
++        DebugHelper::recordTreeLog("global_config", QString("👤 全局用户名已更新为: %1").arg(name), 0, true);
+     }
+ }
+ 
+@@ -639,14 +655,14 @@ void GlobalConfig::loadLoginConfig()
+ 
+         m_rememberedUserName = user;
+         m_rememberMe = settings.value("remember", false).toBool();
+-        m_savedPassword.clear();
++        QString loadedPassword;
+ 
+         QString encryptedPass = settings.value("passWord", "").toString().trimmed();
+         hadCiphertext = !encryptedPass.isEmpty();
+         if (hadCiphertext) {
+             const QString plain = decryptPassword(encryptedPass).trimmed();
+             if (!plain.isEmpty()) {
+-                m_savedPassword = plain;
++                loadedPassword = plain;
+                 decryptFailed = false;
+             } else {
+                 decryptFailed = true;
+@@ -659,6 +675,11 @@ void GlobalConfig::loadLoginConfig()
+         }
+         settings.endGroup();
+ 
++        {
++            QWriteLocker locker(&m_configLock);
++            m_savedPassword = loadedPassword;
++        }
++
+         loadedFromLabel = c.label;
+         loadedFromLegacy = (c.label.startsWith(QStringLiteral("历史")));
+         DebugHelper::recordTreeLog(LOG_TAG, "🔑 [GlobalConfig] 成功读取历史登录配置", 0, false);
+@@ -666,11 +687,11 @@ void GlobalConfig::loadLoginConfig()
+         DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 👤 历史用户名: %1").arg(m_rememberedUserName), 1, false);
+         DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🔐 密文: %1 | 解密: %2")
+                                                 .arg(hadCiphertext ? "有" : "无",
+-                                                     !m_savedPassword.isEmpty() ? "成功"
++                                                     !loadedPassword.isEmpty() ? "成功"
+                                                                                : (decryptFailed ? "失败" : "无密文")), 1, false);
+         DebugHelper::recordTreeLog(LOG_TAG, QString("└─ 💾 记住状态: %1 (包含密码: %2)")
+                                                 .arg(m_rememberMe ? "开启" : "关闭",
+-                                                     !m_savedPassword.isEmpty() ? "是" : "否"), 1, true);
++                                                     !loadedPassword.isEmpty() ? "是" : "否"), 1, true);
+ 
+         setUserName(m_rememberedUserName);
+         loginLoaded = true;
+@@ -701,7 +722,7 @@ void GlobalConfig::loadLoginConfig()
+     const bool needResync = loadedFromLegacy || !localHasLogin || !regHasLogin || !appDataHasLogin || decryptFailed;
+ 
+     if (needResync) {
+-        saveLoginConfig(m_rememberedUserName, m_savedPassword, m_rememberMe);
++        saveLoginConfig(m_rememberedUserName, savedPassword(), m_rememberMe);
+         DebugHelper::recordTreeLog(LOG_TAG,
+                                    QString("♻ [GlobalConfig] 已将登录配置从 [%1] 回写到稳定三端 (local=%2 reg=%3 appdata=%4 decryptFail=%5)")
+                                        .arg(loadedFromLabel)
+@@ -837,7 +858,7 @@ void GlobalConfig::saveLoginConfig(const QString &user, const QString &pass, boo
+     // 4. 更新内存中的密码（保留密文场景下勿把已有明文冲成空）
+     if (!pass.isEmpty() || !remember) {
+         setSavedPassword(pass);
+-    } else if (m_savedPassword.isEmpty()) {
++    } else if (savedPassword().isEmpty()) {
+         DebugHelper::recordTreeLog(LOG_TAG,
+                                    QStringLiteral("ℹ [GlobalConfig] 明文未更新（解密失败或尚未输入），内存密码保持为空"),
+                                    0, true);
+@@ -930,13 +951,20 @@ QString GlobalConfig::decryptPassword(const QString &pass)
+ 
+ void GlobalConfig::setSavedPassword(const QString &pass)
+ {
+-    if (m_savedPassword != pass) {
+-        m_savedPassword = pass;
++    bool changed = false;
++    {
++        QWriteLocker locker(&m_configLock);
++        if (m_savedPassword != pass) {
++            m_savedPassword = pass;
++            changed = true;
++        }
++    }
++    if (changed) {
+         emit savedPasswordChanged();
+-        QString maskedPass = m_savedPassword.isEmpty() ? "(空)" : "******";
++        QString maskedPass = pass.isEmpty() ? "(空)" : "******";
+         DebugHelper::recordTreeLog("global_config", QString("🔒 全局密码已更新为: %1 (长度: %2)")
+                                                         .arg(maskedPass)
+-                                                        .arg(m_savedPassword.length()), 0, true);
++                                                        .arg(pass.length()), 0, true);
+     }
+ }
+ 
+@@ -983,6 +1011,7 @@ QString GlobalConfig::rememberedUserName() const
+ 
+ QString GlobalConfig::savedPassword() const
+ {
++    QReadLocker locker(&m_configLock);
+     return m_savedPassword;
+ }
+ 
+@@ -1008,8 +1037,11 @@ void GlobalConfig::resetClientId()
+     static const QString LOG_TAG = "global_config";
+     DebugHelper::recordTreeLog(LOG_TAG, "🔄 [GlobalConfig] 收到服务器指令：正在重置冲突的 ClientId...", 0, false);
+ 
+-    // 1. 清除内存中的旧 ID
+-    m_clientId.clear();
++    // 1. 清除内存中的旧 ID（短时持写锁，释放后再执行 QSettings 清除与重新初始化）
++    {
++        QWriteLocker locker(&m_configLock);
++        m_clientId.clear();
++    }
+ 
+     // 2. 强制清除三端存储中的 uuid 键值，确保下一次初始化会生成全新的
+     QString localPath = getConfigFilePath();
+@@ -1034,7 +1066,7 @@ void GlobalConfig::resetClientId()
+     // 3. 重新调用初始化逻辑：它会因为 m_clientId 为空而生成全新的 UUID 并同步到三端
+     initializeclientId();
+ 
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("└─ ✨ [GlobalConfig] ClientId 重置完成，新 ID: %1").arg(m_clientId), 1, true);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("└─ ✨ [GlobalConfig] ClientId 重置完成，新 ID: %1").arg(clientId()), 1, true);
+ }
+ 
+ QString GlobalConfig::getConfigFilePath(const QString &fileName) const
+diff --git a/orig/GlobalConfig.h b/new/GlobalConfig.h
+index 8b82913..ea1e91b 100644
+--- a/orig/GlobalConfig.h
++++ b/new/GlobalConfig.h
+@@ -213,6 +213,7 @@ private:
+     QString m_bnetHostOverride; // 见 setBnetHostOverride；可能被后台线程读取，经 m_bnetHostLock 保护
+     QString m_bnetApiBaseOverride; // 见 setBnetApiBaseOverride；与 Host 分离（API 常带 :4000）
+     mutable QReadWriteLock m_bnetHostLock;
++    mutable QReadWriteLock m_configLock; // 保护 m_clientId / m_hardwareId / m_userName / m_savedPassword 的跨线程读写
+     QString m_war3TargetLanguage = "简体中文";
+     QStringList m_targetLanguages = {
+         "zh_CN", "zh_TW", "en", "ru", "es", "de", "fr", "it", "ja", "ko",

@@ -1,0 +1,43 @@
+diff --git a/orig/src/botmanager.cpp b/new/src/botmanager.cpp
+index 7e47605..0aa46a7 100644
+--- a/orig/src/botmanager.cpp
++++ b/new/src/botmanager.cpp
+@@ -3812,10 +3812,10 @@ void BotManager::onBotCommandReceived(const QString &clientId, const QString &us
+         return;
+     }
+     else if (trimmedCommand == "/unhost") {
+-        if (NetManager::instance()) {
+-            NetManager::instance()->unlockPlayerCreating(clientId, PlayerState::Lobby);
+-        }
+         if (cancelPendingGameRequest(clientId)) {
++            if (NetManager::instance()) {
++                NetManager::instance()->unlockPlayerCreating(clientId, PlayerState::Lobby);
++            }
+             m_commandInfos.remove(userName);
+             NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME);
+             return;
+@@ -3868,10 +3868,22 @@ void BotManager::onBotCommandReceived(const QString &clientId, const QString &us
+         return;
+     }
+ 
+-    // 如果是 /unhost，且 Bot 尚在 Creating 或 Reserved 阶段，直接掐断创建并回退！
++    // 如果是 /unhost，且 Bot 尚在 Creating 或 Reserved 阶段，先校验房主身份再掐断创建并回退！
+     if (trimmedCommand == "/unhost" && (bot->state == BotState::Creating || bot->state == BotState::Reserved)) {
+-        LOG_CMD_HOST(QString("│   🛑 检测到玩家 %1 在创建阶段取消建房，强制中止 Bot-%2").arg(userName).arg(bot->id));
++        if (!bot->isOwner(clientId, userName)) {
++            LOG_WARNING(QString("│   🚫 [权限拦截] 非房主 %1 (CID: %2) 试图取消 Creating/Reserved 阶段的 Bot-%3，已拒绝")
++                            .arg(userName, clientId).arg(bot->id));
++            if (NetManager::instance()) {
++                NetManager::instance()->sendMessageToClient(clientId, S_C_ERROR, ERR_NOT_ROOM_HOST, 0,
++                                                            makeErrorTraceTag(flag, trimmedCommand));
++            }
++            return;
++        }
++        LOG_CMD_HOST(QString("│   🛑 检测到房主 %1 在创建阶段取消建房，强制中止 Bot-%2").arg(userName).arg(bot->id));
+         unregisterHostBotMapping(bot, "onBotCommandReceived-CancelCreatingEarly");
++        if (NetManager::instance()) {
++            NetManager::instance()->unlockPlayerCreating(clientId, PlayerState::Lobby);
++        }
+         emit resetGame(bot, false, "用户建房中途取消", true);
+         emit setIdle(bot);
+         if (NetManager::instance()) {
