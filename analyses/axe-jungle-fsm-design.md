@@ -53,7 +53,23 @@
 | HOLD | `holdFight`：原地吃螺旋 | — | |
 | ATTACK | 默认：打选中的目标、挪进怪堆 | — | |
 
-## 第 2 步：仲裁 + 处理函数（下一轮做）
+## 第 2a 步：处理函数（2026-12-07 已做）
+
+- `RUNE_PEEK` 到 `ATTACK` 共 25 段搬成 `static bool aiAxeMode<状态>(AiAxeTick &tk)`，主 tick 末尾变成按优先级依次调用的列表；返回 true = 本 tick 到此为止。
+- 段与段之间共用的数据（`A / sx / sy / ci / best / nearest / nearestIn / prefer / restX / restY / retreatHp / pullWindowNow / canWinFight / lateSprint / restEnterHp …` 共 30 个）进了 `AiAxeTick`，处理函数里用同名引用，代码原样不动，行为不变。
+- 录像 `ai_order` 的 why 列现在直接是状态处理函数名（如 `aiAxeModeRetreat`）。
+- `LANE_DEAGGRO / EMERGENCY_CALL / TP / FOUNTAIN / I5_PULL` 仍在主 tick（短，且 TP 段里算 `engagedAny` 等基础数据），下一步再搬。
+- 仲裁还没做：进入条件仍写在各处理函数开头。
+
+## 第 2b 步：仲裁（2026-12-07 已做，第一版）
+
+- `aiTickAxeJungle` 后半段只剩一行 `aiAxeArbitrate(tk)`；仲裁表 `kAiAxeSteps`（31 步）按优先级列出每个状态：`{ 状态, 进入条件 aiAxeWant*, 处理函数 aiAxeMode* }`。
+- 13 个状态的进入条件已从处理函数里搬到 `aiAxeWant*`（集中写在仲裁表上方）：LEAD、SHOE_GUARD、STACK_AWAY、BOX_GUARD、SHOE_PICKUP、TRAVEL、SALVE_WALK、COURIER_MEET、REST、ULT、LOOSE_CREEP、BOX_EXIT、P25_CHOKE、HOLD。
+- 分支多的状态（RUNE_PEEK、AREA_SWITCH、CUT_TREES、RETREAT、HEAL_ITEMS、PULL、CALL、DUAL、ATTACK）进入条件仍在处理函数里（表里 want = nullptr），下一步逐个拆。
+- 原来混在状态段里的数据计算拆成感知步骤 `aiAxeSense*`（敌方英雄距离、区站位 / 清野计数 / 封野保护开关、贴身、战斗评估、回血门槛、幻象等药），只算不下令。
+- 新状态 `HP_FLOOR`：原来藏在 COURIER_MEET 段里的「低血不进囤过的大野」血线，单独记时间。
+- 共用变量用 `AXE_TK_ALIASES` 宏取成原名引用，处理函数代码原样。
+- 仍未做：粘性（防 BOX_GUARD / BOX_EXIT、RETREAT / REST 来回抢）；LANE_DEAGGRO / EMERGENCY_CALL / TP / FOUNTAIN / I5_PULL 仍在主 tick。
 
 1. **数据层**：`FIGHT_PREP` 里算的 `nearest / best / prefer / retreatHp / restX / pullWindowNow / canWinFight …` 搬进 `AiAxeTick`，在仲裁前一次算好（只读，不下令）。
 2. **仲裁函数** `aiAxeArbitrate(tk)`：按上表优先级返回一个状态；进入 / 退出条件只写在这里。当前状态有「粘性」（如 RETREAT 直到脱战、PULL 直到整分），防止像现在这样 BOX_GUARD 和 BOX_EXIT、RETREAT 和 REST 来回抢。
