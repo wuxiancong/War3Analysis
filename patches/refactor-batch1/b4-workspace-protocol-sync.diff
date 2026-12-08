@@ -1,0 +1,88 @@
+diff --git a/Scripts/Check-ProtocolSync.ps1 b/Scripts/Check-ProtocolSync.ps1
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/Scripts/Check-ProtocolSync.ps1
+@@ -0,0 +1,82 @@
++<#
++.SYNOPSIS
++    Check byte/line synchronization between War3Bot/include/protocol.h and War3Launcher/Protocol.h.
++.DESCRIPTION
++    Normalizes line endings (CRLF/CR -> LF) and compares the two protocol headers line by line.
++    Prints "PROTOCOL SYNC OK" and exits 0 when identical;
++    prints differing lines and exits 1 when mismatched;
++    prints an error message to stderr and exits 2 when either file does not exist.
++#>
++[CmdletBinding()]
++param(
++    [string]$BotHeader = "D:\Qt\workspace\War3Bot\include\protocol.h",
++    [string]$LauncherHeader = "D:\Qt\workspace\War3Launcher\Protocol.h"
++)
++
++$ErrorActionPreference = "Stop"
++
++if (-not (Test-Path -LiteralPath $BotHeader)) {
++    [Console]::Error.WriteLine("ERROR: Bot protocol header not found: $BotHeader")
++    exit 2
++}
++if (-not (Test-Path -LiteralPath $LauncherHeader)) {
++    [Console]::Error.WriteLine("ERROR: Launcher protocol header not found: $LauncherHeader")
++    exit 2
++}
++
++$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
++$botText = [System.IO.File]::ReadAllText($BotHeader, $utf8NoBom) -replace "`r`n", "`n" -replace "`r", "`n"
++$launcherText = [System.IO.File]::ReadAllText($LauncherHeader, $utf8NoBom) -replace "`r`n", "`n" -replace "`r", "`n"
++
++if ($botText -ceq $launcherText) {
++    Write-Output "PROTOCOL SYNC OK"
++    exit 0
++}
++
++Write-Output "PROTOCOL SYNC MISMATCH"
++Write-Output "  Bot     : $BotHeader"
++Write-Output "  Launcher: $LauncherHeader"
++Write-Output ""
++
++$botLines = $botText -split "`n"
++$launcherLines = $launcherText -split "`n"
++
++$gitCmd = Get-Command git -ErrorAction SilentlyContinue
++if ($gitCmd) {
++    $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("proto_sync_" + [System.Guid]::NewGuid().ToString("N"))
++    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
++    try {
++        $tmpBot = Join-Path $tmpDir "bot_protocol.h"
++        $tmpLauncher = Join-Path $tmpDir "launcher_Protocol.h"
++        [System.IO.File]::WriteAllText($tmpBot, $botText, $utf8NoBom)
++        [System.IO.File]::WriteAllText($tmpLauncher, $launcherText, $utf8NoBom)
++        $diffLines = & git -c core.autocrlf=false diff --no-index --no-color -U2 -- $tmpBot $tmpLauncher
++        foreach ($line in $diffLines) {
++            if ($line -match '^diff --git ') {
++                Write-Output "diff --git a/bot/protocol.h b/launcher/Protocol.h"
++            } elseif ($line -match '^--- ') {
++                Write-Output "--- a/bot/protocol.h"
++            } elseif ($line -match '^\+\+\+ ') {
++                Write-Output "+++ b/launcher/Protocol.h"
++            } else {
++                Write-Output $line
++            }
++        }
++    } finally {
++        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
++    }
++} else {
++    $max = [Math]::Max($botLines.Length, $launcherLines.Length)
++    for ($i = 0; $i -lt $max; $i++) {
++        $b = if ($i -lt $botLines.Length) { $botLines[$i] } else { "<EOF>" }
++        $l = if ($i -lt $launcherLines.Length) { $launcherLines[$i] } else { "<EOF>" }
++        if ($b -cne $l) {
++            $ln = $i + 1
++            Write-Output ("Line {0}:" -f $ln)
++            Write-Output ("  - Bot     : {0}" -f $b)
++            Write-Output ("  + Launcher: {0}" -f $l)
++        }
++    }
++}
++
++exit 1

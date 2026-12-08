@@ -1,0 +1,180 @@
+diff --git a/include/botmanager.h b/include/botmanager.h
+index 7c376c6..d9a673e 100644
+--- a/include/botmanager.h
++++ b/include/botmanager.h
+@@ -144,7 +144,7 @@ public slots:
+     void onBotAuthenticated(QPointer<Bot> bot);
+     void onBotEnteredChat(QPointer<Bot> bot);
+     void onBotPeriodicCheck();
+-    void onBotDestroyed();
++    void onBotDestroyed(quint32 botId = 0);
+ 
+ signals:
+     void createGame(QPointer<Bot> targetBot, quint16 generation, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, CommandSource commandSource, const bool isSolo, const QString &botDisplayName, const QString &passWord);
+@@ -241,6 +241,8 @@ private:
+     void dispatchPendingGameRequests();
+     void ensureIdleBotCapacity();
+     void noteBotDropped(quint32 botId);
++    void pruneDestroyedBotFromPools(quint32 botId, const QString &reason = QString());
++    void purgeBotFromAllPools(QPointer<Bot> targetBot, const QString &reason = QString());
+     quint32 reconnectingDroppedBotCount() const;
+     QString generateRandomPassword(int length);
+     QString toLeetSpeak(const QString &input);
+diff --git a/src/botmanager.cpp b/src/botmanager.cpp
+index 1401ed4..9eb240b 100644
+--- a/src/botmanager.cpp
++++ b/src/botmanager.cpp
+@@ -465,7 +465,11 @@ void BotManager::setManualOffline(quint32 botId, bool manualOffline)
+ {
+     if (manualOffline) {
+         m_manualOfflineBotIds.insert(botId);
+-        m_droppedBotIds.remove(botId);
++        if (m_droppedBotIds.remove(botId)) {
++            const int remaining = m_droppedBotIds.size();
++            emit massDisconnectRecovered(remaining, m_droppedBotPeak);
++            if (remaining == 0) m_droppedBotPeak = 0;
++        }
+     } else {
+         m_manualOfflineBotIds.remove(botId);
+     }
+@@ -575,10 +579,17 @@ void BotManager::cleanup()
+         bot->deleteLater();
+     }
+ 
+-    // 2. 清理所有 Bot 队列容器
++    // 2. 清理所有 Bot 队列容器与池状态集合
+     m_bots.clear();
+     m_idleBots.clear();
+     m_busyBots.clear();
++    m_droppedBotIds.clear();
++    m_droppedBotPeak = 0;
++    m_manualOfflineBotIds.clear();
++    m_recentDisconnectTimestamps.clear();
++    m_lastMassDisconnectAlertTime = 0;
++    m_registrationQueue.clear();
++    m_isMassRegistering = false;
+ 
+     // 3. 清理映射容器
+     m_commandInfos.clear();
+@@ -685,10 +696,10 @@ void BotManager::setupBotConnections(QPointer<Bot> bot)
+ 
+     // 3. 开始执行 25 路信号绑定
+ 
+-    // 1. 机器人销毁
+-    checkConnect(connect(bot, &Bot::destroyed, this, [this, arrivalLog]() {
++    // 1. 机器人销毁（按值捕获 botId，仅用于确认无同 id 存活实例后再清理 id 集合）
++    checkConnect(connect(bot, &Bot::destroyed, this, [this, botId, arrivalLog]() {
+                      arrivalLog("destroyed");
+-                     onBotDestroyed();
++                     onBotDestroyed(botId);
+                  }), "destroyed");
+ 
+     // 2. 机器人状态
+@@ -2743,20 +2754,100 @@ void BotManager::onBotGameListResponse(QPointer<Bot> requesterBot, const QString
+     }
+ }
+ 
+-void BotManager::onBotDestroyed()
++void BotManager::pruneDestroyedBotFromPools(quint32 botId, const QString &reason)
+ {
+-    auto it = std::remove_if(m_bots.begin(), m_bots.end(), [](const QPointer<Bot> &p) {
+-        return p.isNull();
+-    });
+-    m_bots.erase(it, m_bots.end());
++    auto pruneNulls = [](QVector<QPointer<Bot>> &vec) {
++        auto it = std::remove_if(vec.begin(), vec.end(), [](const QPointer<Bot> &p) {
++            return p.isNull();
++        });
++        vec.erase(it, vec.end());
++    };
++
++    // destroyed 路径只清除 isNull() 悬空指针，严禁按 id 匹配存活实例（避免 id 复用时误伤新 Bot）
++    pruneNulls(m_bots);
++    pruneNulls(m_idleBots);
++    pruneNulls(m_busyBots);
+ 
+-    LOG_INFO("🤖 监测到机器人实例析构，已从 QVector 中移除空指针。");
++    if (botId == 0) {
++        return;
++    }
++
++    // 仅当 m_bots 中已无任何同 id 的存活实例时，才清理按 id 索引的状态集合
++    for (const QPointer<Bot> &p : qAsConst(m_bots)) {
++        if (p && p->id == botId) {
++            LOG_INFO(QString("🛡 [池清理] 跳过按 id 清理 Bot-%1 (%2)：池中存在同 id 的新存活实例")
++                         .arg(botId).arg(reason.isEmpty() ? QStringLiteral("destroyed") : reason));
++            return;
++        }
++    }
++
++    m_initializingBotIds.remove(botId);
++    m_manualOfflineBotIds.remove(botId);
++    if (m_droppedBotIds.remove(botId)) {
++        const int remaining = m_droppedBotIds.size();
++        LOG_BOT_LINK(QString("🧹 [池清理] Bot-%1 已从掉线集合移除 (%2) | 剩余未恢复: %3/%4")
++                         .arg(botId).arg(reason.isEmpty() ? QStringLiteral("destroyed") : reason)
++                         .arg(remaining).arg(m_droppedBotPeak));
++        emit massDisconnectRecovered(remaining, m_droppedBotPeak);
++        if (remaining == 0) m_droppedBotPeak = 0;
++    }
++}
++
++void BotManager::purgeBotFromAllPools(QPointer<Bot> targetBot, const QString &reason)
++{
++    const quint32 botId = targetBot ? targetBot->id : 0;
++    auto pruneTarget = [&targetBot](QVector<QPointer<Bot>> &vec) {
++        auto it = std::remove_if(vec.begin(), vec.end(), [&targetBot](const QPointer<Bot> &p) {
++            return p.isNull() || (targetBot && p == targetBot);
++        });
++        vec.erase(it, vec.end());
++    };
++
++    pruneTarget(m_bots);
++    pruneTarget(m_idleBots);
++    pruneTarget(m_busyBots);
++
++    if (botId == 0) {
++        return;
++    }
++
++    for (const QPointer<Bot> &p : qAsConst(m_bots)) {
++        if (p && p->id == botId) {
++            return;
++        }
++    }
++
++    m_initializingBotIds.remove(botId);
++    m_manualOfflineBotIds.remove(botId);
++    if (m_droppedBotIds.remove(botId)) {
++        const int remaining = m_droppedBotIds.size();
++        LOG_BOT_LINK(QString("🧹 [池清理] Bot-%1 已从掉线集合移除 (%2) | 剩余未恢复: %3/%4")
++                         .arg(botId).arg(reason.isEmpty() ? QStringLiteral("purge") : reason)
++                         .arg(remaining).arg(m_droppedBotPeak));
++        emit massDisconnectRecovered(remaining, m_droppedBotPeak);
++        if (remaining == 0) m_droppedBotPeak = 0;
++    }
++}
++
++void BotManager::onBotDestroyed(quint32 botId)
++{
++    pruneDestroyedBotFromPools(botId, QStringLiteral("destroyed"));
++    LOG_INFO(QString("🤖 监测到机器人实例析构 (Bot-%1)，已完成空指针与无存活同号 id 集合清理。").arg(botId));
+ }
+ 
+ void BotManager::onBotStateChanged(QPointer<Bot> bot, const BotState oldState, const BotState newState, const QString &userName, const QString &threadName, const QString &threadCode, const quint16 port)
+ {
+     emit botStateChanged(newState, userName, threadName, threadCode, port);
+-    if (!checkBotClient(bot, "StateChanged")) return;
++    if (!checkBotClient(bot, "StateChanged")) {
++        if (bot.isNull()) {
++            pruneDestroyedBotFromPools(0, QStringLiteral("stateChanged-null"));
++        } else if (newState == BotState::Disconnected) {
++            m_initializingBotIds.remove(bot->id);
++            m_idleBots.removeAll(bot);
++            m_busyBots.removeAll(bot);
++        }
++        return;
++    }
+ 
+     LOG_INFO(QString("🔄 [状态更新] Bot-%1 (%2): [%3] -> [%4]")
+                  .arg(bot->id).arg(userName, Bot::botStateToString(oldState), Bot::botStateToString(newState)));
