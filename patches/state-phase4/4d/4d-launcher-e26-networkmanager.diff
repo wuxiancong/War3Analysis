@@ -1,0 +1,41 @@
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index 5d836bd..dfc875d 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -5829,14 +5829,21 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
+     emit gameStateChanged(newState, syncRoomName, syncHostName);
+ 
+     // 4. 【多机器人隔离核心】：判断当前状态包是否属于我所在的房间
++    // 阶段 4 (E-26)：优先按 roomId 精确匹配；仅在 roomId 为 0（旧端或建房确认前）时回退房名匹配
++    const quint32 myRoomId = RoomManager::instance().currentRoomId();
+     QString myCurrentRoom = RoomManager::instance().roomName();
+-    if (myCurrentRoom.isEmpty()) {
++    if (myCurrentRoom.isEmpty() && RoomManager::instance().isCreating()) {
+       myCurrentRoom = RoomManager::instance().lastRoomName();
+     }
+ 
+-    bool isTargetingMyRoom =
+-        !myCurrentRoom.isEmpty() &&
+-        (syncRoomName.compare(myCurrentRoom, Qt::CaseInsensitive) == 0);
++    bool isTargetingMyRoom = false;
++    if (packetRoomId != 0 && myRoomId != 0) {
++      isTargetingMyRoom = (packetRoomId == myRoomId);
++    } else {
++      isTargetingMyRoom =
++          !myCurrentRoom.isEmpty() &&
++          (syncRoomName.compare(myCurrentRoom, Qt::CaseInsensitive) == 0);
++    }
+ 
+     // 如果变动的不是我所在的房间，直接结束，严禁干扰本地 RoomManager 的 UI
+     // 及进程状态！
+@@ -6911,8 +6918,9 @@ void NetworkManager::handleChatCommand(const QString &fullText,
+   QString finalCmd = cmd;
+ 
+   // 获取当前本地客户端关联的房间名与状态
++  // 阶段 4 (E-26)：仅在建房过渡期 (isCreating) 回退 lastRoomName，避免离房后 /leave 携带陈旧房名
+   QString roomName = RoomManager::instance().roomName();
+-  if (roomName.isEmpty()) {
++  if (roomName.isEmpty() && RoomManager::instance().isCreating()) {
+     roomName = RoomManager::instance().lastRoomName();
+   }
+ 

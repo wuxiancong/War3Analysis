@@ -1,0 +1,151 @@
+diff --git a/managers/ClientManager.cpp b/managers/ClientManager.cpp
+index 29051f9..c5d48aa 100644
+--- a/managers/ClientManager.cpp
++++ b/managers/ClientManager.cpp
+@@ -1306,27 +1306,16 @@ void ClientManager::handleGameList(const QByteArray &data)
+                     DebugHelper::recordTreeLog(logFile, QString("│   └─ 🚀 最终端点   : %1:%2 ➔ 【%3:%4】(局域网直连)")
+                                                             .arg(oldIp).arg(room.port).arg(ipStr).arg(bot.port), 2, true);
+ 
+-                    // 同步至共享内存（供魔兽争霸3底层 DLL 的 Hook 模块重定向使用）
++                    // 同步至共享内存并缓存（供魔兽争霸3底层 DLL 的 Hook 模块重定向使用，并避免同房重开 resetIpc 后丢失）
++                    IpcManager::instance().setConnectRedirect(true, bot.address, bot.port);
+                     auto *sharedData = IpcManager::instance().m_pSharedData;
+                     if (sharedData) {
+-                        sharedData->enable_connect_redirect = true;
+-
+-                        // 1. 字符串格式 IP (例如 "192.168.1.100")
+-                        qstrncpy(sharedData->redirect_ip, bot.address.toUtf8().constData(), sizeof(sharedData->redirect_ip));
+-
+-                        // 2. 二进制网络字节序 DWORD 格式 IP (等价于 inet_addr / in_addr.s_addr)
+-                        QHostAddress hostAddr(bot.address);
+-                        sharedData->redirect_ip_dword = qToBigEndian(hostAddr.toIPv4Address());
+-
+-                        // 3. 目标端口与过滤端口
+-                        sharedData->redirect_port = bot.port;
+-
+                         DebugHelper::recordTreeLog(logFile, QString("│   ├─ 🔗 [共享内存] 已同步局域网重定向端点"), 2);
+                         DebugHelper::recordTreeLog(logFile, QString("│   │   ├─ Redirect IP   : %1 (DWORD: 0x%2)").arg(sharedData->redirect_ip, QString::number(sharedData->redirect_ip_dword, 16).toUpper()), 3);
+                         DebugHelper::recordTreeLog(logFile, QString("│   │   ├─ Redirect Port : %1").arg(sharedData->redirect_port), 3);
+                         DebugHelper::recordTreeLog(logFile, QString("│   │   └─ Redirect State: 已激活 (enable=true)"), 3, true);
+                     } else {
+-                        DebugHelper::recordTreeLog(logFile, "│   ├─ ⚠ [共享内存] IpcManager::m_pSharedData 为空，跳过重定向同步", 2, true);
++                        DebugHelper::recordTreeLog(logFile, "│   ├─ ⚠ [共享内存] IpcManager::m_pSharedData 为空，已仅缓存重定向端点", 2, true);
+                     }
+ 
+                 } else {
+diff --git a/managers/IpcManager.cpp b/managers/IpcManager.cpp
+index 026844f..a88f8ed 100644
+--- a/managers/IpcManager.cpp
++++ b/managers/IpcManager.cpp
+@@ -2,6 +2,7 @@
+ #include "../GlobalConfig.h"
+ #include <QCoreApplication>
+ #include <QHostAddress>
++#include <QtEndian>
+ #include "../helpers/DebugHelper.h"
+ #include "../managers/RoomManager.h"
+ #include "../managers/ThreadManager.h"
+@@ -96,6 +97,42 @@ void IpcManager::syncBnetServerIp()
+                                             .arg(valid ? host : QStringLiteral("(空，使用官方服务器列表)")), 1, false);
+ }
+ 
++void IpcManager::setConnectRedirect(bool enabled, const QString &ip, quint16 port)
++{
++    const QString cleanIp = ip.trimmed();
++    quint32 ipDword = 0;
++    if (enabled && !cleanIp.isEmpty()) {
++        QHostAddress hostAddr(cleanIp);
++        if (hostAddr.protocol() == QAbstractSocket::IPv4Protocol) {
++            ipDword = qToBigEndian(hostAddr.toIPv4Address());
++        }
++    }
++
++    QMutexLocker locker(&m_redirectMutex);
++    m_redirectEnabled = enabled && !cleanIp.isEmpty() && port != 0;
++    m_redirectIp = m_redirectEnabled ? cleanIp : QString();
++    m_redirectIpDword = m_redirectEnabled ? ipDword : 0;
++    m_redirectPort = m_redirectEnabled ? port : 0;
++
++    if (m_pSharedData) {
++        m_pSharedData->enable_connect_redirect = m_redirectEnabled;
++        if (m_redirectEnabled) {
++            qstrncpy(m_pSharedData->redirect_ip, m_redirectIp.toUtf8().constData(), sizeof(m_pSharedData->redirect_ip));
++            m_pSharedData->redirect_ip_dword = m_redirectIpDword;
++            m_pSharedData->redirect_port = m_redirectPort;
++        } else {
++            memset(m_pSharedData->redirect_ip, 0, sizeof(m_pSharedData->redirect_ip));
++            m_pSharedData->redirect_ip_dword = 0;
++            m_pSharedData->redirect_port = 0;
++        }
++    }
++}
++
++void IpcManager::clearConnectRedirect()
++{
++    setConnectRedirect(false, QString(), 0);
++}
++
+ QString IpcManager::initIpcManager()
+ {
+     static const QString LOG_TAG = "ipc_manager";
+@@ -300,6 +337,16 @@ void IpcManager::updateGlobalConfigToSharedMemory(const QString &updateFrom)
+         }
+     }
+ 
++    {
++        QMutexLocker locker(&m_redirectMutex);
++        if (m_redirectEnabled && !m_redirectIp.isEmpty() && m_redirectPort != 0) {
++            m_pSharedData->enable_connect_redirect = true;
++            qstrncpy(m_pSharedData->redirect_ip, m_redirectIp.toUtf8().constData(), sizeof(m_pSharedData->redirect_ip));
++            m_pSharedData->redirect_ip_dword = m_redirectIpDword;
++            m_pSharedData->redirect_port = m_redirectPort;
++        }
++    }
++
+     syncLoadingPanelTitle();
+     syncLaunchingPanelTitle();
+     syncSettingsPanelTitleAndLabels();
+diff --git a/managers/IpcManager.h b/managers/IpcManager.h
+index c1e18b5..8cf3587 100644
+--- a/managers/IpcManager.h
++++ b/managers/IpcManager.h
+@@ -26,6 +26,9 @@ public:
+     Q_INVOKABLE QString initIpcManager();
+     /** 把 GlobalConfig::bnetHostOverride 写入共享内存 bnet_server_ip（共享内存未建立时忽略） */
+     void syncBnetServerIp();
++    /** 缓存并同步局域网/本地房间主机连接重定向端点，防止 resetIpc 后同房重开丢失重定向 */
++    void setConnectRedirect(bool enabled, const QString &ip, quint16 port);
++    void clearConnectRedirect();
+     Q_INVOKABLE int     getSceneState() const;
+     Q_INVOKABLE QString getSceneStateDescription(SceneState state) const;
+     Q_INVOKABLE void updateGlobalConfigToSharedMemory(const QString &updateFrom = "");
+@@ -66,6 +69,11 @@ private:
+     mutable QMutex m_playerListWriteMutex;
+     mutable QMutex m_roomSnapshotMutex;
+     mutable QMutex m_panelTitleMutex;
++    mutable QMutex m_redirectMutex;
++    bool    m_redirectEnabled = false;
++    QString m_redirectIp;
++    quint32 m_redirectIpDword = 0;
++    quint16 m_redirectPort = 0;
+     QString m_cachedSelectedMode;
+     QString m_cachedRoomName;
+     QString m_cachedRuntimeMode;
+diff --git a/managers/RoomManager.cpp b/managers/RoomManager.cpp
+index 5821765..6553686 100644
+--- a/managers/RoomManager.cpp
++++ b/managers/RoomManager.cpp
+@@ -477,11 +477,12 @@ void RoomManager::cleanup(bool force)
+     }
+     m_mapName.clear();
+ 
+-    // 7. 清除物理连接参数
++    // 7. 清除物理连接参数与 IPC 连接重定向缓存
+     m_currentHost.clear();
+     m_currentPort = 0;
+     m_pendingHost.clear();
+     m_pendingPort = 0;
++    IpcManager::instance().clearConnectRedirect();
+ 
+     // 8. 清空其余数据容器
+     {

@@ -546,3 +546,87 @@ Gemini 自检只做了 `git apply --check`，以上编译为本轮补做。
 - 同一房间里启动中杀 war3 后再次 `/start`，新 war3 进不了房，120 s 启动保护到期后回到 InRoom。
 - bnetd 日志显示首次 `/start` 之后游戏列表为 "sent 0 of 0 games"：Bot 房间已进入启动态、从战网列表下架，新 war3 找不到房间。
 - Launcher 两次启动的日志一致，判断为 Bot / 战网侧原有限制（未在旧版本上复现确认）。
+
+## 12. 阶段 4 审核（Gemini 交付 `patches/state-phase4/`，审核：Claude Opus 5.5，2026-12-07）
+
+基线：War3Launcher `91cf31d`、War3Bot `ebd666c`（均为 `state-phase3` 分支）。
+
+### 12.1 4A 根因：§11.5 的推测不成立
+
+- 我在 §11.5 引用的 bnetd 证据有误：`GAMELISTREPLY sent 0 of 0 games` 是 **Nov 27** 的旧日志（bnetd.log 是追加写入，我只按时分秒过滤，没核对日期）。
+- Gemini 核对当天日志：`[AP83] P3_killlaunch` 在 16:43–16:45 一直是 `open (2)`，`sent 1 of 1 games`。Bot 在启动阶段不会下架房间：`SID_STARTADVEX3` 只在 `createGame` / `resetGame` 中发送。
+- 失败的那次（war3 PID 9516）停在 `Code:305`（连接战网对话框），之后从未调用 `ws2_32!connect()`，属于偶发卡住。
+- Gemini 用相同的 RemoteControl 序列复现（`[AP83] p4_repro`，17:21）：二次 `startgame` 正常进入对局。
+- 旧版 `0ef17bf` 的 `executeStartSequence` 与当前一致，不是重构引入的问题。
+- 结论：同房重启本身可用；16:43 那次是 war3 连接战网阶段的偶发卡死。卡死原因不在本任务范围内。
+
+### 12.2 补丁审核
+
+| 补丁 | 内容 | 编译（逐个叠加） | 结论 |
+|---|---|---|---|
+| 4a（Bot） | 二次 `/start` 刷新 120 s 启动保护；已接管的 Launcher 玩家改下发 mode=2；状态已是 STARTING 时不重复广播 | exit=0，0 错误 | 可合入，见注 1 |
+| 4b（Launcher） | `IpcManager` 缓存 connect 重定向端点，`updateGlobalConfigToSharedMemory` 时写回共享内存，cleanup 时清除，避免 `resetIpc()` 后重定向丢失 | exit=0，0 错误 | 可合入 |
+| 4c（Launcher） | cleanup 时清空 `m_lastRoomName`（E-26） | exit=0，0 错误 | 可合入，见注 2 |
+| 4d（Launcher） | `isTargetingMyRoom` 两端 roomId 都非 0 时按 roomId 判定；`handleChatCommand` 只在 `isCreating()` 时回退到 `lastRoomName` | exit=0，0 错误 | 可合入，见注 3 |
+
+注：
+
+1. **mode=2 不会避免重新拉起。** Launcher 的 `handleStartWar3Response` 对 status 1 和 2 走同一个 `RoomManager::startWar3`，只差初始进度（5 / 255），war3 复用仍由 QML 的复用判断决定。
+   - 此外，首次启动时已接管的 Launcher 玩家（例如槽位替换后）也会改收 mode=2。行为基本等价，属于界面细节。
+   - DESIGN 中"避免重复拉起"的说法不准确，但改动无害。
+2. **preserveCreateDialog 下 `m_lastRoomName` 也会被清掉。** 退出 war3 / 战网重登且建房弹窗保留时，cleanup 同样清空它；之后重新 `/host` 时 `createGameRoom` 会重写，影响很小。
+3. **AI 建房不经过 Creating 相位。** AiControl `host` 走 `stepCreateRoom`，相位是 Lobby→Joining，不会进入 Creating，所以 `isCreating()` 回退不会触发。不过这段时间 `createGameRoom` 已执行 `setRoomName(m_lastRoomName)`，`roomName()` 不为空，实际不受影响。
+   - 建议（非必须）：回退条件改为 `isCreating() || isCreateProcessing()`。
+
+### 12.3 实机计划（应用后）
+
+- 4A：建房 → `startgame` → war3 出现后立即 `killgame` → 再次 `startgame` → `room` 显示 `inGame=1`。重复 2–3 次，观察是否再出现 `Code:305` 卡死。
+- 回归：`Test-RoomFlow.ps1 -Rounds 3`、启动中离房、对局中 `killgame`。
+- 4B：离房后 `/leave` 和 `/unhost` 不再带旧房名（看 Bot 日志）。
+
+### 12.4 应用与实机结果（Claude Opus 5.5，2026-12-07 18:00）
+
+- 4a–4d 已应用到工作区（未提交），Bot、Launcher 编译 0 错误，已同步；用户的 Bot 从 `D:\War3Run\War3Bot` 启动，exe 与新构建一致，4a 已生效。
+- `Test-RoomFlow.ps1 -Rounds 3`：PASS（roomId 0x20001/0x10001/0x40001/0x30001）。
+- 同房重启第 1 轮：PASS。
+  - 启动中 `killgame` 后仍留在房间；二次 `startgame` 后进入对局（`inGame=1`）。
+  - Bot 日志出现 `刷新保护倒计时: 113s -> 120s | 来源: executeStartSequence::relaunch` 和 `跳过重复状态广播`，4a 生效。
+- 同房重启第 2 轮：**失败**，用户看到界面卡在 35%，提示"模块注入失败"。经过：
+  1. 18:00:17 二次启动走精确注入：`WaitForInputIdle` 9 ms 就返回，等 200 ms 后 hook.dll 仍未被 load.dll 加载，`injectHookDll` 补注入也失败，于是上报 `LSC_ERR_INJECT_FAILED (142)`。
+  2. `MainUIFunction::reportLaunchError` 执行 `setIsLaunching(false)` 并弹错误框，QML 的 `onLaunchProgress(0)` 随之执行 `notifyLaunchStopped`，相位 Launching → InRoom。
+  3. 随后 `MainUIFunction` 自动切到延迟注入，重新拉起 war3（pid 11000，注入成功），但此时**相位已不是 Launching**。
+  4. 18:00:20 新 war3 用 TestUser01 登录战网，Launcher 自己的战网连接被同账号顶下线，`ClientManager::onDisconnected` → `RoomManager::requestLeave()`；该函数只靠 `isLaunching()` 拦截，此时拦不住，于是执行 cleanup → Lobby，房间丢失。
+- 判断：这是**原有缺陷**，不是阶段 3/4 引入的。
+  - 旧 QML 在 `onLaunchProgress(0)` 时同样写 `RoomManager.isLaunching = false`。
+  - `reportLaunchError` 本来就会调用 `setIsLaunching(false)`。
+  - 延迟注入回退路径从不重新置启动态。
+  - 触发条件是精确注入偶发失败（两次都发生在启动中 kill 之后的重新启动，原因未查）。
+- 待定修法（需改 `functions/MainUIFunction.cpp`，该文件含用户未提交改动）：精确注入失败、且接下来会走延迟注入回退时，不调用 `reportLaunchError`（只记日志、保持启动态）；只有回退也失败时才上报错误。
+
+### 12.5 延迟注入回退修复与复测（Claude Opus 5.5，2026-12-07 18:05–18:12）
+
+修复（`functions/MainUIFunction.{h,cpp}`，只改回退相关逻辑，不动用户原有改动）：
+
+- `continueLaunchGame2` 调用 `launchGameWithPreciseInjection` 前置 `m_deferLaunchErrors = true`。精确注入阶段里所有 `reportLaunchError` 只暂存第一条错误并记日志（`⏸ [启动失败暂存]`），不改启动态、不弹框、不上报 0 进度。
+- 精确注入返回非 0：
+  - 如果走延迟注入回退，丢弃暂存的错误（回退路径自己负责上报）；
+  - 如果因 war3 仍在运行而跳过回退，补报暂存的错误。
+- 精确注入返回 0 但中途有暂存错误：按原行为补报。
+
+复测（Launcher pid 12884，新构建）：
+
+| 测试 | 结果 |
+|---|---|
+| 同房重启 5 轮（启动中 kill → 二次 `startgame` → 进局 → 局中 kill） | 4 轮 PASS；第 2 轮二次启动的 war3 卡在载图（见下） |
+| `Test-RoomFlow.ps1 -Rounds 2` | PASS |
+| `room_phase.log` 拦截 | 无 |
+
+- 本轮 5 次启动都没有出现精确注入失败，所以回退路径**未在实机中触发**，修复只经代码审查和编译验证。
+- 第 2 轮：war3（pid 13996）18:07:21 发 0x1E 进房，Bot 倒计时结束、18:07:26 进入 Loading，此后 war3 一直没发 0x23（GAMELOADED）。hook 日志显示进程存活、scene=6，载图卡住约 2 分钟。
+  - Launcher 侧一直保持 Launching、没有退房，状态机行为正确。
+- 观察：三次二次启动异常都发生在"启动中 kill 后约 7 秒内重新启动"：
+  - 16:43 卡在连接战网（Code 305）；
+  - 18:00 精确注入失败；
+  - 18:07 载图卡住。
+
+  疑似快速 kill/重启后 war3 或 hook 侧有残留状态（共享内存、IPC、文件句柄等）。这超出状态重构范围，建议单独排查。

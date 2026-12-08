@@ -1,0 +1,91 @@
+diff --git a/include/client.h b/include/client.h
+index d2dcd25..64b9415 100644
+--- a/include/client.h
++++ b/include/client.h
+@@ -629,6 +629,7 @@ public:
+   void cancelGame(const QString &stopReason = "CancelGame");                                                                                                                                                    // 取消/解散游戏
+   void resetGame(const QString &stopReason = "ResetGame");                                                                                                                                                      // 重置游戏房间
+   void startProtectionTick(const QString &startFrom);                                                                                                                                                           // 启动保护倒计时
++  void restartProtectionTick(const QString &startFrom);                                                                                                                                                         // 重置并重启保护倒计时（同房重开）
+   void stopProtectionTick(const QString &stopFrom);                                                                                                                                                             // 停止保护倒计时
+   void changeGameCreateInfo(Client *targetClient, const GameCreateInfo &gameCreateInfo);                                                                                                                        // 更改游戏信息
+   bool updateRoomSettings(const QString &roomName, const QString &passWord, const QString &gameMode);                                                                                                           // 热更新房间名/密码/模式
+diff --git a/src/client.cpp b/src/client.cpp
+index 2217910..87b042b 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -4563,7 +4563,13 @@ void Client::executeStartSequence(quint8 current, quint8 required, const QByteAr
+     broadcastChatMessage(startMsg);
+     LOG_CMD_START("⚡ [启动通知] 发送启动信息给玩家...");
+ 
+-    setIsLaunching(true);
++    const bool wasAlreadyLaunching = m_isLaunching;
++    if (wasAlreadyLaunching) {
++        // 同房二次 /start（如玩家启动中 war3 退出后重开）：刷新 120s 启动保护窗口，避免旧倒计时提前到期
++        restartProtectionTick("executeStartSequence::relaunch");
++    } else {
++        setIsLaunching(true);
++    }
+     LOG_CMD_START("⚡ [设置状态] 设置状态为正在启动...");
+ 
+     const QHash<quint8, PlayerData> &players = getPlayers();
+@@ -4608,12 +4614,15 @@ void Client::executeStartSequence(quint8 current, quint8 required, const QByteAr
+ 
+             QString playerName = playerData.name.isEmpty() ? "空" : playerData.name;
+ 
+-            if (playerData.joinSource == Launcher) {
+-                // 标记该玩家当前是否尚未进入魔兽
+-                QString statusTag = (!playerData.isRealConnection) ? " [待拉起 ⏳]" : " [已在魔兽内 ✅]";
+-                LOG_CMD_START(QString("│   ├─ 🚀 [下发启动] 来源: 平台客户端%1 | 模式: 1 (需拉起魔兽) | 玩家名称: %2 | 客户端: %3")
+-                              .arg(statusTag, playerName, playerData.clientId));
++            if (playerData.joinSource == Launcher && !playerData.isRealConnection) {
++                LOG_CMD_START(QString("│   ├─ 🚀 [下发启动] 来源: 平台客户端 [待拉起 ⏳] | 模式: 1 (需拉起魔兽) | 玩家名称: %1 | 客户端: %2")
++                              .arg(playerName, playerData.clientId));
+                 emit sendStartWar3(playerData.clientId, 1, ERR_OK, current, required, whitelistData);
++            } else if (playerData.joinSource == Launcher) {
++                // 多人房重开保护：已接管真实魔兽的队友不再下发 mode=1 避免重复拉起，直接放行
++                LOG_CMD_START(QString("│   ├─ ⚡ [下发就绪] 来源: 平台客户端 [已在魔兽内 ✅] | 模式: 2 (直接放行) | 玩家名称: %1 | 客户端: %2")
++                              .arg(playerName, playerData.clientId));
++                emit sendStartWar3(playerData.clientId, 2, ERR_OK, current, required, whitelistData);
+             } else {
+                 LOG_CMD_START(QString("│   ├─ ⚡ [下发就绪] 来源: 魔兽客户端 | 模式: 2 (直接放行)   | 玩家名称: %1 | 客户端: %2")
+                               .arg(playerName, playerData.clientId));
+@@ -4621,8 +4630,12 @@ void Client::executeStartSequence(quint8 current, quint8 required, const QByteAr
+             }
+         }
+ 
+-        setGameState(GAME_STATE_STARTING);
+-        emit gameStarting(getClientIdsInRoom());
++        if (m_gameState != GAME_STATE_STARTING) {
++            setGameState(GAME_STATE_STARTING);
++            emit gameStarting(getClientIdsInRoom());
++        } else {
++            LOG_CMD_START("ℹ [重开启动] 房间已处于 GAME_STATE_STARTING，跳过重复状态广播（已定向重发 S_C_START_WAR3 并刷新保护计时）");
++        }
+     }
+ }
+ 
+@@ -4674,6 +4687,23 @@ void Client::startProtectionTick(const QString &startFrom)
+     m_protectionTickTimer->start(1000);
+ }
+ 
++void Client::restartProtectionTick(const QString &startFrom)
++{
++    const int prevRemaining = m_protectionRemaining;
++    m_protectionRemaining = m_configProtectionTime;
++
++    if (!m_protectionTickTimer) {
++        m_protectionTickTimer = new QTimer(this);
++        bool ok = connect(m_protectionTickTimer, &QTimer::timeout, this, &Client::onProtectionTick);
++        LOG_CMD_START(QString("🔗 [启动保护] 信号连接状态: %1").arg(ok ? "✅ 成功" : "❌ 失败"));
++    }
++
++    LOG_BOT_TIME(QString("🔄 [启动保护] 刷新保护倒计时: %1s -> %2s | 来源: %3")
++                 .arg(prevRemaining).arg(m_configProtectionTime).arg(startFrom));
++
++    m_protectionTickTimer->start(1000);
++}
++
+ void Client::stopProtectionTick(const QString &stopFrom)
+ {
+     if (m_protectionTickTimer && m_protectionTickTimer->isActive()) {
