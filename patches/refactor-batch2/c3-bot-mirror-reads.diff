@@ -1,0 +1,2189 @@
+diff --git a/include/bot.h b/include/bot.h
+index 460c9b6..a164cd2 100644
+--- a/include/bot.h
++++ b/include/bot.h
+@@ -45,6 +45,44 @@ struct SignalAudit {
+     quint32 triggerCount        = 0;
+ };
+ 
++struct BotSnapshot {
++    quint32             botId = 0;
++    quint64             snapshotSeq = 0;        // 工作线程单调递增序号（同代内判新旧）
++    quint16             roomGeneration = 0;
++    quint16             appliedCreateGen = 0;   // 工作线程最近一次 setupGameInfo 应用的代次（resetGame 不清零，供 F6 判 CreateGame 是否已被处理）
++    Protocol::BotState  state = Protocol::BotState::Disconnected;
++    Protocol::GameState gameState = Protocol::GAME_STATE_IDLE;
++    // 房间信息
++    QString             roomName;
++    QString             hostName;
++    QString             ownerClientId;
++    QString             passWord;
++    QString             gameMode;
++    bool                isSolo = false;
++    bool                hostJoined = false;
++    quint8              currentPlayerCount = 0;
++    quint8              maxPlayers = 10;
++    quint64             createTime = 0;
++    // 待处理任务
++    bool                hasPendingTask = false;
++    QString             pendingTaskClientId;
++    quint64             pendingTaskRequestTime = 0;
++    // Client 运行态快照
++    bool                bnetConnected = false;
++    bool                isLiveMatchActive = false;
++    QString             clientCurrentRoomName;
++    QString             listenAddr;
++    quint16             listenPort = 0;
++    qint64              matchStartTime = 0;
++    int                 humanCount = 0;
++    QStringList         memberClientIds;
++    QStringList         humanPlayerNames;
++    QString             ramUsageStr;
++    QString             assignedThreadCode;
++    quint32             osThreadId = 0;
++};
++Q_DECLARE_METATYPE(BotSnapshot)
++
+ class Bot : public QObject {
+     Q_OBJECT
+ public:
+@@ -182,7 +220,11 @@ public:
+     void setupGameInfo(const QString &clientId, const QString &hostName, const QString &gamename, const QString &gameMode, CommandSource commandSource, bool isSolo = false, const QString &passWord = "", quint16 generation = 0);
+     void setupPendingTask(const QString &hostName, const QString &roomName, const QString &gameMode, const QString &clientId, CommandSource commandSource, bool isSolo = false, const QString &displayName = "CC.Dota.XXX", const QString &passWord = "", quint16 generation = 0);
+ 
++    void emitSnapshotNow();
++    void scheduleSnapshot(bool immediate = false);
++
+ signals:
++    void snapshotUpdated(const BotSnapshot &snapshot);
+     void connected();
+     void destroyed();
+     void enteredChat();
+@@ -238,6 +280,11 @@ public slots:
+ 
+ private:
+     QHash<QString, quint32> m_triggerCounts;
++    quint64 m_snapshotSeq = 0;
++    quint16 m_appliedCreateGen = 0;
++    bool    m_snapshotScheduled = false;
++    qint64  m_lastRamCalcMs = 0;
++    QString m_cachedRamStr = QStringLiteral("0.0 MB");
+ };
+ 
+ #endif // BOT_H
+diff --git a/include/botmanager.h b/include/botmanager.h
+index 09d6898..ffc5561 100644
+--- a/include/botmanager.h
++++ b/include/botmanager.h
+@@ -70,24 +70,114 @@ public:
+     void connectAllBotsToHost();
+     // 掉线恢复：仅重连"在线后掉线"的 Bot（排除手动下线、账号正被玩家使用、已在连接/在线的）
+     int reconnectDroppedBots();
+-    // 主线程独占的 Bot 状态镜像（C2 骨架：调度时间戳 + 房间设置；C3 扩展为完整只读镜像）
++    // 主线程独占的 Bot 状态镜像（C3 完整只读镜像 + 过渡态 PendingCommand + 主线程意图）
++    enum class PendingCommand : quint8 {
++        None = 0,
++        CreateGame,
++        StartGame,
++        Unhost,
++        ResetGame,
++        UpdateRoomSettings,
++        SetIdle,
++        ConnectToHost
++    };
++
+     struct BotMirror {
+         quint32        botId = 0;
+         QPointer<Bot>  botPtr; // 用于防 Bot ID 复用：清理前核对存活实例
+         QString        userName;
++        // 快照单调序号与代次
++        quint64        lastSnapshotSeq = 0;
++        quint16        roomGeneration = 0;
++        // 核心运行状态（由工作线程 BotSnapshot 推送）
++        Protocol::BotState  state = Protocol::BotState::Disconnected;
++        Protocol::GameState gameState = Protocol::GAME_STATE_IDLE;
+         // 调度时间戳（从 Bot 迁出，仅主线程读写）
+         quint64        authenticatedStartTime = 0;
+         quint64        lastBnetKeepAliveTime  = 0;
+         quint64        finishingStartTime     = 0;
+-        // 房间设置意图缓存（由主线程 /roomset 写入）
++        // 房间信息（主线程意图在 createGame / updateBotRoomSettings 时立即写入，工作线程快照按代次合并）
+         QString        roomName;
++        QString        hostName;
++        QString        ownerClientId;
+         QString        passWord;
+         QString        gameMode;
+         bool           isSolo = false;
++        bool           hostJoined = false;
++        quint8         currentPlayerCount = 0;
++        quint8         maxPlayers = 10;
++        quint64        createTime = 0;
++        // 待处理任务
++        bool           hasPendingTask = false;
++        QString        pendingTaskClientId;
++        quint64        pendingTaskRequestTime = 0;
++        // Client 运行态镜像
++        bool           bnetConnected = false;
++        bool           isLiveMatchActive = false;
++        QString        clientCurrentRoomName;
++        QString        listenAddr;
++        quint16        listenPort = 0;
++        qint64         matchStartTime = 0;
++        int            humanCount = 0;
++        QStringList    memberClientIds;
++        QStringList    humanPlayerNames;
++        QString        ramUsageStr = QStringLiteral("0.0 MB");
++        QString        assignedThreadCode;
++        quint32        osThreadId = 0;
++        // 主线程过渡态（消除主线程发命令到工作线程确认快照之间的 7 类逻辑竞态）
++        static constexpr quint64 PENDING_COMMAND_TIMEOUT_MS = 15000;
++        PendingCommand pendingCommand = PendingCommand::None;
++        quint64        pendingCommandTimeMs = 0;
++        quint16        pendingCommandGen = 0;
++        quint16        intentRoomGen = 0;
++
++        PendingCommand livePendingCommand(quint64 nowMs = 0) const {
++            if (pendingCommand == PendingCommand::None) return PendingCommand::None;
++            if (nowMs == 0) nowMs = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch());
++            if (nowMs >= pendingCommandTimeMs && (nowMs - pendingCommandTimeMs >= PENDING_COMMAND_TIMEOUT_MS)) {
++                return PendingCommand::None;
++            }
++            return pendingCommand;
++        }
++        bool hasLivePendingCommand(quint64 nowMs = 0) const {
++            return livePendingCommand(nowMs) != PendingCommand::None;
++        }
++        bool isOccupied(quint64 nowMs = 0) const {
++            return hasPendingTask
++                || livePendingCommand(nowMs) == PendingCommand::CreateGame
++                || (state != Protocol::BotState::Idle
++                    && state != Protocol::BotState::Disconnected
++                    && state != Protocol::BotState::Unregistered);
++        }
++        bool hasRoom() const { return Bot::hasRoom(state); }
++        bool isGameLaunched() const { return Bot::isGameLaunched(state); }
++        bool isClosingRoom() const { return Bot::isClosingRoom(state); }
++        bool isStartPendingOrLaunched(quint64 nowMs = 0) const {
++            return isGameLaunched()
++                || (livePendingCommand(nowMs) == PendingCommand::StartGame && pendingCommandGen == roomGeneration);
++        }
++        bool isCancelOrResetPending(quint64 nowMs = 0) const {
++            const PendingCommand cmd = livePendingCommand(nowMs);
++            return cmd == PendingCommand::Unhost || cmd == PendingCommand::ResetGame;
++        }
++        bool isOwner(const QString &senderClientId, const QString &senderUserName = QString()) const {
++            if (!ownerClientId.isEmpty() && !senderClientId.isEmpty() && ownerClientId == senderClientId) {
++                return true;
++            }
++            if (!hostName.isEmpty() && !senderUserName.isEmpty()
++                && hostName.compare(senderUserName, Qt::CaseInsensitive) == 0) {
++                return true;
++            }
++            return false;
++        }
+     };
+ 
+     const BotMirror *findBotMirror(quint32 botId) const;
++    const BotMirror *findBotMirrorByClient(const Client *client) const;
++    BotMirror mirrorForBot(const QPointer<Bot> &bot) const;
++    bool isBotQuarantined(quint32 botId) const;
+     quint64 finishingStartTimeForBot(quint32 botId) const;
++    void logMirrorStatus() const;
+ 
+     void setManualOffline(quint32 botId, bool manualOffline);
+     // 测试 / 运维：把池状态（空闲/繁忙/初始化中/掉线/手动下线/隔离）逐台写入日志（IPC 命令 poolstatus）
+@@ -165,6 +255,7 @@ public slots:
+     void onBotAuthenticated(QPointer<Bot> bot);
+     void onBotEnteredChat(QPointer<Bot> bot);
+     void onBotPeriodicCheck();
++    void onBotSnapshot(QPointer<Bot> bot, const BotSnapshot &snapshot);
+     void onBotDestroyed(quint32 botId = 0);
+ 
+ signals:
+@@ -269,6 +360,11 @@ private:
+     };
+ 
+     BotMirror &ensureMirror(QPointer<Bot> bot);
++    void recordCreateGameIntent(QPointer<Bot> bot, quint16 generation, const QString &clientId,
++                                const QString &hostName, const QString &roomName,
++                                const QString &gameMode, bool isSolo, const QString &passWord);
++    void markPendingCommand(QPointer<Bot> bot, PendingCommand cmd, quint16 gen = 0);
++    static QString pendingCommandToString(PendingCommand cmd);
+     static bool isPermanentAuthFailure(const QString &reason);
+     void quarantineBot(quint32 botId, const QString &reason);
+     void clearBotQuarantine(quint32 botId);
+diff --git a/src/bot.cpp b/src/bot.cpp
+index 44020db..9dcb13c 100644
+--- a/src/bot.cpp
++++ b/src/bot.cpp
+@@ -31,6 +31,8 @@ Bot::Bot(quint32 id, QString userName, QString passWord)
+     LOG_APP_THREAD(QString("│   ├─ 🏠 Bot 初始依附线程: %1").arg(affinityThreadHex));
+     LOG_APP_THREAD("│   ├─ ℹ 提示: 此时通常在主控线程，稍后将由 BotManager 调度 moveToThread");
+ 
++    qRegisterMetaType<BotSnapshot>("BotSnapshot");
++
+     // 接收
+     connect(War3Bot::instance(), &War3Bot::login, this, &Bot::onBotLogin, Qt::QueuedConnection);
+     connect(War3Bot::instance(), &War3Bot::resetGame, this, &Bot::onBotResetGame, Qt::QueuedConnection);
+@@ -155,6 +157,7 @@ void Bot::resetGame(bool disconnectFlag, const QString &reason, const bool isFor
+     }
+ 
+     LOG_CMD_CANCEL(QString("│   └─ ✅ 重置完成: 游戏数据已完全清空 | 最终状态: %1").arg(finalStateStr), userName);
++    emitSnapshotNow();
+ }
+ 
+ void Bot::setupGameInfo(const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, CommandSource commandSource, bool isSolo, const QString &passWord, quint16 generation)
+@@ -163,6 +166,7 @@ void Bot::setupGameInfo(const QString &clientId, const QString &hostName, const
+ 
+     gameCreateInfo.botId            = id;
+     gameCreateInfo.generation       = generation;
++    m_appliedCreateGen              = generation;
+     gameCreateInfo.isSolo           = isSolo;
+     gameCreateInfo.clientId         = clientId;
+     gameCreateInfo.hostName         = hostName;
+@@ -709,6 +713,7 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+         LOG_WARNING("│   ├─ ⚠ [通信端点] 底层 Client 为空，无法检索端口与地址");
+     }
+ 
++    emitSnapshotNow();
+     emit clientSetupCompleted(targetBot);
+     LOG_BOT_LINK(QString("│   └─ ✅ Bot-%1 引擎构建及信号代理完成").arg(id));
+ }
+@@ -933,6 +938,7 @@ void Bot::afterAddressAndPortChanged(const BotState botState, const QString &roo
+     LOG_NET_PORT(QString("│   └─ 🧵 线程上下文: %1 (%2)").arg(threadName, threadCode));
+ 
+     this->port = port;
++    scheduleSnapshot(false);
+ }
+ 
+ void Bot::afterEnteredChat()
+@@ -985,6 +991,7 @@ void Bot::afterMapLoadSuccess(const QString &mapPath, const QString &mapName, co
+     gameCreateInfo.mapCRC  = mapCRC;
+ 
+     emit gameCreateInfoChanged(client, gameCreateInfo);
++    emitSnapshotNow();
+ }
+ 
+ void Bot::afterGameCreateSuccess(const bool isHotRefresh, const quint16 controlPort, const quint32 serverMapCrc, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, const CommandSource commandSource)
+@@ -1124,6 +1131,7 @@ void Bot::afterVisualHostLeft(QHash<quint8, PlayerData> &players, const QString
+     gameCreateInfo.clientId = newClientId;
+     gameCreateInfo.hostName = newHostName;
+     emit gameCreateInfoChanged(client, gameCreateInfo);
++    emitSnapshotNow();
+ }
+ 
+ void Bot::afterSocketError(const QAbstractSocket::SocketError error, const QString &errorString, const QString &userName, const QString &clientId, const QString &hostName, const QString &roomName, BotState botState, bool &needRemove, bool &taskInterrupted, QString &taskOwnerClientId)
+@@ -1204,18 +1212,21 @@ void Bot::afterPlayerCountChanged(const quint8 count)
+     LOG_BOT_INFO(QString("📊 [玩家数量] 接收到 Bot-%1 的人数更新").arg(id));
+     LOG_BOT_INFO(QString("│   ├─ 🏠 房间: %1").arg(gameCreateInfo.roomName));
+     LOG_BOT_INFO(QString("│   └─ ✅ 结果: 真人玩家数已同步为 %1").arg(count));
++    scheduleSnapshot(false);
+ }
+ 
+ void Bot::afterPlayerJoined(const QString &clientId, const QString &userName)
+ {
+     LOG_CMD_JOIN(QString("🔍 [加入游戏] Bot-%1 收到玩家加入信号 | 玩家: %2 | 客户端: %3 | 机器人当前状态: %5")
+                      .arg(id).arg(userName.isEmpty() ? "未知" : userName, clientId.isEmpty() ? "空" : clientId, botStateToString(state)));
++    scheduleSnapshot(false);
+ }
+ 
+ void Bot::afterPlayerLeft(const QString &clientId, const QString &userName)
+ {
+     LOG_CMD_LEAVE(QString("🔍 [离开游戏] Bot-%1 收到玩家离开信号 | 玩家: %2 | 客户端: %3 | 机器人当前状态: %5")
+                      .arg(id).arg(userName.isEmpty() ? "未知" : userName, clientId.isEmpty() ? "空" : clientId, botStateToString(state)));
++    scheduleSnapshot(false);
+ }
+ 
+ void Bot::afterHostJoinedGame(const QString &clientId, const QString &hostName, const quint64 joinedTime, bool &needResponse)
+@@ -1290,6 +1301,7 @@ void Bot::afterRoomHostChanged(QHash<quint8, PlayerData> &players, const quint8
+     needResponse = true;
+     gameCreateInfo.hostJoined = true;
+     emit gameCreateInfoChanged(client, gameCreateInfo);
++    emitSnapshotNow();
+ }
+ 
+ void Bot::afterGameCreateFail(const GameCreationStatus gameCreationStatus, ErrorCode &errorCode, QString &reason, const QString &clientId, const QString &hostName, const QString &roomName, bool &needRemove)
+@@ -1371,6 +1383,7 @@ void Bot::afterGameStateChanged(const GameState &oldState, const GameState &newS
+     LOG_GAME_STATE(QString("📡 [游戏状态] 房间: %1 | 房主: %2 | 机器人状态: %3 | 游戏状态: [%4] -> [%5] | 发送目标: %6 (共 %7 人)")
+                       .arg(finalRoom, finalHost, botStateToString(state), gameStateToString(oldState), gameStateToString(newState), clientId.isEmpty() ? "全员广播" : clientId)
+                       .arg(clientIds.size()));
++    emitSnapshotNow();
+ }
+ 
+ void Bot::afterReadyStateChanged(const QVariantMap &inReadyData, QVariantMap &outReadyData, QSet<QString> &clientIds)
+@@ -1603,6 +1616,7 @@ void Bot::onBotResetGameCreateInfo(QPointer<Bot> targetBot)
+     }
+     gameCreateInfo = GameCreateInfo();
+     emit gameCreateInfoChanged(client, gameCreateInfo);
++    emitSnapshotNow();
+ }
+ 
+ void Bot::onBotRequestAudit(QPointer<Bot> targetBot, const quint32 index)
+@@ -1717,6 +1731,7 @@ void Bot::onBotUpdateRoomSettings(QPointer<Bot> targetBot, const QString &roomNa
+     if (client) {
+         client->updateRoomSettings(roomName, passWord, gameMode);
+     }
++    emitSnapshotNow();
+ }
+ 
+ void Bot::onBotLogin(QPointer<Bot> targetBot, const QString &userName, const QString &passWord, const QString &server, quint16 port)
+@@ -1878,6 +1893,78 @@ void Bot::onBotCreateGame(QPointer<Bot> targetBot, quint16 generation, const QSt
+     }
+ }
+ 
++void Bot::emitSnapshotNow()
++{
++    m_snapshotScheduled = false;
++
++    BotSnapshot snap;
++    snap.botId                  = id;
++    snap.snapshotSeq            = ++m_snapshotSeq;
++    // 上报工作线程已实际应用的房间代次（setupGameInfo 写入），而非主线程派单时提前推进的原子计数；
++    // appliedCreateGen 在 setupGameInfo 写入且 resetGame 不清零，确保建房失败后 Mirror 立即收敛
++    snap.roomGeneration         = gameCreateInfo.generation;
++    snap.appliedCreateGen       = m_appliedCreateGen;
++    snap.state                  = state;
++    snap.gameState              = gameState;
++    snap.roomName               = gameCreateInfo.roomName;
++    snap.hostName               = gameCreateInfo.hostName;
++    snap.ownerClientId          = gameCreateInfo.clientId;
++    snap.passWord               = gameCreateInfo.passWord;
++    snap.gameMode               = gameCreateInfo.gameMode;
++    snap.isSolo                 = gameCreateInfo.isSolo;
++    snap.hostJoined             = gameCreateInfo.hostJoined;
++    snap.currentPlayerCount     = gameCreateInfo.currentPlayerCount;
++    snap.maxPlayers             = gameCreateInfo.maxPlayers;
++    snap.createTime             = gameCreateInfo.createTime;
++    snap.hasPendingTask         = pendingTask.hasTask;
++    snap.pendingTaskClientId    = pendingTask.clientId;
++    snap.pendingTaskRequestTime = pendingTask.requestTime;
++    snap.assignedThreadCode     = assignedThreadCode;
++    snap.osThreadId             = osThreadId;
++
++    if (client) {
++        snap.bnetConnected         = client->isConnected();
++        snap.isLiveMatchActive     = client->isLiveMatchActive();
++        snap.clientCurrentRoomName = client->currentRoomName();
++        snap.listenAddr            = client->listenAddr();
++        snap.listenPort            = client->getListenPort(false);
++        snap.matchStartTime        = client->matchStartTime();
++        snap.humanCount            = client->getHumanCount();
++        snap.memberClientIds       = client->getClientIdsInRoom();
++        const auto &players        = client->getPlayers();
++        const quint8 botPidVal     = client->getBotPid();
++        for (auto it = players.constBegin(); it != players.constEnd(); ++it) {
++            if (it.key() != botPidVal && !it.value().name.isEmpty()) {
++                snap.humanPlayerNames.append(it.value().name);
++            }
++        }
++    } else {
++        snap.listenPort = port;
++    }
++
++    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
++    if (m_lastRamCalcMs == 0 || (nowMs - m_lastRamCalcMs >= 5000)) {
++        m_lastRamCalcMs = nowMs;
++        m_cachedRamStr = getRamUsageString();
++    }
++    snap.ramUsageStr = m_cachedRamStr;
++
++    emit snapshotUpdated(snap);
++}
++
++void Bot::scheduleSnapshot(bool immediate)
++{
++    if (immediate) {
++        emitSnapshotNow();
++        return;
++    }
++    if (m_snapshotScheduled) {
++        return;
++    }
++    m_snapshotScheduled = true;
++    QTimer::singleShot(0, this, &Bot::emitSnapshotNow);
++}
++
+ void Bot::setState(const BotState newState)
+ {
+     if (!client) return;
+@@ -1886,6 +1973,7 @@ void Bot::setState(const BotState newState)
+     BotState oldState = state;
+     state = newState;
+ 
++    emitSnapshotNow();
+     emit stateChanged(oldState, newState, userName, assignedThreadName, assignedThreadCode, port);
+     const quint32 reportRoomId = hasRoom(newState) ? makeRoomId(id, gameCreateInfo.generation) : 0;
+     emit requestReportBotInfo(gameCreateInfo.roomName, gameCreateInfo.hostName, userName, client->listenAddr(), client->listenPort(), newState, client->isLocal(), reportRoomId);
+diff --git a/src/botmanager.cpp b/src/botmanager.cpp
+index 6ffc301..5dab47e 100644
+--- a/src/botmanager.cpp
++++ b/src/botmanager.cpp
+@@ -137,6 +137,8 @@ BotManager::BotManager(QObject *parent) : QObject(parent)
+     m_threadCount = QThread::idealThreadCount();
+     if (m_threadCount <= 0) m_threadCount = 4;
+ 
++    qRegisterMetaType<BotSnapshot>("BotSnapshot");
++
+     LOG_APP_THREAD(QString("│   ├─ 🚀 正在初始化工作线程池，分片总数: %1").arg(m_threadCount));
+ 
+     for (int i = 0; i < m_threadCount; ++i) {
+@@ -467,12 +469,231 @@ const BotManager::BotMirror *BotManager::findBotMirror(quint32 botId) const
+     return (it != m_botMirrors.constEnd()) ? &it.value() : nullptr;
+ }
+ 
++const BotManager::BotMirror *BotManager::findBotMirrorByClient(const Client *client) const
++{
++    if (!client) return nullptr;
++    for (const QPointer<Bot> &b : qAsConst(m_bots)) {
++        if (b && b->client == client) {
++            return findBotMirror(b->id);
++        }
++    }
++    return nullptr;
++}
++
++BotManager::BotMirror BotManager::mirrorForBot(const QPointer<Bot> &bot) const
++{
++    if (!bot) return BotMirror();
++    auto it = m_botMirrors.constFind(bot->id);
++    if (it != m_botMirrors.constEnd() && it.value().botPtr == bot) {
++        return it.value();
++    }
++    BotMirror fallback;
++    fallback.botId = bot->id;
++    fallback.botPtr = bot;
++    fallback.userName = bot->userName;
++    return fallback;
++}
++
++bool BotManager::isBotQuarantined(quint32 botId) const
++{
++    return m_quarantinedBots.contains(botId);
++}
++
+ quint64 BotManager::finishingStartTimeForBot(quint32 botId) const
+ {
+     const BotMirror *m = findBotMirror(botId);
+     return m ? m->finishingStartTime : 0;
+ }
+ 
++QString BotManager::pendingCommandToString(PendingCommand cmd)
++{
++    switch (cmd) {
++    case PendingCommand::None:               return QStringLiteral("None");
++    case PendingCommand::CreateGame:         return QStringLiteral("CreateGame");
++    case PendingCommand::StartGame:          return QStringLiteral("StartGame");
++    case PendingCommand::Unhost:             return QStringLiteral("Unhost");
++    case PendingCommand::ResetGame:          return QStringLiteral("ResetGame");
++    case PendingCommand::UpdateRoomSettings: return QStringLiteral("UpdateRoomSettings");
++    case PendingCommand::SetIdle:            return QStringLiteral("SetIdle");
++    case PendingCommand::ConnectToHost:      return QStringLiteral("ConnectToHost");
++    }
++    return QStringLiteral("Unknown");
++}
++
++void BotManager::markPendingCommand(QPointer<Bot> bot, PendingCommand cmd, quint16 gen)
++{
++    if (!bot) return;
++    BotMirror &m = ensureMirror(bot);
++    m.pendingCommand = cmd;
++    m.pendingCommandTimeMs = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch());
++    m.pendingCommandGen = (gen != 0) ? gen : bot->currentRoomGeneration();
++}
++
++void BotManager::recordCreateGameIntent(QPointer<Bot> bot, quint16 generation, const QString &clientId,
++                                        const QString &hostName, const QString &roomName,
++                                        const QString &gameMode, bool isSolo, const QString &passWord)
++{
++    if (!bot) return;
++    const quint64 nowMs = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch());
++    BotMirror &m = ensureMirror(bot);
++    m.roomGeneration       = generation;
++    m.intentRoomGen        = generation;
++    m.roomName             = roomName;
++    m.hostName             = hostName;
++    m.ownerClientId        = clientId;
++    m.passWord             = passWord;
++    m.gameMode             = gameMode;
++    m.isSolo               = isSolo;
++    m.hostJoined           = false;
++    m.currentPlayerCount   = 0;
++    m.createTime           = nowMs;
++    m.pendingCommand       = PendingCommand::CreateGame;
++    m.pendingCommandTimeMs = nowMs;
++    m.pendingCommandGen    = generation;
++}
++
++void BotManager::onBotSnapshot(QPointer<Bot> bot, const BotSnapshot &snap)
++{
++    if (!bot || bot->id != snap.botId) {
++        return;
++    }
++
++    BotMirror &m = ensureMirror(bot);
++    if (m.botPtr != bot) {
++        return;
++    }
++
++    // 丢弃旧序号快照（单调递增序号保证同代内严格有序）
++    if (snap.snapshotSeq <= m.lastSnapshotSeq) {
++        return;
++    }
++    m.lastSnapshotSeq = snap.snapshotSeq;
++
++    // 始终更新与房间代次正交的运行态字段
++    m.bnetConnected      = snap.bnetConnected;
++    m.listenAddr         = snap.listenAddr;
++    m.listenPort         = snap.listenPort;
++    m.ramUsageStr        = snap.ramUsageStr;
++    m.assignedThreadCode = snap.assignedThreadCode;
++    m.osThreadId         = snap.osThreadId;
++
++    // 检查是否仍处于主线程已发 CreateGame / UpdateRoomSettings 但工作线程尚未追上的意图窗口
++    const quint64 nowMs = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch());
++    const PendingCommand activeCmd = m.livePendingCommand(nowMs);
++    if (activeCmd == PendingCommand::None && m.pendingCommand != PendingCommand::None) {
++        m.pendingCommand = PendingCommand::None;
++    }
++
++    // F6：createInFlight 只看工作线程是否已处理过本次建房（snap.appliedCreateGen != m.intentRoomGen）。
++    // 一旦工作线程执行过 setupGameInfo（哪怕随后建房失败 resetGame 将 roomGeneration 归零），
++    // appliedCreateGen 仍等于 intentRoomGen，快照里的房间字段即为事实，直接采用并清除 CreateGame。
++    const bool createInFlight = (activeCmd == PendingCommand::CreateGame)
++        && (snap.appliedCreateGen != m.intentRoomGen);
++    const bool roomSetInFlight = (activeCmd == PendingCommand::UpdateRoomSettings)
++        && (snap.roomGeneration == m.intentRoomGen)
++        && (snap.roomName != m.roomName || snap.passWord != m.passWord || snap.gameMode != m.gameMode);
++
++    // 核心状态更新
++    m.state                  = snap.state;
++    m.gameState              = snap.gameState;
++    m.hasPendingTask         = snap.hasPendingTask;
++    m.pendingTaskClientId    = snap.pendingTaskClientId;
++    m.pendingTaskRequestTime = snap.pendingTaskRequestTime;
++    m.isLiveMatchActive      = snap.isLiveMatchActive;
++    m.clientCurrentRoomName  = snap.clientCurrentRoomName;
++    m.matchStartTime         = snap.matchStartTime;
++    m.humanCount             = snap.humanCount;
++    m.memberClientIds        = snap.memberClientIds;
++    m.humanPlayerNames       = snap.humanPlayerNames;
++    m.hostJoined             = snap.hostJoined;
++    m.currentPlayerCount     = snap.currentPlayerCount;
++    m.maxPlayers             = snap.maxPlayers;
++
++    if (!createInFlight && !roomSetInFlight) {
++        m.roomGeneration = snap.roomGeneration;
++        m.roomName       = snap.roomName;
++        m.hostName       = snap.hostName;
++        m.ownerClientId  = snap.ownerClientId;
++        m.passWord       = snap.passWord;
++        m.gameMode       = snap.gameMode;
++        m.isSolo         = snap.isSolo;
++        if (snap.createTime > 0 || !Bot::hasRoom(snap.state)) {
++            m.createTime = snap.createTime;
++        }
++    }
++
++    // 确认并清除已落地的 PendingCommand
++    switch (activeCmd) {
++    case PendingCommand::CreateGame:
++        if (snap.appliedCreateGen == m.intentRoomGen
++            && (Bot::hasRoom(snap.state)
++                || ((snap.state == BotState::Finishing || snap.state == BotState::Idle || snap.state == BotState::Disconnected)
++                    && !snap.hasPendingTask))) {
++            m.pendingCommand = PendingCommand::None;
++        }
++        break;
++    case PendingCommand::StartGame:
++        if (Bot::isGameLaunched(snap.state) || snap.state == BotState::Finishing || snap.state == BotState::Idle || snap.state == BotState::Disconnected) {
++            m.pendingCommand = PendingCommand::None;
++        }
++        break;
++    case PendingCommand::Unhost:
++    case PendingCommand::ResetGame:
++        if (snap.state == BotState::Finishing || snap.state == BotState::Idle || snap.state == BotState::Disconnected) {
++            m.pendingCommand = PendingCommand::None;
++        }
++        break;
++    case PendingCommand::UpdateRoomSettings:
++        if (!roomSetInFlight) {
++            m.pendingCommand = PendingCommand::None;
++        }
++        break;
++    case PendingCommand::SetIdle:
++        if (snap.state == BotState::Idle || snap.state == BotState::Disconnected || Bot::hasRoom(snap.state)) {
++            m.pendingCommand = PendingCommand::None;
++        }
++        break;
++    case PendingCommand::ConnectToHost:
++        if (snap.state != BotState::Disconnected) {
++            m.pendingCommand = PendingCommand::None;
++        }
++        break;
++    case PendingCommand::None:
++        break;
++    }
++}
++
++void BotManager::logMirrorStatus() const
++{
++    int mismatchCount = 0;
++    LOG_APP_RUN(QString("🪞 [镜像状态] 总数: %1 | Mirror表: %2 | 空闲池: %3 | 忙碌池: %4")
++                    .arg(m_bots.size()).arg(m_botMirrors.size()).arg(m_idleBots.size()).arg(m_busyBots.size()));
++    for (const QPointer<Bot> &bot : qAsConst(m_bots)) {
++        if (!bot) continue;
++        const BotMirror m = mirrorForBot(bot);
++        const bool inIdle = m_idleBots.contains(bot);
++        const bool inBusy = m_busyBots.contains(bot);
++        const PendingCommand liveCmd = m.livePendingCommand();
++        const bool poolOk = !(inIdle && inBusy)
++            && (!inIdle || m.state == BotState::Idle || liveCmd == PendingCommand::SetIdle)
++            && (!inBusy || m.state != BotState::Idle || liveCmd != PendingCommand::None);
++        if (!poolOk) {
++            ++mismatchCount;
++        }
++        LOG_APP_RUN(QString("🪞 [镜像状态] Bot-%1 (%2) | mirror=%3 | gen=%4 | seq=%5 | pending=%6 | room=%7 | pool=%8 | ok=%9")
++                        .arg(bot->id)
++                        .arg(bot->userName,
++                             Bot::botStateToString(m.state))
++                        .arg(m.roomGeneration)
++                        .arg(m.lastSnapshotSeq)
++                        .arg(pendingCommandToString(m.pendingCommand),
++                             m.roomName.isEmpty() ? QStringLiteral("-") : m.roomName,
++                             inIdle ? QStringLiteral("idle") : (inBusy ? QStringLiteral("busy") : QStringLiteral("none")),
++                             poolOk ? QStringLiteral("1") : QStringLiteral("0")));
++    }
++    LOG_APP_RUN(QString("🪞 [镜像汇总] mismatch=%1").arg(mismatchCount));
++}
++
+ BotManager::BotMirror &BotManager::ensureMirror(QPointer<Bot> bot)
+ {
+     const quint32 botId = bot ? bot->id : 0;
+@@ -521,8 +742,13 @@ int BotManager::reconnectDroppedBots()
+             LOG_INFO(QString("│   ├─ ⏭ Bot-%1 (%2) 已被隔离，跳过").arg(botId).arg(name));
+             continue;
+         }
+-        if (bot->state != BotState::Disconnected) {
+-            LOG_INFO(QString("│   ├─ ⏭ Bot-%1 (%2) 当前状态 %3，无需重连").arg(botId).arg(name, Bot::botStateToString(bot->state)));
++        const BotMirror m = mirrorForBot(bot);
++        if (m.state != BotState::Disconnected) {
++            LOG_INFO(QString("│   ├─ ⏭ Bot-%1 (%2) 当前状态 %3，无需重连").arg(botId).arg(name, Bot::botStateToString(m.state)));
++            continue;
++        }
++        if (m.livePendingCommand() == PendingCommand::ConnectToHost) {
++            LOG_INFO(QString("│   ├─ ⏭ Bot-%1 (%2) 已有重连指令在途，跳过").arg(botId).arg(name));
+             continue;
+         }
+         PlayerInfo onlinePlayer;
+@@ -534,8 +760,11 @@ int BotManager::reconnectDroppedBots()
+ 
+         LOG_INFO(QString("│   ├─ 📅 [连接任务] Bot-%1 (%2) 已排队，预计延迟 %3ms 后启动").arg(botId).arg(name).arg(delay));
+         QTimer::singleShot(delay, this, [this, bot, botId, name]() {
+-            if (bot && bot->state == BotState::Disconnected) {
++            if (!bot) return;
++            const BotMirror cur = mirrorForBot(bot);
++            if (cur.state == BotState::Disconnected && cur.livePendingCommand() != PendingCommand::ConnectToHost) {
+                 LOG_BOT_LINK(QString("⚡ [掉线恢复] Bot-%1 (%2) 正在发起连接...").arg(botId).arg(name));
++                markPendingCommand(bot, PendingCommand::ConnectToHost);
+                 emit connectToHost(bot, m_targetServer, m_targetPort);
+             }
+         });
+@@ -936,6 +1165,11 @@ void BotManager::setupBotConnections(QPointer<Bot> bot)
+     // 33. 游戏列表更新
+     checkConnect(connect(bot, &Bot::gameListUpdated, this, &BotManager::gameListUpdated), "gameListUpdated");
+ 
++    // 34. 工作线程只读状态快照 -> 主线程 BotMirror
++    checkConnect(connect(bot, &Bot::snapshotUpdated, this, [this, bot](const BotSnapshot &snapshot) {
++                     onBotSnapshot(bot, snapshot);
++                 }, Qt::QueuedConnection), "snapshotUpdated");
++
+     LOG_BOT_LINK(QString("│   │  ✅ Bot-%1 全部信号隧道建立完毕").arg(bot->id));
+ }
+ 
+@@ -962,15 +1196,17 @@ bool BotManager::selectBotAndCreateGame(const QString &clientId, const QString &
+ 
+     while (!m_idleBots.isEmpty()) {
+         QPointer<Bot> idleBot = m_idleBots.takeFirst();
+-
+-        if (idleBot) {
+-            targetBot = idleBot;
+-            if (!m_busyBots.contains(targetBot)) {
+-                m_busyBots.append(targetBot);
+-            }
+-            LOG_CMD_HOST(QString("   ✅ [成功选中] 空闲机器人: [%1]").arg(idleBot->userName));
+-            break;
++        if (!idleBot) continue;
++        const BotMirror m = mirrorForBot(idleBot);
++        if (m.state != BotState::Idle || m.hasPendingTask || m.hasLivePendingCommand()) {
++            continue;
++        }
++        targetBot = idleBot;
++        if (!m_busyBots.contains(targetBot)) {
++            m_busyBots.append(targetBot);
+         }
++        LOG_CMD_HOST(QString("   ✅ [成功选中] 空闲机器人: [%1]").arg(idleBot->userName));
++        break;
+     }
+ 
+     if (targetBot) {
+@@ -1004,6 +1240,7 @@ bool BotManager::selectBotAndCreateGame(const QString &clientId, const QString &
+     }
+ 
+     const quint16 generation = targetBot->advanceRoomGeneration();
++    recordCreateGameIntent(targetBot, generation, clientId, hostName, roomName, gameMode, isSolo, passWord);
+     emit createGame(targetBot, generation, clientId, hostName, roomName, gameMode, commandSource, isSolo, m_botDisplayName, passWord);
+     LOG_CMD_HOST(QString("   📥 [任务分发] 信号已发送至 Bot-%1 (%2) 的专属线程 (gen=%3)")
+                      .arg(targetBot->id).arg(targetBot->userName).arg(generation));
+@@ -1055,7 +1292,7 @@ bool BotManager::addBotAndCreateGame(const QString &clientId, const QString &hos
+     }
+ 
+     // 5. 初始化主线程 Mirror 并绑定信号
+-    ensureMirror(bot);
++    recordCreateGameIntent(bot, generation, clientId, hostName, roomName, gameMode, isSolo, passWord);
+     setupBotConnections(bot);
+ 
+     // 6. 移到工作线程
+@@ -1443,18 +1680,18 @@ bool BotManager::isRoomExist(const QString &roomName)
+             LOG_BOT_CHECK(QString("   🧹 [延迟清理/仅陈旧键] 移除旧房名键 [%1]，保留 Bot-%2 当前房间 [%3]")
+                               .arg(lowerName)
+                               .arg(bot ? bot->id : 0)
+-                              .arg(bot ? bot->gameCreateInfo.roomName : QStringLiteral("空")));
++                              .arg(bot ? mirrorForBot(bot).roomName : QStringLiteral("空")));
+             return false;
+         }
+ 
+         LOG_BOT_CHECK(QString("   🧹 [延迟清理] 发现房间名 [%1] 的映射已失效 (Bot状态: %2)，正在自动移除...")
+-                          .arg(lowerName, bot ? Bot::botStateToString(bot->state) : "空"));
++                          .arg(lowerName, bot ? Bot::botStateToString(mirrorForBot(bot).state) : "空"));
+ 
+         // 同步注销该 Bot 关联的房间与会话索引
+         if (bot) {
+             unbindRoom(bot, 0, lowerName, "isRoomExist-GhostRoom");
+             LOG_BOT_FIND(QString("   🧹 [映射移除] 发现房间名 [%1] 的映射已失效 (Bot状态: %2)，正在自动移除...")
+-                             .arg(lowerName, bot ? Bot::botStateToString(bot->state) : "空"));
++                             .arg(lowerName, bot ? Bot::botStateToString(mirrorForBot(bot).state) : "空"));
+         } else {
+             QWriteLocker locker(&m_botMapLock);
+             auto itNull = m_roomNameToBot.find(lowerName);
+@@ -1474,42 +1711,46 @@ bool BotManager::isGhostBot(QPointer<Bot> bot, quint64 now) const
+     // 1. 指针已析构/为空，必定是幽灵
+     if (!bot) return true;
+ 
++    const BotMirror m = mirrorForBot(bot);
++
++    // 过渡态保护：主线程刚发出 CreateGame / Unhost / ResetGame 尚未收到工作线程确认快照时（15s 内），
++    // 不误判为幽灵（防止重复发 resetGame/unbindRoom 或误把带意图房名的 Idle Bot 当脏数据）
++    const PendingCommand liveCmd = m.livePendingCommand(now);
++    if (liveCmd == PendingCommand::CreateGame
++        || liveCmd == PendingCommand::Unhost
++        || liveCmd == PendingCommand::ResetGame) {
++        return false;
++    }
++
+     // 2. 物理连接已断开，但依然存在于活跃/工作表中的幽灵
+-    if (bot->state == BotState::Disconnected) {
++    if (m.state == BotState::Disconnected) {
+         return true;
+     }
+ 
+     // 3. 已经在 Idle（空闲）状态，但身上残留了旧房间/旧房主信息的脏数据幽灵
+-    if (bot->state == BotState::Idle) {
+-        if (!bot->gameCreateInfo.clientId.isEmpty() ||
+-            !bot->gameCreateInfo.roomName.isEmpty() ||
+-            !bot->gameCreateInfo.hostName.isEmpty())
++    if (m.state == BotState::Idle) {
++        if (!m.ownerClientId.isEmpty() ||
++            !m.roomName.isEmpty() ||
++            !m.hostName.isEmpty())
+         {
+             return true;
+         }
+     }
+ 
+     // 4. Creating（创建中）超时幽灵（超过 15 秒仍未完成建房）
+-    if (bot->state == BotState::Creating) {
+-        quint64 createStartTime = 0;
+-        if (bot->pendingTask.hasTask) {
+-            createStartTime = bot->pendingTask.requestTime;
+-        } else {
+-            createStartTime = bot->gameCreateInfo.createTime;
+-        }
++    if (m.state == BotState::Creating) {
++        quint64 createStartTime = m.hasPendingTask ? m.pendingTaskRequestTime : m.createTime;
+         const quint64 CREATING_TIMEOUT_MS = 15000;
+ 
+-        // 时间戳有效且超时；若时间戳丢失(0)但状态处于Creating，视情况设定保护或判定为幽灵
+-        if (createStartTime > 0 && (now - createStartTime > CREATING_TIMEOUT_MS)) {
++        if (createStartTime > 0 && now >= createStartTime && (now - createStartTime > CREATING_TIMEOUT_MS)) {
+             return true;
+         }
+     }
+ 
+     // 5. Finishing（解散中）超时幽灵（超过 20 秒仍未完成清理）
+-    if (bot->state == BotState::Finishing && !bot->pendingTask.hasTask) {
++    if (m.state == BotState::Finishing && !m.hasPendingTask) {
+         const quint64 FINISHING_TIMEOUT_MS = 20000;
+-        const quint64 finStart = finishingStartTimeForBot(bot->id);
+-        if (finStart > 0 && (now - finStart > FINISHING_TIMEOUT_MS)) {
++        if (m.finishingStartTime > 0 && now >= m.finishingStartTime && (now - m.finishingStartTime > FINISHING_TIMEOUT_MS)) {
+             return true;
+         }
+     }
+@@ -1524,26 +1765,31 @@ BotManager::GhostRoomKind BotManager::classifyGhostRoom(QPointer<Bot> bot, const
+         return GhostRoomKind::WholeRoom;
+     }
+ 
++    const BotMirror m = mirrorForBot(bot);
++    if (m.livePendingCommand(now) == PendingCommand::CreateGame) {
++        return GhostRoomKind::None;
++    }
++
+     // 2. Bot 不在任何正常业务的进行中状态
+-    if (!bot->hasRoom()) {
++    if (!m.hasRoom()) {
+         return GhostRoomKind::WholeRoom;
+     }
+ 
+     // 3. 保护期判定：如果在 Creating 正常时间窗口内（未超时）且正在挂起任务，允许信息暂时为空
+-    if (bot->state == BotState::Creating && bot->pendingTask.hasTask) {
++    if (m.state == BotState::Creating && m.hasPendingTask) {
+         return GhostRoomKind::None;
+     }
+ 
+     // 4. 关键信息缺失校验
+-    if (bot->gameCreateInfo.clientId.isEmpty() ||
+-        bot->gameCreateInfo.hostName.isEmpty() ||
+-        bot->gameCreateInfo.roomName.isEmpty())
++    if (mirrorForBot(bot).ownerClientId.isEmpty() ||
++        mirrorForBot(bot).hostName.isEmpty() ||
++        mirrorForBot(bot).roomName.isEmpty())
+     {
+         return GhostRoomKind::WholeRoom;
+     }
+ 
+     // 5. 校验映射键与实际绑定的房名是否一致（大小写不敏感）：Bot 房间仍有效，仅该映射键陈旧
+-    if (bot->gameCreateInfo.roomName.compare(mappedName, Qt::CaseInsensitive) != 0) {
++    if (mirrorForBot(bot).roomName.compare(mappedName, Qt::CaseInsensitive) != 0) {
+         return GhostRoomKind::StaleKey;
+     }
+ 
+@@ -1563,11 +1809,11 @@ void BotManager::cleanupGhostBots()
+     for (const QPointer<Bot> &bot : qAsConst(m_bots)) {
+         if (!bot) continue;
+ 
+-        if (bot->state == BotState::Disconnected) {
+-            unbindRoom(bot, 0, bot->gameCreateInfo.roomName, "cleanupGhostBots-Disconnected");
++        if (mirrorForBot(bot).state == BotState::Disconnected) {
++            unbindRoom(bot, 0, mirrorForBot(bot).roomName, "cleanupGhostBots-Disconnected");
+             LOG_BOT_FIND(QString("🧹 [移除映射] Bot-%1 (状态: %2) 当前已经断开连接！")
+-                             .arg(bot->id).arg(bot->botStateToString(bot->state)));
+-            if (!bot->gameCreateInfo.clientId.isEmpty() || !bot->gameCreateInfo.roomName.isEmpty()) {
++                             .arg(bot->id).arg(Bot::botStateToString(mirrorForBot(bot).state)));
++            if (!mirrorForBot(bot).ownerClientId.isEmpty() || !mirrorForBot(bot).roomName.isEmpty()) {
+                 emit resetGameCreateInfo(bot);
+             }
+         }
+@@ -1584,15 +1830,15 @@ void BotManager::cleanupGhostBots()
+ 
+         // 走到这里说明该 Busy Bot 属于超时幽灵：
+         LOG_BOT_CHECK(QString("👻 [幽灵清理] Bot-%1 (状态: %2) 触发超时解脱！")
+-                          .arg(bot->id).arg(bot->botStateToString(bot->state)));
++                          .arg(bot->id).arg(Bot::botStateToString(mirrorForBot(bot).state)));
+ 
+         // 1. 如果是 Creating 挂起的申请人，下发建房超时错误包
+-        if (bot->state == BotState::Creating) {
++        if (mirrorForBot(bot).state == BotState::Creating) {
+             QString notifyClientId;
+-            if (bot->pendingTask.hasTask) {
+-                notifyClientId = bot->pendingTask.clientId;
++            if (mirrorForBot(bot).hasPendingTask) {
++                notifyClientId = mirrorForBot(bot).pendingTaskClientId;
+             } else {
+-                notifyClientId = bot->gameCreateInfo.clientId;
++                notifyClientId = mirrorForBot(bot).ownerClientId;
+             }
+             if (!notifyClientId.isEmpty() && NetManager::instance()) {
+                 NetManager::instance()->sendMessageToClient(notifyClientId, S_C_ERROR, ERR_TASK_TIMEOUT, 0,
+@@ -1602,9 +1848,9 @@ void BotManager::cleanupGhostBots()
+         }
+ 
+         // 2. 解除全局映射并重置创建信息
+-        unbindRoom(bot, 0, bot->gameCreateInfo.roomName, "cleanupGhostBots-BusyTimeout");
++        unbindRoom(bot, 0, mirrorForBot(bot).roomName, "cleanupGhostBots-BusyTimeout");
+         LOG_BOT_FIND(QString("👻 [映射清理] Bot-%1 (状态: %2) 在当前繁忙池处于幽灵状态！")
+-                         .arg(bot->id).arg(bot->botStateToString(bot->state)));
++                         .arg(bot->id).arg(Bot::botStateToString(mirrorForBot(bot).state)));
+         emit resetGameCreateInfo(bot);
+ 
+         // 3. 强制重置游戏逻辑并踢回 Idle
+@@ -1621,11 +1867,11 @@ void BotManager::cleanupGhostBots()
+         if (isGhostBot(bot, now)) {
+             LOG_BOT_CHECK(QString("🧹 [状态纠错] Bot-%1 已是 Idle 但残留房间映射 [%2]，清理残留数据。")
+                               .arg(bot->id)
+-                              .arg(bot->gameCreateInfo.roomName));
++                              .arg(mirrorForBot(bot).roomName));
+ 
+-            unbindRoom(bot, 0, bot->gameCreateInfo.roomName, "cleanupGhostBots-IdleDirtyData");
++            unbindRoom(bot, 0, mirrorForBot(bot).roomName, "cleanupGhostBots-IdleDirtyData");
+             LOG_BOT_FIND(QString("👻 [映射清理] Bot-%1 (状态: %2) 在当前空闲池处于幽灵状态！")
+-                             .arg(bot->id).arg(bot->botStateToString(bot->state)));
++                             .arg(bot->id).arg(Bot::botStateToString(mirrorForBot(bot).state)));
+             emit resetGameCreateInfo(bot);
+         }
+     }
+@@ -1666,21 +1912,21 @@ void BotManager::cleanupGhostRooms()
+             LOG_BOT_CHECK(QString("🧹 移除陈旧房名键: [%1] -> Bot: %2 (当前房名: [%3])")
+                               .arg(roomKey,
+                                    bot ? bot->userName : "Null",
+-                                   bot ? bot->gameCreateInfo.roomName : "N/A"));
++                                   bot ? mirrorForBot(bot).roomName : "N/A"));
+             continue;
+         }
+ 
+         LOG_BOT_CHECK(QString("🧹 移除失效房名映射: [%1] -> Bot: %2 (状态: %3)")
+                           .arg(roomKey,
+                                bot ? bot->userName : "Null",
+-                               bot ? bot->botStateToString(bot->state) : "N/A"));
++                               bot ? Bot::botStateToString(mirrorForBot(bot).state) : "N/A"));
+ 
+         if (bot) {
+             unbindRoom(bot, 0, roomKey, "cleanupGhostRooms");
+             LOG_BOT_FIND(QString("🧹 [移除映射] Key: %1 -> Bot: %2 (状态: %3)")
+-                             .arg(roomKey, bot->userName, bot->botStateToString(bot->state)));
++                             .arg(roomKey, bot->userName, Bot::botStateToString(mirrorForBot(bot).state)));
+ 
+-            QString ghostHostId = bot->gameCreateInfo.clientId;
++            QString ghostHostId = mirrorForBot(bot).ownerClientId;
+             if (!ghostHostId.isEmpty()) {
+                 syncPlayerStateForRoom(ghostHostId, bot, 0, PlayerState::Lobby, QString(), QString(), true);
+             }
+@@ -1709,21 +1955,21 @@ QPointer<Bot> BotManager::cleanupUserGhostSession(const QString &clientId, const
+ 
+     // 1. 如果机器人正在启动、游戏中、或者正常在房间等待 (Waiting / Reserved)
+     // 说明玩家就是在正规流程的房间里，绝对不是幽灵连接！不能清理！
+-    bool isInActiveRoom = (existingBot->state == BotState::Started ||
+-                           existingBot->state == BotState::Starting ||
+-                           existingBot->state == BotState::Waiting ||
+-                           existingBot->state == BotState::Reserved);
++    bool isInActiveRoom = (mirrorForBot(existingBot).state == BotState::Started ||
++                           mirrorForBot(existingBot).state == BotState::Starting ||
++                           mirrorForBot(existingBot).state == BotState::Waiting ||
++                           mirrorForBot(existingBot).state == BotState::Reserved);
+ 
+     if (isInActiveRoom) {
+         LOG_INFO(QString("ℹ [跳过清理] 玩家 %1 处于活跃房间中 (Bot-%2, 状态: %3)")
+-                     .arg(userName).arg(existingBot->id).arg(existingBot->botStateToString(existingBot->state)));
++                     .arg(userName).arg(existingBot->id).arg(Bot::botStateToString(mirrorForBot(existingBot).state)));
+         return existingBot;
+     }
+ 
+     // 2. 只有当 Bot 自身处于异常/断开/未定义状态，且玩家客户端状态为 0 时，才判定为残留幽灵并回收
+     if (flag == 0) {
+         LOG_BOT_CHECK(QString("👻 [幽灵清理] 检测到玩家 %1 的残留孤儿会话 (Bot-%2, State:%3)，执行强制重置")
+-                          .arg(userName).arg(existingBot->id).arg(existingBot->botStateToString(existingBot->state)));
++                          .arg(userName).arg(existingBot->id).arg(Bot::botStateToString(mirrorForBot(existingBot).state)));
+         unbindPlayer(clientId, userName, existingBot, 0, "cleanupUserGhostSession");
+ 
+         if (existingBot->client) {
+@@ -1761,12 +2007,12 @@ QPointer<Bot> BotManager::findBotByRoomName(const QString &roomName, const bool
+         if (isGhostRoom(bot, lowerName, now)) {
+             LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但房间 [%2] 属于残留幽灵房间 (Bot状态: %3)")
+                              .arg(bot->id)
+-                             .arg(roomName, Bot::botStateToString(bot->state)));
++                             .arg(roomName, Bot::botStateToString(mirrorForBot(bot).state)));
+             return nullptr;
+         }
+ 
+         // 3. 占用状态过滤
+-        bool occupied = bot->isOccupied();
++        bool occupied = mirrorForBot(bot).isOccupied();
+         if (onlyOccupied && !occupied) {
+             LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1 (房间: [%2])，但处于非占用/空闲状态 (onlyOccupied=True)")
+                              .arg(bot->id)
+@@ -1805,15 +2051,15 @@ QPointer<Bot> BotManager::findBotByHostName(const QString &hostName, const bool
+     }
+ 
+     if (bot) {
+-        bool occupied   = bot->isOccupied();
++        bool occupied   = mirrorForBot(bot).isOccupied();
+         bool stateValid = !onlyOccupied || occupied;
+-        bool nameSet    = !bot->gameCreateInfo.roomName.isEmpty();
+-        bool hostSet    = !bot->gameCreateInfo.hostName.isEmpty();
++        bool nameSet    = !mirrorForBot(bot).roomName.isEmpty();
++        bool hostSet    = !mirrorForBot(bot).hostName.isEmpty();
+ 
+         // 3. 元数据完整性校验
+         if (!nameSet || !hostSet) {
+             LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但关键信息缺失 (roomName: [%2], hostName: [%3])")
+-                             .arg(bot->id).arg(bot->gameCreateInfo.roomName, bot->gameCreateInfo.hostName));
++                             .arg(bot->id).arg(mirrorForBot(bot).roomName, mirrorForBot(bot).hostName));
+             return nullptr;
+         }
+ 
+@@ -1844,7 +2090,7 @@ QPointer<Bot> BotManager::getBotByBotUserName(const QString &userName, const boo
+ 
+         // 机器人账号大小写不敏感匹配
+         if (bot->userName.compare(userName, Qt::CaseInsensitive) == 0) {
+-            bool occupied   = bot->isOccupied();
++            bool occupied   = mirrorForBot(bot).isOccupied();
+             bool stateValid = !onlyOccupied || occupied;
+ 
+             if (!stateValid) {
+@@ -1875,7 +2121,7 @@ QPointer<Bot> BotManager::findBotByMemberClientId(const QString &clientId, const
+     QPointer<Bot> bot = m_sessions.value(clientId).bot;
+ 
+     if (bot) {
+-        bool occupied = bot->isOccupied();
++        bool occupied = mirrorForBot(bot).isOccupied();
+         if (onlyOccupied && !occupied) {
+             LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但当前处于非占用/空闲状态 (onlyOccupied=True)").arg(bot->id));
+             return nullptr;
+@@ -1903,7 +2149,7 @@ QPointer<Bot> BotManager::findBotByMemberUserName(const QString &userName, const
+     QPointer<Bot> bot = !key.isEmpty() ? m_sessions.value(key).bot : nullptr;
+ 
+     if (bot) {
+-        bool occupied = bot->isOccupied();
++        bool occupied = mirrorForBot(bot).isOccupied();
+         if (onlyOccupied && !occupied) {
+             LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但当前处于非占用/空闲状态 (onlyOccupied=True)").arg(bot->id));
+             return nullptr;
+@@ -1929,7 +2175,7 @@ QPointer<Bot> BotManager::findBotByOwnerClientId(const QString &clientId, const
+     const PlayerSession sess = m_sessions.value(clientId);
+     QPointer<Bot> bot = (sess.role == PlayerRole::Owner) ? sess.bot : nullptr;
+     if (bot) {
+-        bool occupied = bot->isOccupied();
++        bool occupied = mirrorForBot(bot).isOccupied();
+         if (onlyOccupied && !occupied) {
+             LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但处于非占用/空闲状态被过滤 (onlyOccupied=True)").arg(bot->id));
+             return nullptr;
+@@ -1962,7 +2208,7 @@ QPointer<Bot> BotManager::findBotByOwnerUserName(const QString &userName, const
+         }
+     }
+     if (bot) {
+-        bool occupied = bot->isOccupied();
++        bool occupied = mirrorForBot(bot).isOccupied();
+         if (onlyOccupied && !occupied) {
+             LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但处于非占用/空闲状态被过滤 (onlyOccupied=True)").arg(bot->id));
+             return nullptr;
+@@ -2003,6 +2249,7 @@ void BotManager::handleStartWar3(const QString &clientId, const QString &userNam
+         return;
+     }
+ 
++    markPendingCommand(bot, PendingCommand::StartGame);
+     emit startGame(bot->client, clientId, userName, roomName, m_isRunningDebugMode);
+ }
+ 
+@@ -2061,10 +2308,10 @@ void BotManager::handleHostCommand(const QString &clientId, const QString &userN
+     // 2. 检查关联 Bot 是否处于占用/活跃状态
+     bool isBotActive = false;
+     if (existingBot && checkBotClient(existingBot, "HostCheck")) {
+-        if (existingBot->state == BotState::Waiting  ||
+-            existingBot->state == BotState::Reserved ||
+-            existingBot->state == BotState::Starting ||
+-            existingBot->state == BotState::Started)
++        if (mirrorForBot(existingBot).state == BotState::Waiting  ||
++            mirrorForBot(existingBot).state == BotState::Reserved ||
++            mirrorForBot(existingBot).state == BotState::Starting ||
++            mirrorForBot(existingBot).state == BotState::Started)
+         {
+             isBotActive = true;
+         }
+@@ -2072,7 +2319,7 @@ void BotManager::handleHostCommand(const QString &clientId, const QString &userN
+ 
+     if (isBotActive && existingBot->client) {
+         LOG_CMD_HOST(QString("⏳ [线程委派] 发现疑似关联活跃 Bot-%1 (状态: %2)，正在发射信号委托工作线程异步核实槽位...")
+-                         .arg(existingBot->id).arg(Bot::botStateToString(existingBot->state)));
++                         .arg(existingBot->id).arg(Bot::botStateToString(mirrorForBot(existingBot).state)));
+ 
+         // 等待子线程事件循环执行并回发结果
+         emit checkPlayerInRoom(existingBot->client, clientId, userName, text, flag);
+@@ -2266,7 +2513,7 @@ void BotManager::onBotProtectionTick(QPointer<Bot> bot, const quint8 remaining,
+         return;
+     }
+ 
+-    QString roomName = bot->gameCreateInfo.roomName;
++    QString roomName = mirrorForBot(bot).roomName;
+     quint64 tickTime = static_cast<quint64>(remaining);
+ 
+     LOG_BOT_TIME(QString("📡 [Tick事件] Bot: %1 | 房间: %2 | 剩余: %3s | 目标数: %4")
+@@ -2365,7 +2612,7 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+         }
+         else if (command == "/leave") {
+             CommandFlag commandFlag = static_cast<CommandFlag>(flag);
+-            bool isHost = bot->isOwner(clientId, userName);
++            bool isHost = mirrorForBot(bot).isOwner(clientId, userName);
+ 
+             LOG_CMD_LEAVE("┌────────────────────────────────────────────────────────");
+             LOG_CMD_LEAVE(QString("🚪 [收到离开请求] 玩家: %1 (CID: %2) | 房间: [%3]")
+@@ -2375,7 +2622,7 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                               .arg(commandFlagToString(commandFlag), QString::number(commandFlag)));
+ 
+             if (isHost) {
+-                if (!bot->isGameLaunched()) {
++                if (!mirrorForBot(bot).isStartPendingOrLaunched()) {
+                     // 游戏还未真正进入战斗画面，房主退出了（无论是因为点击退出，还是魔兽进程意外关闭）
+                     LOG_CMD_LEAVE("│   ├─ 🚨 [房主防护触发] 房主在未开局状态下离线！");
+                     LOG_CMD_LEAVE("│   └─ 🛑 策略决策: 坚决拒绝房主过户给其他玩家，立即执行全房间彻底解散！");
+@@ -2421,7 +2668,7 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+         }
+         else if (command == "/unhost") {
+             CommandFlag commandFlag = static_cast<CommandFlag>(flag);
+-            bool isHost = bot->isOwner(clientId, userName);
++            bool isHost = mirrorForBot(bot).isOwner(clientId, userName);
+ 
+             LOG_CMD_LEAVE("┌────────────────────────────────────────────────────────");
+             LOG_CMD_LEAVE(QString("🚪 [收到解散请求] 玩家: %1 (CID: %2) | 房间: [%3]")
+@@ -2441,14 +2688,15 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                 return;
+             }
+ 
+-            // 2. 状态机深度安全拦截：游戏中、读条中、启动中绝对禁止解散
++            // 2. 状态机深度安全拦截：游戏中、读条中、启动中（含主线程刚发 startGame 的过渡态）绝对禁止解散
++            const BotMirror botMirror = mirrorForBot(bot);
+             PlayerState hostState = NetManager::instance() ? NetManager::instance()->getPlayerState(clientId) : PlayerState::Lobby;
+-            bool isBotInGame = bot->isGameLaunched();
++            bool isBotInGame = botMirror.isStartPendingOrLaunched();
+             bool isPlayerInGame = (hostState == PlayerState::InGame || hostState == PlayerState::Loading || hostState == PlayerState::Starting);
+ 
+             if (isBotInGame || isPlayerInGame) {
+                 QString stateDesc = QString("Bot状态: %1 | 房主状态: %2")
+-                                        .arg(Bot::botStateToString(bot->state), NetManager::playerStateToString(hostState));
++                                        .arg(Bot::botStateToString(botMirror.state), NetManager::playerStateToString(hostState));
+ 
+                 LOG_CMD_LEAVE(QString("│   ├─ 🚨 [安全拦截] 游戏已进入启动/战斗阶段，严禁解散！(%1)").arg(stateDesc));
+                 LOG_CMD_LEAVE("│   └─ 🛑 策略决策: 拒绝执行解散命令，保持房间与游戏正常运转");
+@@ -2466,13 +2714,14 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+             }
+ 
+             // 3. 拦截：如果 Bot 正处在建房排队申请阶段 (Creating)
+-            if (bot->state == BotState::Creating || hostState == PlayerState::CreatingRoom) {
++            if (mirrorForBot(bot).state == BotState::Creating || hostState == PlayerState::CreatingRoom) {
+                 LOG_CMD_LEAVE("│   ├─ 🛑 [建房中断] 房主在建房初始化阶段点击取消，执行提前截断回收");
+                 LOG_CMD_LEAVE("└────────────────────────────────────────────────────────");
+ 
+                 const quint32 cancelRoomId = bot->currentRoomId();
+                 syncPlayerStateForRoom(clientId, bot, bot->currentRoomGeneration(), PlayerState::Lobby, QString(), QString(), true);
+                 unbindRoom(bot, bot->currentRoomGeneration(), roomName, "onBotCooldownCheckCompleted-CancelCreating");
++                markPendingCommand(bot, PendingCommand::ResetGame);
+                 emit resetGame(bot, false, "建房流程中途取消", true);
+                 emit setIdle(bot);
+ 
+@@ -2487,11 +2736,8 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+             LOG_CMD_LEAVE("│   └─ 🚀 动作执行: 注销映射、通知全员退回大厅、复位机器人");
+             LOG_CMD_LEAVE("└────────────────────────────────────────────────────────");
+ 
+-            // 收集当前房间内全员的 ClientId，确保全员状态自愈
+-            QStringList roomMembers;
+-            if (bot->client) {
+-                roomMembers = bot->client->getClientIdsInRoom();
+-            }
++            // 收集当前房间内全员的 ClientId（从主线程 BotMirror 读取，避免跨线程遍历 Client::m_players）
++            QStringList roomMembers = mirrorForBot(bot).memberClientIds;
+             if (!roomMembers.contains(clientId)) {
+                 roomMembers.append(clientId);
+             }
+@@ -2507,12 +2753,13 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+             unbindRoom(bot, bot->currentRoomGeneration(), roomName, "onBotCooldownCheckCompleted-Unhost");
+ 
+             // 驱动 Bot 退出房间、回到大厅频道
++            markPendingCommand(bot, PendingCommand::Unhost);
+             emit unhost(bot, clientId, userName);
+             return;
+         }
+ 
+         // --- 2. 房主/管理员权限校验 ---
+-        if (!bot->isOwner(clientId, userName)) {
++        if (!mirrorForBot(bot).isOwner(clientId, userName)) {
+             LOG_CMD_ALL(QString("│   └─ 🛑 拦截: 玩家 %1 试图执行管理指令 %2")
+                             .arg(userName, command));
+             emit rejectCommandWithNotice(client, clientId, command);
+@@ -2522,6 +2769,7 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+         // --- 3. 房主级别指令 ---
+         if (command == "/start") {
+             LOG_CMD_START(QString("📬 [指令委派] 房主 %1 (客户端: %2) 请求启动游戏，正在推入事件队列...").arg(userName, clientId));
++            markPendingCommand(bot, PendingCommand::StartGame);
+             emit startGame(bot->client, clientId, userName, roomName, m_isRunningDebugMode);
+             return;
+         }
+@@ -2546,7 +2794,7 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+             return;
+         }
+         else if (command == "/latency" || command == "/lat" || command == "/l") {
+-            if (!bot->isOwner(clientId, userName)) {
++            if (!mirrorForBot(bot).isOwner(clientId, userName)) {
+                 LOG_CMD_LAT(QString("│   └─ 🛑 拦截: 玩家 %1 不是房主，不能执行 %2")
+                                 .arg(userName, command));
+                 emit rejectCommandWithNotice(client, clientId, command);
+@@ -2585,8 +2833,8 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                 return;
+             }
+ 
+-            if (bot->isGameLaunched() || bot->isClosingRoom()) {
+-                LOG_WARNING(QString("│   └─ 🛑 [/roomset] 房间 [%1] 已进入启动/对局阶段，拒绝热更新").arg(bot->gameCreateInfo.roomName));
++            if (mirrorForBot(bot).isStartPendingOrLaunched() || mirrorForBot(bot).isClosingRoom()) {
++                LOG_WARNING(QString("│   └─ 🛑 [/roomset] 房间 [%1] 已进入启动/对局阶段，拒绝热更新").arg(mirrorForBot(bot).roomName));
+                 if (NetManager::instance()) {
+                     NetManager::instance()->sendMessageToClient(clientId, S_C_ERROR, ERR_GAME_STARTED, 0,
+                                                                 makeErrorTraceTag(flag, "/roomset"), false, bot->currentRoomId());
+@@ -2594,7 +2842,7 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                 return;
+             }
+ 
+-            const QString oldRoomName = bot->gameCreateInfo.roomName;
++            const QString oldRoomName = mirrorForBot(bot).roomName;
+             const QString oldRoomKey = oldRoomName.trimmed().toLower();
+             const QString newRoomKey = finalGameName.trimmed().toLower();
+             if (oldRoomKey != newRoomKey && isRoomExist(finalGameName)) {
+@@ -2608,11 +2856,17 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+ 
+             const bool isSolo = displayMode.contains(QStringLiteral("solo"), Qt::CaseInsensitive);
+             {
++                const quint64 nowMs = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch());
++                const quint16 gen = bot->currentRoomGeneration();
+                 BotMirror &mirror = ensureMirror(bot);
+-                mirror.roomName = finalGameName;
+-                mirror.passWord = passWord;
+-                mirror.gameMode = displayMode;
+-                mirror.isSolo   = isSolo;
++                mirror.roomName             = finalGameName;
++                mirror.passWord             = passWord;
++                mirror.gameMode             = displayMode;
++                mirror.isSolo               = isSolo;
++                mirror.intentRoomGen        = gen;
++                mirror.pendingCommand       = PendingCommand::UpdateRoomSettings;
++                mirror.pendingCommandTimeMs = nowMs;
++                mirror.pendingCommandGen    = gen;
+             }
+ 
+             renameRoom(bot, oldRoomName, finalGameName);
+@@ -2631,10 +2885,7 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                             QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+                 const QString roomTag = QStringLiteral("ROOM:%1").arg(QString::fromLatin1(encodedRoom));
+                 const quint64 hasPasswordFlag = passWord.isEmpty() ? 0 : 1;
+-                QStringList memberIds;
+-                if (bot->client) {
+-                    memberIds = bot->client->getClientIdsInRoom();
+-                }
++                QStringList memberIds = mirrorForBot(bot).memberClientIds;
+                 if (!memberIds.contains(clientId)) {
+                     memberIds.append(clientId);
+                 }
+@@ -2675,8 +2926,8 @@ void BotManager::onBotClientSetupCompleted(QPointer<Bot> bot)
+     }
+ 
+     LOG_BOT_LINK(QString("│   └─ ✅ [添加成功] Bot-%1 (%2) 已成功入驻线程: %3 (OS-TID: %4)")
+-                     .arg(bot->id).arg(bot->userName, bot->assignedThreadName).arg(bot->osThreadId));
+-    emit threadAssigned(bot->userName, bot->osThreadId);
++                     .arg(bot->id).arg(bot->userName, bot->assignedThreadName).arg(mirrorForBot(bot).osThreadId));
++    emit threadAssigned(bot->userName, mirrorForBot(bot).osThreadId);
+     connectBotToHost(bot);
+ }
+ 
+@@ -2738,7 +2989,15 @@ void BotManager::onBotGameListResponse(QPointer<Bot> requesterBot, const QString
+             continue;
+         }
+ 
+-        const QString currentRoomName = roomBot->gameCreateInfo.roomName.trimmed();
++        const BotMirror roomMirror = mirrorForBot(roomBot);
++        if (roomMirror.livePendingCommand() == PendingCommand::CreateGame) {
++            LOG_INFO(QString("⏳ [房间列表对账] 房间 [%1] 对应 Bot-%2 建房指令仍在途，跳过本次对账")
++                         .arg(mappedRoomName)
++                         .arg(roomBot->id));
++            continue;
++        }
++
++        const QString currentRoomName = roomMirror.roomName.trimmed();
+         if (currentRoomName.compare(mappedRoomName, Qt::CaseInsensitive) != 0) {
+             QWriteLocker locker(&m_botMapLock);
+             if (m_roomNameToBot.value(roomKey) == roomBot) {
+@@ -2751,7 +3010,7 @@ void BotManager::onBotGameListResponse(QPointer<Bot> requesterBot, const QString
+             continue;
+         }
+ 
+-        const BotState botState = roomBot->state;
++        const BotState botState = roomMirror.state;
+         if (botState == BotState::Reserved) {
+             LOG_INFO(QString("⏳ [房间列表对账] 房间 [%1] 对应 Bot-%2 仍处于 Reserved，保留等待房主进入")
+                          .arg(mappedRoomName)
+@@ -2773,13 +3032,13 @@ void BotManager::onBotGameListResponse(QPointer<Bot> requesterBot, const QString
+         const bool launchSnapshotProtectsRoom =
+             launchSnapshotExists && botState != BotState::Started;
+         if (!isStableRoomState ||
+-            roomBot->gameCreateInfo.currentPlayerCount != 0 ||
++            mirrorForBot(roomBot).currentPlayerCount != 0 ||
+             launchSnapshotProtectsRoom) {
+             LOG_INFO(QString("ℹ [房间列表对账] 保留未匹配房间 [%1]：Bot-%2 状态=%3，真人数=%4，启动快照=%5")
+                          .arg(mappedRoomName)
+                          .arg(roomBot->id)
+                          .arg(Bot::botStateToString(botState))
+-                         .arg(roomBot->gameCreateInfo.currentPlayerCount)
++                         .arg(mirrorForBot(roomBot).currentPlayerCount)
+                          .arg(launchSnapshotExists ? "存在" : "无"));
+             continue;
+         }
+@@ -2947,8 +3206,9 @@ void BotManager::dispatchPendingGameRequests()
+ 
+         while (!m_idleBots.isEmpty()) {
+             QPointer<Bot> candidate = m_idleBots.takeFirst();
+-            if (candidate && candidate->state == BotState::Idle &&
+-                candidate->client && !candidate->pendingTask.hasTask) {
++            if (!candidate || !candidate->client) continue;
++            const BotMirror cm = mirrorForBot(candidate);
++            if (cm.state == BotState::Idle && !cm.hasPendingTask && !cm.hasLivePendingCommand()) {
+                 targetBot = candidate;
+                 break;
+             }
+@@ -2964,6 +3224,8 @@ void BotManager::dispatchPendingGameRequests()
+ 
+         const PendingGameRequest request = m_pendingGameRequests.dequeue();
+         const quint16 generation = targetBot->advanceRoomGeneration();
++        recordCreateGameIntent(targetBot, generation, request.clientId, request.hostName, request.roomName,
++                               request.gameMode, request.isSolo, request.passWord);
+         LOG_CMD_HOST(QString("⏳ [排队建房] Bot-%1 已就绪，开始处理房间 [%2] (gen=%3, 剩余请求: %4)")
+                          .arg(targetBot->id)
+                          .arg(request.roomName)
+@@ -3050,7 +3312,7 @@ void BotManager::checkDroppedBotTimeouts()
+         return;
+     }
+ 
+-    // 风暴保护：仅凭主线程自身池集合判断（不跨线程读 bot->state）。
++    // 风暴保护：仅凭主线程自身池集合判断（不跨线程读 mirrorForBot(bot).state）。
+     // 当没有任何 Bot 在线（m_idleBots 与 m_busyBots 均为空，例如 bnetd 整体宕机）时，
+     // 不得隔离任何 Bot，并重置计时起点；待至少一台 Bot 恢复在线后才开始为其余仍掉线的 Bot 计时。
+     const bool hasOnlineBot = !m_idleBots.isEmpty() || !m_busyBots.isEmpty();
+@@ -3131,7 +3393,7 @@ void BotManager::logPoolStatus() const
+         if (m_manualOfflineBotIds.contains(bot->id)) flags << QStringLiteral("manual");
+         if (m_quarantinedBots.contains(bot->id)) flags << QStringLiteral("quarantined");
+         LOG_INFO(QString("📋 [池状态] Bot-%1 (%2) state=%3 flags=[%4]")
+-                     .arg(bot->id).arg(bot->userName, Bot::botStateToString(bot->state), flags.join(',')));
++                     .arg(bot->id).arg(bot->userName, Bot::botStateToString(mirrorForBot(bot).state), flags.join(',')));
+     }
+ }
+ 
+@@ -3141,7 +3403,7 @@ quint32 BotManager::reconnectingDroppedBotCount() const
+     quint32 count = 0;
+     for (const QPointer<Bot> &bot : m_bots) {
+         if (!bot || !m_droppedBotIds.contains(bot->id) || m_manualOfflineBotIds.contains(bot->id) || m_quarantinedBots.contains(bot->id)) continue;
+-        // 不读 bot->state：它在 Bot 线程里先变成 Idle，主线程的 stateChanged 尚未处理时，该 Bot 既不在空闲池也不算在途，会被误判缺口而补池。
++        // 不读 mirrorForBot(bot).state：它在 Bot 线程里先变成 Idle，主线程的 stateChanged 尚未处理时，该 Bot 既不在空闲池也不算在途，会被误判缺口而补池。
+         // m_droppedBotIds 只在主线程处理到 Idle 时才移除，用它判断即可。
+         PlayerInfo onlinePlayer;
+         if (NetManager::instance() && NetManager::instance()->getPlayerInfoByUserName(bot->userName, onlinePlayer)) continue;
+@@ -3257,8 +3519,8 @@ void BotManager::onBotAddressAndPortChanged(QPointer<Bot> bot, const BotState bo
+ 
+     quint32 botId = bot ? bot->id : 0;
+     QString displayAddr = address.isEmpty() ? "127.0.0.1" : address;
+-    QString finalRoomName = roomName.isEmpty() ? (bot ? bot->gameCreateInfo.roomName : "") : roomName;
+-    QString finalHostName = hostName.isEmpty() ? (bot ? bot->gameCreateInfo.hostName : "") : hostName;
++    QString finalRoomName = roomName.isEmpty() ? (bot ? mirrorForBot(bot).roomName : "") : roomName;
++    QString finalHostName = hostName.isEmpty() ? (bot ? mirrorForBot(bot).hostName : "") : hostName;
+ 
+ 
+     LOG_NET_PORT(QString("🔄 [端口更新] 捕获 Bot-%1 网络监听变动").arg(botId));
+@@ -3284,7 +3546,7 @@ void BotManager::onBotAddressAndPortChanged(QPointer<Bot> bot, const BotState bo
+ void BotManager::onBotEnteredChat(QPointer<Bot> bot)
+ {
+     if (!checkBotClient(bot, "EnteredChat")) return;
+-    if (!bot->pendingTask.hasTask) {
++    if (!mirrorForBot(bot).hasPendingTask) {
+         ensureMirror(bot).authenticatedStartTime = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch());
+     }
+     LOG_INFO(QString("💬 [场景改变] Bot-%1 (%2) 已进入聊天大厅").arg(bot->id).arg(bot->userName));
+@@ -3296,7 +3558,7 @@ void BotManager::onBotMapLoadSuccess(QPointer<Bot> bot, const QString &mapPath,
+ 
+     LOG_CMD_HOST(QString("🗺 [地图加载完成]"));
+     LOG_CMD_HOST(QString("│   ├─ 🤖 机器人: %1").arg(bot->userName));
+-    LOG_CMD_HOST(QString("│   ├─ 📊 当前状态: %1").arg(Bot::botStateToString(bot->state)));
++    LOG_CMD_HOST(QString("│   ├─ 📊 当前状态: %1").arg(Bot::botStateToString(mirrorForBot(bot).state)));
+     LOG_CMD_HOST(QString("│   ├─ 📄 地图文件: %1").arg(mapName));
+     LOG_CMD_HOST(QString("│   ├─ 📂 物理路径: %1").arg(mapPath));
+     LOG_CMD_HOST(QString("│   ├─ 🔐 校验码: 0x%1").arg(QString::number(mapCRC, 16).toUpper().rightJustified(8, '0')));
+@@ -3394,7 +3656,7 @@ void BotManager::onBotGameCreateSuccess(QPointer<Bot> bot, const bool isHotRefre
+     }
+ 
+     if (commandSource == From_Server) {
+-        const QString address = bot->client ? bot->client->listenAddr() : QString();
++        const QString address = bot->client ? mirrorForBot(bot).listenAddr : QString();
+         MatchManager::instance()->onRoomCreated(roomName, address, controlPort);
+     }
+ }
+@@ -3657,7 +3919,7 @@ void BotManager::onBotPlayerJoined(QPointer<Bot> bot, const QString &clientId, c
+ 
+     LOG_INFO(QString("🔗 [成员登记] 玩家 [%1] (CID: %2) 关联到 Bot-%3 (房间: %4)")
+                  .arg(userName, clientId.isEmpty() ? "无" : clientId)
+-                 .arg(bot->id).arg(bot->gameCreateInfo.roomName));
++                 .arg(bot->id).arg(mirrorForBot(bot).roomName));
+ 
+     Client *targetClient = bot->client;
+ 
+@@ -3665,18 +3927,18 @@ void BotManager::onBotPlayerJoined(QPointer<Bot> bot, const QString &clientId, c
+ 
+     if (!clientId.isEmpty()) {
+         syncPlayerStateForRoom(clientId, bot, generation, PlayerState::InRoom,
+-                               bot->gameCreateInfo.roomName,
+-                               bot->gameCreateInfo.hostName, false);
++                               mirrorForBot(bot).roomName,
++                               mirrorForBot(bot).hostName, false);
+     }
+-    MatchManager::instance()->onPlayerJoinedRoom(bot->gameCreateInfo.roomName, clientId);
++    MatchManager::instance()->onPlayerJoinedRoom(mirrorForBot(bot).roomName, clientId);
+ 
+     QString ptrStr = QString("0x%1").arg(QString::number(reinterpret_cast<quintptr>(targetClient), 16).toUpper());
+     LOG_BOT_FIND("🔗 [注册映射]");
+     LOG_BOT_FIND(QString("│   ├─ 💡 注册来源: onBotPlayerJoined"));
+     LOG_BOT_FIND(QString("│   ├─ 🆔 成员客户端: %1").arg(clientId.isEmpty() ? "<空>" : clientId));
+     LOG_BOT_FIND(QString("│   ├─ 👤 玩家名称:   %1").arg(userName.isEmpty() ? "<空>" : userName));
+-    LOG_BOT_FIND(QString("│   ├─ 👑 所属房主:   %1").arg(bot->gameCreateInfo.hostName.isEmpty() ? "<空>" : bot->gameCreateInfo.hostName));
+-    LOG_BOT_FIND(QString("│   ├─ 🏠 房间名称:   %1").arg(bot->gameCreateInfo.roomName.isEmpty() ? "<空>" : bot->gameCreateInfo.roomName));
++    LOG_BOT_FIND(QString("│   ├─ 👑 所属房主:   %1").arg(mirrorForBot(bot).hostName.isEmpty() ? "<空>" : mirrorForBot(bot).hostName));
++    LOG_BOT_FIND(QString("│   ├─ 🏠 房间名称:   %1").arg(mirrorForBot(bot).roomName.isEmpty() ? "<空>" : mirrorForBot(bot).roomName));
+     LOG_BOT_FIND(QString("│   └─ 👉 Client:   %1").arg(ptrStr));
+ }
+ 
+@@ -3684,7 +3946,7 @@ void BotManager::onBotPlayerLeft(QPointer<Bot> bot, const QString &clientId, con
+ {
+     if (bot && isStaleRoomEvent(bot, generation, "onBotPlayerLeft")) return;
+     if (bot) {
+-        MatchManager::instance()->onPlayerLeftRoom(bot->gameCreateInfo.roomName, clientId);
++        MatchManager::instance()->onPlayerLeftRoom(mirrorForBot(bot).roomName, clientId);
+     }
+     LOG_CMD_LEAVE(QString("🔗 [成员注销] 玩家 %1 | 客户端: %2 | 决策: 移除映射")
+                       .arg(userName, clientId.isEmpty() ? "无" : clientId));
+@@ -3732,8 +3994,8 @@ void BotManager::onBotRoomHostChanged(QPointer<Bot> bot, const QHash<quint8, Pla
+         unbindPlayer(oldClientId, oldHostName, bot, generation, "onBotRoomHostChanged-OldHost");
+     }
+ 
+-    bindOwner(bot, bot->gameCreateInfo.clientId, bot->gameCreateInfo.hostName, bot->gameCreateInfo.roomName, "onBotRoomHostChanged-NewHost");
+-    LOG_BOT_FIND(QString("🔗 [映射房主] 房主已改变 -> 房间: %1 | 旧房主: %2 | 新房主: %3").arg(bot->gameCreateInfo.roomName, oldHostName, bot->gameCreateInfo.hostName));
++    bindOwner(bot, mirrorForBot(bot).ownerClientId, mirrorForBot(bot).hostName, mirrorForBot(bot).roomName, "onBotRoomHostChanged-NewHost");
++    LOG_BOT_FIND(QString("🔗 [映射房主] 房主已改变 -> 房间: %1 | 旧房主: %2 | 新房主: %3").arg(mirrorForBot(bot).roomName, oldHostName, mirrorForBot(bot).hostName));
+ 
+     if (needResponse) {
+         if (NetManager::instance()) {
+@@ -3788,7 +4050,7 @@ void BotManager::onBotGamePingsUpdated(QPointer<Bot> bot, const QVariantMap &out
+         return;
+     }
+ 
+-    QString roomName = bot->gameCreateInfo.roomName.isEmpty() ? "未命名房间" : bot->gameCreateInfo.roomName;
++    QString roomName = mirrorForBot(bot).roomName.isEmpty() ? "未命名房间" : mirrorForBot(bot).roomName;
+     int roomMemberCount = clientIds.size();
+ 
+     // 1. 树状根节点展开：展示房间基本信息与房间成员数量
+@@ -4061,12 +4323,12 @@ void BotManager::onBotDesignatedActionReceived(QPointer<Bot> bot, const quint8 a
+     // 1. 基础活跃性校验
+     if (!checkBotClient(bot, "DesignatedActionReceived")) return;
+ 
+-    QString roomName = bot->gameCreateInfo.roomName;
++    QString roomName = mirrorForBot(bot).roomName;
+     QString actName = (actionId == 0x60) ? "CHAT (0x60)" : (actionId == 0x6B ? "SYNC (0x6B)" : "OTHER");
+ 
+     if (actionId == 0x60 || actionId == 0x6B) {
+         LOG_CMD_MAP(QString("📊 [动作回执] 房间: %1 | 动作: %2 | 玩家: %3 | PID: %4 | 耗时: %5 ms | 数据: [%6]")
+-                        .arg(bot->gameCreateInfo.roomName, actName, playerName)
++                        .arg(mirrorForBot(bot).roomName, actName, playerName)
+                         .arg(pid).arg(interval).arg(data));
+     }
+ 
+@@ -4166,8 +4428,8 @@ void BotManager::onBotCommandReceived(const QString &clientId, const QString &us
+         // 兜底：建房尚未完成（Creating/Reserved）时房主发 /unhost
+         if (!bot && !clientId.isEmpty()) {
+             for (const auto &busyBot : qAsConst(m_busyBots)) {
+-                if (busyBot && (busyBot->state == BotState::Creating || busyBot->state == BotState::Reserved)) {
+-                    if (busyBot->gameCreateInfo.clientId == clientId || busyBot->pendingTask.clientId == clientId) {
++                if (busyBot && (mirrorForBot(busyBot).state == BotState::Creating || mirrorForBot(busyBot).state == BotState::Reserved)) {
++                    if (mirrorForBot(busyBot).ownerClientId == clientId || mirrorForBot(busyBot).pendingTaskClientId == clientId) {
+                         bot = busyBot;
+                         LOG_CMD_ALL(QString("│   ✅ [Owner建房路由] 锁定正在建房中的 Bot-%1").arg(bot->id));
+                         break;
+@@ -4253,16 +4515,16 @@ void BotManager::onBotCommandReceived(const QString &clientId, const QString &us
+ 
+     // 仅用于核对与日志：若客户端附带的 roomName 与会话所在房间不一致，记录告警但仍以会话为准
+     if (!roomName.isEmpty() &&
+-        !bot->gameCreateInfo.roomName.isEmpty() &&
+-        bot->gameCreateInfo.roomName.compare(roomName, Qt::CaseInsensitive) != 0) {
++        !mirrorForBot(bot).roomName.isEmpty() &&
++        mirrorForBot(bot).roomName.compare(roomName, Qt::CaseInsensitive) != 0) {
+         LOG_WARNING(QString("│   ⚠ [房名不一致] 玩家 %1 (CID: %2) 指令 %3 携带 roomName=[%4]，实际会话房间为 [%5] (Bot-%6)，已按会话路由")
+-                        .arg(userName, clientId, trimmedCommand, roomName, bot->gameCreateInfo.roomName)
++                        .arg(userName, clientId, trimmedCommand, roomName, mirrorForBot(bot).roomName)
+                         .arg(bot->id));
+     }
+ 
+     // 如果是 /unhost，且 Bot 尚在 Creating 或 Reserved 阶段，先校验房主身份再掐断创建并回退！
+-    if (trimmedCommand == "/unhost" && (bot->state == BotState::Creating || bot->state == BotState::Reserved)) {
+-        if (!bot->isOwner(clientId, userName)) {
++    if (trimmedCommand == "/unhost" && (mirrorForBot(bot).state == BotState::Creating || mirrorForBot(bot).state == BotState::Reserved)) {
++        if (!mirrorForBot(bot).isOwner(clientId, userName)) {
+             LOG_WARNING(QString("│   🚫 [权限拦截] 非房主 %1 (CID: %2) 试图取消 Creating/Reserved 阶段的 Bot-%3，已拒绝")
+                             .arg(userName, clientId).arg(bot->id));
+             if (NetManager::instance()) {
+@@ -4274,7 +4536,7 @@ void BotManager::onBotCommandReceived(const QString &clientId, const QString &us
+         LOG_CMD_HOST(QString("│   🛑 检测到房主 %1 在创建阶段取消建房，强制中止 Bot-%2").arg(userName).arg(bot->id));
+         const quint32 cancelRoomId = bot->currentRoomId();
+         syncPlayerStateForRoom(clientId, bot, bot->currentRoomGeneration(), PlayerState::Lobby, QString(), QString(), true);
+-        unbindRoom(bot, bot->currentRoomGeneration(), bot->gameCreateInfo.roomName, "onBotCommandReceived-CancelCreatingEarly");
++        unbindRoom(bot, bot->currentRoomGeneration(), mirrorForBot(bot).roomName, "onBotCommandReceived-CancelCreatingEarly");
+         emit resetGame(bot, false, "用户建房中途取消", true);
+         emit setIdle(bot);
+         if (NetManager::instance()) {
+@@ -4342,7 +4604,7 @@ void BotManager::onBotPeriodicCheck()
+         if (!m_idleBots.isEmpty()) {
+             QVector<QPointer<Bot>> candidates;
+             for (const QPointer<Bot> &bot : qAsConst(m_idleBots)) {
+-                if (bot && bot->state == BotState::Idle && bot->client && !bot->pendingTask.hasTask) {
++                if (bot && mirrorForBot(bot).state == BotState::Idle && bot->client && !mirrorForBot(bot).hasPendingTask) {
+                     candidates.append(bot);
+                 }
+             }
+@@ -4397,10 +4659,29 @@ void BotManager::onBotPeriodicCheck()
+         if (!bot) continue;
+         BotMirror &mirror = ensureMirror(bot);
+ 
++        // F2 & F6：主线程周期巡检主动清理超时的 PendingCommand；若 CreateGame 超时且 Bot 不在有房态，清空过期意图房名防止误报 IdleDirtyData
++        if (mirror.pendingCommand != PendingCommand::None && mirror.livePendingCommand(now) == PendingCommand::None) {
++            const PendingCommand expiredCmd = mirror.pendingCommand;
++            LOG_WARNING(QString("⏱ [过渡态超时] Bot-%1 (%2) 的 PendingCommand=%3 超过 %4ms 未确认，主线程自动复位")
++                            .arg(bot->id)
++                            .arg(bot->userName, pendingCommandToString(expiredCmd))
++                            .arg(BotMirror::PENDING_COMMAND_TIMEOUT_MS));
++            mirror.pendingCommand = PendingCommand::None;
++            if (expiredCmd == PendingCommand::CreateGame && !Bot::hasRoom(mirror.state)) {
++                mirror.roomName.clear();
++                mirror.hostName.clear();
++                mirror.ownerClientId.clear();
++                mirror.passWord.clear();
++                mirror.gameMode.clear();
++                mirror.isSolo = false;
++                mirror.createTime = 0;
++            }
++        }
++
+         // 只有非断开、非未注册的在线机器人需要保活
+-        if (bot->state != BotState::Disconnected &&
+-            bot->state != BotState::Connecting   &&
+-            bot->state != BotState::Unregistered)
++        if (mirrorForBot(bot).state != BotState::Disconnected &&
++            mirrorForBot(bot).state != BotState::Connecting   &&
++            mirrorForBot(bot).state != BotState::Unregistered)
+         {
+             // 首次进入在线状态：计算初始错峰延迟
+             if (mirror.lastBnetKeepAliveTime == 0) {
+@@ -4420,7 +4701,7 @@ void BotManager::onBotPeriodicCheck()
+                 LOG_BOT_TIME(QString("💓 [战网保活] 触发心跳推送 -> Bot-%1 (%2)")
+                                  .arg(bot->id)
+                                  .arg(bot->userName));
+-                LOG_BOT_TIME(QString("│   ├─ 📊 当前状态: %1").arg(Bot::botStateToString(bot->state)));
++                LOG_BOT_TIME(QString("│   ├─ 📊 当前状态: %1").arg(Bot::botStateToString(mirrorForBot(bot).state)));
+                 LOG_BOT_TIME(QString("│   ├─ ⏱ 距上次周期: %1ms (设定周期: %2ms)")
+                                  .arg(elapsedMs)
+                                  .arg(KEEP_ALIVE_INTERVAL));
+@@ -4435,12 +4716,13 @@ void BotManager::onBotPeriodicCheck()
+         }
+ 
+         // A. 刚认证完成冷却 (Authenticated -> Idle)
+-        if (bot->state == BotState::Authenticated && !bot->pendingTask.hasTask) {
++        if (mirror.state == BotState::Authenticated && !mirror.hasPendingTask && mirror.livePendingCommand(now) != PendingCommand::SetIdle) {
+             if (mirror.authenticatedStartTime > 0) {
+                 quint64 elapsed = (now >= mirror.authenticatedStartTime) ? (now - mirror.authenticatedStartTime) : 0;
+                 if (elapsed >= COOLING_DOWN_MS) {
+                     mirror.authenticatedStartTime = 0;
+                     emit showInformation(bot->userName, ""); // 倒计时结束，清空提示
++                    markPendingCommand(bot, PendingCommand::SetIdle);
+                     emit setIdle(bot);
+                 } else {
+                     // 计算剩余秒数（向上取整，10 ~ 1）
+@@ -4450,12 +4732,13 @@ void BotManager::onBotPeriodicCheck()
+             }
+         }
+         // B. 解散重置完成冷却 (Finishing -> Idle)
+-        else if (bot->state == BotState::Finishing && !bot->pendingTask.hasTask) {
++        else if (mirror.state == BotState::Finishing && !mirror.hasPendingTask && mirror.livePendingCommand(now) != PendingCommand::SetIdle) {
+             if (mirror.finishingStartTime > 0) {
+                 quint64 elapsed = (now >= mirror.finishingStartTime) ? (now - mirror.finishingStartTime) : 0;
+                 if (elapsed >= COOLING_DOWN_MS) {
+                     mirror.finishingStartTime = 0;
+                     emit showInformation(bot->userName, ""); // 倒计时结束，清空提示
++                    markPendingCommand(bot, PendingCommand::SetIdle);
+                     emit setIdle(bot);
+                 } else {
+                     int remainingSec = static_cast<int>((COOLING_DOWN_MS - elapsed + 999) / 1000);
+@@ -4470,12 +4753,12 @@ void BotManager::onBotPeriodicCheck()
+         if (!checkBotClient(bot, "Periodic Check")) continue;
+ 
+         // 统一捕获所有卡在 Creating 状态超过 12 秒的机器人
+-        if (bot->state == BotState::Creating) {
++        if (mirrorForBot(bot).state == BotState::Creating) {
+             quint64 startTime = 0;
+-            if (bot->pendingTask.hasTask) {
+-                startTime = bot->pendingTask.requestTime;
++            if (mirrorForBot(bot).hasPendingTask) {
++                startTime = mirrorForBot(bot).pendingTaskRequestTime;
+             } else {
+-                startTime = bot->gameCreateInfo.createTime;
++                startTime = mirrorForBot(bot).createTime;
+             }
+ 
+             // 如果有时间戳且超时
+@@ -4483,10 +4766,10 @@ void BotManager::onBotPeriodicCheck()
+                 LOG_BOT_CHECK(QString("🚨 [创建超时] Bot-%1 处于 Creating 状态已超 %2 秒，执行强制重置！")
+                                   .arg(bot->id).arg(TASK_TIMEOUT_MS / 1000));
+                 QString notifyClientId;
+-                if (bot->pendingTask.hasTask) {
+-                    notifyClientId = bot->pendingTask.clientId;
++                if (mirrorForBot(bot).hasPendingTask) {
++                    notifyClientId = mirrorForBot(bot).pendingTaskClientId;
+                 } else {
+-                    notifyClientId = bot->gameCreateInfo.clientId;
++                    notifyClientId = mirrorForBot(bot).ownerClientId;
+                 }
+ 
+                 if (!notifyClientId.isEmpty() && NetManager::instance()) {
+@@ -4496,28 +4779,28 @@ void BotManager::onBotPeriodicCheck()
+                 }
+ 
+                 // 彻底清理映射表并重置
+-                LOG_BOT_FIND(QString("🧹 [移除映射] 房间 %1 创建超时").arg(bot->gameCreateInfo.roomName));
+-                unbindRoom(bot, 0, bot->gameCreateInfo.roomName, "onBotPeriodicCheck-CreatingTimeout");
++                LOG_BOT_FIND(QString("🧹 [移除映射] 房间 %1 创建超时").arg(mirrorForBot(bot).roomName));
++                unbindRoom(bot, 0, mirrorForBot(bot).roomName, "onBotPeriodicCheck-CreatingTimeout");
+                 emit resetGame(bot, false, "建房超时强制清理", true);
+                 continue;
+             }
+         }
+ 
+         // 房主进场超时
+-        if (bot->state == BotState::Reserved && !bot->gameCreateInfo.hostJoined) {
+-            quint64 diff = now - bot->gameCreateInfo.createTime;
++        if (mirrorForBot(bot).state == BotState::Reserved && !mirrorForBot(bot).hostJoined) {
++            quint64 diff = now - mirrorForBot(bot).createTime;
+             if (diff > HOST_JOIN_TIMEOUT_MS) {
+                 LOG_BOT_CHECK(QString("🚨 [进房超时] Bot-%1 房主未按时加入，强制释放").arg(bot->id));
+-                if (!bot->gameCreateInfo.clientId.isEmpty()) {
+-                    NetManager::instance()->sendMessageToClient(bot->gameCreateInfo.clientId, S_C_ERROR,
++                if (!mirrorForBot(bot).ownerClientId.isEmpty()) {
++                    NetManager::instance()->sendMessageToClient(mirrorForBot(bot).ownerClientId, S_C_ERROR,
+                                                                 ERR_WAIT_HOST_TIMEOUT, 0,
+                                                                 makeErrorTraceTag(Flag_Unknown, "wait-host-timeout"), false, bot->currentRoomId());
+                     // 确保将房主状态释放回 Lobby
+-                    LOG_PLAYER_STATE(QString("🚨 [进房超时] 玩家: %1 | 客户端: %2 | 决策: 释放房主状态为大厅").arg(bot->gameCreateInfo.hostName, bot->gameCreateInfo.clientId));
+-                    NetManager::instance()->unlockPlayerCreating(bot->gameCreateInfo.clientId, PlayerState::Lobby);
++                    LOG_PLAYER_STATE(QString("🚨 [进房超时] 玩家: %1 | 客户端: %2 | 决策: 释放房主状态为大厅").arg(mirrorForBot(bot).hostName, mirrorForBot(bot).ownerClientId));
++                    NetManager::instance()->unlockPlayerCreating(mirrorForBot(bot).ownerClientId, PlayerState::Lobby);
+                 }
+-                LOG_BOT_FIND(QString("🧹 [移除映射] 房主 %1 加入超时").arg(bot->gameCreateInfo.hostName));
+-                unbindRoom(bot, 0, bot->gameCreateInfo.roomName, "onBotPeriodicCheck-WaitHostTimeout");
++                LOG_BOT_FIND(QString("🧹 [移除映射] 房主 %1 加入超时").arg(mirrorForBot(bot).hostName));
++                unbindRoom(bot, 0, mirrorForBot(bot).roomName, "onBotPeriodicCheck-WaitHostTimeout");
+                 emit resetGame(bot, false, "房主加入超时强制清理", true);
+                 continue;
+             }
+@@ -4567,9 +4850,9 @@ void BotManager::onBotPeriodicCheck()
+                                       .arg(branch)
+                                       .arg(bot->id)
+                                       .arg(bot->userName,
+-                                           Bot::botStateToString(bot->state),
+-                                           bot->gameCreateInfo.roomName.isEmpty() ? "无" : bot->gameCreateInfo.roomName,
+-                                           bot->pendingTask.hasTask ? "是" : "否"));
++                                           Bot::botStateToString(mirrorForBot(bot).state),
++                                           mirrorForBot(bot).roomName.isEmpty() ? "无" : mirrorForBot(bot).roomName,
++                                           mirrorForBot(bot).hasPendingTask ? "是" : "否"));
+                 } else {
+                     LOG_BOT_CHECK(QString("%1[空指针/已析构]").arg(branch));
+                 }
+@@ -4591,7 +4874,7 @@ void BotManager::onBotPeriodicCheck()
+                     LOG_BOT_CHECK(QString("%1房间键: [%2] -> Bot: %3 (State: %4)")
+                                       .arg(branch, it.key(),
+                                            bot ? QString("Bot-%1 (%2)").arg(bot->id).arg(bot->userName) : "Null",
+-                                           bot ? Bot::botStateToString(bot->state) : "N/A"));
++                                           bot ? Bot::botStateToString(mirrorForBot(bot).state) : "N/A"));
+                 }
+             }
+ 
+@@ -4611,7 +4894,7 @@ void BotManager::onBotPeriodicCheck()
+                                            sess.clientId.isEmpty() ? it.key() : sess.clientId,
+                                            sess.bot ? QString("Bot-%1 (%2)").arg(sess.bot->id).arg(sess.bot->userName) : "Null")
+                                       .arg(sess.roomGeneration)
+-                                      .arg(sess.bot ? Bot::botStateToString(sess.bot->state) : "N/A"));
++                                      .arg(sess.bot ? Bot::botStateToString(mirrorForBot(sess.bot).state) : "N/A"));
+                 }
+             }
+         }
+@@ -4662,8 +4945,8 @@ void BotManager::onBotRoomPingReceived(const QHostAddress &address, quint16 port
+     bool isHit = (bot != nullptr);
+ 
+     if (isHit) {
+-        current = bot->gameCreateInfo.currentPlayerCount;
+-        max     = bot->gameCreateInfo.maxPlayers;
++        current = mirrorForBot(bot).currentPlayerCount;
++        max     = mirrorForBot(bot).maxPlayers;
+     }
+ 
+     // 3. 树状日志记录
+@@ -4672,9 +4955,9 @@ void BotManager::onBotRoomPingReceived(const QHostAddress &address, quint16 port
+     LOG_ROOM_INFO(QString("│   ├─ 🆔 搜索标识: %1").arg(identifier));
+ 
+     if (isHit) {
+-        LOG_ROOM_INFO(QString("│   ├─ 🎯 命中目标: %1").arg(bot->gameCreateInfo.roomName));
++        LOG_ROOM_INFO(QString("│   ├─ 🎯 命中目标: %1").arg(mirrorForBot(bot).roomName));
+         LOG_ROOM_INFO(QString("│   ├─ 📊 房间人数: %1 / %2").arg(current).arg(max));
+-        LOG_ROOM_INFO(QString("│   ├─ 🏠 房间状态: %1").arg(Bot::botStateToString(bot->state)));
++        LOG_ROOM_INFO(QString("│   ├─ 🏠 房间状态: %1").arg(Bot::botStateToString(mirrorForBot(bot).state)));
+     } else {
+         LOG_ROOM_INFO("│   ├─ ⚠  查找结果: 未找到匹配的活跃 Bot");
+     }
+@@ -4685,8 +4968,8 @@ void BotManager::onBotRoomPingReceived(const QHostAddress &address, quint16 port
+         QString outClientId = "";
+ 
+         if (isHit) {
+-            outHost = bot->gameCreateInfo.hostName;
+-            outClientId = bot->gameCreateInfo.clientId;
++            outHost = mirrorForBot(bot).hostName;
++            outClientId = mirrorForBot(bot).ownerClientId;
+         }
+ 
+         NetManager::instance()->sendRoomPong(address, port, probeId, current, max, outHost, outClientId);
+@@ -4706,23 +4989,23 @@ void BotManager::onBotClientExpired(const QString &clientId)
+     }
+ 
+     const bool isOwner = (ownerBot != nullptr);
+-    const bool isGameLaunched = bot->isGameLaunched();
++    const bool isGameLaunched = mirrorForBot(bot).isStartPendingOrLaunched();
+ 
+     LOG_INFO(QString("🧹 [自动回收] 检测到 ClientId %1 (%2) 会话已过期 | Bot-%3 状态: %4")
+-                 .arg(clientId, isOwner ? "房主" : "成员").arg(bot->id).arg(Bot::botStateToString(bot->state)));
++                 .arg(clientId, isOwner ? "房主" : "成员").arg(bot->id).arg(Bot::botStateToString(mirrorForBot(bot).state)));
+ 
+     // 已开局（Starting/Loading/Started）：保持现状，不因控制连接 60s 超时打断正在进行的 W3GS 对局
+     if (isGameLaunched) {
+         LOG_INFO(QString("ℹ [跳过回收] Bot-%1 已开局 (%2)，保留房间与映射交由对局结束流程清理")
+-                     .arg(bot->id).arg(Bot::botStateToString(bot->state)));
++                     .arg(bot->id).arg(Bot::botStateToString(mirrorForBot(bot).state)));
+         return;
+     }
+ 
+     if (isOwner) {
+         // 房主未开局过期：复用房主 /leave 未开局解散路径，先注销本 Bot 会话与房间再触发 unhost/reset
+-        const QString hostName = bot->gameCreateInfo.hostName;
+-        unbindRoom(bot, bot->currentRoomGeneration(), bot->gameCreateInfo.roomName, "onBotClientExpired-Host");
+-        if (bot->state == BotState::Creating || bot->state == BotState::Reserved) {
++        const QString hostName = mirrorForBot(bot).hostName;
++        unbindRoom(bot, bot->currentRoomGeneration(), mirrorForBot(bot).roomName, "onBotClientExpired-Host");
++        if (mirrorForBot(bot).state == BotState::Creating || mirrorForBot(bot).state == BotState::Reserved) {
+             emit resetGame(bot, false, "房主会话超时回收", true);
+             emit setIdle(bot);
+         } else {
+diff --git a/src/main.cpp b/src/main.cpp
+index 699118e..c4408b7 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1045,8 +1045,9 @@ int main(int argc, char *argv[])
+                     // 不区分大小写比较
+                     if (bot->userName.compare(user, Qt::CaseInsensitive) == 0) {
+                         found = true;
+-                        if (bot->client->isConnected()) {
+-                            LOG_WARNING(QString("⚠ 机器人 %1 已经在线 (状态: %2)，请先执行 stop 断开").arg(user).arg((int)bot->state));
++                        const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
++                        if (m.bnetConnected) {
++                            LOG_WARNING(QString("⚠ 机器人 %1 已经在线 (状态: %2)，请先执行 stop 断开").arg(user).arg((int)m.state));
+                             break;
+                         }
+ 
+@@ -1111,7 +1112,8 @@ int main(int argc, char *argv[])
+                 // 筛选条件：不为空闲 && 不为断开 && (目标为空 OR 名字匹配)
+                 bool isTarget = targetUser.isEmpty() || (bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0);
+ 
+-                if (isTarget && bot->state != BotState::Idle && bot->state != BotState::Disconnected) {
++                const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
++                if (isTarget && m.state != BotState::Idle && m.state != BotState::Disconnected) {
+                     QMetaObject::invokeMethod(bot, [bot]() {
+                         if (bot) {
+                             bot->resetGame(false, "Cancel Command");
+@@ -1156,7 +1158,7 @@ int main(int argc, char *argv[])
+             } else {
+                 bool found = false;
+                 for (const QPointer<Bot> &bot : bots) {
+-                    if (bot && bot->client && bot->client->isConnected()) {
++                    if (bot && bot->client && BotManager::instance()->mirrorForBot(bot).bnetConnected) {
+                         if (bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0) {
+                             QPointer<Client> safeClient(bot->client);
+                             QMetaObject::invokeMethod(bot->client, [safeClient]() {
+@@ -1189,7 +1191,7 @@ int main(int argc, char *argv[])
+                 if (bot && bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0) {
+                     found = true;
+ 
+-                    if (bot->state == BotState::Disconnected) {
++                    if (BotManager::instance()->mirrorForBot(bot).state == BotState::Disconnected) {
+                         LOG_ERROR(QString("❌ 机器人 %1 处于断开状态").arg(targetUser));
+                         break;
+                     }
+@@ -1217,12 +1219,13 @@ int main(int argc, char *argv[])
+             for (const QPointer<Bot> &bot : bots) {
+                 if (bot && bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0) {
+                     found = true;
+-                    if (!bot->client || !bot->client->isConnected()) {
++                    const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
++                    if (!bot->client || !m.bnetConnected) {
+                         LOG_ERROR(QString("❌ 机器人 %1 未连接").arg(targetUser));
+                         break;
+                     }
+ 
+-                    if (bot->state == BotState::Idle) {
++                    if (m.state == BotState::Idle) {
+                         LOG_ERROR("❌ 机器人处于空闲状态，请先 create 房间");
+                         break;
+                     }
+@@ -1230,16 +1233,17 @@ int main(int argc, char *argv[])
+                     LOG_APP_RUN(QString("⚔ [服务端指令] 正在向 Bot-%1 (%2) 投递异步强制开局指令...").arg(bot->id).arg(targetUser));
+ 
+                     // E-20：禁止在控制台线程直接修改 bot->state 或跨线程调用 bot->client->startGame()，
+-                    // 统一投递回 BotManager 线程经由标准 startGame 信号流执行
++                    // 统一投递回 BotManager 线程经由标准 startGame 信号流执行（房间字段从主线程 BotMirror 读取）
+                     QMetaObject::invokeMethod(BotManager::instance(), [bot]() {
+                         if (!bot || !bot->client || !BotManager::instance()) {
+                             return;
+                         }
++                        const BotManager::BotMirror cur = BotManager::instance()->mirrorForBot(bot);
+                         emit BotManager::instance()->startGame(
+                             bot->client,
+-                            bot->gameCreateInfo.clientId,
+-                            bot->gameCreateInfo.hostName,
+-                            bot->gameCreateInfo.roomName,
++                            cur.ownerClientId,
++                            cur.hostName,
++                            cur.roomName,
+                             true);
+                     }, Qt::QueuedConnection);
+                     break;
+@@ -1297,6 +1301,9 @@ int main(int argc, char *argv[])
+         else if (action == "poolstatus") {
+             BotManager::instance()->logPoolStatus();
+         }
++        else if (action == "mirrordump") {
++            BotManager::instance()->logMirrorStatus();
++        }
+         else if (action == "ui") {
+             // ui front|max|normal|min       主窗口置前 / 最大化 / 还原 / 最小化
+             // ui tab <序号|名称>            切换主界面 Tab（0 实时概览 … 7 运行日志，也可写中文名或 overview/bots/ports/settings/games/stats/db/logs）
+@@ -1321,7 +1328,7 @@ int main(int argc, char *argv[])
+             LOG_APP_RUN(QString("🧪 [UI] %1 -> %2").arg(cmd, result));
+         }
+         else {
+-            LOG_APP_RUN("未知命令。可用命令: log, local, connect, create, cancel, stop, start, launch, botlogin, botlogout, reconnectdropped, service, poolstatus, ui");
++            LOG_APP_RUN("未知命令。可用命令: log, local, connect, create, cancel, stop, start, launch, botlogin, botlogout, reconnectdropped, service, poolstatus, mirrordump, ui");
+         }
+     };
+ 
+@@ -1415,16 +1422,16 @@ int main(int argc, char *argv[])
+ 
+         for (const QPointer<Bot> &bot : bots) {
+             if (!bot) continue;
+-            bool isOnline = (bot->state != BotState::Disconnected &&
+-                             bot->state != BotState::Unregistered) ||
+-                            (bot->client && bot->client->isConnected());
++            const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
++            bool isOnline = (m.state != BotState::Disconnected &&
++                             m.state != BotState::Unregistered) &&
++                            !BotManager::instance()->isBotQuarantined(bot->id);
+             if (isOnline) {
+                 online++;
+-                stateCounts[bot->state]++;
+-                const quint64 finStart = BotManager::instance()->finishingStartTimeForBot(bot->id);
+-                if (bot->state == BotState::Finishing && finStart > 0 && (nowMs - finStart) > 180000)
++                stateCounts[m.state]++;
++                if (m.state == BotState::Finishing && m.finishingStartTime > 0 && (nowMs - static_cast<qint64>(m.finishingStartTime)) > 180000)
+                     anomalies << QString("[%1] 结算超时").arg(bot->userName);
+-                if (bot->state == BotState::Creating && (nowMs - bot->gameCreateInfo.createTime) > 60000)
++                if (m.state == BotState::Creating && m.createTime > 0 && (nowMs - static_cast<qint64>(m.createTime)) > 60000)
+                     anomalies << QString("[%1] 创建超时").arg(bot->userName);
+             }
+         }
+diff --git a/src/netmanager.cpp b/src/netmanager.cpp
+index 166d243..8310851 100644
+--- a/src/netmanager.cpp
++++ b/src/netmanager.cpp
+@@ -1674,11 +1674,11 @@ void NetManager::handlePreJoinRoom(const PacketHeader *header, const CSPreJoinRo
+         LOG_CMD_JOIN(QString("  ├─ 🎯 [路由成功] 通过%1 [%2] 找到实例 0x%3")
+                          .arg(foundByRoomName ? "房间名" : "房主名", foundByRoomName ? roomName : hostName, QString::number(reinterpret_cast<quintptr>(targetClient), 16).toUpper()));
+ 
+-        // 5.1 加密房密码校验（房主本人免密）
+-        const QString requiredPass = targetClient->getRoomPassword();
++        // 5.1 加密房密码校验（从主线程 BotMirror 读取密码与房主，保证建房/改设置瞬间即刻一致且无跨线程读）
++        const BotManager::BotMirror *roomMirror = BotManager::instance()->findBotMirrorByClient(targetClient);
++        const QString requiredPass = roomMirror ? roomMirror->passWord : QString();
+         if (!requiredPass.isEmpty()) {
+-            const bool isOwner = targetClient->isOwner(clientId)
+-                    || targetClient->getHostName().compare(userName, Qt::CaseInsensitive) == 0;
++            const bool isOwner = roomMirror && roomMirror->isOwner(clientId, userName);
+             if (!isOwner && passWord != requiredPass) {
+                 responsePacket.status = 0;
+                 responsePacket.errorCode = ERR_WRONG_PASSWORD;
+@@ -1938,15 +1938,15 @@ void NetManager::handleTranslatedMessage(const PacketHeader *header, const CSTra
+                 );
+             }
+         }, Qt::QueuedConnection);
+-        LOG_NET_DATA(QString("│   └─ ✅ 房间内定向中继完成 (房间: %1)").arg(targetBot->gameCreateInfo.roomName));
++        LOG_NET_DATA(QString("│   └─ ✅ 房间内定向中继完成 (房间: %1)").arg(BotManager::instance()->mirrorForBot(targetBot).roomName));
+     }
+     else if (isTranslator) {
+         // 情况 B: 是 *Translator 但不在房间，寻找第一个在线的机器人进行代发
+         bool relayed = false;
+ 
+         for (Bot *bot : qAsConst(BotManager::instance()->m_bots)) {
+-            // 只要机器人在线（Client已连接），就借用它的 relayPlayerMessage 发送
+-            if (bot && bot->client && bot->client->isConnected()) {
++            // 只要机器人在线（以主线程 BotMirror 为准），就借用它的 relayPlayerMessage 发送
++            if (bot && bot->client && BotManager::instance()->mirrorForBot(bot).bnetConnected) {
+                 QPointer<Client> safeClient(bot->client);
+                 QMetaObject::invokeMethod(bot->client, [safeClient, pidVal, translatedMessage, extraScopeVal]() {
+                     if (safeClient) {
+diff --git a/src/war3bot.cpp b/src/war3bot.cpp
+index 34fc51a..d65a68f 100644
+--- a/src/war3bot.cpp
++++ b/src/war3bot.cpp
+@@ -66,16 +66,19 @@ War3Bot::War3Bot(QObject *parent)
+                         m_lastCpuUsage[item.userName] = item.cpuStr;
+ 
+                         auto bot = BotManager::instance()->getBotByBotUserName(item.userName, false);
+-                        QString botRamStr = bot ? bot->getRamUsageString() : "0.0 MB";
+-                        m_lastRamUsage[item.userName] = botRamStr;
+                         if (bot) {
+-                            m_botListModel->updateBot(Bot::botStateToString(bot->state),
++                            const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
++                            QString botRamStr = m.ramUsageStr.isEmpty() ? QStringLiteral("0.0 MB") : m.ramUsageStr;
++                            m_lastRamUsage[item.userName] = botRamStr;
++                            m_botListModel->updateBot(Bot::botStateToString(m.state),
+                                                       item.userName,
+                                                       bot->assignedThreadName,
+-                                                      bot->assignedThreadCode,
+-                                                      bot->client ? bot->client->getListenPort(false) : 0,
++                                                      m.assignedThreadCode,
++                                                      m.listenPort,
+                                                       item.cpuStr,
+                                                       botRamStr);
++                        } else {
++                            m_lastRamUsage[item.userName] = QStringLiteral("0.0 MB");
+                         }
+                     }
+                 }
+@@ -575,15 +578,16 @@ void War3Bot::syncActiveBotsToModel()
+ 
+     for (const QPointer<Bot> &bot : BotManager::instance()->getAllBots()) {
+         if (bot) {
++            const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
+             QString user = bot->userName;
+             QString cpu  = m_lastCpuUsage.value(user, "0.0%");
+-            quint16 port = bot->client ? bot->client->getListenPort(false) : 0;
+-            QString botRamStr = bot->getRamUsageString();
++            quint16 port = m.listenPort;
++            QString botRamStr = m.ramUsageStr.isEmpty() ? QStringLiteral("0.0 MB") : m.ramUsageStr;
+ 
+-            m_botListModel->updateBot(Bot::botStateToString(bot->state),
++            m_botListModel->updateBot(Bot::botStateToString(m.state),
+                                       user,
+                                       bot->assignedThreadName,
+-                                      bot->assignedThreadCode,
++                                      m.assignedThreadCode,
+                                       port,
+                                       cpu,
+                                       botRamStr);
+@@ -621,8 +625,8 @@ void War3Bot::refreshSystemPorts()
+     if (BotManager::instance()) {
+         for (const QPointer<Bot> &bot : BotManager::instance()->getAllBots()) {
+             // 只要分配了监听端口，无论连接状态为何，都判定为归属该机器人
+-            if (bot && bot->client) {
+-                quint16 p = bot->client->getListenPort(false);
++            if (bot) {
++                quint16 p = BotManager::instance()->mirrorForBot(bot).listenPort;
+                 if (p > 0) {
+                     botPortMap.insert(p, bot->userName);
+                 }
+@@ -643,18 +647,19 @@ void War3Bot::refreshBotPorts()
+     const auto &bots = BotManager::instance()->getAllBots();
+ 
+     for (const QPointer<Bot> &bot : bots) {
+-        if (!bot || !bot->client) continue;
++        if (!bot) continue;
++        const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
+ 
+-        quint16 p = bot->client->getListenPort(false);
++        quint16 p = m.listenPort;
+         if (p == 0) continue;
+ 
+         PortData item;
+         item.port = p;
+         item.owner = bot->userName;
+         item.isMyBot = true;
+-        item.state = bot->client->isConnected() ? "已连接" : "未连接";
++        item.state = m.bnetConnected ? "已连接" : "未连接";
+         item.username = bot->userName;
+-        item.connected = bot->client->isConnected();
++        item.connected = m.bnetConnected;
+ 
+         newSnapshot.append(item);
+     }
+@@ -910,9 +915,10 @@ void War3Bot::connectBot(const QString &userName, const QString &passWord)
+         targetBot = botManager->getAllBots().last();
+     }
+ 
+-    if (targetBot->isOccupied() && targetBot->state != BotState::Disconnected) {
++    const BotManager::BotMirror targetMirror = botManager->mirrorForBot(targetBot);
++    if (targetMirror.isOccupied() && targetMirror.state != BotState::Disconnected) {
+         LOG_WARNING(QString("⚠ 机器人 %1 状态为 %2，忽略手动登录请求")
+-                        .arg(userName, targetBot->botStateToString(targetBot->state)));
++                        .arg(userName, Bot::botStateToString(targetMirror.state)));
+         return;
+     }
+ 
+@@ -957,24 +963,22 @@ void War3Bot::updateData()
+         for (const QPointer<Bot> &bot : bots) {
+             if (!bot) continue;
+             validCount++;
++            const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
+ 
+-            if (bot->client) {
+-                quint16 port = bot->client->getListenPort(false);
+-                if (port > 0) {
+-                    botPortMap.insert(port, bot->userName);
+-                }
++            if (m.listenPort > 0) {
++                botPortMap.insert(m.listenPort, bot->userName);
+             }
+ 
+-            // 判断在线状态：只要处于活跃业务状态，或底层 TCP 处于连接态，均统计为在线
+-            bool isOnline = (bot->state != BotState::Disconnected &&
+-                             bot->state != BotState::Unregistered) ||
+-                            (bot->client && bot->client->isConnected());
++            // 判断在线状态：以 Mirror 业务状态为准并排除已隔离 Bot（避免已断开/隔离但底层 TCP 尚未关闭的 Bot 误算在线）
++            bool isOnline = (m.state != BotState::Disconnected &&
++                             m.state != BotState::Unregistered) &&
++                            !BotManager::instance()->isBotQuarantined(bot->id);
+             if (isOnline) {
+                 online++;
+             }
+ 
+             // 完整状态统计（覆盖所有活跃状态，确保分项之和与在线总数自洽）
+-            switch (bot->state) {
++            switch (m.state) {
+             case BotState::Idle:
+             case BotState::Authenticated:
+                 idle++;
+@@ -1345,24 +1349,25 @@ void War3Bot::rebuildGameList()
+         const auto &bots = BotManager::instance()->getAllBots();
+         for (const auto &bot : bots) {
+             if (!bot) continue;
++            const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
+ 
+             QString selfRoom;
+-            if (!bot->gameCreateInfo.roomName.trimmed().isEmpty()) {
+-                selfRoom = bot->gameCreateInfo.roomName.trimmed();
+-            } else if (bot->client && !bot->client->currentRoomName().trimmed().isEmpty() &&
+-                       bot->client->currentRoomName() != QStringLiteral("DotaMatch")) {
+-                selfRoom = bot->client->currentRoomName().trimmed();
++            if (!m.roomName.trimmed().isEmpty()) {
++                selfRoom = m.roomName.trimmed();
++            } else if (!m.clientCurrentRoomName.trimmed().isEmpty() &&
++                       m.clientCurrentRoomName != QStringLiteral("DotaMatch")) {
++                selfRoom = m.clientCurrentRoomName.trimmed();
+             }
+ 
+             // 判断是否处于建房等待中或游戏中
+             bool isHosting = (!selfRoom.isEmpty()) && (
+-                (bot->hasRoom() && bot->state != BotState::Creating) ||
+-                bot->isClosingRoom() ||
+-                bot->gameState == GAME_STATE_INROOM ||
+-                bot->gameState == GAME_STATE_STARTING ||
+-                bot->gameState == GAME_STATE_LOADING ||
+-                bot->gameState == GAME_STATE_STARTED ||
+-                (bot->client && bot->client->isLiveMatchActive())
++                (m.hasRoom() && m.state != BotState::Creating) ||
++                m.isClosingRoom() ||
++                m.gameState == GAME_STATE_INROOM ||
++                m.gameState == GAME_STATE_STARTING ||
++                m.gameState == GAME_STATE_LOADING ||
++                m.gameState == GAME_STATE_STARTED ||
++                m.isLiveMatchActive
+             );
+ 
+             if (!isHosting) continue;
+@@ -1371,34 +1376,34 @@ void War3Bot::rebuildGameList()
+ 
+             QVariantMap item;
+             item["gameName"] = selfRoom;
+-            quint16 p = bot->client ? bot->client->getListenPort(false) : bot->port;
++            quint16 p = m.listenPort;
+             item["port"] = (p > 0) ? p : 6112;
+ 
+-            QString addr = bot->client ? bot->client->listenAddr() : QString();
++            QString addr = m.listenAddr;
+             if (addr.isEmpty() || addr == QStringLiteral("0.0.0.0")) {
+                 addr = m_controlAddr.isEmpty() ? QStringLiteral("127.0.0.1") : m_controlAddr;
+             }
+             item["ip"] = addr;
+ 
+-            bool isGaming = (bot->isGameLaunched() ||
+-                             bot->isClosingRoom() ||
+-                             bot->gameState == GAME_STATE_STARTING ||
+-                             bot->gameState == GAME_STATE_LOADING ||
+-                             bot->gameState == GAME_STATE_STARTED ||
+-                             (bot->client && bot->client->isLiveMatchActive()));
++            bool isGaming = (m.isGameLaunched() ||
++                             m.isClosingRoom() ||
++                             m.gameState == GAME_STATE_STARTING ||
++                             m.gameState == GAME_STATE_LOADING ||
++                             m.gameState == GAME_STATE_STARTED ||
++                             m.isLiveMatchActive);
+             item["isGaming"] = isGaming;
+             item["isSelfRoom"] = true;
+             item["botName"] = bot->userName;
+-            item["isLiveActive"] = (bot->client && bot->client->isLiveMatchActive());
++            item["isLiveActive"] = m.isLiveMatchActive;
+ 
+             if (isGaming) {
+                 item["status"] = 0x0E;
+                 item["statusDesc"] = QStringLiteral("进行中(LIVE)");
+                 qint64 elapsedSec = 0;
+-                if (bot->client && bot->client->matchStartTime() > 0) {
+-                    elapsedSec = (QDateTime::currentMSecsSinceEpoch() - bot->client->matchStartTime()) / 1000;
+-                } else if (bot->gameCreateInfo.createTime > 0) {
+-                    elapsedSec = (QDateTime::currentMSecsSinceEpoch() - bot->gameCreateInfo.createTime) / 1000;
++                if (m.matchStartTime > 0) {
++                    elapsedSec = (QDateTime::currentMSecsSinceEpoch() - m.matchStartTime) / 1000;
++                } else if (m.createTime > 0) {
++                    elapsedSec = (QDateTime::currentMSecsSinceEpoch() - static_cast<qint64>(m.createTime)) / 1000;
+                 }
+                 if (elapsedSec < 0) elapsedSec = 0;
+                 item["elapsedTime"] = static_cast<int>(elapsedSec);
+@@ -1412,18 +1417,9 @@ void War3Bot::rebuildGameList()
+                 item["elapsedTime"] = 0;
+                 item["elapsedTimeText"] = QStringLiteral("00:00");
+                 
+-                int humanCount = 0;
+-                if (bot->client) {
+-                    humanCount = bot->client->getHumanCount();
+-                    // 兜底：若槽位状态尚未同步，则遍历 players 列表并排除 Bot 自身 PID
+-                    if (humanCount == 0) {
+-                        const auto &players = bot->client->getPlayers();
+-                        for (auto it = players.constBegin(); it != players.constEnd(); ++it) {
+-                            if (it.key() != bot->client->getBotPid()) {
+-                                humanCount++;
+-                            }
+-                        }
+-                    }
++                int humanCount = m.humanCount;
++                if (humanCount == 0) {
++                    humanCount = m.humanPlayerNames.size();
+                 }
+                 int free = 10 - humanCount;
+                 if (free < 0) free = 0;
+@@ -1475,9 +1471,9 @@ void War3Bot::refreshGameList()
+ 
+     if (!BotManager::instance()) return;
+     const auto &bots = BotManager::instance()->getAllBots();
+-    // 优先选择第一个已建立有效连接的机器人向战网发送 0x09 刷新请求（走 queued 信号）
++    // 优先选择第一个已建立有效连接的机器人向战网发送 0x09 刷新请求（走 queued 信号 + Mirror 判在线）
+     for (const auto &bot : bots) {
+-        if (bot && bot->client && bot->client->isConnected()) {
++        if (bot && bot->client && BotManager::instance()->mirrorForBot(bot).bnetConnected) {
+             emit BotManager::instance()->updateGameList(bot->client);
+             break;
+         }

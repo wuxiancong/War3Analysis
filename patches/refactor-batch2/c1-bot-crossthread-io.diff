@@ -1,0 +1,198 @@
+diff --git a/src/main.cpp b/src/main.cpp
+index f80c7ce..7f61513 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1050,18 +1050,21 @@ int main(int argc, char *argv[])
+                             break;
+                         }
+ 
+-                        if (!pass.isEmpty()) {
+-                            bot->passWord = pass;
+-                        }
+-
+                         LOG_APP_RUN(QString("🤖 [Bot-%1] 正在连接: %2 -> %3:%4")
+                                         .arg(bot->id).arg(bot->userName).arg(server, port));
+ 
+                         QString targetServer = server.isEmpty() ? "127.0.0.1" : server;
+-                        ushort targetPort = (port == 0) ? 6112 : port;
+-
+-                        bot->client->setCredentials(bot->userName, bot->passWord, Protocol_SRP_0x53);
+-                        bot->client->connectToHost(targetServer, targetPort);
++                        quint16 targetPort = (port == 0) ? 6112 : port;
++
++                        QPointer<Bot> safeBot(bot);
++                        QMetaObject::invokeMethod(bot, [safeBot, pass, targetServer, targetPort]() {
++                            if (!safeBot) return;
++                            const QString effectivePass = pass.isEmpty() ? safeBot->passWord : pass;
++                            if (safeBot->client) {
++                                safeBot->client->setCredentials(safeBot->userName, effectivePass, Protocol_SRP_0x53);
++                                safeBot->client->connectToHost(targetServer, targetPort);
++                            }
++                        }, Qt::QueuedConnection);
+                         break;
+                     }
+                 }
+@@ -1140,7 +1143,12 @@ int main(int argc, char *argv[])
+                 LOG_APP_RUN("🛑 正在停止 [所有] 机器人的广播...");
+                 for (const QPointer<Bot> &bot : bots) {
+                     if (bot && bot->client) {
+-                        bot->client->cancelGame();
++                        QPointer<Client> safeClient(bot->client);
++                        QMetaObject::invokeMethod(bot->client, [safeClient]() {
++                            if (safeClient) {
++                                safeClient->cancelGame();
++                            }
++                        }, Qt::QueuedConnection);
+                         count++;
+                     }
+                 }
+@@ -1150,7 +1158,12 @@ int main(int argc, char *argv[])
+                 for (const QPointer<Bot> &bot : bots) {
+                     if (bot && bot->client && bot->client->isConnected()) {
+                         if (bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0) {
+-                            bot->client->cancelGame();
++                            QPointer<Client> safeClient(bot->client);
++                            QMetaObject::invokeMethod(bot->client, [safeClient]() {
++                                if (safeClient) {
++                                    safeClient->cancelGame();
++                                }
++                            }, Qt::QueuedConnection);
+                             LOG_APP_RUN(QString("✅ 已停止 Bot-%1 (%2) 的广播").arg(bot->id).arg(bot->userName));
+                             found = true;
+                             break;
+diff --git a/src/netmanager.cpp b/src/netmanager.cpp
+index 300dc79..166d243 100644
+--- a/src/netmanager.cpp
++++ b/src/netmanager.cpp
+@@ -1921,16 +1921,23 @@ void NetManager::handleTranslatedMessage(const PacketHeader *header, const CSTra
+     Bot *targetBot = BotManager::instance()->findBotByMemberClientId(clientId);
+     bool isTranslator = (userName == "*Translator");
+ 
+-    // 4. 执行分发逻辑
++    // 4. 执行分发逻辑（通过 QueuedConnection 投递到 Bot 工作线程，禁止主线程直调 Client Socket）
++    const quint8 pidVal = static_cast<quint8>(packet->pid);
++    const quint8 extraScopeVal = packet->extraScope;
+     if (targetBot && targetBot->client) {
+         // 情况 A: 翻译者在房间里，直接通过所属机器人中继
+-        targetBot->client->relayPlayerMessage(
+-            static_cast<quint8>(packet->pid),
+-            translatedMessage,
+-            QList<quint8>(),
+-            packet->extraScope,
+-            true
+-            );
++        QPointer<Client> safeClient(targetBot->client);
++        QMetaObject::invokeMethod(targetBot->client, [safeClient, pidVal, translatedMessage, extraScopeVal]() {
++            if (safeClient) {
++                safeClient->relayPlayerMessage(
++                    pidVal,
++                    translatedMessage,
++                    QList<quint8>(),
++                    extraScopeVal,
++                    true
++                );
++            }
++        }, Qt::QueuedConnection);
+         LOG_NET_DATA(QString("│   └─ ✅ 房间内定向中继完成 (房间: %1)").arg(targetBot->gameCreateInfo.roomName));
+     }
+     else if (isTranslator) {
+@@ -1940,13 +1947,18 @@ void NetManager::handleTranslatedMessage(const PacketHeader *header, const CSTra
+         for (Bot *bot : qAsConst(BotManager::instance()->m_bots)) {
+             // 只要机器人在线（Client已连接），就借用它的 relayPlayerMessage 发送
+             if (bot && bot->client && bot->client->isConnected()) {
+-                bot->client->relayPlayerMessage(
+-                    static_cast<quint8>(packet->pid),
+-                    translatedMessage,
+-                    QList<quint8>(),
+-                    packet->extraScope,
+-                    true
+-                    );
++                QPointer<Client> safeClient(bot->client);
++                QMetaObject::invokeMethod(bot->client, [safeClient, pidVal, translatedMessage, extraScopeVal]() {
++                    if (safeClient) {
++                        safeClient->relayPlayerMessage(
++                            pidVal,
++                            translatedMessage,
++                            QList<quint8>(),
++                            extraScopeVal,
++                            true
++                        );
++                    }
++                }, Qt::QueuedConnection);
+ 
+                 LOG_NET_DATA(QString("│   └─ ✅ 全局翻译中继: 由在线机器人 [%1] 代发完成").arg(bot->userName));
+                 relayed = true;
+diff --git a/src/war3bot.cpp b/src/war3bot.cpp
+index 368f8ad..34fc51a 100644
+--- a/src/war3bot.cpp
++++ b/src/war3bot.cpp
+@@ -328,11 +328,16 @@ void War3Bot::selectControlAddr(const QString &ip)
+ 
+     LOG_APP_RUN(QString("📝 [管理员指定] 对外端点已手动指定为: %1").arg(ip));
+ 
+-    // 同步给所有在线 Bot 客户端
++    // 同步给所有在线 Bot 客户端（经工作线程队列刷新监听地址）
+     if (BotManager::instance()) {
+         for (const auto &bot : BotManager::instance()->getAllBots()) {
+             if (bot && bot->client) {
+-                bot->client->getListenAddr(false);
++                QPointer<Client> safeClient(bot->client);
++                QMetaObject::invokeMethod(bot->client, [safeClient]() {
++                    if (safeClient) {
++                        safeClient->getListenAddr(false);
++                    }
++                }, Qt::QueuedConnection);
+             }
+         }
+     }
+@@ -526,11 +531,16 @@ void War3Bot::resolvePublicAddressAsync()
+                     settings.sync();
+                     emit serverAddressResolved(outIp, false);
+ 
+-                    // 3. 通知所有在线机器人更新端点
++                    // 3. 通知所有在线机器人更新端点（经工作线程队列刷新）
+                     if (BotManager::instance()) {
+                         for (const auto &bot : BotManager::instance()->getAllBots()) {
+                             if (bot && bot->client) {
+-                                bot->client->getListenAddr(false);
++                                QPointer<Client> safeClient(bot->client);
++                                QMetaObject::invokeMethod(bot->client, [safeClient]() {
++                                    if (safeClient) {
++                                        safeClient->getListenAddr(false);
++                                    }
++                                }, Qt::QueuedConnection);
+                             }
+                         }
+                     }
+@@ -1083,11 +1093,16 @@ void War3Bot::switchLocalMode(bool isLocal)
+         emit controlAddrChanged();
+         LOG_APP_RUN(QString("🏠 [模式切换] 局域网模式激活: %1").arg(localIp));
+ 
+-        // 通知机器人同步端点
++        // 通知机器人同步端点（经工作线程队列刷新）
+         if (BotManager::instance()) {
+             for (const auto &bot : BotManager::instance()->getAllBots()) {
+                 if (bot && bot->client) {
+-                    bot->client->getListenAddr(false);
++                    QPointer<Client> safeClient(bot->client);
++                    QMetaObject::invokeMethod(bot->client, [safeClient]() {
++                        if (safeClient) {
++                            safeClient->getListenAddr(false);
++                        }
++                    }, Qt::QueuedConnection);
+                 }
+             }
+         }
+@@ -1460,10 +1475,10 @@ void War3Bot::refreshGameList()
+ 
+     if (!BotManager::instance()) return;
+     const auto &bots = BotManager::instance()->getAllBots();
+-    // 优先选择第一个已建立有效连接的机器人向战网发送 0x09 刷新请求
++    // 优先选择第一个已建立有效连接的机器人向战网发送 0x09 刷新请求（走 queued 信号）
+     for (const auto &bot : bots) {
+         if (bot && bot->client && bot->client->isConnected()) {
+-            bot->client->onClientUpdateGameList(nullptr);
++            emit BotManager::instance()->updateGameList(bot->client);
+             break;
+         }
+     }
