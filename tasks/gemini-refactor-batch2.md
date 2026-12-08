@@ -427,3 +427,11 @@
 
 - **最终构建全套回归**：加入两条测试命令后的最终 War3Bot 再跑一次 `Test-StateRefactor.ps1`：pass=82 fail=0 skip=0。
 - **结论**：Batch 2（RF-01、RF-02、RF-03）实机验证通过，可以提交。
+
+### 已修：建房失败后卡在 Creating（Claude，2026-12-08）
+
+- `Bot::afterGameCreateFail` 改为 `resetGame(false, "CreateFail", true)` 强制重置。转发 lambda 在调用前已缓存 clientId / 房名 / 代次，发给 BotManager 的失败通知不受影响。
+- 效果：失败的 Bot 在 2 ms 内由 Creating 进入 Finishing，10 秒冷却后回到 Idle（原来约 22 秒：12 秒 CreatingTimeout 加 10 秒冷却）；房主只收到一次真实原因（错误码 11），不再多收一条 `ERR_TASK_TIMEOUT`。
+- S5 新增断言：恢复 ≤ 3 秒、无 CreatingTimeout、无 ERR_TASK_TIMEOUT。
+- 验证：`Test-Batch2Concurrency.ps1` ALL PASS（S5 恢复 0 秒）；`Test-StateRefactor.ps1` pass=82 fail=0 skip=0。
+- 剩余已有问题：建房失败日志参数错位（根因是 `afterGameCreateFail` 的 `reason` 与 `lastGameCreateFailReason` 是同一个引用，随后被赋成 "None"）、同名房并发重复、`Test-StateRefactor.ps1` 未处理日志滚动。
