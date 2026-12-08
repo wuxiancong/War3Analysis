@@ -1,0 +1,441 @@
+diff --git a/Scripts/Test-Batch2Concurrency.ps1 b/Scripts/Test-Batch2Concurrency.ps1
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/Scripts/Test-Batch2Concurrency.ps1
+@@ -0,0 +1,435 @@
++﻿<#
++.SYNOPSIS
++    Batch 2 concurrency & cross-thread stress test for War3Bot (RF-01/02/03 BotMirror).
++.DESCRIPTION
++    Preconditions (script will NOT start or stop any service):
++      - bnetd listening on TCP :6112
++      - War3Bot running and listening on TCP :6116 (with Batch 2 patches applied)
++      - Python 3 available on PATH and War3Analysis/tools/fake_player.py present
++    Scenarios:
++      1. MultiRoomChurn     : Multiple fake players concurrently /host AP83 <room> -> /unhost for N rounds
++      2. RoomSetPreJoinRace : High-frequency /roomset interleaved with valid/empty/wrong-pwd prejoin checks
++      3. StartUnhostRace    : /start immediately followed by /unhost and /roomset (both must be rejected with code=21)
++      4. PoolOpsUnderLoad   : botlogout / botlogin / reconnectdropped concurrent with room creation
++      5. CreateFailRecovery : Two fake players simultaneously /host same room name to trigger bnetd CreateFail; assert recovery to Idle, mismatch=0, follow-up host OK, 0 IdleDirtyData
++      6. MirrorConsistency  : Repeated poolstatus + mirrordump, asserting mismatch=0 at end
++    Global assertions:
++      - Zero Qt cross-thread warnings in War3Bot log
++      - War3Bot PID unchanged throughout the run (no crash/exit)
++      - Zero ghost false-teardown log lines
++      - Final poolstatus & mirrordump consistent (mismatch=0)
++#>
++[CmdletBinding()]
++param(
++    [int]$Rounds = 20,
++    [int]$Workers = 3,
++    [int]$RoomSetIterations = 12,
++    [string]$ToggleAccount = 'TestBot01',
++    [string[]]$Only = @('MultiRoomChurn', 'RoomSetPreJoinRace', 'StartUnhostRace', 'PoolOpsUnderLoad', 'CreateFailRecovery', 'MirrorConsistency')
++)
++
++$ErrorActionPreference = 'Stop'
++
++# ---------------- Auto-select War3Bot log directory (same rule as Test-StateRefactor.ps1) ----------------
++$BotLogDir = @('C:\var\log\War3Bot', 'D:\var\log\war3bot') |
++    Where-Object { Test-Path (Join-Path $_ 'war3bot.log') } |
++    Sort-Object { (Get-Item (Join-Path $_ 'war3bot.log')).LastWriteTime } -Descending |
++    Select-Object -First 1
++if (-not $BotLogDir) { $BotLogDir = 'C:\var\log\War3Bot' }
++$BotLogFile = Join-Path $BotLogDir 'war3bot.log'
++
++$IpcScript = Join-Path $PSScriptRoot 'Invoke-BotCommand.ps1'
++$FakePlayer = 'D:\Qt\workspace\War3Analysis\tools\fake_player.py'
++$BotNetManagerCpp = 'D:\Qt\workspace\War3Bot\src\netmanager.cpp'
++
++$script:FailCount = 0
++
++function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
++    if ($Ok) {
++        Write-Output "PASS  $Name$(if ($Detail) { "  ($Detail)" })"
++    } else {
++        Write-Output "FAIL  $Name$(if ($Detail) { "  ($Detail)" })"
++        $script:FailCount++
++    }
++}
++
++function Test-PortListening([int]$Port) {
++    return [bool](netstat -ano -p tcp | Select-String 'LISTENING' | Select-String ":$Port ")
++}
++
++function Get-RealLength([string]$Path) {
++    try {
++        $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]'ReadWrite, Delete'))
++        try { return $fs.Length } finally { $fs.Close() }
++    } catch { return 0 }
++}
++
++function Get-LogMark {
++    $mark = @{}
++    Get-ChildItem $BotLogDir -Filter '*.log' -File -ErrorAction SilentlyContinue | ForEach-Object {
++        $mark[$_.FullName] = Get-RealLength $_.FullName
++    }
++    return $mark
++}
++
++function Read-Since([string]$Path, [long]$From) {
++    $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]'ReadWrite, Delete'))
++    try {
++        if ($From -gt $fs.Length) { $From = 0 }
++        [void]$fs.Seek($From, 'Begin')
++        $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)
++        return $sr.ReadToEnd()
++    } finally { $fs.Close() }
++}
++
++function Get-NewBotLog($Mark, [string]$Filter = '*.log') {
++    $sb = New-Object Text.StringBuilder
++    Get-ChildItem $BotLogDir -Filter $Filter -File -ErrorAction SilentlyContinue | ForEach-Object {
++        $from = if ($Mark.ContainsKey($_.FullName)) { $Mark[$_.FullName] } else { 0 }
++        if ((Get-RealLength $_.FullName) -gt $from) {
++            [void]$sb.Append((Read-Since $_.FullName $from))
++        }
++    }
++    return $sb.ToString()
++}
++
++function Wait-BotLog($Mark, [string]$Pattern, [int]$TimeoutSec = 20) {
++    $end = (Get-Date).AddSeconds($TimeoutSec)
++    while ((Get-Date) -lt $end) {
++        $text = Get-NewBotLog $Mark 'war3bot.log'
++        if ($text -match $Pattern) { return $Matches[0] }
++        Start-Sleep -Milliseconds 300
++    }
++    return $null
++}
++
++function Send-BotIpc([string]$Cmd) {
++    & powershell -NoProfile -ExecutionPolicy Bypass -File $IpcScript $Cmd | Out-Null
++}
++
++# ---------------- Secret loader (passed ONLY via child process env var, never printed/written) ----------------
++function Get-LocalBotSecret {
++    if ($env:WAR3BOT_APP_SECRET) { return $env:WAR3BOT_APP_SECRET }
++    if (Test-Path $BotNetManagerCpp) {
++        $text = Get-Content -Raw -Encoding UTF8 $BotNetManagerCpp
++        $m = [regex]::Match($text, 'NetManager::getAppSecret\(\)\s*const\s*\{\s*return\s*"([^"]+)"\s*;\s*\}')
++        if ($m.Success) { return $m.Groups[1].Value }
++    }
++    return $null
++}
++
++# Start an interactive fake_player.py process with open stdin so PowerShell drives exact timing via Start-Sleep
++function Start-InteractivePlayer([string]$User, [string]$ClientId) {
++    $sec = Get-LocalBotSecret
++    if (-not $sec) { throw 'Cannot obtain signing secret (set WAR3BOT_APP_SECRET or keep local War3Bot source).' }
++    $psi = New-Object Diagnostics.ProcessStartInfo
++    $psi.FileName = 'python'
++    $psi.Arguments = "`"$FakePlayer`" --user $User --client-id $ClientId interactive"
++    $psi.UseShellExecute = $false
++    $psi.RedirectStandardInput = $true
++    $psi.RedirectStandardOutput = $true
++    $psi.RedirectStandardError = $true
++    $psi.CreateNoWindow = $true
++    $psi.EnvironmentVariables['WAR3BOT_APP_SECRET'] = $sec
++    $psi.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
++    $p = New-Object Diagnostics.Process
++    $p.StartInfo = $psi
++    [void]$p.Start()
++    $outTask = $p.StandardOutput.ReadToEndAsync()
++    $errTask = $p.StandardError.ReadToEndAsync()
++    return [pscustomobject]@{ User = $User; Proc = $p; OutTask = $outTask; ErrTask = $errTask }
++}
++
++function Send-PlayerLines($Handle, [string[]]$Lines) {
++    foreach ($ln in $Lines) {
++        $Handle.Proc.StandardInput.WriteLine($ln)
++    }
++    $Handle.Proc.StandardInput.Flush()
++}
++
++function Stop-InteractivePlayer($Handle, [int]$TimeoutMs = 15000) {
++    try {
++        $Handle.Proc.StandardInput.WriteLine('quit')
++        $Handle.Proc.StandardInput.Flush()
++        $Handle.Proc.StandardInput.Close()
++    } catch {}
++    if (-not $Handle.Proc.WaitForExit($TimeoutMs)) {
++        try { $Handle.Proc.Kill() } catch {}
++    }
++    return ($Handle.OutTask.GetAwaiter().GetResult() + "`n" + $Handle.ErrTask.GetAwaiter().GetResult())
++}
++
++# ---------------- Preconditions (do NOT start/stop services) ----------------
++Write-Output '== Preconditions =='
++if (-not (Test-PortListening 6112)) { throw 'Precondition failed: bnetd is not listening on :6112.' }
++if (-not (Test-PortListening 6116)) { throw 'Precondition failed: War3Bot is not listening on :6116.' }
++if (-not (Test-Path $FakePlayer)) { throw "Precondition failed: missing $FakePlayer" }
++if (-not (Test-Path $IpcScript)) { throw "Precondition failed: missing $IpcScript" }
++if (-not (Test-Path $BotLogFile)) { throw "Precondition failed: missing $BotLogFile" }
++$botProc = Get-Process -Name 'War3Bot' -ErrorAction SilentlyContinue | Select-Object -First 1
++if (-not $botProc) { throw 'Precondition failed: War3Bot process not found.' }
++$InitialBotPid = $botProc.Id
++if (-not (Get-LocalBotSecret)) { throw 'Precondition failed: signing secret unavailable.' }
++
++Write-Output "War3Bot PID=$InitialBotPid | LogDir=$BotLogDir | Rounds=$Rounds | Workers=$Workers"
++$GlobalMark = Get-LogMark
++$RunTag = Get-Random -Minimum 100 -Maximum 999
++
++# ---------------- Scenario 1: MultiRoomChurn ----------------
++if ($Only -contains 'MultiRoomChurn') {
++    Write-Output "== S1: MultiRoomChurn (Workers=$Workers, Rounds=$Rounds) =="
++    $s1Mark = Get-LogMark
++    $players = @()
++    for ($w = 1; $w -le $Workers; $w++) {
++        $players += Start-InteractivePlayer "B2Host$w" "cid-b2-host-$RunTag-$w"
++    }
++    Start-Sleep -Seconds 1
++
++    for ($r = 1; $r -le $Rounds; $r++) {
++        for ($w = 1; $w -le $Workers; $w++) {
++            $baseName = "B2C${RunTag}_${w}_${r}"
++            Send-PlayerLines $players[$w - 1] @("cmd /host AP83 $baseName")
++        }
++        Start-Sleep -Milliseconds 1800
++        for ($w = 1; $w -le $Workers; $w++) {
++            $fullRoom = "[AP83] B2C${RunTag}_${w}_${r}"
++            Send-PlayerLines $players[$w - 1] @("room $fullRoom", "cmd /unhost")
++        }
++        Start-Sleep -Milliseconds 900
++    }
++
++    $createdMsgs = 0
++    $cleanWorkers = 0
++    foreach ($pl in $players) {
++        $out = Stop-InteractivePlayer $pl 15000
++        if ($out -notmatch 'Traceback') { $cleanWorkers++ }
++        $createdMsgs += ([regex]::Matches($out, '\[RECV\] S_C_MESSAGE type=16 code=1\b')).Count
++    }
++    $s1Log = Get-NewBotLog $s1Mark 'war3bot.log'
++    $logCreated = ([regex]::Matches($s1Log, "注册来源: onBotGameCreateSuccess")).Count
++    $expectedMin = [Math]::Max(1, [int][Math]::Floor($Rounds * $Workers * 0.7))
++    Check 'S1 precondition: rooms actually created in War3Bot' (($createdMsgs -ge $expectedMin) -and ($logCreated -ge $expectedMin)) "recvCreated=$createdMsgs logCreated=$logCreated minExpected=$expectedMin"
++    Check 'S1 all fake_player workers exited cleanly' ($cleanWorkers -eq $Workers) "clean=$cleanWorkers/$Workers"
++}
++
++# ---------------- Scenario 2: RoomSetPreJoinRace ----------------
++if ($Only -contains 'RoomSetPreJoinRace') {
++    Write-Output "== S2: RoomSetPreJoinRace (Iterations=$RoomSetIterations) =="
++    $s2Mark = Get-LogMark
++    $hostPl = Start-InteractivePlayer 'B2SetHost' "cid-b2-sethost-$RunTag"
++    $goodJoinPl = Start-InteractivePlayer 'B2GoodJoin' "cid-b2-goodjoin-$RunTag"
++    $badJoinPl = Start-InteractivePlayer 'B2BadJoin' "cid-b2-badjoin-$RunTag"
++    Start-Sleep -Seconds 1
++
++    $initBase = "B2Set${RunTag}_0"
++    $initFull = "[AP83] $initBase"
++    Send-PlayerLines $hostPl @("cmd /host AP83 ${initBase}|p0")
++    $hostCreated = Wait-BotLog $s2Mark ([regex]::Escape($initFull)) 12
++    Check 'S2 precondition: initial password room created' ([bool]$hostCreated) "room=$initFull"
++
++    $curFull = $initFull
++    for ($i = 1; $i -le $RoomSetIterations; $i++) {
++        $nextBase = "B2Set${RunTag}_$i"
++        $nextFull = "[AP83] $nextBase"
++        $nextPwd = "p$i"
++        Send-PlayerLines $hostPl @("room $curFull", "cmd /roomset AP83 ${nextBase}|${nextPwd}")
++        Start-Sleep -Milliseconds 120
++        # Valid password prejoin right after /roomset
++        Send-PlayerLines $goodJoinPl @("prejoin `"$nextFull`" B2SetHost $nextPwd")
++        # Empty password and wrong password prejoins MUST NEVER succeed (status=1)
++        Send-PlayerLines $badJoinPl @(
++            "prejoin `"$nextFull`" B2SetHost",
++            "prejoin `"$nextFull`" B2SetHost wrongpwd"
++        )
++        Start-Sleep -Milliseconds 450
++        $curFull = $nextFull
++    }
++
++    Start-Sleep -Milliseconds 600
++    Send-PlayerLines $hostPl @("room $curFull", "cmd /unhost")
++    Start-Sleep -Seconds 1
++
++    $outHost = Stop-InteractivePlayer $hostPl 15000
++    $outGood = Stop-InteractivePlayer $goodJoinPl 15000
++    $outBad = Stop-InteractivePlayer $badJoinPl 15000
++    $s2Log = Get-NewBotLog $s2Mark 'war3bot.log'
++
++    $goodMatches = [regex]::Matches($outGood, '\[RECV\] S_C_PREJOINROOM .*?status=(\d+) errorCode=(\d+)')
++    $goodOk = 0
++    $goodNotFound = 0
++    $goodUnexpected = 0
++    foreach ($m in $goodMatches) {
++        $st = [int]$m.Groups[1].Value; $ec = [int]$m.Groups[2].Value
++        if ($st -eq 1 -and $ec -eq 0) { $goodOk++ }
++        elseif ($st -eq 0 -and $ec -eq 19) { $goodNotFound++ } # ERR_GAME_NOT_FOUND=19
++        else { $goodUnexpected++ }
++    }
++
++    $badMatches = [regex]::Matches($outBad, '\[RECV\] S_C_PREJOINROOM .*?status=(\d+) errorCode=(\d+)')
++    $badFalseAllow = 0
++    $badRejected = 0
++    foreach ($m in $badMatches) {
++        $st = [int]$m.Groups[1].Value
++        if ($st -eq 1) { $badFalseAllow++ } else { $badRejected++ }
++    }
++
++    $roomSetHits = ([regex]::Matches($s2Log, '\[/roomset\]')).Count
++    $minGoodOk = [Math]::Max(1, [int][Math]::Ceiling($RoomSetIterations / 2.0))
++    Check 'S2 precondition: /roomset applied and prejoin replies received' (($roomSetHits -ge $minGoodOk) -and ($goodMatches.Count -ge $minGoodOk) -and ($badMatches.Count -ge $RoomSetIterations)) "roomSetHits=$roomSetHits goodReplies=$($goodMatches.Count) badReplies=$($badMatches.Count)"
++    Check 'S2 valid-password prejoin >= 50% succeeded (and 0 unexpected errors)' (($goodOk -ge $minGoodOk) -and ($goodUnexpected -eq 0)) "ok=$goodOk notFound=$goodNotFound unexpected=$goodUnexpected minOk=$minGoodOk"
++    Check 'S2 empty/wrong-password prejoin NEVER succeeded (0 false allows)' (($badFalseAllow -eq 0) -and ($badRejected -gt 0)) "falseAllow=$badFalseAllow rejected=$badRejected"
++}
++
++# ---------------- Scenario 3: StartUnhostRace ----------------
++if ($Only -contains 'StartUnhostRace') {
++    Write-Output '== S3: StartUnhostRace (/start immediately followed by /unhost & /roomset) =='
++    $s3Mark = Get-LogMark
++    $startBase = "B2Start$RunTag"
++    $startFull = "[AP83] $startBase"
++    $hostPl = Start-InteractivePlayer 'B2StartHost' "cid-b2-starthost-$RunTag"
++    Start-Sleep -Seconds 1
++
++    Send-PlayerLines $hostPl @("cmd /host AP83 $startBase")
++    $s3Created = Wait-BotLog $s3Mark ([regex]::Escape($startFull)) 12
++    Check 'S3 precondition: room created before /start race' ([bool]$s3Created) "room=$startFull"
++
++    $burstMark = Get-LogMark
++    # Send /start immediately followed by /unhost and /roomset in one flush to hit PendingCommand::StartGame window
++    Send-PlayerLines $hostPl @(
++        "room $startFull",
++        "cmd /start",
++        "cmd /unhost",
++        "cmd /roomset AP83 B2StartRen$RunTag"
++    )
++    Start-Sleep -Seconds 2
++    $s3Log = Get-NewBotLog $burstMark 'war3bot.log'
++
++    $rejectedUnhost = ($s3Log -match '拒绝执行解散命令|严禁解散')
++    $rejectedRoomSet = ($s3Log -match '拒绝热更新')
++
++    # Wait 16s for F2 PendingCommand timeout (if 1-player /start did not launch) then cleanly unhost
++    Start-Sleep -Seconds 16
++    Send-PlayerLines $hostPl @("room $startFull", "cmd /unhost")
++    Start-Sleep -Seconds 1
++    $outS3 = Stop-InteractivePlayer $hostPl 15000
++
++    $code21Hits = ([regex]::Matches($outS3, '\[RECV\] S_C_ERROR .*?code=21\b')).Count # ERR_GAME_STARTED=21
++    Check 'S3 /unhost immediately after /start rejected (log + ERR_GAME_STARTED)' ($rejectedUnhost -and ($code21Hits -ge 1)) "logRejectedUnhost=$rejectedUnhost errCode21Hits=$code21Hits"
++    Check 'S3 /roomset immediately after /start rejected (log + ERR_GAME_STARTED)' ($rejectedRoomSet -and ($code21Hits -ge 2)) "logRejectedRoomSet=$rejectedRoomSet errCode21Hits=$code21Hits"
++}
++
++# ---------------- Scenario 4: PoolOpsUnderLoad ----------------
++if ($Only -contains 'PoolOpsUnderLoad') {
++    Write-Output "== S4: PoolOpsUnderLoad (botlogout/botlogin $ToggleAccount + reconnectdropped) =="
++    $s4Mark = Get-LogMark
++    $hostPl = Start-InteractivePlayer 'B2PoolHost' "cid-b2-poolhost-$RunTag"
++    Start-Sleep -Seconds 1
++
++    for ($r = 1; $r -le 5; $r++) {
++        $base = "B2Pool${RunTag}_$r"
++        $full = "[AP83] $base"
++        Send-PlayerLines $hostPl @("cmd /host AP83 $base")
++        if ($r -eq 1) { Send-BotIpc "botlogout $ToggleAccount" }
++        elseif ($r -eq 2) { Send-BotIpc 'reconnectdropped' }
++        elseif ($r -eq 3) { Send-BotIpc "botlogin $ToggleAccount" }
++        Start-Sleep -Milliseconds 1600
++        Send-PlayerLines $hostPl @("room $full", "cmd /unhost")
++        Start-Sleep -Milliseconds 800
++    }
++    $outS4 = Stop-InteractivePlayer $hostPl 15000
++    $s4Created = ([regex]::Matches($outS4, '\[RECV\] S_C_MESSAGE type=16 code=1\b')).Count
++    $reOnline = Wait-BotLog $s4Mark "Bot-\d+ \($ToggleAccount\): \[已认证\] -> \[空闲的\]" 45
++    Check 'S4 precondition: rooms created under concurrent pool ops' ($s4Created -ge 3) "created=$s4Created/5"
++    Check "S4 $ToggleAccount returned to Idle after botlogout/botlogin" ([bool]$reOnline) ''
++}
++
++# ---------------- Scenario 5: CreateFailRecovery (F6 regression) ----------------
++if ($Only -contains 'CreateFailRecovery') {
++    Write-Output '== S5: CreateFailRecovery (simultaneous duplicate /host -> bnetd CreateFail -> Idle recovery) =='
++    $s6Mark = Get-LogMark
++    $dupBase = "B2Dup$RunTag"
++    $dupFull = "[AP83] $dupBase"
++    $plA = Start-InteractivePlayer 'B2DupA' "cid-b2-dupa-$RunTag"
++    $plB = Start-InteractivePlayer 'B2DupB' "cid-b2-dupb-$RunTag"
++    Start-Sleep -Seconds 1
++
++    # Simultaneous /host with identical room name so both pass main-thread isRoomExist before bnetd confirms the first
++    Send-PlayerLines $plA @("cmd /host AP83 $dupBase")
++    Send-PlayerLines $plB @("cmd /host AP83 $dupBase")
++
++    $dupCreated = Wait-BotLog $s6Mark ([regex]::Escape($dupFull)) 12
++    $dupFailed = Wait-BotLog $s6Mark '\[创建失败\]' 12
++    Start-Sleep -Milliseconds 500
++
++    # Unhost the winning room (sending from both is safe; only the winner owns the room)
++    Send-PlayerLines $plA @("room $dupFull", "cmd /unhost")
++    Send-PlayerLines $plB @("room $dupFull", "cmd /unhost")
++
++    # Wait for failed Bot Finishing->Idle cooldown and verify mirror consistency within 20s
++    Start-Sleep -Seconds 5
++    $dumpMark = Get-LogMark
++    Send-BotIpc 'mirrordump'
++    $s6MirrorSummary = Wait-BotLog $dumpMark '\[镜像汇总\] mismatch=\d+' 15
++    $s6DumpLog = Get-NewBotLog $dumpMark 'war3bot.log'
++    $noStaleDupRoom = ($s6DumpLog -notmatch [regex]::Escape($dupFull))
++
++    # Follow-up room creation to verify recovered Bot pool is immediately dispatchable
++    $afterBase = "B2AfterFail$RunTag"
++    $afterFull = "[AP83] $afterBase"
++    $afterMark = Get-LogMark
++    Send-PlayerLines $plB @("cmd /host AP83 $afterBase")
++    $afterCreated = Wait-BotLog $afterMark ([regex]::Escape($afterFull)) 15
++    if ($afterCreated) {
++        Send-PlayerLines $plB @("room $afterFull", "cmd /unhost")
++        Start-Sleep -Seconds 1
++    }
++
++    $outA = Stop-InteractivePlayer $plA 15000
++    $outB = Stop-InteractivePlayer $plB 15000
++    $s6Log = Get-NewBotLog $s6Mark 'war3bot.log'
++    $s6FailRecv = ([regex]::Matches(($outA + "`n" + $outB), '\[RECV\] S_C_ERROR\b')).Count
++    $s6IdleDirty = ($s6Log -match 'cleanupGhostBots-IdleDirtyData')
++
++    Check 'S5 precondition: duplicate /host triggered CreateFail' ([bool]$dupCreated -and ([bool]$dupFailed -or ($s6FailRecv -ge 1))) "created=$([bool]$dupCreated) logCreateFail=$([bool]$dupFailed) errRecv=$s6FailRecv"
++    Check 'S5 mirrordump mismatch=0 and no stale duplicate room' (([string]$s6MirrorSummary -match 'mismatch=0') -and $noStaleDupRoom) "$([string]$s6MirrorSummary) noStaleRoom=$noStaleDupRoom"
++    Check 'S5 follow-up room creation succeeded after CreateFail recovery' ([bool]$afterCreated) "room=$afterFull"
++    Check 'S5 zero cleanupGhostBots-IdleDirtyData logs' (-not $s6IdleDirty) $(if ($s6IdleDirty) { 'hit' } else { '0 hits' })
++}
++
++# ---------------- Scenario 6: MirrorConsistency & Global Assertions ----------------
++if ($Only -contains 'MirrorConsistency') {
++    Write-Output '== S6: MirrorConsistency & Global Assertions =='
++    for ($i = 1; $i -le 3; $i++) {
++        Send-BotIpc 'poolstatus'
++        Send-BotIpc 'mirrordump'
++        Start-Sleep -Milliseconds 600
++    }
++    Start-Sleep -Seconds 2
++    $finalMark = Get-LogMark
++    Send-BotIpc 'poolstatus'
++    Send-BotIpc 'mirrordump'
++    $poolSummary = Wait-BotLog $finalMark '\[池状态\] 总数: \d+' 15
++    $mirrorSummary = Wait-BotLog $finalMark '\[镜像汇总\] mismatch=\d+' 15
++    Check 'S6 poolstatus responded' ([bool]$poolSummary) ([string]$poolSummary)
++    Check 'S6 mirrordump mismatch=0' ([string]$mirrorSummary -match 'mismatch=0') ([string]$mirrorSummary)
++}
++
++Write-Output '== Global Assertions =='
++$curProc = Get-Process -Id $InitialBotPid -ErrorAction SilentlyContinue
++Check 'Global War3Bot PID unchanged (no crash/exit)' ([bool]$curProc) "pid=$InitialBotPid"
++
++$allNewLog = Get-NewBotLog $GlobalMark '*.log'
++$qtThreadWarnPattern = 'Socket notifiers cannot be enabled or disabled from another thread|Timers cannot be stopped from another thread|Timers cannot be started from another thread|Cannot send events to objects owned by a different thread|Cannot create children for a parent that is in a different thread'
++$qtWarnHit = [regex]::Match($allNewLog, $qtThreadWarnPattern)
++Check 'Global zero Qt cross-thread warnings' (-not $qtWarnHit.Success) $(if ($qtWarnHit.Success) { $qtWarnHit.Value } else { '0 hits' })
++
++$ghostHit = [regex]::Match($allNewLog, 'cleanupGhostBots-BusyTimeout|cleanupGhostBots-IdleDirtyData|强制注销幽灵房间')
++Check 'Global zero ghost false-teardown logs' (-not $ghostHit.Success) $(if ($ghostHit.Success) { $ghostHit.Value } else { '0 hits' })
++
++if ($script:FailCount -eq 0) {
++    Write-Output 'ALL PASS'
++    exit 0
++} else {
++    Write-Output "FAILED: $script:FailCount"
++    exit 1
++}
