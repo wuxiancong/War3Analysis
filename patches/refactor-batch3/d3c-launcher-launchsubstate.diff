@@ -1,0 +1,731 @@
+diff --git a/components/RoomComponent.qml b/components/RoomComponent.qml
+index 2a1e5f9..665bb94 100644
+--- a/components/RoomComponent.qml
++++ b/components/RoomComponent.qml
+@@ -1316,7 +1316,7 @@ Item {
+         // 如果当前处于启动失败状态，点击直接重新调起游戏
+         if (RoomManager.isLaunchFailed) {
+             console.log("🔄 [UI] 玩家点击 [重新启动]，正在重新调起游戏启动流程...");
+-            RoomManager.isLaunchFailed = false;
++            RoomManager.clearLaunchFailed("QML::handleReadyAction::retry");
+             RoomManager.requestStartLaunch("QML::handleReadyAction::retry");
+             RoomManager.launchProgress = 0.0;
+             RoomManager.launchStatusText = qsTr("启动中...");
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index 13824b0..54537b2 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -5903,7 +5903,8 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
+       }
+       RoomManager::instance().transition(
+           RoomManager::RoomPhase::InRoom,
+-          QStringLiteral("NetworkManager Revert To InRoom (GAME_STATE_INROOM)"));
++          QStringLiteral("NetworkManager Revert To InRoom (GAME_STATE_INROOM)"),
++          RoomManager::LaunchRevertPolicy::KeepReplaceProtection);
+       break;
+ 
+     case GAME_STATE_STARTING:
+diff --git a/managers/RoomManager.cpp b/managers/RoomManager.cpp
+index b39483b..f98f4a9 100644
+--- a/managers/RoomManager.cpp
++++ b/managers/RoomManager.cpp
+@@ -398,7 +398,7 @@ void RoomManager::cleanup(bool force)
+     }
+ 
+     // 2. 状态保护拦截：只有非强制模式 (force == false) 才受启动/对局保护
+-    if (!force && (isLaunching() || isReplacingSlot() || m_launchState.hasGameConnection() || isInGame())) {
++    if (!force && (isLaunching() || isReplacingSlot() || hasGameConnection() || isInGame())) {
+         qDebug() << "🛡 [C++保护] 正在启动或游戏中 (Launching/GameConn/InGame)，拦截常规清理！";
+         return;
+     }
+@@ -414,9 +414,13 @@ void RoomManager::cleanup(bool force)
+     // IpcManager::instance().updateGamePingHud(0, false);
+ 
+     // 3. 强制重置状态机
+-    const bool wasReplacing = m_launchState.isReplacingSlot();
+-    const bool wasLobbyLaunching = isLobbyPhase(phase()) && m_launchState.isLaunching();
+-    m_launchState.reset();
++    const bool wasReplacing = isReplacingSlot();
++    const bool wasLobbyLaunching = isLobbyPhase(phase()) && isLaunching();
++    {
++        QWriteLocker locker(&m_stateLock);
++        m_launchSubState = LaunchSubState::Idle;
++        m_lastTransitionError.clear();
++    }
+ 
+     QString roomToClear = m_roomName.trimmed();
+     const QString lastRoomToClear = m_lastRoomName.trimmed();
+@@ -454,7 +458,6 @@ void RoomManager::cleanup(bool force)
+     }
+     m_isVersionSwitching  = false;
+     m_isEditingSettings   = false;
+-    m_isLaunchFailed      = false;
+     m_isGameRunning       = false;
+     m_isMapMissing        = false;
+     m_isOnHost            = false;
+@@ -539,6 +542,8 @@ void RoomManager::cleanup(bool force)
+         emit clearGameState(lastRoomToClear);
+     }
+     emit isLaunchFailedChanged(false);
++    emit launchSubStateChanged(LaunchSubState::Idle);
++    emit lastTransitionErrorChanged(QString());
+     if (wasReplacing) {
+         emit isReplacingSlotChanged(false);
+     }
+@@ -1623,9 +1628,9 @@ void RoomManager::onDisconnected()
+ {
+     static const QString LOG_TAG = "connect";
+ 
+-    if (!m_launchState.virtualDisconnected()) {
++    if (!applyLaunchVirtualDisconnected()) {
+         DebugHelper::recordTreeLog(LOG_TAG, "🔌 [RoomManager] 捕获到 vSocket 断开事件", 0, false);
+-        DebugHelper::recordTreeLog(LOG_TAG, m_launchState.hasGameConnection()
++        DebugHelper::recordTreeLog(LOG_TAG, hasGameConnection()
+             ? "└─ 旧虚拟连接退出：游戏连接已确认接管，保留房间"
+             : "└─ 启动中虚拟连接断开：暂存断开状态，等待接管确认或明确失败", 1, true);
+         return;
+@@ -1643,16 +1648,10 @@ void RoomManager::onError(QAbstractSocket::SocketError socketError)
+     QString errorMsg = m_vSocket ? m_vSocket->errorString() : "未知错误(Socket为空)";
+ 
+     // 启动中或已接管：旧虚拟连接发生任何网络错误都属正常交接，严禁打断启动！
+-    if (isLaunching() || m_launchState.hasGameConnection()) {
++    if (isLaunching() || hasGameConnection()) {
+         DebugHelper::recordTreeLog(LOG_TAG, QString("└─ 🛡 启动保护: 忽略交接期间的 Socket 错误 (Code: %1, Msg: %2)")
+                                                 .arg(socketError).arg(errorMsg), 1, true);
+-        m_launchState.virtualDisconnected(); // 记录断开意向，等待接管
+-        return;
+-    }
+-
+-    if (isLaunching()) {
+-        transition(RoomPhase::InRoom, QStringLiteral("On Socket Error"));
+-        if (isInRoom()) emit disconnected();
++        applyLaunchVirtualDisconnected(); // 记录断开意向，等待接管
+         return;
+     }
+ 
+@@ -1707,13 +1706,23 @@ void RoomManager::onNetworkDisconnected()
+     // 控制链路不属于旧虚拟连接，不能按接管过程忽略。
+     const bool wasReplacing = isReplacingSlot();
+     const bool wasLaunching = isLaunching();
+-    m_launchState.reset();
++    const bool wasFailed = isLaunchFailed();
++    {
++        QWriteLocker locker(&m_stateLock);
++        m_launchSubState = LaunchSubState::Idle;
++        m_lastTransitionError.clear();
++    }
+     if (phase() == RoomPhase::Launching) {
+         transition(RoomPhase::InRoom, QStringLiteral("onNetworkDisconnected"));
+     } else if (wasLaunching) {
+         // P3-2：非房间启动标志被复位
+         emit isLaunchingChanged(false);
+     }
++    if (wasFailed) {
++        emit isLaunchFailedChanged(false);
++        emit lastTransitionErrorChanged(QString());
++    }
++    emit launchSubStateChanged(LaunchSubState::Idle);
+     // reset() 已先清掉替换标志，transition() 内看不到变化，这里统一补发
+     if (wasReplacing) {
+         emit isReplacingSlotChanged(false);
+@@ -2516,6 +2525,95 @@ void RoomManager::setIsEditingSettings(bool isEditingSettings, const QString &se
+     }
+ }
+ 
++QString RoomManager::launchSubStateToString(LaunchSubState state)
++{
++    switch (state) {
++    case LaunchSubState::Idle:              return QStringLiteral("Idle");
++    case LaunchSubState::Launching:         return QStringLiteral("Launching");
++    case LaunchSubState::ReplacingSlot:     return QStringLiteral("ReplacingSlot");
++    case LaunchSubState::HandedOver:        return QStringLiteral("HandedOver");
++    case LaunchSubState::PendingDisconnect: return QStringLiteral("PendingDisconnect");
++    }
++    return QStringLiteral("Unknown");
++}
++
++RoomManager::LaunchSubState RoomManager::launchSubState() const
++{
++    QReadLocker locker(&m_stateLock);
++    return m_launchSubState;
++}
++
++QString RoomManager::lastTransitionError() const
++{
++    QReadLocker locker(&m_stateLock);
++    return m_lastTransitionError;
++}
++
++bool RoomManager::hasGameConnection() const
++{
++    QReadLocker locker(&m_stateLock);
++    return m_launchSubState == LaunchSubState::HandedOver;
++}
++
++bool RoomManager::isLaunching() const
++{
++    QReadLocker locker(&m_stateLock);
++    return m_phase == RoomPhase::Launching ||
++           (isLobbyPhase(m_phase) && isSubStateActiveLaunching(m_launchSubState));
++}
++
++bool RoomManager::isReplacingSlot() const
++{
++    QReadLocker locker(&m_stateLock);
++    return m_launchSubState == LaunchSubState::ReplacingSlot;
++}
++
++bool RoomManager::isLaunchFailed() const
++{
++    QReadLocker locker(&m_stateLock);
++    return !m_lastTransitionError.isEmpty();
++}
++
++bool RoomManager::applyLaunchVirtualDisconnected()
++{
++    bool changed = false;
++    LaunchSubState next = LaunchSubState::Idle;
++    bool shouldDisconnect = false;
++    {
++        QWriteLocker locker(&m_stateLock);
++        if (m_launchSubState == LaunchSubState::HandedOver ||
++            m_launchSubState == LaunchSubState::ReplacingSlot) {
++            shouldDisconnect = false;
++        } else if (m_launchSubState == LaunchSubState::Launching ||
++                   m_launchSubState == LaunchSubState::PendingDisconnect) {
++            if (m_launchSubState != LaunchSubState::PendingDisconnect) {
++                m_launchSubState = LaunchSubState::PendingDisconnect;
++                changed = true;
++            }
++            next = m_launchSubState;
++            shouldDisconnect = false;
++        } else {
++            shouldDisconnect = true;
++        }
++    }
++    if (changed) {
++        emit launchSubStateChanged(next);
++    }
++    return shouldDisconnect;
++}
++
++bool RoomManager::applyLaunchFailLocked(LaunchRevertPolicy policy)
++{
++    if (policy == LaunchRevertPolicy::KeepReplaceProtection &&
++        (m_launchSubState == LaunchSubState::HandedOver ||
++         m_launchSubState == LaunchSubState::ReplacingSlot)) {
++        return false;
++    }
++    const bool shouldLeave = (m_launchSubState == LaunchSubState::PendingDisconnect);
++    m_launchSubState = LaunchSubState::Idle;
++    return shouldLeave;
++}
++
+ void RoomManager::setIsLaunchFailed(bool isFailed, const QString &setFrom)
+ {
+     if (QThread::currentThread() != this->thread()) {
+@@ -2525,11 +2623,35 @@ void RoomManager::setIsLaunchFailed(bool isFailed, const QString &setFrom)
+         return;
+     }
+ 
+-    if (m_isLaunchFailed != isFailed) {
+-        m_isLaunchFailed = isFailed;
++    bool failedChanged = false;
++    bool errChanged = false;
++    QString nextErr;
++    {
++        QWriteLocker locker(&m_stateLock);
++        const bool wasFailed = !m_lastTransitionError.isEmpty();
++        if (isFailed) {
++            const QString reason = setFrom.isEmpty() ? QStringLiteral("Launch Failed") : setFrom;
++            if (m_lastTransitionError != reason) {
++                m_lastTransitionError = reason;
++                errChanged = true;
++            }
++            failedChanged = !wasFailed;
++        } else {
++            if (!m_lastTransitionError.isEmpty()) {
++                m_lastTransitionError.clear();
++                errChanged = true;
++            }
++            failedChanged = wasFailed;
++        }
++        nextErr = m_lastTransitionError;
++    }
++    if (failedChanged) {
+         DebugHelper::recordTreeLog("game_launch", QString("🚨 [RoomManager] 启动失败标记变更: %1 | 来源: [%2]")
+                                        .arg(isFailed ? "TRUE" : "FALSE", setFrom), 0, true);
+-        emit isLaunchFailedChanged(m_isLaunchFailed);
++        emit isLaunchFailedChanged(isFailed);
++    }
++    if (errChanged) {
++        emit lastTransitionErrorChanged(nextErr);
+     }
+ }
+ 
+@@ -2604,11 +2726,11 @@ RoomManager::RoomPhase RoomManager::phase() const
+     return m_phase;
+ }
+ 
+-bool RoomManager::transition(RoomPhase to, const QString &source)
++bool RoomManager::transition(RoomPhase to, const QString &source, LaunchRevertPolicy revertPolicy)
+ {
+     if (QThread::currentThread() != this->thread()) {
+-        QMetaObject::invokeMethod(this, [this, to, source]() {
+-            transition(to, source);
++        QMetaObject::invokeMethod(this, [this, to, source, revertPolicy]() {
++            transition(to, source, revertPolicy);
+         }, Qt::QueuedConnection);
+         return true;
+     }
+@@ -2631,16 +2753,21 @@ bool RoomManager::transition(RoomPhase to, const QString &source)
+     const bool oldCreating  = (from == RoomPhase::Creating);
+     const bool oldJoining   = (from == RoomPhase::Joining);
+     const bool oldInRoom    = (from == RoomPhase::InRoom || from == RoomPhase::Launching || from == RoomPhase::InGame);
+-    // P3-2：大厅类相位下由 m_launchState 标志表示的非房间启动也计入 isLaunching
+-    const bool oldLaunching = (from == RoomPhase::Launching) || (isLobbyPhase(from) && m_launchState.isLaunching());
++    // P3-2：大厅类相位下由 LaunchSubState 表示的非房间启动也计入 isLaunching
++    const bool oldLaunching = isLaunching();
+     const bool oldInGame    = (from == RoomPhase::InGame);
+-    const bool oldReplacing = m_launchState.isReplacingSlot();
++    const bool oldReplacing = isReplacingSlot();
++    const LaunchSubState oldSub = launchSubState();
++    const bool oldFailed = isLaunchFailed();
+ 
+     const bool newCreating  = (to == RoomPhase::Creating);
+     const bool newJoining   = (to == RoomPhase::Joining);
+     const bool newInRoom    = (to == RoomPhase::InRoom || to == RoomPhase::Launching || to == RoomPhase::InGame);
+     const bool newInGame    = (to == RoomPhase::InGame);
+ 
++    bool lostConnection = false;
++    LaunchSubState newSub = oldSub;
++    bool clearedFailedOnLeaveRoom = false;
+     {
+         QWriteLocker locker(&m_stateLock);
+         m_phase = to;
+@@ -2649,37 +2776,49 @@ bool RoomManager::transition(RoomPhase to, const QString &source)
+         } else if (!newInRoom) {
+             m_roomActiveSince = QDateTime();
+         }
++
++        if (to == RoomPhase::Launching) {
++            if (m_launchSubState != LaunchSubState::ReplacingSlot) {
++                m_launchSubState = LaunchSubState::Launching;
++            }
++        } else if (to == RoomPhase::InGame) {
++            if (from == RoomPhase::Launching && m_launchSubState != LaunchSubState::HandedOver) {
++                m_launchSubState = LaunchSubState::Idle;
++            }
++        } else if (from == RoomPhase::Launching && to == RoomPhase::InRoom) {
++            lostConnection = applyLaunchFailLocked(revertPolicy);
++        } else if (!newInRoom && oldInRoom) {
++            m_launchSubState = LaunchSubState::Idle;
++            if (!m_lastTransitionError.isEmpty()) {
++                m_lastTransitionError.clear();
++                clearedFailedOnLeaveRoom = true;
++            }
++        } else if (isLobbyPhase(from) && to == RoomPhase::InRoom) {
++            // P3-2：大厅期间的非房间启动标志不能带进房间（否则虚拟连接断开会被误判为启动期暂存）
++            if (m_launchSubState != LaunchSubState::HandedOver) {
++                m_launchSubState = LaunchSubState::Idle;
++            }
++        }
++        newSub = m_launchSubState;
+     }
+ 
+-    bool lostConnection = false;
+     if (to == RoomPhase::Launching) {
+-        m_launchState.begin();
+         setIsLaunchFailed(false, source.isEmpty() ? QStringLiteral("Begin New Launch") : source);
+         setIsEditingSettings(false, source);
+         if (m_mapCheckTimer) {
+             m_mapCheckTimer->stop();
+         }
+     } else if (to == RoomPhase::InGame) {
+-        if (from == RoomPhase::Launching) {
+-            m_launchState.finishLaunch();
+-        }
+         setIsEditingSettings(false, source);
+         if (m_mapCheckTimer) {
+             m_mapCheckTimer->stop();
+         }
+-    } else if (from == RoomPhase::Launching && to == RoomPhase::InRoom) {
+-        const bool keepReplaceProtection = source.contains(QLatin1String("Revert To InRoom"));
+-        lostConnection = m_launchState.fail(keepReplaceProtection);
+     } else if (!newInRoom && oldInRoom) {
+-        m_launchState.reset();
+         if (m_mapCheckTimer) {
+             m_mapCheckTimer->stop();
+         }
+-    } else if (isLobbyPhase(from) && to == RoomPhase::InRoom) {
+-        // P3-2：大厅期间的非房间启动标志不能带进房间（否则虚拟连接断开会被误判为启动期暂存）
+-        m_launchState.finishLaunch();
+     }
+-    const bool newLaunching = (to == RoomPhase::Launching) || (isLobbyPhase(to) && m_launchState.isLaunching());
++    const bool newLaunching = isLaunching();
+ 
+     if (from == RoomPhase::InGame && to != RoomPhase::InGame) {
+         clearRuntimeMode(QStringLiteral("Leave Game"));
+@@ -2722,10 +2861,17 @@ bool RoomManager::transition(RoomPhase to, const QString &source)
+     if (oldInGame != newInGame) {
+         emit isInGameChanged(newInGame);
+     }
+-    const bool newReplacing = m_launchState.isReplacingSlot();
++    const bool newReplacing = isReplacingSlot();
+     if (oldReplacing != newReplacing) {
+         emit isReplacingSlotChanged(newReplacing);
+     }
++    if (oldSub != newSub) {
++        emit launchSubStateChanged(newSub);
++    }
++    if (clearedFailedOnLeaveRoom && oldFailed) {
++        emit isLaunchFailedChanged(false);
++        emit lastTransitionErrorChanged(QString());
++    }
+     if (lostConnection && newInRoom) {
+         emit disconnected();
+     }
+@@ -2777,11 +2923,11 @@ void RoomManager::confirmEnteredRoom()
+     transition(RoomPhase::InRoom, QStringLiteral("QML::confirmEnteredRoom"));
+ }
+ 
+-void RoomManager::setIsLaunching(bool launching, const QString &setFrom)
++void RoomManager::setIsLaunching(bool launching, const QString &setFrom, LaunchRevertPolicy revertPolicy)
+ {
+     if (QThread::currentThread() != this->thread()) {
+-        QMetaObject::invokeMethod(this, [this, launching, setFrom]() {
+-            setIsLaunching(launching, setFrom);
++        QMetaObject::invokeMethod(this, [this, launching, setFrom, revertPolicy]() {
++            setIsLaunching(launching, setFrom, revertPolicy);
+         }, Qt::QueuedConnection);
+         return;
+     }
+@@ -2790,13 +2936,17 @@ void RoomManager::setIsLaunching(bool launching, const QString &setFrom)
+     if (launching) {
+         if (isLobbyPhase(phase())) {
+             // P3-2：登录 / 匹配 / 录像从大厅拉起 war3（MainUIFunction::continueLaunchGame1），
+-            // 不属于房间状态机，仅置 m_launchState 标志，不做相位迁移
+-            if (!m_launchState.isLaunching()) {
+-                m_launchState.begin();
++            // 不属于房间状态机，仅置 LaunchSubState::Launching，不做相位迁移
++            if (!isLaunching()) {
++                {
++                    QWriteLocker locker(&m_stateLock);
++                    m_launchSubState = LaunchSubState::Launching;
++                }
+                 setIsLaunchFailed(false, src);
+                 DebugHelper::recordTreeLog("game_launch",
+                     QString("🚀 [RoomManager] 非房间启动开始（相位保持 %1） | 来源: [%2]")
+                         .arg(phaseToString(phase()), src), 0, true);
++                emit launchSubStateChanged(LaunchSubState::Launching);
+                 emit isLaunchingChanged(true);
+             }
+             return;
+@@ -2806,15 +2956,21 @@ void RoomManager::setIsLaunching(bool launching, const QString &setFrom)
+     }
+ 
+     if (phase() == RoomPhase::Launching) {
+-        transition(RoomPhase::InRoom, src);
++        transition(RoomPhase::InRoom, src, revertPolicy);
+         return;
+     }
+ 
+-    // 兜底：非 Launching 相位时若仍有残留 m_launchState（例如 expireLaunchProtection / 非房间启动结束），仍执行 fail 清理
++    // 兜底：非 Launching 相位时若仍有残留 LaunchSubState（例如 expireLaunchProtection / 非房间启动结束），仍执行 fail 清理
+     const bool wasLaunching = isLaunching();
+     const bool wasReplacing = isReplacingSlot();
+-    const bool keepReplaceProtection = src.contains(QLatin1String("Revert To InRoom"));
+-    const bool lostConnection = m_launchState.fail(keepReplaceProtection);
++    const LaunchSubState oldSub = launchSubState();
++    bool lostConnection = false;
++    LaunchSubState newSub = oldSub;
++    {
++        QWriteLocker locker(&m_stateLock);
++        lostConnection = applyLaunchFailLocked(revertPolicy);
++        newSub = m_launchSubState;
++    }
+     if (wasLaunching != isLaunching()) {
+         DebugHelper::recordTreeLog("game_launch",
+             QString("🚀 [RoomManager] 非房间启动结束 | 来源: [%1]").arg(src), 0, true);
+@@ -2823,6 +2979,9 @@ void RoomManager::setIsLaunching(bool launching, const QString &setFrom)
+     if (wasReplacing != isReplacingSlot()) {
+         emit isReplacingSlotChanged(isReplacingSlot());
+     }
++    if (oldSub != newSub) {
++        emit launchSubStateChanged(newSub);
++    }
+     if (lostConnection && isInRoom()) {
+         emit disconnected();
+     }
+@@ -2839,7 +2998,11 @@ void RoomManager::beginReplaceSlot(const QString &setFrom)
+ 
+     const QString src = setFrom.isEmpty() ? QStringLiteral("Begin Replace Slot") : setFrom;
+     const bool wasReplacing = isReplacingSlot();
+-    m_launchState.beginReplace();
++    {
++        QWriteLocker locker(&m_stateLock);
++        m_launchSubState = LaunchSubState::ReplacingSlot;
++    }
++    emit launchSubStateChanged(LaunchSubState::ReplacingSlot);
+     transition(RoomPhase::Launching, src);
+     if (!wasReplacing && isReplacingSlot()) {
+         emit isReplacingSlotChanged(true);
+@@ -2857,11 +3020,25 @@ void RoomManager::confirmGameConnection()
+         return;
+     }
+ 
+-    if (!isInRoom() && !isLaunching() && !isReplacingSlot() && !m_launchState.hasGameConnection()) return;
++    if (!isInRoom() && !isLaunching() && !isReplacingSlot() && !hasGameConnection()) return;
+     if (!isInRoom()) {
+         transition(RoomPhase::InRoom, QStringLiteral("confirmGameConnection"));
+     }
+-    m_launchState.confirmHandover();
++    const bool wasReplacing = isReplacingSlot();
++    bool changed = false;
++    {
++        QWriteLocker locker(&m_stateLock);
++        if (m_launchSubState != LaunchSubState::HandedOver) {
++            m_launchSubState = LaunchSubState::HandedOver;
++            changed = true;
++        }
++    }
++    if (changed) {
++        emit launchSubStateChanged(LaunchSubState::HandedOver);
++    }
++    if (wasReplacing) {
++        emit isReplacingSlotChanged(false);
++    }
+     DebugHelper::recordTreeLog("connect", "游戏连接接管已确认，旧虚拟连接不再决定房间存续", 0, true);
+ }
+ 
+@@ -2875,7 +3052,23 @@ void RoomManager::finishLaunch(const QString &setFrom)
+     }
+ 
+     const bool wasLaunching = isLaunching();
+-    m_launchState.finishLaunch();
++    const bool wasReplacing = isReplacingSlot();
++    bool changed = false;
++    LaunchSubState nextSub = LaunchSubState::Idle;
++    {
++        QWriteLocker locker(&m_stateLock);
++        if (m_launchSubState != LaunchSubState::HandedOver && m_launchSubState != LaunchSubState::Idle) {
++            m_launchSubState = LaunchSubState::Idle;
++            changed = true;
++        }
++        nextSub = m_launchSubState;
++    }
++    if (changed) {
++        emit launchSubStateChanged(nextSub);
++    }
++    if (wasReplacing && !isReplacingSlot()) {
++        emit isReplacingSlotChanged(false);
++    }
+     if (wasLaunching) {
+         QString logMsg = QStringLiteral("🚀 [RoomManager] 启动流程正常完成 (保留游戏连接接管标记)");
+         if (!setFrom.isEmpty()) {
+@@ -2894,7 +3087,7 @@ void RoomManager::expireLaunchProtection()
+         return;
+     }
+ 
+-    if (!m_launchState.hasGameConnection()) {
++    if (!hasGameConnection()) {
+         DebugHelper::recordTreeLog("connect", "服务端启动保护已结束，尚未确认游戏接管，结束本地等待并处理暂存断开", 0, true);
+         setIsLaunching(false, "Expire Launch Protection");
+     }
+diff --git a/managers/RoomManager.h b/managers/RoomManager.h
+index fd7c101..4b7f20a 100644
+--- a/managers/RoomManager.h
++++ b/managers/RoomManager.h
+@@ -104,73 +104,6 @@ struct RoomChatPacket {
+     bool isValid = false;
+ };
+ 
+-class RoomLaunchState
+-{
+-public:
+-    bool isLaunching() const { return m_launching; }
+-    bool hasGameConnection() const { return m_gameConnection; }
+-    void begin() { m_launching = true; }
+-
+-    bool isReplacingSlot() const { return m_replacingSlot; }
+-
+-    void beginReplace()
+-    {
+-        m_replacingSlot = true;
+-        m_launching = true;
+-    }
+-
+-    void confirmHandover()
+-    {
+-        m_gameConnection = true;
+-        m_pendingDisconnect = false;
+-    }
+-
+-    // 对局已正式开始：仅结束启动中状态，必须保留 m_gameConnection，避免后续旧虚拟连接断开误判掉线
+-    void finishLaunch()
+-    {
+-        m_launching = false;
+-        m_pendingDisconnect = false;
+-    }
+-
+-    // keepReplaceProtection 为 true 时，槽位替换或已接管的旧连接不能把玩家踢出房间。
+-    // 返回 true 表示房间连接已经丢失，需要退房。
+-    bool fail(bool keepReplaceProtection)
+-    {
+-        if (keepReplaceProtection && (m_gameConnection || m_replacingSlot)) {
+-            m_launching = false;
+-            m_pendingDisconnect = false;
+-            return false;
+-        }
+-        const bool shouldLeave = m_pendingDisconnect && !m_gameConnection;
+-        reset();
+-        return shouldLeave;
+-    }
+-
+-    bool virtualDisconnected()
+-    {
+-        if (m_gameConnection || m_replacingSlot) return false;
+-        if (m_launching) {
+-            m_pendingDisconnect = true;
+-            return false;
+-        }
+-        return true;
+-    }
+-
+-    void reset()
+-    {
+-        m_launching = false;
+-        m_gameConnection = false;
+-        m_pendingDisconnect = false;
+-        m_replacingSlot = false;
+-    }
+-
+-private:
+-    bool m_launching = false;
+-    bool m_gameConnection = false;
+-    bool m_pendingDisconnect = false;
+-    bool m_replacingSlot = false;
+-};
+-
+ class RoomManager : public QObject {
+     Q_OBJECT
+     Q_PROPERTY(quint16 port READ port NOTIFY portChanged)
+@@ -191,7 +124,9 @@ class RoomManager : public QObject {
+     Q_PROPERTY(bool isLaunching READ isLaunching NOTIFY isLaunchingChanged)
+     Q_PROPERTY(bool isMapMissing READ isMapMissing WRITE setIsMapMissing NOTIFY isMapMissingChanged)
+     Q_PROPERTY(bool isGameRunning READ isGameRunning WRITE setIsGameRunning NOTIFY isGameRunningChanged)
+-    Q_PROPERTY(bool isLaunchFailed READ isLaunchFailed WRITE setIsLaunchFailed NOTIFY isLaunchFailedChanged)
++    Q_PROPERTY(bool isLaunchFailed READ isLaunchFailed NOTIFY isLaunchFailedChanged)
++    Q_PROPERTY(LaunchSubState launchSubState READ launchSubState NOTIFY launchSubStateChanged)
++    Q_PROPERTY(QString lastTransitionError READ lastTransitionError NOTIFY lastTransitionErrorChanged)
+     Q_PROPERTY(bool isEditingSettings READ isEditingSettings WRITE setIsEditingSettings NOTIFY isEditingSettingsChanged)
+     Q_PROPERTY(bool isVersionSwitching READ isVersionSwitching WRITE setIsVersionSwitching NOTIFY isVersionSwitchingChanged)
+     Q_PROPERTY(bool isCreateProcessing READ isCreateProcessing NOTIFY isCreateProcessingChanged)
+@@ -259,10 +194,29 @@ public:
+     };
+     Q_ENUM(CreateSubState)
+ 
++    // RF-12 (D3c)：启动子状态机（仅折叠原 4 bool，与失败原因 m_lastTransitionError 正交，由 m_stateLock 保护）
++    enum class LaunchSubState {
++        Idle = 0,
++        Launching = 1,
++        ReplacingSlot = 2,
++        HandedOver = 3,
++        PendingDisconnect = 4
++    };
++    Q_ENUM(LaunchSubState)
++
++    // RF-12 (D3c)：显式表达 Launching -> InRoom 回退策略
++    enum class LaunchRevertPolicy {
++        ResetAll = 0,
++        KeepReplaceProtection = 1
++    };
++    Q_ENUM(LaunchRevertPolicy)
++
+     static QString phaseToString(RoomPhase phase);
++    static QString launchSubStateToString(LaunchSubState state);
+     static bool isAllowedTransition(RoomPhase from, RoomPhase to);
+     RoomPhase phase() const;
+-    bool transition(RoomPhase to, const QString &source);
++    bool transition(RoomPhase to, const QString &source,
++                    LaunchRevertPolicy revertPolicy = LaunchRevertPolicy::ResetAll);
+ 
+     // 阶段 3：QML 意图方法（替代 QML 直接写房间阶段属性）
+     Q_INVOKABLE void beginCreateRoom();
+@@ -315,7 +269,9 @@ public:
+     bool                        statsLoading() const { return m_statsLoading; }
+     QString                     statsError() const { return m_statsError; }
+ 
+-    bool                        hasGameConnection() const { return m_launchState.hasGameConnection(); }
++    LaunchSubState              launchSubState() const;
++    QString                     lastTransitionError() const;
++    bool                        hasGameConnection() const;
+     bool                        isScorePopupVisible() const { return m_isScorePopupVisible; }
+     bool                        isChatPopupVisible() const { return m_isChatPopupVisible; }
+     CreateSubState              createSubState() const;
+@@ -324,17 +280,14 @@ public:
+     static QString              createSubStateToString(CreateSubState state);
+     bool                        isVersionSwitching() const { return m_isVersionSwitching; }
+     bool                        isNetworkConnected() const { return m_isNetworkConnected; }
+-    // 房间启动 = Launching 相位；非房间相位（登录 / 匹配 / 录像从大厅拉起 war3）沿用 m_launchState 标志（P3-2）
+-    bool                        isLaunching() const {
+-        const RoomPhase p = phase();
+-        return p == RoomPhase::Launching || (isLobbyPhase(p) && m_launchState.isLaunching());
+-    }
++    // 房间启动 = Launching 相位；非房间相位（登录 / 匹配 / 录像从大厅拉起 war3）由 LaunchSubState 推出（P3-2）
++    bool                        isLaunching() const;
+     static bool                 isLobbyPhase(RoomPhase p) {
+         return p == RoomPhase::Lobby || p == RoomPhase::Creating || p == RoomPhase::Joining;
+     }
+-    bool                        isReplacingSlot() const { return m_launchState.isReplacingSlot(); }
++    bool                        isReplacingSlot() const;
+     bool                        isEditingSettings() const { return m_isEditingSettings; }
+-    bool                        isLaunchFailed() const { return m_isLaunchFailed; }
++    bool                        isLaunchFailed() const;
+     bool                        isLaunchProtecting() const { return m_isLaunchProtecting.load(std::memory_order_acquire); }
+     void                        setLaunchProtecting(bool protecting, const QString &source = QString());
+     bool                        isGameRunning() const { return m_isGameRunning; }
+@@ -421,9 +374,11 @@ public:
+     Q_INVOKABLE void            setIsNetworkConnected(bool isNetworkConnected, const QString &setFrom = "QML");
+     Q_INVOKABLE void            setIsEditingSettings(bool isEditingSettings, const QString &setFrom = "QML");
+     Q_INVOKABLE void            setIsLaunchFailed(bool sLaunchFailed, const QString &setFrom = "QML");
++    Q_INVOKABLE void            clearLaunchFailed(const QString &setFrom = "QML") { setIsLaunchFailed(false, setFrom); }
+     Q_INVOKABLE void            setIsGameRunning(bool isGameRunning, const QString &setFrom = "QML");
+     Q_INVOKABLE void            setIsMapMissing(bool isMapMissing, const QString &setFrom = "QML");
+-    Q_INVOKABLE void            setIsLaunching(bool isLaunching, const QString &setFrom = "QML");
++    Q_INVOKABLE void            setIsLaunching(bool isLaunching, const QString &setFrom = "QML",
++                                               RoomManager::LaunchRevertPolicy revertPolicy = RoomManager::LaunchRevertPolicy::ResetAll);
+     Q_INVOKABLE void            setIsCreating(bool isCreating, const QString &setFrom = "QML");
+     Q_INVOKABLE void            setIsJoining(bool isJoining, const QString &setFrom = "QML");
+     Q_INVOKABLE void            setIsInRoom(bool inRoom, const QString &setFrom = "QML");
+@@ -464,6 +419,8 @@ signals:
+     void                        isMapMissingChanged(bool isMapMissing);
+     void                        isGameRunningChanged(bool isGameRunning);
+     void                        isLaunchFailedChanged(bool isLaunchFailed);
++    void                        launchSubStateChanged(RoomManager::LaunchSubState state);
++    void                        lastTransitionErrorChanged(const QString &error);
+     void                        isEditingSettingsChanged(bool isEditingSettings);
+     void                        isNetworkConnectedChanged(bool isNetworkConnected);
+     void                        isVersionSwitchingChanged(bool isVersionSwitching);
+@@ -579,13 +536,19 @@ private:
+     bool                        m_isVersionSwitching  = false;
+     bool                        m_isNetworkConnected  = false;
+     bool                        m_isEditingSettings   = false;
++    bool                        applyLaunchVirtualDisconnected();
++    bool                        applyLaunchFailLocked(LaunchRevertPolicy policy);
++    static bool                 isSubStateActiveLaunching(LaunchSubState s) {
++        return s == LaunchSubState::Launching || s == LaunchSubState::ReplacingSlot || s == LaunchSubState::PendingDisconnect;
++    }
++
+     bool                        m_isVerifyingMap      = false;
+-    bool                        m_isLaunchFailed      = false;
+     bool                        m_isGameRunning       = false;
+     bool                        m_isWar3Exiting       = false;
+     bool                        m_isMapMissing        = false;
+     std::atomic<bool>           m_isLaunchProtecting{false};
+-    RoomLaunchState             m_launchState;
++    LaunchSubState              m_launchSubState      = LaunchSubState::Idle;
++    QString                     m_lastTransitionError;
+     bool                        m_isOnHost            = false;
+     bool                        m_hasMap              = false;
+     QString                     m_mapName;

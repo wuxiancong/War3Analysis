@@ -1,0 +1,118 @@
+diff --git a/tools/fake_player.py b/tools/fake_player.py
+index b008c4c..62d01bf 100644
+--- a/tools/fake_player.py
++++ b/tools/fake_player.py
+@@ -182,9 +182,24 @@ class FakeControlClient:
+         self._hb_enabled = threading.Event()
+         self._hb_enabled.set()
+         self._lock = threading.Lock()
++        self._room_id_lock = threading.Lock()
++        self.learned_room_id = 0
+         self._recv_thread: threading.Thread | None = None
+         self._hb_thread: threading.Thread | None = None
+ 
++    def get_learned_room_id(self) -> int:
++        with self._room_id_lock:
++            return self.learned_room_id
++
++    def _learn_room_id(self, room_id: int, source: str):
++        if room_id == 0:
++            return
++        with self._room_id_lock:
++            changed = (self.learned_room_id != room_id)
++            self.learned_room_id = room_id
++        if changed:
++            print(f"[STATE] learned_room_id=0x{room_id:08X} ({source})")
++
+     def connect(self, enable_heartbeat: bool = True):
+         self.sock = socket.create_connection((self.host, self.port), timeout=5.0)
+         self.sock.settimeout(1.0)
+@@ -317,18 +332,26 @@ class FakeControlClient:
+         elif cmd in (PKT_S_C_MESSAGE, PKT_S_C_ERROR) and len(payload) >= struct.calcsize(SC_MSG_FMT):
+             room_id, msg_type, code, data, tag_raw = struct.unpack_from(SC_MSG_FMT, payload, 0)
+             print(f"[RECV] {name} type={msg_type} code={code} data={data} tag={cstr(tag_raw)!r} roomId=0x{room_id:08X}")
++            # MSG_HOST_CREATED_GAME(1), MSG_HOST_JOINED_GAME(2), MSG_ROOM_HOST_CHANGE(10)
++            if cmd == PKT_S_C_MESSAGE and room_id != 0 and msg_type == 16 and code in (1, 2, 10):
++                self._learn_room_id(room_id, f"S_C_MESSAGE code={code}")
+         elif cmd == PKT_S_C_PREJOINROOM and len(payload) >= struct.calcsize(SC_PREJOIN_FMT):
+             room_id, u, h, status, err, crc = struct.unpack_from(SC_PREJOIN_FMT, payload, 0)
+             print(
+                 f"[RECV] {name} user={cstr(u)!r} host={cstr(h)!r} "
+                 f"status={status} errorCode={err} mapCRC=0x{crc:08X} roomId=0x{room_id:08X}"
+             )
++            if status == 1 and room_id != 0:
++                self._learn_room_id(room_id, "S_C_PREJOINROOM")
+         elif cmd == PKT_S_C_COMMAND and len(payload) >= 292:
+             room_id, c_cid, c_user, c_cmd, c_text = struct.unpack_from("<I40s32s16s200s", payload, 0)
++            cmd_str = cstr(c_cmd)
+             print(
+-                f"[RECV] {name} cmd={cstr(c_cmd)!r} text={cstr(c_text)!r} "
++                f"[RECV] {name} cmd={cmd_str!r} text={cstr(c_text)!r} "
+                 f"cid={cstr(c_cid)!r} roomId=0x{room_id:08X}"
+             )
++            if room_id != 0 and cmd_str.upper() == "ENTER_ROOM":
++                self._learn_room_id(room_id, "S_C_COMMAND ENTER_ROOM")
+         elif cmd == PKT_S_C_REPORT_BOT_INFO and len(payload) >= 232:
+             room_id, r_name, h_name, u_name, addr, port, b_state, is_local, srv = struct.unpack_from(
+                 "<I32s32s32s64sHBB64s", payload, 0
+@@ -413,7 +436,7 @@ def run_interactive(ctrl: FakeControlClient):
+         "\n交互命令：\n"
+         "  cmd <command> [text]        发送 C_S_COMMAND（当前 roomName / roomId 可用 room / roomid 设置）\n"
+         "  room <roomName>             设置后续命令携带的 roomName 字段（空表示不带）\n"
+-        "  roomid <hex|int|none>       设置后续命令携带的 roomId（0x...或十进制；none=发 321B 短包，Bot 应按长度不足丢弃）\n"
++        "  roomid <auto|hex|int|none>  设置后续命令携带的 roomId（默认 auto 自动学习；none=发 321B 短包）\n"
+         "  prejoin <room> <host> [pwd] 发送 C_S_PREJOINROOM\n"
+         "  w3gs join <port> [counter]  发送 W3GS REQJOIN (0x1E) 到本地 Bot 端口\n"
+         "  w3gs drop                   断开当前 W3GS 连接\n"
+@@ -421,7 +444,8 @@ def run_interactive(ctrl: FakeControlClient):
+         "  quit                        退出\n"
+     )
+     current_room = ""
+-    current_room_id: int | None = 0
++    room_id_mode = "auto"
++    explicit_room_id: int | None = 0
+     while True:
+         try:
+             # PowerShell 重定向 stdin 时首行会带 UTF-8 BOM，去掉后再解析
+@@ -439,16 +463,27 @@ def run_interactive(ctrl: FakeControlClient):
+             print(f"[STATE] current_room={current_room!r}")
+         elif op == "roomid" and len(parts) >= 2:
+             val = parts[1].lower()
+-            if val in ("none", "legacy", "short"):
+-                current_room_id = None
++            if val == "auto":
++                room_id_mode = "auto"
++                print(f"[STATE] current_room_id=auto (learned=0x{ctrl.get_learned_room_id():08X})")
++            elif val in ("none", "legacy", "short"):
++                room_id_mode = "short"
++                explicit_room_id = None
+                 print("[STATE] current_room_id=None (321B 短包)")
+             else:
+-                current_room_id = int(val, 0)
+-                print(f"[STATE] current_room_id=0x{current_room_id:08X}")
++                room_id_mode = "fixed"
++                explicit_room_id = int(val, 0)
++                print(f"[STATE] current_room_id=0x{explicit_room_id:08X}")
+         elif op == "cmd" and len(parts) >= 2:
+             cmd_name = parts[1]
+             cmd_text = line.split(None, 2)[2] if len(parts) >= 3 else ""
+-            ctrl.send_command(cmd_name, cmd_text, current_room, 0, current_room_id)
++            if room_id_mode == "auto":
++                rid: int | None = 0 if cmd_name.lower() == "/host" else ctrl.get_learned_room_id()
++            elif room_id_mode == "short":
++                rid = None
++            else:
++                rid = explicit_room_id
++            ctrl.send_command(cmd_name, cmd_text, current_room, 0, rid)
+         elif op == "prejoin" and len(shlex.split(line)) >= 3:
+             parts = shlex.split(line)  # 房名带空格时用引号："[AP83] Room" Host
+             pwd = parts[3] if len(parts) >= 4 else ""
+@@ -529,7 +564,7 @@ def main():
+             w3gs.connect_and_join()
+             time.sleep(args.hold)
+             if args.send_leave:
+-                ctrl.send_command("/leave", "", args.room)
++                ctrl.send_command("/leave", "", args.room, 0, ctrl.get_learned_room_id())
+                 time.sleep(0.5)
+             w3gs.disconnect()
+             time.sleep(1.0)

@@ -1,0 +1,587 @@
+diff --git a/components/RoomComponent.qml b/components/RoomComponent.qml
+index 94c5a58..2a1e5f9 100644
+--- a/components/RoomComponent.qml
++++ b/components/RoomComponent.qml
+@@ -1206,7 +1206,7 @@ Item {
+         var finalFlag = (typeof actionFlag !== "undefined" && actionFlag !== null) ? actionFlag : null;
+ 
+         var isActualHost = RoomManager.isOnHost; // 不强制依赖 isInRoom，只要标记是房主就允许解散
+-        var isCreatingNow = RoomManager.isCreateProcessing || RoomManager.isCreating;
++        var isCreatingNow = RoomManager.isCreateActive;
+         var isUserLeave = finalFlag === null || finalFlag === qmlLeaveFlag || finalFlag === qmlLeaveKeyEscFlag || finalFlag === qmlUnhostFlag || finalFlag === qmlUnhostKeyEscFlag;
+ 
+         // 对局已经开始时服务器会拒绝 /leave。界面仍回到房间列表，不结束 war3。
+@@ -1350,7 +1350,7 @@ Item {
+             return;
+ 
+         // 设置状态
+-        RoomManager.isCreateProcessing = false;
++        RoomManager.completeCreateFlow("QML::finishEnteringRoom");
+         RoomManager.confirmEnteredRoom();
+         // 停止超时保护
+         safetyTimeoutTimer.stop();
+@@ -1491,7 +1491,7 @@ Item {
+                     return false;
+                 }
+ 
+-                RoomManager.isCreateProcessing = true;
++                RoomManager.beginCreateSubmitting("QML::lobbyHostCmd");
+                 lobbyView.myReadyStatus = false;
+ 
+                 var hostParts = txt.split(/\s+/);
+@@ -1849,7 +1849,7 @@ Item {
+             if (RoomManager.isInRoom || RoomManager.isInGame || RoomManager.isLaunching) {
+                 let isDataReady = roomComponent.refreshLobbySlots();
+ 
+-                if (isDataReady && (RoomManager.isCreateProcessing || RoomManager.isCreating || RoomManager.isJoining)) {
++                if (isDataReady && (RoomManager.isCreateActive || RoomManager.isJoining)) {
+                     roomComponent.finishEnteringRoom();
+                 }
+             }
+@@ -1861,7 +1861,7 @@ Item {
+             console.log("│   └─ 🔄 动作: 更新玩家数据展示");
+             let isDataReady = roomComponent.refreshLobbySlots();
+ 
+-            if (isDataReady && (RoomManager.isCreating || RoomManager.isCreateProcessing)) {
++            if (isDataReady && RoomManager.isCreateActive) {
+                 roomComponent.finishEnteringRoom();
+             }
+         }
+@@ -1948,13 +1948,13 @@ Item {
+                 if (RoomManager.isWar3Exiting && RoomManager.isCreating) {
+                     safetyTimeoutTimer.stop();
+                     roomComponent.resetChatCooldown();
+-                    RoomManager.isCreateProcessing = false;
++                    RoomManager.abortCreateFlow("QML::networkDisconnectKeepModal");
+                     console.log("🚩 [War3Exit] 战网重登中，保留创建游戏模态框");
+                     return;
+                 }
+                 if (RoomManager.isCreateProcessing) {
+                     safetyTimeoutTimer.stop();
+-                    RoomManager.isCreateProcessing = false;
++                    RoomManager.abortCreateFlow("QML::networkDisconnect");
+                     // 明确打上网络断开回滚标记！
+                     roomComponent.exitRoomAction(NetworkManager.Flag_QmlNetworkDisconnect);
+                 }
+@@ -1981,13 +1981,13 @@ Item {
+         function onCreateRoomCommandSent() {
+             console.log("🚀 版本校验通过，创建房间指令发出...");
+             RoomManager.isVersionSwitching = false;
+-            RoomManager.isCreateProcessing = true;
++            RoomManager.beginCreateSubmitting("QML::onCreateRoomCommandSent");
+         }
+ 
+         // 创建成功
+         function onRoomCreatedSuccessfully(isMigration) {
+             console.log(isMigration ? "👑 [UI] 房主权限交接完成" : "✅ [UI] 房间创建成功");
+-            RoomManager.isCreateProcessing = false;
++            RoomManager.completeCreateFlow("QML::onRoomCreatedSuccessfully");
+             safetyTimeoutTimer.stop();
+             if (!isMigration && RoomManager.joinSource === RoomManager.Launcher) {
+                 if (RoomManager.roomName === "") {
+@@ -2041,7 +2041,7 @@ Item {
+         // 创建失败
+         function onRoomCreatedFailed(errorMessage, errorCode) {
+             console.log("❌ 创建失败:", errorMessage, "错误码:", errorCode);
+-            RoomManager.isCreateProcessing = false;
++            RoomManager.abortCreateFlow("QML::onRoomCreatedFailed");
+             roomComponent.resetChatCooldown();
+             safetyTimeoutTimer.stop();
+ 
+@@ -2163,7 +2163,7 @@ Item {
+             var cmdInfo = roomComponent.parseHostCommand(fullText);
+ 
+             if (cmdInfo) {
+-                RoomManager.isCreateProcessing = true;
++                RoomManager.beginCreateSubmitting("QML::onHostCommandReceived");
+                 lobbyView.myReadyStatus = false;
+ 
+                 RoomManager.selectedMap = cmdInfo.realMapName;
+@@ -2194,7 +2194,7 @@ Item {
+                     console.log("🛑 [UI] 收到错误/警告反馈，立即停止 10s 建房超时保护定时器，防止二次弹窗");
+                     safetyTimeoutTimer.stop();
+                     roomComponent.resetChatCooldown();
+-                    RoomManager.isCreateProcessing = false;
++                    RoomManager.abortCreateFlow("QML::onShowMessageError");
+                 }
+             }
+         }
+@@ -2358,7 +2358,7 @@ Item {
+                         MessagePopupComponent.show(qsTr("版本转换失败: ") + message, MessageType.Error, true);
+                     }
+                 }
+-                RoomManager.isCreateProcessing = false;
++                RoomManager.abortCreateFlow("QML::versionSwitchFailed");
+             }
+         }
+     }
+@@ -2532,7 +2532,7 @@ Item {
+                 MapManager.startDownload(mapName);
+             }, function () {
+                 console.log("用户拒绝下载");
+-                RoomManager.isCreateProcessing = false;
++                RoomManager.abortCreateFlow("QML::mapMissingCancel");
+             });
+         }
+ 
+@@ -8347,7 +8347,7 @@ Item {
+                             onTriggered: {
+                                 if (RoomManager.isCreateProcessing) {
+                                     console.log("⚠ 房间操作响应超时（10s），启动自动回滚程序");
+-                                    RoomManager.isCreateProcessing = false;
++                                    RoomManager.abortCreateFlow("QML::safetyTimeout");
+                                     // AI/静默建房时可能没有打开创建弹窗（isCreating=false）且尚未进房，
+                                     // 以前会跳过弹窗；这里始终提示，避免“无机器人/超时”时界面无反馈
+                                     MessagePopupComponent.show(qsTr("服务器繁忙或暂无可用机器人，请稍后再试 / 切换服务器。"), MessageType.Error, true);
+diff --git a/managers/AiControlManager.cpp b/managers/AiControlManager.cpp
+index a41218e..1624924 100644
+--- a/managers/AiControlManager.cpp
++++ b/managers/AiControlManager.cpp
+@@ -1448,7 +1448,7 @@ QString AiControlManager::handleRemoteCommand(const QString &line)
+         return QStringLiteral("OK room inRoom=%1 inGame=%2 creating=%3 host=%4 name=%5 roomId=0x%6")
+             .arg(rm.isInRoom() ? 1 : 0)
+             .arg(rm.isInGame() ? 1 : 0)
+-            .arg((rm.isCreating() || rm.isCreateProcessing()) ? 1 : 0)
++            .arg(rm.isCreateActive() ? 1 : 0)
+             .arg(rm.isOnHost() ? 1 : 0)
+             .arg(rm.roomName().isEmpty() ? QStringLiteral("-") : rm.roomName())
+             .arg(QString::number(rm.currentRoomId(), 16).toUpper());
+@@ -1466,7 +1466,7 @@ QString AiControlManager::handleRemoteCommand(const QString &line)
+     //   unhost 强制走解散（仅房主）。指令先发（携带当前 roomId），再做本地离房清理。
+     if (cmd == QLatin1String("leave") || cmd == QLatin1String("unhost")) {
+         RoomManager &rm = RoomManager::instance();
+-        const bool creating = rm.isCreating() || rm.isCreateProcessing();
++        const bool creating = rm.isCreateActive();
+         if (!rm.isInRoom() && !creating)
+             return QStringLiteral("ERR %1: not in room ").arg(cmd) + statusLine();
+         if (rm.isInGame())
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index 5f568dc..13824b0 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -2141,8 +2141,7 @@ void NetworkManager::sendCommandMessage(const QString &userName,
+   const bool isLeaveCmd = (command.compare("/leave", Qt::CaseInsensitive) == 0);
+   const bool isCreatingUnhost =
+       (command.compare("/unhost", Qt::CaseInsensitive) == 0) &&
+-      (RoomManager::instance().isCreating() ||
+-       RoomManager::instance().isCreateProcessing());
++      RoomManager::instance().isCreateActive();
+   if (pkt.roomId == 0 && commandNeedInRoom(command) && !isLeaveCmd &&
+       !isCreatingUnhost) {
+     DebugHelper::recordTreeLog(
+@@ -2170,8 +2169,7 @@ void NetworkManager::sendCommandMessage(const QString &userName,
+ 
+   if (command.compare("/host", Qt::CaseInsensitive) == 0) {
+     ++m_hostCreateValidationToken;
+-    m_hostCreateValidationPending = true;
+-    m_hostCreateValidationPassed = false;
++    m_hostCreateValidation = HostCreateValidation::Pending;
+     m_validatedHostRoomName.clear();
+     m_pendingServerEnterRoomName.clear();
+     m_commandTimingMs.clear();
+@@ -5171,15 +5169,14 @@ void NetworkManager::rollbackMismatchedRoomCreation(
+   m_validatedHostRoomName.clear();
+   m_pendingServerEnterRoomName.clear();
+   ++m_hostCreateValidationToken;
+-  m_hostCreateValidationPending = false;
+-  m_hostCreateValidationPassed = false;
++  m_hostCreateValidation = HostCreateValidation::None;
+ 
+   emit RoomManager::instance().showMessage(tr("房间创建失败，请稍后重试。"), 3);
+   RoomManager::instance().cleanup();
+ }
+ 
+ bool NetworkManager::dispatchValidatedHostEnterRoom(const QString &roomName) {
+-  if (!m_hostCreateValidationPassed ||
++  if (m_hostCreateValidation != HostCreateValidation::Passed ||
+       !compareCreatedRoomInfo(m_validatedHostRoomName, roomName)) {
+     rollbackMismatchedRoomCreation(m_validatedHostRoomName, roomName);
+     return false;
+@@ -5187,7 +5184,7 @@ bool NetworkManager::dispatchValidatedHostEnterRoom(const QString &roomName) {
+ 
+   const QString validatedRoomName = m_validatedHostRoomName;
+   ++m_hostCreateValidationToken;
+-  m_hostCreateValidationPassed = false;
++  m_hostCreateValidation = HostCreateValidation::None;
+   m_validatedHostRoomName.clear();
+ 
+   if (sendIpcBufferMessage(MSG_TYPE_CMD_ENTER_ROOM, validatedRoomName)) {
+@@ -5230,7 +5227,8 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
+         return;
+       }
+       // N-1：仅在本地正处于建房流程（或当前无房间，如匹配建房）时才置位 currentRoomId
+-      if (m_hostCreateValidationPending || RoomManager::instance().isCreating() ||
++      if (m_hostCreateValidation == HostCreateValidation::Pending ||
++          RoomManager::instance().isCreating() ||
+           RoomManager::instance().currentRoomId() == 0) {
+         RoomManager::instance().setCurrentRoomId(
+             packetRoomId, QStringLiteral("HostCreatedGame"));
+@@ -5355,10 +5353,12 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
+             .arg(localExpectedRoomName.isEmpty() ? "空" : localExpectedRoomName)
+             .arg(localExpectedRoomName.toUtf8().size()),
+         1);
++    const bool validationPending =
++        (m_hostCreateValidation == HostCreateValidation::Pending);
+     DebugHelper::recordTreeLog(
+         logFile,
+         QString("🚦 校验状态: pending=%1 | token=%2 | 比较结果=%3")
+-            .arg(m_hostCreateValidationPending ? "true" : "false")
++            .arg(validationPending ? "true" : "false")
+             .arg(m_hostCreateValidationToken)
+             .arg(namesMatch ? "一致" : "不一致"),
+         1);
+@@ -5373,9 +5373,9 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
+                                           : "两端房名不同，拒绝进房"))),
+         1, true);
+ 
+-    if (!m_hostCreateValidationPending ||
++    if (!validationPending ||
+         !compareCreatedRoomInfo(localExpectedRoomName, serverRoomName)) {
+-      if (!m_hostCreateValidationPending) {
++      if (!validationPending) {
+         DebugHelper::recordTreeLog(
+             logFile,
+             "└─ ❌ 收到建房回执但没有对应的本地待校验请求，拒绝继续进房", 0,
+@@ -5392,11 +5392,12 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
+       return;
+     }
+ 
+-    m_hostCreateValidationPending = false;
+     m_expectedHostRoomName.clear();
+     m_validatedHostRoomName = serverRoomName;
+-    m_hostCreateValidationPassed = !m_validatedHostRoomName.isEmpty();
+-    if (!m_hostCreateValidationPassed) {
++    m_hostCreateValidation = m_validatedHostRoomName.isEmpty()
++                                 ? HostCreateValidation::None
++                                 : HostCreateValidation::Passed;
++    if (m_hostCreateValidation != HostCreateValidation::Passed) {
+       DebugHelper::recordTreeLog(
+           logFile, "└─ ❌ 服务器建房回执未包含房间名，拒绝继续进房", 0, true);
+       rollbackMismatchedRoomCreation(localExpectedRoomName,
+@@ -5414,10 +5415,10 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
+       const quint64 validationToken = m_hostCreateValidationToken;
+       QTimer::singleShot(10000, this, [this, validationToken]() {
+         if (m_hostCreateValidationToken != validationToken ||
+-            !m_hostCreateValidationPassed) {
++            m_hostCreateValidation != HostCreateValidation::Passed) {
+           return;
+         }
+-        m_hostCreateValidationPassed = false;
++        m_hostCreateValidation = HostCreateValidation::None;
+         m_validatedHostRoomName.clear();
+         DebugHelper::recordTreeLog(
+             "server_command",
+@@ -5561,8 +5562,7 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
+     m_validatedHostRoomName.clear();
+     m_pendingServerEnterRoomName.clear();
+     ++m_hostCreateValidationToken;
+-    m_hostCreateValidationPending = false;
+-    m_hostCreateValidationPassed = false;
++    m_hostCreateValidation = HostCreateValidation::None;
+     DebugHelper::recordTreeLog(
+         logFile, "┌─ 📥 [TCP] 收到取消房间确认 (MSG_HOST_UNHOST_GAME)", 0);
+     bool success = sendIpcBufferMessage(MSG_TYPE_HOST_UNHOST_GAME, nullptr, 0);
+@@ -6097,13 +6097,12 @@ void NetworkManager::handleErrorResponse(const SCMessagePacket *packet,
+   QString codeEnumName = errorCodeToString(code);
+   QString errorMsg = getErrorMessage(code);
+ 
+-  if (m_hostCreateValidationPending &&
++  if (m_hostCreateValidation == HostCreateValidation::Pending &&
+       tag.contains("cmd=/host", Qt::CaseInsensitive)) {
+     m_expectedHostRoomName.clear();
+     m_pendingServerEnterRoomName.clear();
+     ++m_hostCreateValidationToken;
+-    m_hostCreateValidationPending = false;
+-    m_hostCreateValidationPassed = false;
++    m_hostCreateValidation = HostCreateValidation::None;
+     m_validatedHostRoomName.clear();
+   }
+ 
+@@ -6536,8 +6535,8 @@ void NetworkManager::handleServerCommand(const QString &type,
+       RoomManager::instance().setCurrentRoomId(roomId,
+                                                QStringLiteral("EnterRoom"));
+     }
+-    if (!m_hostCreateValidationPassed) {
+-      if (!m_hostCreateValidationPending) {
++    if (m_hostCreateValidation != HostCreateValidation::Passed) {
++      if (m_hostCreateValidation != HostCreateValidation::Pending) {
+         DebugHelper::recordTreeLog(
+             logFile,
+             QString("🚫 [进房门控] 丢弃无待校验请求的服务器进房指令 [%1]")
+diff --git a/managers/NetworkManager.h b/managers/NetworkManager.h
+index 9fc1e01..2ab3f6a 100644
+--- a/managers/NetworkManager.h
++++ b/managers/NetworkManager.h
+@@ -497,8 +497,13 @@ private:
+     QString m_expectedHostRoomName;
+     QString m_validatedHostRoomName;
+     QString m_pendingServerEnterRoomName;
+-    bool m_hostCreateValidationPending = false;
+-    bool m_hostCreateValidationPassed = false;
++    // RF-12 (D3b)：仅由 NetworkManager (networkThread) 独占维护，与 RoomManager::CreateSubState 正交
++    enum class HostCreateValidation {
++        None = 0,
++        Pending = 1,
++        Passed = 2
++    };
++    HostCreateValidation m_hostCreateValidation = HostCreateValidation::None;
+     quint64 m_hostCreateValidationToken = 0;
+ 
+     // 错误信息
+diff --git a/managers/RoomManager.cpp b/managers/RoomManager.cpp
+index 53fa35e..b39483b 100644
+--- a/managers/RoomManager.cpp
++++ b/managers/RoomManager.cpp
+@@ -448,7 +448,10 @@ void RoomManager::cleanup(bool force)
+     // 5. 核心状态全部归零
+     m_isScorePopupVisible = false;
+     m_isChatPopupVisible  = false;
+-    m_isCreateProcessing  = false;
++    {
++        QWriteLocker locker(&m_stateLock);
++        m_createSubState = preserveCreateDialog ? CreateSubState::Editing : CreateSubState::Idle;
++    }
+     m_isVersionSwitching  = false;
+     m_isEditingSettings   = false;
+     m_isLaunchFailed      = false;
+@@ -517,7 +520,9 @@ void RoomManager::cleanup(bool force)
+     // 10. 发射其余非相位属性复位信号，驱动 UI 彻底回到大厅
+     emit isScorePopupVisibleChanged(m_isScorePopupVisible);
+     emit isChatPopupVisibleChanged(m_isChatPopupVisible);
+-    emit isCreateProcessingChanged(m_isCreateProcessing);
++    emit createSubStateChanged(createSubState());
++    emit isCreateProcessingChanged(isCreateProcessing());
++    emit isCreateActiveChanged(isCreateActive());
+     emit isVersionSwitchingChanged(m_isVersionSwitching);
+     emit isEditingSettingsChanged(m_isEditingSettings);
+     emit launchStatusTextChanged(m_launchStatusText);
+@@ -682,7 +687,7 @@ void RoomManager::requestPreJoin(const QString &host, quint16 port, const QStrin
+     const bool isHostSelfPreJoin =
+         (currentRoomId() != 0 &&
+          hostName.compare(userName, Qt::CaseInsensitive) == 0 &&
+-         (isCreating() || m_isCreateProcessing));
++         isCreateActive());
+     if (!isHostSelfPreJoin && currentRoomId() != 0) {
+         setCurrentRoomId(0, QStringLiteral("RequestPreJoin"), false);
+     }
+@@ -2361,19 +2366,103 @@ void RoomManager::setIsChatPopupVisible(bool isChatPopupVisible, const QString &
+     }
+ }
+ 
+-void RoomManager::setIsCreateProcessing(bool isCreateProcessing, const QString &setFrom)
++QString RoomManager::createSubStateToString(CreateSubState state)
++{
++    switch (state) {
++    case CreateSubState::Idle:       return QStringLiteral("Idle");
++    case CreateSubState::Editing:    return QStringLiteral("Editing");
++    case CreateSubState::Submitting: return QStringLiteral("Submitting");
++    }
++    return QStringLiteral("Unknown");
++}
++
++RoomManager::CreateSubState RoomManager::createSubState() const
+ {
+-    if (m_isCreateProcessing != isCreateProcessing) {
+-        m_isCreateProcessing = isCreateProcessing;
++    QReadLocker locker(&m_stateLock);
++    return m_createSubState;
++}
+ 
+-        QString logMsg = QString("🏗 [RoomManager] 创建房间处理状态变更: %1").arg(m_isCreateProcessing ? "进行中" : "空闲");
+-        if (!setFrom.isEmpty()) {
+-            logMsg += QString(" | 来源: [%1]").arg(setFrom);
++void RoomManager::setCreateSubStateLocked(CreateSubState nextState, const QString &source,
++                                          bool &outChanged, bool &outOldProcessing, bool &outNewProcessing)
++{
++    const CreateSubState prev = m_createSubState;
++    outOldProcessing = (prev == CreateSubState::Submitting);
++    outNewProcessing = (nextState == CreateSubState::Submitting);
++    outChanged = (prev != nextState);
++    if (!outChanged) {
++        return;
++    }
++    m_createSubState = nextState;
++    QString logMsg = QString("🏗 [RoomManager] 创建子状态变更: %1 -> %2")
++                         .arg(createSubStateToString(prev), createSubStateToString(nextState));
++    if (!source.isEmpty()) {
++        logMsg += QString(" | 来源: [%1]").arg(source);
++    }
++    DebugHelper::recordTreeLog("room_state", logMsg, 0, true);
++}
++
++void RoomManager::emitCreateSubStateSignals(CreateSubState nextState, bool oldProcessing, bool newProcessing)
++{
++    auto doEmit = [this, nextState, oldProcessing, newProcessing]() {
++        emit createSubStateChanged(nextState);
++        if (oldProcessing != newProcessing) {
++            emit isCreateProcessingChanged(newProcessing);
++            emit isCreateActiveChanged(isCreateActive());
+         }
+-        DebugHelper::recordTreeLog("room_state", logMsg, 0, true);
++    };
++    if (QThread::currentThread() != thread()) {
++        QMetaObject::invokeMethod(this, doEmit, Qt::QueuedConnection);
++    } else {
++        doEmit();
++    }
++}
+ 
+-        emit isCreateProcessingChanged(m_isCreateProcessing);
++void RoomManager::beginCreateEdit(const QString &setFrom)
++{
++    bool changed = false, oldP = false, newP = false;
++    {
++        QWriteLocker locker(&m_stateLock);
++        if (m_createSubState != CreateSubState::Idle && m_createSubState != CreateSubState::Editing) {
++            DebugHelper::recordTreeLog("room_state",
++                QString("⚠ [RoomManager] 忽略非法创建子状态转移: %1 -> Editing | 来源: [%2]")
++                    .arg(createSubStateToString(m_createSubState), setFrom), 0, true);
++            return;
++        }
++        setCreateSubStateLocked(CreateSubState::Editing, setFrom, changed, oldP, newP);
++    }
++    if (changed) emitCreateSubStateSignals(CreateSubState::Editing, oldP, newP);
++}
++
++void RoomManager::beginCreateSubmitting(const QString &setFrom)
++{
++    bool changed = false, oldP = false, newP = false;
++    {
++        QWriteLocker locker(&m_stateLock);
++        setCreateSubStateLocked(CreateSubState::Submitting, setFrom, changed, oldP, newP);
++    }
++    if (changed) emitCreateSubStateSignals(CreateSubState::Submitting, oldP, newP);
++}
++
++void RoomManager::completeCreateFlow(const QString &setFrom)
++{
++    bool changed = false, oldP = false, newP = false;
++    {
++        QWriteLocker locker(&m_stateLock);
++        setCreateSubStateLocked(CreateSubState::Idle, setFrom, changed, oldP, newP);
++    }
++    if (changed) emitCreateSubStateSignals(CreateSubState::Idle, oldP, newP);
++}
++
++void RoomManager::abortCreateFlow(const QString &setFrom)
++{
++    bool changed = false, oldP = false, newP = false;
++    CreateSubState target = CreateSubState::Idle;
++    {
++        QWriteLocker locker(&m_stateLock);
++        target = (m_phase == RoomPhase::Creating) ? CreateSubState::Editing : CreateSubState::Idle;
++        setCreateSubStateLocked(target, setFrom, changed, oldP, newP);
+     }
++    if (changed) emitCreateSubStateSignals(target, oldP, newP);
+ }
+ 
+ void RoomManager::setIsVersionSwitching(bool isVersionSwitching, const QString &setFrom)
+@@ -2595,8 +2684,13 @@ bool RoomManager::transition(RoomPhase to, const QString &source)
+     if (from == RoomPhase::InGame && to != RoomPhase::InGame) {
+         clearRuntimeMode(QStringLiteral("Leave Game"));
+     }
+-    if (from == RoomPhase::Creating && to == RoomPhase::Lobby && m_isCreateProcessing) {
+-        setIsCreateProcessing(false, source);
++    if (from == RoomPhase::Creating && to == RoomPhase::Lobby) {
++        completeCreateFlow(source);
++    } else if (from != RoomPhase::Creating && to == RoomPhase::Creating) {
++        beginCreateEdit(source);
++    }
++    if ((from == RoomPhase::Creating) != (to == RoomPhase::Creating)) {
++        emit isCreateActiveChanged(isCreateActive());
+     }
+     if (to == RoomPhase::InRoom) {
+         onMapCheckTimeout();
+@@ -3271,7 +3365,7 @@ void RoomManager::sendCreateRoomCommand()
+         );
+ 
+     m_pendingCommand = "";
+-    setIsCreateProcessing(true, "Send Create Room Command");
++    beginCreateSubmitting("Send Create Room Command");
+     emit createRoomCommandSent();
+ }
+ 
+diff --git a/managers/RoomManager.h b/managers/RoomManager.h
+index 8a899e3..fd7c101 100644
+--- a/managers/RoomManager.h
++++ b/managers/RoomManager.h
+@@ -186,13 +186,15 @@ class RoomManager : public QObject {
+     Q_PROPERTY(bool isReplacingSlot READ isReplacingSlot NOTIFY isReplacingSlotChanged)
+     Q_PROPERTY(bool isJoining READ isJoining NOTIFY isJoiningChanged)
+     Q_PROPERTY(bool isCreating READ isCreating NOTIFY isCreatingChanged)
++    Q_PROPERTY(CreateSubState createSubState READ createSubState NOTIFY createSubStateChanged)
++    Q_PROPERTY(bool isCreateActive READ isCreateActive NOTIFY isCreateActiveChanged)
+     Q_PROPERTY(bool isLaunching READ isLaunching NOTIFY isLaunchingChanged)
+     Q_PROPERTY(bool isMapMissing READ isMapMissing WRITE setIsMapMissing NOTIFY isMapMissingChanged)
+     Q_PROPERTY(bool isGameRunning READ isGameRunning WRITE setIsGameRunning NOTIFY isGameRunningChanged)
+     Q_PROPERTY(bool isLaunchFailed READ isLaunchFailed WRITE setIsLaunchFailed NOTIFY isLaunchFailedChanged)
+     Q_PROPERTY(bool isEditingSettings READ isEditingSettings WRITE setIsEditingSettings NOTIFY isEditingSettingsChanged)
+     Q_PROPERTY(bool isVersionSwitching READ isVersionSwitching WRITE setIsVersionSwitching NOTIFY isVersionSwitchingChanged)
+-    Q_PROPERTY(bool isCreateProcessing READ isCreateProcessing WRITE setIsCreateProcessing NOTIFY isCreateProcessingChanged)
++    Q_PROPERTY(bool isCreateProcessing READ isCreateProcessing NOTIFY isCreateProcessingChanged)
+     Q_PROPERTY(bool isChatPopupVisible READ isChatPopupVisible WRITE setIsChatPopupVisible NOTIFY isChatPopupVisibleChanged)
+     Q_PROPERTY(bool isScorePopupVisible READ isScorePopupVisible WRITE setIsScorePopupVisible NOTIFY isScorePopupVisibleChanged)
+     Q_PROPERTY(bool isNetworkConnected READ isNetworkConnected NOTIFY isNetworkConnectedChanged)
+@@ -249,6 +251,14 @@ public:
+     };
+     Q_ENUM(RoomPhase)
+ 
++    // RF-12 (D3b)：仅承载创建处理子状态（与 NetworkManager::HostCreateValidation 正交）
++    enum class CreateSubState {
++        Idle = 0,
++        Editing = 1,
++        Submitting = 2
++    };
++    Q_ENUM(CreateSubState)
++
+     static QString phaseToString(RoomPhase phase);
+     static bool isAllowedTransition(RoomPhase from, RoomPhase to);
+     RoomPhase phase() const;
+@@ -308,7 +318,10 @@ public:
+     bool                        hasGameConnection() const { return m_launchState.hasGameConnection(); }
+     bool                        isScorePopupVisible() const { return m_isScorePopupVisible; }
+     bool                        isChatPopupVisible() const { return m_isChatPopupVisible; }
+-    bool                        isCreateProcessing() const { return m_isCreateProcessing; }
++    CreateSubState              createSubState() const;
++    bool                        isCreateProcessing() const { return createSubState() == CreateSubState::Submitting; }
++    bool                        isCreateActive() const { return isCreating() || isCreateProcessing(); }
++    static QString              createSubStateToString(CreateSubState state);
+     bool                        isVersionSwitching() const { return m_isVersionSwitching; }
+     bool                        isNetworkConnected() const { return m_isNetworkConnected; }
+     // 房间启动 = Launching 相位；非房间相位（登录 / 匹配 / 录像从大厅拉起 war3）沿用 m_launchState 标志（P3-2）
+@@ -400,7 +413,10 @@ public:
+     Q_INVOKABLE void            setJoinSource(RoomManager::JoinSource joinSource, const QString &setFrom = "QML");
+     Q_INVOKABLE void            setIsScorePopupVisible(bool isScorePopupVisible, const QString &setFrom = "QML");
+     Q_INVOKABLE void            setIsChatPopupVisible(bool isChatPopupVisible, const QString &setFrom = "QML");
+-    Q_INVOKABLE void            setIsCreateProcessing(bool isCreateProcessing, const QString &setFrom = "QML");
++    Q_INVOKABLE void            beginCreateEdit(const QString &setFrom = "QML");
++    Q_INVOKABLE void            beginCreateSubmitting(const QString &setFrom = "QML");
++    Q_INVOKABLE void            completeCreateFlow(const QString &setFrom = "QML");
++    Q_INVOKABLE void            abortCreateFlow(const QString &setFrom = "QML");
+     Q_INVOKABLE void            setIsVersionSwitching(bool isVersionSwitching, const QString &setFrom = "QML");
+     Q_INVOKABLE void            setIsNetworkConnected(bool isNetworkConnected, const QString &setFrom = "QML");
+     Q_INVOKABLE void            setIsEditingSettings(bool isEditingSettings, const QString &setFrom = "QML");
+@@ -451,7 +467,9 @@ signals:
+     void                        isEditingSettingsChanged(bool isEditingSettings);
+     void                        isNetworkConnectedChanged(bool isNetworkConnected);
+     void                        isVersionSwitchingChanged(bool isVersionSwitching);
++    void                        createSubStateChanged(RoomManager::CreateSubState state);
+     void                        isCreateProcessingChanged(bool isCreateProcessing);
++    void                        isCreateActiveChanged(bool isCreateActive);
+     void                        isChatPopupVisibleChanged(bool isChatPopupVisible);
+     void                        isScorePopupVisibleChanged(bool isScorePopupVisible);
+ 
+@@ -552,9 +570,12 @@ private:
+     QByteArray                  createJoinPayload(const QString &name);
+     RoomChatPacket              parseRoomChatPacket(const QByteArray &payload);
+ 
++    void                        setCreateSubStateLocked(CreateSubState nextState, const QString &source, bool &outChanged, bool &outOldProcessing, bool &outNewProcessing);
++    void                        emitCreateSubStateSignals(CreateSubState nextState, bool oldProcessing, bool newProcessing);
++
+     bool                        m_isScorePopupVisible = false;
+     bool                        m_isChatPopupVisible  = false;
+-    bool                        m_isCreateProcessing  = false;
++    CreateSubState              m_createSubState      = CreateSubState::Idle;
+     bool                        m_isVersionSwitching  = false;
+     bool                        m_isNetworkConnected  = false;
+     bool                        m_isEditingSettings   = false;

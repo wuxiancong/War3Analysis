@@ -1,0 +1,38 @@
+diff --git a/Scripts/Sync-War3Run.ps1 b/Scripts/Sync-War3Run.ps1
+index f499508..4e5b3c6 100644
+--- a/Scripts/Sync-War3Run.ps1
++++ b/Scripts/Sync-War3Run.ps1
+@@ -146,6 +146,13 @@ if ($Build) { foreach ($c in $Selected) { Invoke-Build $c } }
+ foreach ($c in $Selected) {
+     $info = $Components[$c]
+     if (-not (Test-Path (Join-Path $info.Src $info.Exe))) { throw "未找到编译产物: $(Join-Path $info.Src $info.Exe)" }
++    if ($c -eq 'Launcher') {
++        $cacheFile = Join-Path $info.Src 'CMakeCache.txt'
++        $hooksOn = (Test-Path $cacheFile) -and [bool](Select-String -Path $cacheFile -Pattern '^ENABLE_TEST_HOOKS:BOOL=ON$' -Quiet)
++        if (-not $hooksOn) {
++            Write-Host '警告: War3Launcher 构建目录 CMakeCache.txt 中 ENABLE_TEST_HOOKS 为 OFF 或缺失，测试脚本将因缺少测试命令而失败' -ForegroundColor Yellow
++        }
++    }
+     Stop-Targets $info.Dst $info.Names
+     Write-Step "同步 $c : $($info.Src) -> $($info.Dst)"
+     Invoke-Robocopy $info.Src $info.Dst (@('/XD') + $ExcludeDirs + @('/XF') + $ExcludeFiles)
+diff --git a/Scripts/Test-StateRefactor.ps1 b/Scripts/Test-StateRefactor.ps1
+index dc4d6b7..c9abe63 100644
+--- a/Scripts/Test-StateRefactor.ps1
++++ b/Scripts/Test-StateRefactor.ps1
+@@ -172,7 +172,14 @@ foreach ($port in 6112, 6116, 6120) {
+     if (-not (netstat -ano | Select-String "^\s*TCP\s+\S+:$port\s+\S+\s+LISTENING")) { throw "端口 $port 未监听（bnetd 6112 / Bot 6116 / Launcher RC 6120）" }
+ }
+ $probeOk = $false
+-for ($i = 0; $i -lt 10 -and -not $probeOk; $i++) { $probeOk = (Send-Rc 'probe' 2000) -match '^OK probe'; if (-not $probeOk) { Start-Sleep 2 } }   # Launcher 刚启动时 RC 回包慢
++for ($i = 0; $i -lt 10 -and -not $probeOk; $i++) {
++    $probeReply = Send-Rc 'probe' 2000
++    if ($probeReply -match '^ERR unknown cmd') {
++        throw "War3Launcher 未以 ENABLE_TEST_HOOKS=ON 构建（probe 返回: $probeReply）。请以 -DENABLE_TEST_HOOKS=ON 重新配置并构建后再运行测试脚本。"
++    }
++    $probeOk = $probeReply -match '^OK probe'
++    if (-not $probeOk) { Start-Sleep 2 }
++}   # Launcher 刚启动时 RC 回包慢
+ if (-not $probeOk) { throw 'Launcher 不支持 probe 命令：请先编译并 Sync-War3Run.ps1 -Component Launcher，再重启 Launcher' }
+ if (Get-Process war3 -EA SilentlyContinue) { throw '已有 war3.exe 在运行：本脚本会 killgame，先关掉它（避免误杀你的对局）' }
+ "  $(Send-Rc 'status' 800)"

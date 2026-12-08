@@ -1,0 +1,420 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 011eac0..7e762a8 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -123,6 +123,10 @@ if(ENABLED_AI_CONTROL)
+     message(STATUS ">> AI Control module enabled (ENABLED_AI_CONTROL)")
+ endif()
+ 
++# 自动化测试专用远程命令与生产类故障注入/协议伪造钩子（默认 OFF，正式构建不含任何测试钩子）
++option(ENABLE_TEST_HOOKS "Compile automation-only remote commands and fault-injection hooks" OFF)
++message(STATUS ">> Automation test hooks (ENABLE_TEST_HOOKS): ${ENABLE_TEST_HOOKS}")
++
+ # ============================================================================
+ # 4.1 StormLib 库配置
+ # ============================================================================
+@@ -727,6 +731,11 @@ if(ENABLED_AI_CONTROL)
+     target_compile_definitions(War3Launcher PRIVATE ENABLED_AI_CONTROL)
+ endif()
+ 
++if(ENABLE_TEST_HOOKS)
++    target_sources(War3Launcher PRIVATE managers/AiTestCommands.cpp)
++    target_compile_definitions(War3Launcher PRIVATE ENABLE_TEST_HOOKS)
++endif()
++
+ add_dependencies(War3Launcher War3Hook War3Load)
+ # 5. 链接库
+ target_include_directories(War3Launcher PRIVATE ${STORMLIB_INCLUDE_DIR})
+diff --git a/components/RoomComponent.qml b/components/RoomComponent.qml
+index a5a9831..94c5a58 100644
+--- a/components/RoomComponent.qml
++++ b/components/RoomComponent.qml
+@@ -2692,9 +2692,14 @@ Item {
+             console.log("🤖 [AiControl] 房间页收到模拟聊天指令:", command);
+             roomComponent.handleAiControlChatCommand(command);
+         }
++    }
++
++    Connections {
++        target: AiControlManager.testHooksEnabled ? AiControlManager : null
++        ignoreUnknownSignals: true
+ 
+         function onQmlExitRoomRequested() {
+-            console.log("🧪 [AiControl] 收到 uileave，执行与界面按钮同口径的 exitRoomAction");
++            console.log("🧪 [AiControl] 收到远程退房请求，执行与界面按钮同口径的 exitRoomAction");
+             roomComponent.exitRoomAction(NetworkManager.Flag_QmlLeave, true);
+         }
+     }
+diff --git a/functions/MainUIFunction.cpp b/functions/MainUIFunction.cpp
+index 703e719..aa711cc 100644
+--- a/functions/MainUIFunction.cpp
++++ b/functions/MainUIFunction.cpp
+@@ -743,12 +743,14 @@ int MainUIFunction::launchGameWithPreciseInjection(const QString &gamePath)
+     std::wstring wGamePath = L"\"" + executablePath + L"\"" + cmdLineWindow;
+     std::vector<wchar_t> cmdLineBuf(wGamePath.begin(), wGamePath.end());
+     std::wstring gameDir = std::wstring(fileInfo.absolutePath().toStdWString());
++#ifdef ENABLE_TEST_HOOKS
+     if (m_testFault == QLatin1String("preciseinject")) {
+         m_testFault.clear();
+         DebugHelper::recordTreeLog("game_launch", "└─ 🧪 [测试故障] 模拟精确注入失败（RemoteControl testfault preciseinject）", 1, true);
+         reportLaunchError(tr("模块注入失败"), LSC_ERR_INJECT_FAILED);
+         return 9;
+     }
++#endif
+ 
+     cmdLineBuf.push_back(L'\0');
+ 
+diff --git a/functions/MainUIFunction.h b/functions/MainUIFunction.h
+index c6a16bb..5c5065c 100644
+--- a/functions/MainUIFunction.h
++++ b/functions/MainUIFunction.h
+@@ -73,9 +73,11 @@ public:
+ 
+     LaunchSource currentLaunchSource() const { return m_currentLaunchSource; }
+ 
++#ifdef ENABLE_TEST_HOOKS
+     // 自动化验证用：一次性故障注入。preciseinject = 下次精确注入直接按注入失败返回（不创建进程）
+     void armTestFault(const QString &name) { m_testFault = name; }
+     QString testFault() const { return m_testFault; }
++#endif
+ 
+     Q_INVOKABLE void cancelMatching();
+     Q_INVOKABLE void forceKillAndLaunch();
+@@ -135,7 +137,9 @@ private:
+ 
+     // 精确注入失败后会自动回退到延迟注入：期间暂存错误，不立即上报（否则界面退出启动态、战网被顶号时会误退房）
+     bool m_deferLaunchErrors = false;
++#ifdef ENABLE_TEST_HOOKS
+     QString m_testFault;   // 自动化验证用的一次性故障注入（RemoteControl testfault）
++#endif
+     QString m_deferredErrorMsg;
+     quint16 m_deferredErrorCode = 0;
+ 
+diff --git a/managers/AiControlManager.cpp b/managers/AiControlManager.cpp
+index e7e22bd..a41218e 100644
+--- a/managers/AiControlManager.cpp
++++ b/managers/AiControlManager.cpp
+@@ -1453,89 +1453,14 @@ QString AiControlManager::handleRemoteCommand(const QString &line)
+             .arg(rm.roomName().isEmpty() ? QStringLiteral("-") : rm.roomName())
+             .arg(QString::number(rm.currentRoomId(), 16).toUpper());
+     }
+-    // probe：状态机内部字段快照（自动化验证用，scripts/Test-StateRefactor.ps1）
+-    if (cmd == QLatin1String("probe")) {
+-        RoomManager &rm = RoomManager::instance();
+-        const QString last = rm.lastRoomName();
+-        return QStringLiteral("OK probe phase=%1 launching=%2 gameConn=%3 replacing=%4 roomId=0x%5 last=%6 fault=%7 ")
+-                   .arg(RoomManager::phaseToString(rm.phase()))
+-                   .arg(rm.isLaunching() ? 1 : 0)
+-                   .arg(rm.hasGameConnection() ? 1 : 0)
+-                   .arg(rm.isReplacingSlot() ? 1 : 0)
+-                   .arg(QString::number(rm.currentRoomId(), 16).toUpper())
+-                   .arg(last.isEmpty() ? QStringLiteral("-") : QString(last).replace(QLatin1Char(' '), QLatin1Char('_')))
+-                   .arg(MainUIFunction::instance().testFault().isEmpty() ? QStringLiteral("-") : MainUIFunction::instance().testFault())
+-               + IpcManager::instance().connectRedirectProbe();
+-    }
+-    // testfault <preciseinject|off>：一次性故障注入（自动化验证用）
+-    if (cmd == QLatin1String("testfault") || cmd.startsWith(QLatin1String("testfault "))) {
+-        const QString name = cmd.section(QLatin1Char(' '), 1).trimmed();
+-        if (name == QLatin1String("off") || name.isEmpty()) {
+-            MainUIFunction::instance().armTestFault(QString());
+-            return QStringLiteral("OK testfault off");
+-        }
+-        if (name != QLatin1String("preciseinject"))
+-            return QStringLiteral("ERR testfault: unknown fault (preciseinject|off)");
+-        MainUIFunction::instance().armTestFault(name);
+-        return QStringLiteral("OK testfault armed=%1").arg(name);
+-    }
+-    // uileave：自动化验证专用（P3-1），触发 QML RoomComponent.exitRoomAction 走界面离房全链路
+-    if (cmd == QLatin1String("uileave")) {
+-        DebugHelper::recordTreeLog("ai_control", "🧪 [AiControl] uileave：触发 QML exitRoomAction", 0, true);
+-        emit qmlExitRoomRequested();
+-        return QStringLiteral("OK uileave");
+-    }
+-    // testlaunch <login|match>：自动化验证专用（P3-2），在大厅相位下以 Login/Match 来源拉起 war3
+-    if (cmd == QLatin1String("testlaunch") || cmd.startsWith(QLatin1String("testlaunch "))) {
+-        const QString srcArg = cmd.section(QLatin1Char(' '), 1).trimmed().toLower();
+-        MainUIFunction::LaunchSource src = MainUIFunction::Login;
+-        if (srcArg == QLatin1String("login")) {
+-            src = MainUIFunction::Login;
+-        } else if (srcArg == QLatin1String("match")) {
+-            src = MainUIFunction::Match;
+-        } else {
+-            return QStringLiteral("ERR testlaunch: usage testlaunch <login|match>");
+-        }
+-        RoomManager &rm = RoomManager::instance();
+-        if (rm.isInRoom() || rm.isCreating()) {
+-            return QStringLiteral("ERR testlaunch: must be in Lobby (phase=%1)")
+-                .arg(RoomManager::phaseToString(rm.phase()));
+-        }
+-        if (ProcessHelper::instance().isProcessRunning(QStringLiteral("war3.exe"))) {
+-            return QStringLiteral("ERR testlaunch: war3.exe already running");
+-        }
+-        DebugHelper::recordTreeLog("ai_control",
+-            QString("🧪 [AiControl] testlaunch source=%1：触发非房间启动").arg(srcArg), 0, true);
+-        MainUIFunction::instance().launchGame(src);
+-        return QStringLiteral("OK testlaunch source=%1").arg(srcArg);
+-    }
+-    // testdetect：自动化验证专用（P3-2），触发一次带虚拟化检查的 NetworkDetector 扫描
+-    if (cmd == QLatin1String("testdetect")) {
+-        DebugHelper::recordTreeLog("ai_control", "🧪 [AiControl] testdetect：触发 NetworkDetector(true)", 0, true);
+-        NetworkDetector::instance().detectNetworkEnvironment(true);
+-        return QStringLiteral("OK testdetect");
+-    }
+-    // testinject gamestate <roomIdHex> <stateInt> <roomName...>：自动化验证专用（G2/G4）
+-    if (cmd.startsWith(QLatin1String("testinject "))) {
+-        const QString sub = cmd.section(QLatin1Char(' '), 1, 1).trimmed().toLower();
+-        if (sub != QLatin1String("gamestate")) {
+-            return QStringLiteral("ERR testinject: usage testinject gamestate <roomIdHex> <stateInt> <roomName>");
+-        }
+-        const QString roomIdStr = cmd.section(QLatin1Char(' '), 2, 2).trimmed();
+-        const QString stateStr = cmd.section(QLatin1Char(' '), 3, 3).trimmed();
+-        // 房名保留原始大小写（cmd 已整体转小写）
+-        const QString roomName = line.trimmed().section(QLatin1Char(' '), 4).trimmed();
+-        bool okId = false, okState = false;
+-        const quint32 roomId = roomIdStr.toUInt(&okId, 0);
+-        const uint stateVal = stateStr.toUInt(&okState, 10);
+-        if (!okId || !okState || stateVal > 255 || roomName.isEmpty()) {
+-            return QStringLiteral("ERR testinject: invalid args (roomId=%1 state=%2 room=%3)")
+-                .arg(roomIdStr, stateStr, roomName);
++#ifdef ENABLE_TEST_HOOKS
++    {
++        const QString testReply = handleTestRemoteCommand(cmd, line);
++        if (!testReply.isEmpty()) {
++            return testReply;
+         }
+-        NetworkManager::instance().injectTestGameState(roomName, roomId, static_cast<quint8>(stateVal));
+-        return QStringLiteral("OK testinject gamestate roomId=0x%1 state=%2 room=%3")
+-            .arg(QString::number(roomId, 16).toUpper()).arg(stateVal).arg(roomName);
+     }
++#endif
+     // leave / unhost：与房间界面「离开房间」按钮同一套规则（自动化测试用，不结束 war3）
+     //   建房中 -> /unhost(取消建房)；房主且房内只剩自己 -> /unhost；其余 -> /leave
+     //   unhost 强制走解散（仅房主）。指令先发（携带当前 roomId），再做本地离房清理。
+@@ -1580,7 +1505,11 @@ QString AiControlManager::handleRemoteCommand(const QString &line)
+         return QStringLiteral("OK startgame ") + statusLine();
+     }
+ 
++#ifdef ENABLE_TEST_HOOKS
+     return QStringLiteral("ERR unknown cmd (ping|status|start|host [name]|room|probe|testfault|uileave|testlaunch|testdetect|testinject|leave|unhost|startgame|stop|reload|version|versions|window|borderless|minimap|move|attack|lasthit|deny|units|tree|trees|eattree|cuttree|bag|use|item|inv|learn|cast|autolearn|skills|lhparam|tactic|aichat|pick|shop|buy|random|heroes|taverns|say|loadmap|focus|key|text|click|rclick|killgame|quit)");
++#else
++    return QStringLiteral("ERR unknown cmd (ping|status|start|host [name]|room|leave|unhost|startgame|stop|reload|version|versions|window|borderless|minimap|move|attack|lasthit|deny|units|tree|trees|eattree|cuttree|bag|use|item|inv|learn|cast|autolearn|skills|lhparam|tactic|aichat|pick|shop|buy|random|heroes|taverns|say|loadmap|focus|key|text|click|rclick|killgame|quit)");
++#endif
+ }
+ 
+ QStringList AiControlManager::supportedGameVersions() const
+diff --git a/managers/AiControlManager.h b/managers/AiControlManager.h
+index 8173e67..a358d7d 100644
+--- a/managers/AiControlManager.h
++++ b/managers/AiControlManager.h
+@@ -82,6 +82,7 @@ class AiControlManager : public QObject
+     Q_PROPERTY(bool remoteControlListening READ isRemoteControlListening NOTIFY remoteControlChanged)
+     Q_PROPERTY(bool testMode READ isTestMode NOTIFY testModeChanged)
+     Q_PROPERTY(bool windowMode READ isWindowMode WRITE setWindowMode NOTIFY windowModeChanged)
++    Q_PROPERTY(bool testHooksEnabled READ testHooksEnabled CONSTANT)
+ 
+ public:
+     enum State {
+@@ -208,8 +209,10 @@ signals:
+     void uiTabRequested(const QString &tab, bool settingsTab);
+     // RemoteControl「ui dismiss」：关闭登录后的欢迎弹窗（截图前用）
+     void uiDismissRequested();
++#ifdef ENABLE_TEST_HOOKS
+     // 自动化验证专用（P3-1）：经由 QML RoomComponent.exitRoomAction 走与界面「离开房间」按钮相同路径
+     void qmlExitRoomRequested();
++#endif
+     void automationFinished(bool success, const QString &message);
+     void stepCompleted(const QString &stepName, bool success, const QString &message);
+ 
+@@ -258,6 +261,18 @@ private:
+     int countIdleBots() const;
+     QString statusLine() const;
+     int countCachedBots() const;
++#ifdef ENABLE_TEST_HOOKS
++    QString handleTestRemoteCommand(const QString &cmd, const QString &rawLine);
++#endif
++public:
++    bool testHooksEnabled() const {
++#ifdef ENABLE_TEST_HOOKS
++        return true;
++#else
++        return false;
++#endif
++    }
++private:
+     void stopRemoteControlServer();
+     void ensureRemoteControlServer();
+     QString buildHostCommand() const;
+diff --git a/managers/AiTestCommands.cpp b/managers/AiTestCommands.cpp
+new file mode 100644
+index 0000000..a92d506
+--- /dev/null
++++ b/managers/AiTestCommands.cpp
+@@ -0,0 +1,101 @@
++#ifdef ENABLE_TEST_HOOKS
++
++#include "AiControlManager.h"
++
++#include "IpcManager.h"
++#include "NetworkManager.h"
++#include "RoomManager.h"
++#include "../detectors/NetworkDetector.h"
++#include "../functions/MainUIFunction.h"
++#include "../helpers/DebugHelper.h"
++#include "../helpers/ProcessHelper.h"
++
++QString AiControlManager::handleTestRemoteCommand(const QString &cmd, const QString &rawLine)
++{
++    // probe：状态机内部字段快照（自动化验证用，Scripts/Test-StateRefactor.ps1）
++    if (cmd == QLatin1String("probe")) {
++        RoomManager &rm = RoomManager::instance();
++        const QString last = rm.lastRoomName();
++        return QStringLiteral("OK probe phase=%1 launching=%2 gameConn=%3 replacing=%4 roomId=0x%5 last=%6 fault=%7 ")
++                   .arg(RoomManager::phaseToString(rm.phase()))
++                   .arg(rm.isLaunching() ? 1 : 0)
++                   .arg(rm.hasGameConnection() ? 1 : 0)
++                   .arg(rm.isReplacingSlot() ? 1 : 0)
++                   .arg(QString::number(rm.currentRoomId(), 16).toUpper())
++                   .arg(last.isEmpty() ? QStringLiteral("-") : QString(last).replace(QLatin1Char(' '), QLatin1Char('_')))
++                   .arg(MainUIFunction::instance().testFault().isEmpty() ? QStringLiteral("-") : MainUIFunction::instance().testFault())
++               + IpcManager::instance().connectRedirectProbe();
++    }
++    // testfault <preciseinject|off>：一次性故障注入（自动化验证用）
++    if (cmd == QLatin1String("testfault") || cmd.startsWith(QLatin1String("testfault "))) {
++        const QString name = cmd.section(QLatin1Char(' '), 1).trimmed();
++        if (name == QLatin1String("off") || name.isEmpty()) {
++            MainUIFunction::instance().armTestFault(QString());
++            return QStringLiteral("OK testfault off");
++        }
++        if (name != QLatin1String("preciseinject"))
++            return QStringLiteral("ERR testfault: unknown fault (preciseinject|off)");
++        MainUIFunction::instance().armTestFault(name);
++        return QStringLiteral("OK testfault armed=%1").arg(name);
++    }
++    // uileave：自动化验证专用（P3-1），触发 QML RoomComponent.exitRoomAction 走界面离房全链路
++    if (cmd == QLatin1String("uileave")) {
++        DebugHelper::recordTreeLog("ai_control", "🧪 [AiControl] uileave：触发 QML exitRoomAction", 0, true);
++        emit qmlExitRoomRequested();
++        return QStringLiteral("OK uileave");
++    }
++    // testlaunch <login|match>：自动化验证专用（P3-2），在大厅相位下以 Login/Match 来源拉起 war3
++    if (cmd == QLatin1String("testlaunch") || cmd.startsWith(QLatin1String("testlaunch "))) {
++        const QString srcArg = cmd.section(QLatin1Char(' '), 1).trimmed().toLower();
++        MainUIFunction::LaunchSource src = MainUIFunction::Login;
++        if (srcArg == QLatin1String("login")) {
++            src = MainUIFunction::Login;
++        } else if (srcArg == QLatin1String("match")) {
++            src = MainUIFunction::Match;
++        } else {
++            return QStringLiteral("ERR testlaunch: usage testlaunch <login|match>");
++        }
++        RoomManager &rm = RoomManager::instance();
++        if (rm.isInRoom() || rm.isCreating()) {
++            return QStringLiteral("ERR testlaunch: must be in Lobby (phase=%1)")
++                .arg(RoomManager::phaseToString(rm.phase()));
++        }
++        if (ProcessHelper::instance().isProcessRunning(QStringLiteral("war3.exe"))) {
++            return QStringLiteral("ERR testlaunch: war3.exe already running");
++        }
++        DebugHelper::recordTreeLog("ai_control",
++            QString("🧪 [AiControl] testlaunch source=%1：触发非房间启动").arg(srcArg), 0, true);
++        MainUIFunction::instance().launchGame(src);
++        return QStringLiteral("OK testlaunch source=%1").arg(srcArg);
++    }
++    // testdetect：自动化验证专用（P3-2），触发一次带虚拟化检查的 NetworkDetector 扫描
++    if (cmd == QLatin1String("testdetect")) {
++        DebugHelper::recordTreeLog("ai_control", "🧪 [AiControl] testdetect：触发 NetworkDetector(true)", 0, true);
++        NetworkDetector::instance().detectNetworkEnvironment(true);
++        return QStringLiteral("OK testdetect");
++    }
++    // testinject gamestate <roomIdHex> <stateInt> <roomName...>：自动化验证专用（G2/G4）
++    if (cmd.startsWith(QLatin1String("testinject "))) {
++        const QString sub = cmd.section(QLatin1Char(' '), 1, 1).trimmed().toLower();
++        if (sub != QLatin1String("gamestate")) {
++            return QStringLiteral("ERR testinject: usage testinject gamestate <roomIdHex> <stateInt> <roomName>");
++        }
++        const QString roomIdStr = cmd.section(QLatin1Char(' '), 2, 2).trimmed();
++        const QString stateStr = cmd.section(QLatin1Char(' '), 3, 3).trimmed();
++        // 房名保留原始大小写（cmd 已整体转小写）
++        const QString roomName = rawLine.trimmed().section(QLatin1Char(' '), 4).trimmed();
++        bool okId = false, okState = false;
++        const quint32 roomId = roomIdStr.toUInt(&okId, 0);
++        const uint stateVal = stateStr.toUInt(&okState, 10);
++        if (!okId || !okState || stateVal > 255 || roomName.isEmpty()) {
++            return QStringLiteral("ERR testinject: invalid args (roomId=%1 state=%2 room=%3)")
++                .arg(roomIdStr, stateStr, roomName);
++        }
++        NetworkManager::instance().injectTestGameState(roomName, roomId, static_cast<quint8>(stateVal));
++        return QStringLiteral("OK testinject gamestate roomId=0x%1 state=%2 room=%3")
++            .arg(QString::number(roomId, 16).toUpper()).arg(stateVal).arg(roomName);
++    }
++    return QString();
++}
++
++#endif // ENABLE_TEST_HOOKS
+diff --git a/managers/IpcManager.cpp b/managers/IpcManager.cpp
+index 266a16a..e557b4d 100644
+--- a/managers/IpcManager.cpp
++++ b/managers/IpcManager.cpp
+@@ -128,6 +128,7 @@ void IpcManager::setConnectRedirect(bool enabled, const QString &ip, quint16 por
+     }
+ }
+ 
++#ifdef ENABLE_TEST_HOOKS
+ QString IpcManager::connectRedirectProbe() const
+ {
+     QMutexLocker locker(&m_redirectMutex);
+@@ -144,6 +145,7 @@ QString IpcManager::connectRedirectProbe() const
+         .arg(m_redirectPort)
+         .arg(shm);
+ }
++#endif
+ 
+ void IpcManager::clearConnectRedirect()
+ {
+diff --git a/managers/IpcManager.h b/managers/IpcManager.h
+index 2cbef3b..52005cc 100644
+--- a/managers/IpcManager.h
++++ b/managers/IpcManager.h
+@@ -60,8 +60,10 @@ public:
+     bool sendIpcBufferMessage(IpcMessageType type, const void* data = nullptr, quint32 size = 0);
+     bool sendIpcDirectMessage(IpcMessageType type, const void *data = nullptr, quint32 size = 0);
+     bool updateGamePingHud(quint32 pingMs, bool visible);
++#ifdef ENABLE_TEST_HOOKS
+     // 自动化验证用：返回 connect 重定向缓存与共享内存中的值（RemoteControl probe）
+     QString connectRedirectProbe() const;
++#endif
+ 
+ private:
+     QMutex m_ipcSendMutex;
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index 733888a..373f841 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -12387,6 +12387,7 @@ void NetworkManager::dumpGlobalConstStringMap() {
+                              0, true);
+ }
+ 
++#ifdef ENABLE_TEST_HOOKS
+ void NetworkManager::injectTestGameState(const QString &roomName,
+                                          quint32 roomId,
+                                          quint8 gameState) {
+@@ -12421,3 +12422,4 @@ void NetworkManager::injectTestGameState(const QString &roomName,
+ 
+   handleMessageResponse(&pkt, payloadLen);
+ }
++#endif
+diff --git a/managers/NetworkManager.h b/managers/NetworkManager.h
+index a0fcade..814a1ca 100644
+--- a/managers/NetworkManager.h
++++ b/managers/NetworkManager.h
+@@ -186,8 +186,10 @@ public:
+     void finishGameExitCleanup(const QString &source, bool stayedForRelaunch);
+     bool isLaunchProtecting() const { return m_isLaunchProtecting; }
+     void resetLaunchProtection();
++#ifdef ENABLE_TEST_HOOKS
+     // 自动化验证专用：构造一条 MSG_GAME_STATE_CHANGE 注入 handleMessageResponse 全链路（不影响正常流程）
+     void injectTestGameState(const QString &roomName, quint32 roomId, quint8 gameState);
++#endif
+ 
+     // 工具函数
+     LocalAddressInfo getLocalAddressInfo();
