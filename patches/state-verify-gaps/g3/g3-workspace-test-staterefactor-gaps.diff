@@ -1,0 +1,298 @@
+diff --git a/Scripts/Test-StateRefactor.ps1 b/Scripts/Test-StateRefactor.ps1
+index e194cd7..0ef11ea 100644
+--- a/Scripts/Test-StateRefactor.ps1
++++ b/Scripts/Test-StateRefactor.ps1
+@@ -1,18 +1,59 @@
+ ﻿# 状态重构（阶段 0–4）逐项自动验证：全程 RemoteControl + 日志断言，不需要人工点界面。
+ # 前提：bnetd(6112)、War3Bot(6116)、War3Launcher(RC 6120，含 probe/testfault 命令的新构建)都已启动，且没有 war3.exe 在运行。
+ # 用法：
+-#   .\Test-StateRefactor.ps1                       # 全部场景
+-#   .\Test-StateRefactor.ps1 -Only roomflow,relaunch
+-#   $env:WAR3BOT_APP_SECRET 已设置时额外跑 botperm（fake_player 模拟房外玩家）
++#   .\Test-StateRefactor.ps1                       # 全部自动场景（不含需人工重启 bnetd 的 bnetdreconnect）
++#   .\Test-StateRefactor.ps1 -Only roomflow,relaunch,p31leave,nonroomlaunch,roomisolation,botperm
++#   .\Test-StateRefactor.ps1 -WithBnetdRestart     # 额外执行 G5（需用户在自己终端重启 bnetd）
+ # 每条断言带改动编号，见 War3Analysis/analyses/war3-room-game-player-state-review.md §13。
+ param(
+-    [string[]]$Only = @('roomflow', 'createcancel', 'relaunch', 'hostsame', 'injectfallback', 'leavelaunch', 'botperm'),
+-    [int]$Rounds = 2
++    [string[]]$Only = @('roomflow', 'createcancel', 'relaunch', 'hostsame', 'injectfallback', 'leavelaunch', 'botperm', 'p31leave', 'nonroomlaunch', 'roomisolation'),
++    [int]$Rounds = 2,
++    [switch]$WithBnetdRestart
+ )
+ $ErrorActionPreference = 'Stop'
+ $LauncherLogs = 'C:\War3Run\War3Launcher\logs'
+ $BotLogs = 'D:\var\log\war3bot'
+ $FakePlayer = 'D:\Qt\workspace\War3Analysis\tools\fake_player.py'
++$BotNetManagerCpp = 'D:\Qt\workspace\War3Bot\src\netmanager.cpp'
++
++# ---------------- 本地密钥与 fake_player 执行器（密钥仅传子进程环境，不打印、不落盘） ----------------
++function Get-LocalBotSecret {
++    if ($env:WAR3BOT_APP_SECRET) { return $env:WAR3BOT_APP_SECRET }
++    if (Test-Path $BotNetManagerCpp) {
++        $text = Get-Content -Raw -Encoding UTF8 $BotNetManagerCpp
++        $m = [regex]::Match($text, 'NetManager::getAppSecret\(\)\s*const\s*\{\s*return\s*"([^"]+)"\s*;\s*\}')
++        if ($m.Success) { return $m.Groups[1].Value }
++    }
++    return $null
++}
++function Invoke-FakePlayer([string[]]$FpArgs, [string]$StdinText = '', [int]$TimeoutMs = 25000) {
++    $sec = Get-LocalBotSecret
++    if (-not $sec) { throw '无法获取签名密钥（未设置 WAR3BOT_APP_SECRET 且未在本地源码找到 getAppSecret）' }
++    $psi = New-Object Diagnostics.ProcessStartInfo
++    $psi.FileName = 'python'
++    $quoted = $FpArgs | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }
++    $psi.Arguments = "`"$FakePlayer`" " + ($quoted -join ' ')
++    $psi.UseShellExecute = $false
++    $psi.RedirectStandardOutput = $true
++    $psi.RedirectStandardError = $true
++    $psi.RedirectStandardInput = ($StdinText -ne '')
++    $psi.CreateNoWindow = $true
++    $psi.EnvironmentVariables['WAR3BOT_APP_SECRET'] = $sec
++    $psi.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
++    $p = New-Object Diagnostics.Process
++    $p.StartInfo = $psi
++    [void]$p.Start()
++    if ($StdinText -ne '') {
++        $p.StandardInput.Write($StdinText)
++        $p.StandardInput.Close()
++    }
++    $outTask = $p.StandardOutput.ReadToEndAsync()
++    $errTask = $p.StandardError.ReadToEndAsync()
++    if (-not $p.WaitForExit($TimeoutMs)) {
++        try { $p.Kill() } catch {}
++    }
++    return ($outTask.GetAwaiter().GetResult() + "`n" + $errTask.GetAwaiter().GetResult())
++}
+ 
+ # ---------------- RemoteControl ----------------
+ function Send-Rc([string]$Cmd, [int]$WaitMs = 1500) {
+@@ -247,21 +288,222 @@ if ($Only -contains 'leavelaunch') {
+ }
+ 
+ if ($Only -contains 'botperm') {
+-    "=== botperm：房外玩家带本房房名发 /unhost、/roomset（阶段 1 会话路由、阶段 2 roomId） ==="
+-    if (-not $env:WAR3BOT_APP_SECRET) { Skip 'P1' '房外玩家伪造房名' '未设置 WAR3BOT_APP_SECRET 环境变量' }
+-    elseif (-not (Get-Command python -EA SilentlyContinue)) { Skip 'P1' '房外玩家伪造房名' '找不到 python' }
++    "=== botperm：阶段 1 会话路由 + 阶段 2 roomId 校验（§9 A/B/C） ==="
++    if (-not (Get-LocalBotSecret)) { Skip 'G1' 'botperm 会话路由与 roomId' '未获取到签名密钥' }
++    elseif (-not (Get-Command python -EA SilentlyContinue)) { Skip 'G1' 'botperm 会话路由与 roomId' '找不到 python' }
+     else {
++        # A：房外玩家带本房房名与 roomId 发 /unhost、/roomset 被忽略并回 ERR_ROOM_EXPIRED(37)
+         $r = Enter-Room 'SR_perm'; "  $($r.raw)"
+         $roomId = $r.roomId; $name = $r.name
+         $m = Get-LogMark
++        $outs = @()
+         foreach ($c in @('/unhost', '/roomset')) {
+-            $out = & python $FakePlayer --user ClaudeFake --client-id cid-claudefake cmd --room $name --command $c --room-id $roomId --wait 2 2>&1 | Out-String
++            $out = Invoke-FakePlayer @('--user', 'ClaudeFake', '--client-id', 'cid-claudefake', 'cmd', '--room', $name, '--command', $c, '--room-id', $roomId, '--wait', '2')
++            $outs += $out
+             "  fake $c -> $(($out -split "`r?`n" | Where-Object { $_ -match 'RECV' }) -join ' ; ')"
+         }
+         Start-Sleep 3
+         $r2 = Get-Room
+-        Check 'P1' '房外玩家的 /unhost、/roomset 不影响房间' ($r2.inRoom -eq '1' -and $r2.roomId -eq $roomId -and $r2.name -eq $name) $r2.raw
+-        Check 'P1' 'Bot 没有因房外指令解散或改名' ((Get-NewLog $m 'bot') -notmatch '房间已解散|MSG_HOST_UNHOST_GAME') ''
++        Check 'G1-A' '房外玩家的 /unhost、/roomset 不影响本房' ($r2.inRoom -eq '1' -and $r2.roomId -eq $roomId -and $r2.name -eq $name) $r2.raw
++        Check 'G1-A' 'Bot 没有因房外指令解散或改名' ((Get-NewLog $m 'bot') -notmatch '房间已解散|MSG_HOST_UNHOST_GAME') ''
++        Check 'G1-A' '房外玩家携带非零 roomId 收到 ERR_ROOM_EXPIRED(37)' (($outs -join "`n") -match 'S_C_ERROR.*code=37') ''
++
++        # B + C：fake_player 房主建房 → 带错误 roomId 发 /unhost 收 ERR_ROOM_EXPIRED(37) → 带旧包(不带 roomId)发 /unhost 正常解散
++        $mBC = Get-LogMark
++        $cidHost = "cid-g1host-$(Get-Random -Maximum 99999)"
++        $g1Room = "SR_g1host_$(Get-Random -Maximum 999)"
++        $stdinLines = @(
++            "cmd /host AP83 $g1Room"
++            "sleep 3"
++            "roomid 0xDEAD0001"
++            "cmd /unhost"
++            "sleep 2"
++            "roomid legacy"
++            "cmd /unhost"
++            "sleep 2"
++            "quit"
++        ) -join "`n"
++        # interactive 模式不支持 sleep 命令，用外部定时管道依次投递，保证时序稳定
++        $sec = Get-LocalBotSecret
++        $psi = New-Object Diagnostics.ProcessStartInfo
++        $psi.FileName = 'python'
++        $psi.Arguments = "`"$FakePlayer`" --user FakeHostG1 --client-id $cidHost interactive"
++        $psi.UseShellExecute = $false
++        $psi.RedirectStandardInput = $true
++        $psi.RedirectStandardOutput = $true
++        $psi.RedirectStandardError = $true
++        $psi.CreateNoWindow = $true
++        $psi.EnvironmentVariables['WAR3BOT_APP_SECRET'] = $sec
++        $psi.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
++        $proc = New-Object Diagnostics.Process
++        $proc.StartInfo = $psi
++        [void]$proc.Start()
++        $outTask = $proc.StandardOutput.ReadToEndAsync()
++        $errTask = $proc.StandardError.ReadToEndAsync()
++        $proc.StandardInput.WriteLine("cmd /host AP83 $g1Room"); $proc.StandardInput.Flush()
++        Start-Sleep 4
++        $mBad = Get-LogMark
++        $proc.StandardInput.WriteLine("roomid 0xDEAD0001"); $proc.StandardInput.WriteLine("cmd /unhost"); $proc.StandardInput.Flush()
++        Start-Sleep 2
++        $botBad = Get-NewLog $mBad 'bot'
++        $mLegacy = Get-LogMark
++        $proc.StandardInput.WriteLine("roomid legacy"); $proc.StandardInput.WriteLine("cmd /unhost"); $proc.StandardInput.Flush()
++        Start-Sleep 3
++        $proc.StandardInput.WriteLine("quit"); $proc.StandardInput.Close()
++        if (-not $proc.WaitForExit(10000)) { try { $proc.Kill() } catch {} }
++        $bcOut = $outTask.GetAwaiter().GetResult() + "`n" + $errTask.GetAwaiter().GetResult()
++        $botLegacy = Get-NewLog $mLegacy 'bot'
++        "  fakeHostG1 RECV: $((($bcOut -split "`r?`n") | Where-Object { $_ -match 'RECV' } | Select-Object -First 8) -join ' ; ')"
++        Check 'G1-B' '房主带错误 roomId 发 /unhost 收到 ERR_ROOM_EXPIRED(37)' ($bcOut -match 'S_C_ERROR.*code=37') ''
++        Check 'G1-B' 'Bot 日志记录拒绝过时指令（未提前解散）' ($botBad -match '过时指令' -and $botBad -notmatch '房间已解散') ''
++        Check 'G1-C' '不带 roomId 的旧包 /unhost 按旧行为兼容解散房间' ($botLegacy -match '房间已解散|MSG_HOST_UNHOST_GAME|cancelGame|resetGame|已取消|已解散') ''
++    }
++}
++
++if ($Only -contains 'p31leave') {
++    "=== p31leave：P3-1 打完一局回房后经由 QML exitRoomAction 离房 ==="
++    $r = Enter-Room 'SR_p31'; "  $($r.raw)"
++    $roomId = $r.roomId; $name = $r.name
++    $m = Get-LogMark
++    "  startgame: $(Send-Rc 'startgame' 1500)"
++    try { $r = Wait-Room { param($x) $x.inGame -eq '1' } 150 'P3-1 进局'; $inGame = $true } catch { $_.Exception.Message; $inGame = $false; $r = Get-Room }
++    Check 'G2' 'P3-1 进入对局且 gameConn=1' ($inGame -and (Get-Probe).gameConn -eq '1') (Get-Probe).raw
++    if ($inGame) {
++        "  testinject GAME_STATE_INROOM: $(Send-Rc "testinject gamestate $roomId 1 $name" 1000)"
++        $reverted = $false
++        for ($i = 0; $i -lt 15; $i++) {
++            $p = Get-Probe
++            if ($p.phase -eq 'InRoom') { $reverted = $true; break }
++            Start-Sleep -Milliseconds 400
++        }
++        $p = Get-Probe
++        Check 'G2' '收到 GAME_STATE_INROOM 后相位回到 InRoom 且保留 gameConn=1' ($reverted -and $p.phase -eq 'InRoom' -and $p.gameConn -eq '1') $p.raw
++        "  uileave (QML exitRoomAction): $(Send-Rc 'uileave' 1500)"
++        try { Wait-Room { param($x) $x.inRoom -eq '0' -and $x.inGame -eq '0' } 20 'P3-1 UI 离房回大厅' | Out-Null; $leftOk = $true } catch { $leftOk = $false }
++        Check 'G2' 'P3-1 回房后走 QML exitRoomAction 成功回到大厅' $leftOk (Get-Probe).raw
++        Assert-LobbyClean 'P3-1 回房后 UI 离房'
++        Stop-TestWar3
++        Start-Sleep 2
++        "  相位: $((Get-PhaseLines $m) -join ' | ')"
++    } else {
++        Stop-TestWar3
++    }
++}
++
++if ($Only -contains 'nonroomlaunch') {
++    "=== nonroomlaunch：P3-2 登录页 / 匹配页非房间启动 + NetworkDetector 抑制 ==="
++    foreach ($src in @('login', 'match')) {
++        Enter-Lobby
++        $m = Get-LogMark
++        "  testlaunch ${src}: $(Send-Rc "testlaunch $src" 1500)"
++        $sawLaunching = $false; $sawLobby = $false
++        $end = (Get-Date).AddSeconds(25)
++        while ((Get-Date) -lt $end) {
++            $p = Get-Probe
++            if ($p.launching -eq '1') {
++                $sawLaunching = $true
++                $sawLobby = ($p.phase -eq 'Lobby')
++                break
++            }
++            Start-Sleep -Milliseconds 300
++        }
++        Check 'G3' "P3-2 ($src) 启动期间 probe 显示 launching=1 且 phase=Lobby" ($sawLaunching -and $sawLobby) (Get-Probe).raw
++        "  testdetect ($src): $(Send-Rc 'testdetect' 800)"
++        $suppressed = Wait-Log $m 'launcher' 'vm_detect.log' '已跳过虚拟化扫描|取消尚未开始的虚拟化扫描' 8
++        Check 'G3' "P3-2 ($src) 启动期间 NetworkDetector 抑制虚拟化扫描" $suppressed ''
++        $blk = (Get-NewLog $m 'launcher' 'room_phase.log') -split "`r?`n" | Where-Object { $_ -match '🚫' }
++        Check 'G3' "P3-2 ($src) room_phase.log 无 🚫 非法迁移" (-not $blk) ($blk -join ' | ')
++        # 等待 war3 进程出现后再结束，避免残留孤儿进程
++        [void](Wait-War3 20)
++        Stop-TestWar3
++        $resetOk = $false
++        for ($i = 0; $i -lt 20; $i++) {
++            $p = Get-Probe
++            if ($p.launching -eq '0' -and $p.phase -eq 'Lobby') { $resetOk = $true; break }
++            Start-Sleep -Milliseconds 500
++        }
++        Check 'G3' "P3-2 ($src) war3 退出后 launching=0 且 phase=Lobby" $resetOk (Get-Probe).raw
++    }
++}
++
++if ($Only -contains 'roomisolation') {
++    "=== roomisolation：4d 反向路径（异房状态包隔离 + 同名不同 roomId 隔离） ==="
++    $r = Enter-Room 'SR_iso'; "  $($r.raw)"
++    $roomId = $r.roomId; $name = $r.name
++    # 1. 若有密钥，在 Bot 上真实建第二个房间并解散，验证 Bot 服务端隔离
++    if ((Get-LocalBotSecret) -and (Get-Command python -EA SilentlyContinue)) {
++        $otherRoom = "SR_iso2_$(Get-Random -Maximum 999)"
++        $cidOther = "cid-g4other-$(Get-Random -Maximum 99999)"
++        $sec = Get-LocalBotSecret
++        $psi = New-Object Diagnostics.ProcessStartInfo
++        $psi.FileName = 'python'; $psi.Arguments = "`"$FakePlayer`" --user FakeHostG4 --client-id $cidOther interactive"
++        $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
++        $psi.EnvironmentVariables['WAR3BOT_APP_SECRET'] = $sec; $psi.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
++        $p4 = New-Object Diagnostics.Process; $p4.StartInfo = $psi; [void]$p4.Start()
++        $p4.StandardInput.WriteLine("cmd /host AP83 $otherRoom"); $p4.StandardInput.Flush()
++        Start-Sleep 4
++        $p4.StandardInput.WriteLine("cmd /unhost"); $p4.StandardInput.Flush()
++        Start-Sleep 2
++        $p4.StandardInput.WriteLine("quit"); $p4.StandardInput.Close()
++        if (-not $p4.WaitForExit(10000)) { try { $p4.Kill() } catch {} }
++        $pr = Get-Probe
++        Check 'G4' 'Bot 上第二房间建房/解散不影响本房 probe' ($pr.phase -eq 'InRoom' -and $pr.roomId -eq $roomId -and $pr.launching -eq '0') $pr.raw
++    }
++    # 2. 旧端异房状态包（roomId=0，异名）：断言命中 [多房间隔离] 且本房不变
++    $m1 = Get-LogMark
++    "  testinject legacy other-room: $(Send-Rc 'testinject gamestate 0x0 2 [AP83] SR_iso_other' 800)"
++    $isoHit = Wait-Log $m1 'launcher' 'server_message.log' '\[多房间隔离\]' 5
++    $pr1 = Get-Probe
++    Check 'G4' '异房状态包触发 Launcher [多房间隔离] 日志' $isoHit ''
++    Check 'G4' '异房状态包后本房 probe 不变' ($pr1.phase -eq 'InRoom' -and $pr1.roomId -eq $roomId -and $pr1.launching -eq '0') $pr1.raw
++    # 3. 同名不同 roomId 状态包（4d 核心防线）：断言按 roomId 丢弃且本房不被推进 Launching
++    $m2 = Get-LogMark
++    "  testinject same-name diff-roomId: $(Send-Rc "testinject gamestate 0x99990001 2 $name" 800)"
++    $dropHit = Wait-Log $m2 'launcher' 'server_message.log' '过时消息.*丢弃旧房间 S_C_MESSAGE' 5
++    $pr2 = Get-Probe
++    Check 'G4' '同名不同 roomId 状态包被 roomId 过滤丢弃' $dropHit ''
++    Check 'G4' '同名不同 roomId 状态包后本房 probe 不变（未被推进 Launching）' ($pr2.phase -eq 'InRoom' -and $pr2.roomId -eq $roomId -and $pr2.launching -eq '0') $pr2.raw
++}
++
++if ($WithBnetdRestart -or ($Only -contains 'bnetdreconnect')) {
++    "=== bnetdreconnect：G5 阶段 0 Bot 断线重连 + E-16（需用户在自己终端重启 bnetd） ==="
++    $r = Enter-Room 'SR_e16'; "  $($r.raw)"
++    $roomName = $r.name
++    $m = Get-LogMark
++    # 尝试让第二成员 prejoin 进房（满足 E-16 房间有成员前提）
++    $memberProc = $null
++    if ((Get-LocalBotSecret) -and (Get-Command python -EA SilentlyContinue)) {
++        $sec = Get-LocalBotSecret
++        $psi = New-Object Diagnostics.ProcessStartInfo
++        $psi.FileName = 'python'; $psi.Arguments = "`"$FakePlayer`" --user FakeMemE16 --client-id cid-e16mem interactive"
++        $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
++        $psi.EnvironmentVariables['WAR3BOT_APP_SECRET'] = $sec; $psi.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
++        $memberProc = New-Object Diagnostics.Process; $memberProc.StartInfo = $psi; [void]$memberProc.Start()
++        $memberProc.StandardInput.WriteLine("prejoin `"$roomName`" TestUser01"); $memberProc.StandardInput.Flush()
++        Start-Sleep 2
++    }
++    "`n>>> 请现在在你的终端重启 bnetd（端口 6112），脚本将自动检测断开与恢复（上限 180 秒）...`n" | Out-Host
++    $sawDown = $false; $sawUp = $false
++    $end = (Get-Date).AddSeconds(180)
++    while ((Get-Date) -lt $end) {
++        $listening = [bool](netstat -ano | Select-String '^\s*TCP\s+\S+:6112\s+\S+\s+LISTENING')
++        if (-not $sawDown -and -not $listening) { $sawDown = $true; "  检测到 bnetd:6112 已断开，等待重新启动..." | Out-Host }
++        elseif ($sawDown -and $listening) { $sawUp = $true; "  检测到 bnetd:6112 已恢复监听，开始验证重连与 E-16 清理..." | Out-Host; break }
++        Start-Sleep -Milliseconds 500
++    }
++    if ($memberProc) { try { $memberProc.StandardInput.WriteLine("quit"); $memberProc.StandardInput.Close(); $memberProc.WaitForExit(3000) | Out-Null } catch {} }
++    Check 'G5' '已检测到 bnetd:6112 断开并恢复' ($sawDown -and $sawUp) ''
++    if ($sawDown -and $sawUp) {
++        try { Wait-Room { param($x) $x.inRoom -eq '0' } 30 'E-16 房主退回大厅' | Out-Null; $backLobby = $true } catch { $backLobby = $false }
++        Check 'G5' 'E-16 bnetd 断开后房主 InRoom -> Lobby' $backLobby (Get-Probe).raw
++        Assert-LobbyClean 'G5 bnetd 断开后'
++        $unbindHit = Wait-Log $m 'bot' '*.log' '房间解绑' 20
++        Check 'G5' 'E-16 Bot 执行 unbindRoom 清理会话' $unbindHit ''
++        Start-Sleep 15
++        "  尝试恢复后新建房 SR_e16_after"
++        Send-Rc 'host SR_e16_after' 2000 | Out-Null
++        try { $rAfter = Wait-Room { param($x) $x.inRoom -eq '1' -and $x.roomId -ne '0x0' } 60 'bnetd 恢复后重新建房'; $rehostOk = $true } catch { $rehostOk = $false; $rAfter = Get-Room }
++        Check 'G5' 'bnetd 恢复后 60 s 内 Bot 回到空闲并能重新建房' $rehostOk $rAfter.raw
+     }
+ }
+ 

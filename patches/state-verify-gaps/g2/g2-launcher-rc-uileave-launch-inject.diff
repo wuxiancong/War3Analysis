@@ -1,0 +1,113 @@
+diff --git a/components/RoomComponent.qml b/components/RoomComponent.qml
+index 100ad82..a5a9831 100644
+--- a/components/RoomComponent.qml
++++ b/components/RoomComponent.qml
+@@ -2692,6 +2692,11 @@ Item {
+             console.log("🤖 [AiControl] 房间页收到模拟聊天指令:", command);
+             roomComponent.handleAiControlChatCommand(command);
+         }
++
++        function onQmlExitRoomRequested() {
++            console.log("🧪 [AiControl] 收到 uileave，执行与界面按钮同口径的 exitRoomAction");
++            roomComponent.exitRoomAction(NetworkManager.Flag_QmlLeave, true);
++        }
+     }
+ 
+     // 在线玩家邀请模态框（房间空位 / 侧栏邀请 共用）
+diff --git a/managers/AiControlManager.cpp b/managers/AiControlManager.cpp
+index 33cbd59..4582ccc 100644
+--- a/managers/AiControlManager.cpp
++++ b/managers/AiControlManager.cpp
+@@ -1,6 +1,7 @@
+ #include "AiControlManager.h"
+ 
+ #include "../functions/MainUIFunction.h"
++#include "../detectors/NetworkDetector.h"
+ 
+ #include "../managers/SettingsManager.h"
+ #include "../managers/VersionManager.h"
+@@ -1435,6 +1436,62 @@ QString AiControlManager::handleRemoteCommand(const QString &line)
+         MainUIFunction::instance().armTestFault(name);
+         return QStringLiteral("OK testfault armed=%1").arg(name);
+     }
++    // uileave：自动化验证专用（P3-1），触发 QML RoomComponent.exitRoomAction 走界面离房全链路
++    if (cmd == QLatin1String("uileave")) {
++        DebugHelper::recordTreeLog("ai_control", "🧪 [AiControl] uileave：触发 QML exitRoomAction", 0, true);
++        emit qmlExitRoomRequested();
++        return QStringLiteral("OK uileave");
++    }
++    // testlaunch <login|match>：自动化验证专用（P3-2），在大厅相位下以 Login/Match 来源拉起 war3
++    if (cmd == QLatin1String("testlaunch") || cmd.startsWith(QLatin1String("testlaunch "))) {
++        const QString srcArg = cmd.section(QLatin1Char(' '), 1).trimmed().toLower();
++        MainUIFunction::LaunchSource src = MainUIFunction::Login;
++        if (srcArg == QLatin1String("login")) {
++            src = MainUIFunction::Login;
++        } else if (srcArg == QLatin1String("match")) {
++            src = MainUIFunction::Match;
++        } else {
++            return QStringLiteral("ERR testlaunch: usage testlaunch <login|match>");
++        }
++        RoomManager &rm = RoomManager::instance();
++        if (rm.isInRoom() || rm.isCreating()) {
++            return QStringLiteral("ERR testlaunch: must be in Lobby (phase=%1)")
++                .arg(RoomManager::phaseToString(rm.phase()));
++        }
++        if (ProcessHelper::instance().isProcessRunning(QStringLiteral("war3.exe"))) {
++            return QStringLiteral("ERR testlaunch: war3.exe already running");
++        }
++        DebugHelper::recordTreeLog("ai_control",
++            QString("🧪 [AiControl] testlaunch source=%1：触发非房间启动").arg(srcArg), 0, true);
++        MainUIFunction::instance().launchGame(src);
++        return QStringLiteral("OK testlaunch source=%1").arg(srcArg);
++    }
++    // testdetect：自动化验证专用（P3-2），触发一次带虚拟化检查的 NetworkDetector 扫描
++    if (cmd == QLatin1String("testdetect")) {
++        DebugHelper::recordTreeLog("ai_control", "🧪 [AiControl] testdetect：触发 NetworkDetector(true)", 0, true);
++        NetworkDetector::instance().detectNetworkEnvironment(true);
++        return QStringLiteral("OK testdetect");
++    }
++    // testinject gamestate <roomIdHex> <stateInt> <roomName...>：自动化验证专用（G2/G4）
++    if (cmd.startsWith(QLatin1String("testinject "))) {
++        const QString sub = cmd.section(QLatin1Char(' '), 1, 1).trimmed().toLower();
++        if (sub != QLatin1String("gamestate")) {
++            return QStringLiteral("ERR testinject: usage testinject gamestate <roomIdHex> <stateInt> <roomName>");
++        }
++        const QString roomIdStr = cmd.section(QLatin1Char(' '), 2, 2).trimmed();
++        const QString stateStr = cmd.section(QLatin1Char(' '), 3, 3).trimmed();
++        const QString roomName = cmd.section(QLatin1Char(' '), 4).trimmed();
++        bool okId = false, okState = false;
++        const quint32 roomId = roomIdStr.toUInt(&okId, 0);
++        const uint stateVal = stateStr.toUInt(&okState, 10);
++        if (!okId || !okState || stateVal > 255 || roomName.isEmpty()) {
++            return QStringLiteral("ERR testinject: invalid args (roomId=%1 state=%2 room=%3)")
++                .arg(roomIdStr, stateStr, roomName);
++        }
++        NetworkManager::instance().injectTestGameState(roomName, roomId, static_cast<quint8>(stateVal));
++        return QStringLiteral("OK testinject gamestate roomId=0x%1 state=%2 room=%3")
++            .arg(QString::number(roomId, 16).toUpper()).arg(stateVal).arg(roomName);
++    }
+     // leave / unhost：与房间界面「离开房间」按钮同一套规则（自动化测试用，不结束 war3）
+     //   建房中 -> /unhost(取消建房)；房主且房内只剩自己 -> /unhost；其余 -> /leave
+     //   unhost 强制走解散（仅房主）。指令先发（携带当前 roomId），再做本地离房清理。
+@@ -1479,7 +1536,7 @@ QString AiControlManager::handleRemoteCommand(const QString &line)
+         return QStringLiteral("OK startgame ") + statusLine();
+     }
+ 
+-    return QStringLiteral("ERR unknown cmd (ping|status|start|host [name]|room|probe|testfault|leave|unhost|startgame|stop|reload|version|versions|window|borderless|minimap|move|attack|lasthit|deny|units|tree|trees|eattree|cuttree|bag|use|item|inv|learn|cast|autolearn|skills|lhparam|tactic|aichat|pick|shop|buy|random|heroes|taverns|say|loadmap|focus|key|text|click|rclick|killgame|quit)");
++    return QStringLiteral("ERR unknown cmd (ping|status|start|host [name]|room|probe|testfault|uileave|testlaunch|testdetect|testinject|leave|unhost|startgame|stop|reload|version|versions|window|borderless|minimap|move|attack|lasthit|deny|units|tree|trees|eattree|cuttree|bag|use|item|inv|learn|cast|autolearn|skills|lhparam|tactic|aichat|pick|shop|buy|random|heroes|taverns|say|loadmap|focus|key|text|click|rclick|killgame|quit)");
+ }
+ 
+ QStringList AiControlManager::supportedGameVersions() const
+diff --git a/managers/AiControlManager.h b/managers/AiControlManager.h
+index 72f1dfc..086b0f0 100644
+--- a/managers/AiControlManager.h
++++ b/managers/AiControlManager.h
+@@ -198,6 +198,8 @@ signals:
+     void testModeChanged(bool testMode);
+     void windowModeChanged(bool windowMode);
+     void lobbyChatCommandRequested(const QString &command);
++    // 自动化验证专用（P3-1）：经由 QML RoomComponent.exitRoomAction 走与界面「离开房间」按钮相同路径
++    void qmlExitRoomRequested();
+     void automationFinished(bool success, const QString &message);
+     void stepCompleted(const QString &stepName, bool success, const QString &message);
+ 

@@ -1,0 +1,58 @@
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index 8626ba5..ac2dd19 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -12369,3 +12369,40 @@ void NetworkManager::dumpGlobalConstStringMap() {
+                              "===============================\n",
+                              0, true);
+ }
++
++void NetworkManager::injectTestGameState(const QString &roomName,
++                                         quint32 roomId,
++                                         quint8 gameState) {
++  if (QThread::currentThread() != this->thread()) {
++    QMetaObject::invokeMethod(
++        this,
++        [this, roomName, roomId, gameState]() {
++          injectTestGameState(roomName, roomId, gameState);
++        },
++        Qt::QueuedConnection);
++    return;
++  }
++
++  SCMessagePacket pkt;
++  memset(&pkt, 0, sizeof(pkt));
++  pkt.type = S_C_MESSAGE;
++  pkt.code = MSG_GAME_STATE_CHANGE;
++  pkt.data = static_cast<quint64>(gameState);
++  const QByteArray tagBytes = roomName.trimmed().toUtf8();
++  qstrncpy(pkt.tag, tagBytes.constData(), sizeof(pkt.tag));
++  pkt.roomId = roomId;
++
++  const quint16 payloadLen = (roomId != 0)
++                                 ? static_cast<quint16>(sizeof(SCMessagePacket))
++                                 : kSCMessagePacketBaseSize;
++
++  DebugHelper::recordTreeLog(
++      "server_message",
++      QString("🧪 [测试注入] injectTestGameState | room=[%1] | roomId=0x%2 | state=%3 | len=%4")
++          .arg(roomName, QString::number(roomId, 16).toUpper())
++          .arg(static_cast<int>(gameState))
++          .arg(payloadLen),
++      0, true);
++
++  handleMessageResponse(&pkt, payloadLen);
++}
+diff --git a/managers/NetworkManager.h b/managers/NetworkManager.h
+index d59688b..a0fcade 100644
+--- a/managers/NetworkManager.h
++++ b/managers/NetworkManager.h
+@@ -186,6 +186,8 @@ public:
+     void finishGameExitCleanup(const QString &source, bool stayedForRelaunch);
+     bool isLaunchProtecting() const { return m_isLaunchProtecting; }
+     void resetLaunchProtection();
++    // 自动化验证专用：构造一条 MSG_GAME_STATE_CHANGE 注入 handleMessageResponse 全链路（不影响正常流程）
++    void injectTestGameState(const QString &roomName, quint32 roomId, quint8 gameState);
+ 
+     // 工具函数
+     LocalAddressInfo getLocalAddressInfo();

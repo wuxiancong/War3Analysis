@@ -680,3 +680,77 @@ Gemini 自检只做了 `git apply --check`，以上编译为本轮补做。
 - P3-2 登录页 / 匹配页启动：RC 不能触发。
 - 4d 的反向路径（其他房间的状态包被隔离）：需要第二个房间。
 - Bot 断线重连（阶段 0）、E-16：需要重启 bnetd，bnetd 由用户管理。
+
+### 13.1 补齐未覆盖项：Gemini 交付审核与实机结果（Claude Opus 5.5，2026-12-08）
+
+Gemini 交付 `patches/state-verify-gaps/`（g1、g2：Launcher；g3：workspace 脚本），编译通过，但没有实机运行（交付时 Bot 未启动）。
+
+**审核发现并已修正：**
+
+| # | 问题 | 后果 | 修正 |
+|---|---|---|---|
+| 1 | G4「同名不同 roomId」包在阶段 2 的过时消息过滤处就被丢弃，到不了 4d 的 `isTargetingMyRoom` | 回退 4d 后这条断言仍然 PASS，测不到 4d | 新增「同 roomId、不同房名」用例：必须按 roomId 认作本房（`[房间匹配] 依据=roomId`），且不出现 `[多房间隔离]` |
+| 2 | RC `testinject` 的房名取自已整体转小写的 `cmd` | 注入包的房名被改成小写 | 改为从原始 `line` 取 |
+| 3 | PowerShell 写子进程 stdin 时首行带 UTF-8 BOM，`fake_player` 把 `\ufeffcmd` 判为未知指令 | fake 房主的 `/host` 从未发出；G1-B 的 37 实际来自「无会话」分支，G1-C 无房可解散 | `fake_player` 读行时去掉 BOM |
+| 4 | `fake_player` 的 `prejoin` 按空格切分，房名 `[AP83] xxx` 被拆开 | G5 的第二成员进不了房 | `prejoin` 改用 `shlex` 解析，房名可加引号 |
+| 5 | G2 在对局中注入 `GAME_STATE_INROOM` | war3 仍在发对局动作，下一条 Incoming Action 立刻把相位拉回 InGame；`uileave` 实际在 InGame 下执行，没测到 P3-1 前提 | 改为在启动流程中等「Launching → InRoom（Revert To InRoom）」这一刻（war3 已进房、倒计时前约 5 秒）：此时相位 InRoom 且 `gameConn=1`，与「打完一局回房」是同一状态，再 `uileave` |
+| 6 | G1-C 断言过宽（`resetGame|已取消|…`） | 无关日志也能命中 | 改为要求本房的 `[房间解绑] … <房名>`（fake 房主走的是「建房中取消」分支，不打「房间已解散」） |
+| 7 | 进局瞬间 Launcher 主线程忙，`probe` / `room` 800 ms 内可能不回包 | 偶发假 FAIL（0b、4b 各一次） | 新增 `Send-RcOk`，重试直到拿到 `OK` 行 |
+| 8 | 未使用的 `$stdinLines` 代码块 | — | 删除 |
+
+**实机结果**（2026-12-08，Bot pid 9252，Launcher pid 10108）：
+
+- 默认全量运行：`RESULT pass=81 fail=0 skip=0`。
+- 新增场景全部 PASS：
+  - G1 `botperm`：A 房外伪造被忽略并回 37；B 房主带错 roomId 回 37，且来自 roomId 不符分支；C 旧包按旧行为解散。
+  - G2 `p31leave`：InRoom + `gameConn=1` 时走 QML `exitRoomAction` 回大厅，5 s 后未被拉回。
+  - G3 `nonroomlaunch`：login / match 两种来源启动期间 `phase=Lobby, launching=1`，虚拟化扫描被抑制，无 🚫，退出后复位。
+  - G4 `roomisolation`：Bot 第二房间不影响本房；旧端异房包被 `[多房间隔离]`；同名不同 roomId 被过时过滤丢弃；同 roomId 不同房名按 roomId 命中。
+- G5 `bnetdreconnect`（`-WithBnetdRestart`）：用户 03:18 在自己终端运行。以下结论来自日志：
+  - 03:18:57 bnetd 断开，房主 `InRoom → Lobby`；Bot `[房间解绑] [AP83] SR_e16`（`onBotSocketError`，移除会话 1）。
+  - 03:19:19 起各 Bot 自动重连；03:19:37 新建房 `SR_e16_after` 成功。
+  - 只移除了 1 个会话（房主）：`fake_player` 只发 prejoin、没走 W3GS 进房，"有真实成员"的前提没有构造出来。
+  - 我先启动的两次都超时：bnetd 没有重启，且 180 s 等待太短、提示只打到控制台。已改为默认等 600 s（`-BnetdWaitSec`），提示也写进输出。
+
+**新增测试接口**：
+
+- Launcher RC：`uileave`、`testlaunch <login|match>`、`testdetect`、`testinject gamestate <roomId> <state> <房名>`。
+- `NetworkManager::injectTestGameState`。
+
+均为测试专用，不改变正常流程。
+
+### 13.2 协议 0x02（roomId 首字段）与 Bot 掉线弹窗修复（Claude Opus 5.5，2026-12-08 04:00）
+
+目的：用户要求两份协议头保持一致、roomId 放到字段最前；修复 bnetd 重启后掉线弹窗反复弹出、"一键全部重新上线"不加筛选的问题。
+
+**协议（`War3Bot/include/protocol.h` 与 `War3Launcher/Protocol.h` 逐字节一致）**
+
+- `SCMessagePacket`、`CSCommandPacket`、`SCCommandPacket`、`SCPreJoinRoomPacket`、`SCReportBotInfoPacket`：`quint32 roomId` 移为首字段，包长不变（78 / 325 / 292 / 74 / 232），新增 `static_assert(offsetof(..., roomId) == 0)`。
+- `PROTOCOL_VERSION` 0x01 → 0x02，强制升级；删除 `kSCMessagePacketBaseSize` 等 5 个旧长度常量与按 `payloadLen` 判断旧包的分支，不足完整长度一律丢弃。
+- Launcher TCP 接收补版本校验（原来只校验魔数）：不一致时记 `❌ [TCP 致命] 协议版本不匹配` 并断开。
+- `tools/fake_player.py` 同步新布局；`roomid short` 发 321B 短包，用于验证丢弃。
+
+**Bot 掉线弹窗（`botmanager.cpp/.h`、`war3bot.cpp/.h`、`main.qml`）**
+
+- 原因：bnetd 宕机期间每次重连失败（状态 Connecting）都走 `onBotSocketError` 并再次计入，约 21 s 弹一次；按钮调用 `connectAllBotsToHost()`，对池内所有 Bot 发起连接，不看状态、手动下线或账号让位。
+- bnetd 重启后"全部上线"本身是正常的自动重连：每台 Bot 只重连自己，之前就离线的不会被拉起；当时全部 Bot 都掉了，所以全部回来。
+- 修复：只有掉线前状态 ≥ Connected 且非手动下线的 Bot 计入 `m_droppedBotIds`；Bot 回到 Idle 时移除并发 `massDisconnectRecovered(remaining,total)`，弹窗显示恢复进度，全部恢复后自动关闭；按钮改为 `reconnectDroppedBots()`，只重连本轮掉线、当前 Disconnected、非手动下线、账号未被在线玩家使用的 Bot。手动下线由 `disconnectBot` 记入、手动登录 `connectBot` 清除。
+- 已知不足：掉线期间被移出池的 Bot 会一直算作未恢复。
+
+**实机**：两端重编、同步后重启；`Test-StateRefactor.ps1` 默认全量 `RESULT pass=82 fail=0 skip=0`。G1-C 改为：321B 短包被丢弃且房间未解散；roomId=0 的完整包 `/unhost` 正常解散。弹窗修复需重启 bnetd 才能触发，本轮未实机验证（可用 `-WithBnetdRestart` 配合观察弹窗）。
+
+**弹窗实机（`-Only bnetdreconnect -WithBnetdRestart`，2026-12-08 04:08–04:10）**：`RESULT pass=11 fail=0 skip=0`。Bot 日志：
+- 告警只在 04:09:04 弹了 1 次（"3秒内有 3 台机器人被战网切断连接"）；bnetd 宕机期间 71 条 `[网络故障]` 重连失败不再触发告警。旧版在同样情况下每 ~20 s 弹一次（03:53:57、03:54:17）。
+- 本轮掉线 12 台，`[掉线恢复]` 从 04:09:43 到 04:09:53 逐台记录，最终 `剩余未恢复: 0/12`，此时已发出 `massDisconnectRecovered(0,12)`，弹窗按设计自动关闭。弹窗关闭画面没有截图，结论依据日志。
+- 按钮 `reconnectDroppedBots()` 本轮未点击，未实机验证。
+
+**bnetd 重启截图复测（2026-12-08 04:08–04:26，用户要求：初始化 10 个账号，验证 bnetd 重启后只重连这 10 个）**
+
+- 第一轮（04:08，含 popup 修复、未修补池）：停 bnetd 后 TestUser02–10（原本已离线）被分配线程/端口；bnetd 恢复后在线 19 个账号。原因是 `ensureIdleBotCapacity()`：掉线 Bot 离开空闲池，补池逻辑立刻拉起备用账号，bnetd 恢复后它们一起登录。这才是"bnetd 重启后全部上线"的根因，之前"只是 Bot 各自重连"的判断不完整。
+- 修复：`ensureIdleBotCapacity()` 把"在线后掉线、正在重连"的 Bot（`reconnectingDroppedBotCount()`）计入在途容量；账号正被在线玩家使用而让位的 Bot 不计入，仍按原设计补位。掉线在 `onBotStateChanged`（Connected 及以上 → Disconnected）就记入 `m_droppedBotIds`，保证补池前已经知道是掉线。新增 `noteBotDropped()`，掉线时也发 `massDisconnectRecovered`，用于实时更新弹窗数量。
+- 第二轮（04:24，新 Bot）：停 bnetd 后只有 TestBot01–10 变为"连接中/已断开"，TestUser01–10 保持"已离线"，日志没有 `[空闲池补充]`；bnetd 恢复后 04:25:06–04:25:36 只有这 10 台依次记录 `[掉线恢复]`，最终 `0/10`；截图显示 10 个 TestBot 空闲、10 个 TestUser 离线，弹窗已自动关闭。
+- 第二轮弹窗按钮仍显示"3 台"：QML 用 `opened` 判断，它要等 200 ms 打开动画结束才为 true，其余 7 台的掉线更新在动画期间到达，被丢弃了。已改为 `visible` 并重编（04:27），尚未同步、复测。
+- 已知不足：掉线后永远登录不上（如密码被改）的 Bot 会一直占着在途容量，不再补池。
+- 第三轮（04:29，`visible` 修复后）：停 bnetd 后弹窗实时显示"已掉线 10 台机器人，战网恢复后将自动重连"，按钮"立即重连掉线的 10 台"；恢复中显示"已重新上线 2 台，仍有 8 台未上线"，按钮随之变为 8 台；全部恢复后弹窗自动关闭。
+- 第三轮仍多拉起 1 个账号（TestUser02，04:30:11.936）。原因是竞态：Bot-4、Bot-5 在同一毫秒进入 Idle，主线程处理 Bot-5 时 `reconnectingDroppedBotCount()` 读到 Bot-4 跨线程的 `state == Idle` 就跳过了它，而 Bot-4 的 stateChanged 尚未处理、还不在空闲池，于是算出缺口 1。已去掉对 `bot->state` 的读取，只看主线程维护的 `m_droppedBotIds`，已重编（04:31:40）。
+- 第四轮（04:34–04:35，竞态修复后，最终）：停 bnetd 后弹窗显示"已掉线 10 台"、按钮"10 台"，TestUser01–10 保持离线；恢复时 Bot-2、Bot-3 同一毫秒（04:35:02.031）回到 Idle，正是上一轮触发误补池的情形，本轮没有 `[空闲池补充]`；10 台依次恢复到 `0/10`，弹窗自动关闭，截图为 10 个 TestBot 空闲、10 个 TestUser 离线。**结论：bnetd 重启后只重连之前在线的 10 个账号。**
