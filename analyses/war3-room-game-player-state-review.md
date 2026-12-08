@@ -630,3 +630,53 @@ Gemini 自检只做了 `git apply --check`，以上编译为本轮补做。
   - 18:07 载图卡住。
 
   疑似快速 kill/重启后 war3 或 hook 侧有残留状态（共享内存、IPC、文件句柄等）。这超出状态重构范围，建议单独排查。
+
+## 13. 逐项自动验证（Claude Opus 5.5，2026-12-08）
+
+目的：给每项状态重构改动配一条能自动跑的检查，全程 RemoteControl + 日志断言，不用人工点界面。
+
+**脚本**：`D:\Qt\workspace\Scripts\Test-StateRefactor.ps1 [-Only 场景,...] [-Rounds N]`
+
+- 前提：bnetd(6112)、War3Bot(6116)、Launcher(RC 6120) 已启动，且没有 war3 在跑（否则脚本拒绝执行，避免误杀对局）。
+- 场景：`roomflow`、`createcancel`、`relaunch`、`hostsame`、`injectfallback`、`leavelaunch`、`botperm`。
+- 日志断言只看脚本打标记之后追加的内容（按文件句柄取真实长度）。
+- 退出码：有 FAIL 时为 1。
+
+**为此新增的 Launcher 测试接口**（不影响正常流程）：
+
+| 接口 | 用途 |
+|---|---|
+| RC `probe` | 返回相位、`isLaunching`、`m_gameConnection`、`m_replacingSlot`、roomId、`lastRoomName`、connect 重定向缓存与共享内存值 |
+| RC `testfault preciseinject` / `off` | 一次性故障：下次精确注入直接按「模块注入失败」返回，用来实机走延迟注入回退路径 |
+| `NetworkManager` 日志 `✅ [房间匹配] 命中本地房间，依据=roomId/房名` | 观察 4d 的匹配依据 |
+| RC `host` 固定停在房间 | 修正：之前一次 `startgame` 清掉 hold 后，下一次 `host` 建好房会自动开局 |
+
+**改动 → 检查对照**（实机 2026-12-08：全场景一轮 50 PASS、2 条断言写错、1 SKIP；修正断言后复跑 relaunch、injectfallback 全部 PASS）：
+
+| 改动 | 检查 | 结果 |
+|---|---|---|
+| 阶段 2 roomId | 离房 roomId 清零；新房 roomId 与之前所有房间不同 | PASS |
+| R-5 | 新房 8 s 后仍在 | PASS |
+| 阶段 3 相位机 | 建房取消 / 启动中 kill / 启动中离房 / 局中 kill 的相位序列与最终状态；整轮 `room_phase.log` 无 🚫 | PASS |
+| P3-2 | 每次离房后 `launching/gameConn/replacing` 全部复位 | PASS |
+| 0b `GAME_STATE_STARTED` | 进局后 `phase=InGame` 且 `gameConn=1` | PASS |
+| 0b `/host` 查重 | 局中 kill 后立刻重建同名房成功、无 `[Host拦截]` | PASS |
+| 4A / 4a | 同房启动中 kill 后二次 `startgame` 进局；Bot 日志有「刷新保护倒计时 … relaunch」「跳过重复状态广播」 | PASS |
+| 4b | 对局中重定向缓存 = 共享内存；离房后两者都清零 | PASS |
+| 4c (E-26) | 每次离房后 `lastRoomName` 为空 | PASS |
+| 4d | 本房状态包按 roomId 命中，没有走房名兜底 | PASS |
+| §12.5 回退修复 | `testfault` 触发 → 错误暂存 → 延迟注入 → 无 `notifyLaunchStopped` / 回大厅 → 进局且房间不变 | PASS |
+| 阶段 1 会话路由 | `botperm`：fake_player 房外玩家带本房房名发 `/unhost`、`/roomset`，房间不受影响 | SKIP（需 `WAR3BOT_APP_SECRET` 环境变量） |
+
+断言修正记录：
+
+- 0b 原想断言 `game_launch.log` 的「保留游戏连接接管标记」：阶段 3 以后进局时相位已是 InGame，`finishLaunch` 不再打这条日志，改为直接看 `probe` 的 `gameConn`。
+- §12.5 不能断言「没有 Launching → InRoom」：war3 进房时的 `Revert To InRoom (GAME_STATE_INROOM)` 是正常流程。改为排除这一来源；对照 2026-12-07 18:00 的故障日志（`Launching -> InRoom | QML::onLaunchProgress::0`），新断言能抓到原缺陷。
+- RC `host` 建房不经 `createGameRoom`，房内 `lastRoomName` 本来为空，不作断言。
+
+仍未自动覆盖：
+
+- P3-1（打完一局回房后离房）：需要正常结束一局。
+- P3-2 登录页 / 匹配页启动：RC 不能触发。
+- 4d 的反向路径（其他房间的状态包被隔离）：需要第二个房间。
+- Bot 断线重连（阶段 0）、E-16：需要重启 bnetd，bnetd 由用户管理。
