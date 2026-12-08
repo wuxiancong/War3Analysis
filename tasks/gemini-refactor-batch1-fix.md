@@ -156,3 +156,10 @@ Batch 1 的 6 份补丁全部可以合入：War3Bot 用 b1、b2、b3、b4-bot；
   - TCP 6116 不校验签名，只有 UDP 路径校验。
   - SRP 登录日志 `[SRP 内部] 正在计算 x, 输入:` 会打出 Bot 账号明文密码，与 `bot.cpp:913` 是同一类问题。
   - War3Bot 界面会把被隔离或离线的 Bot 计入"在线数量"，"已离线"一栏显示 0。
+
+## 收尾（Claude，2026-12-08）
+
+- **b4-launcher 已合入**：War3Launcher `Protocol.h` 补上 `MatchPlayerResultWire` / `SCMatchResultPacket` 的大小断言，编译通过。b4 与 `stash@{0}` 改的是文件中不同位置，之后恢复暂存可自动合并。
+- **协议一致性**：`Scripts/Check-ProtocolSync.ps1` 只剩 `LSC_CHECK_DISK_SPACE = 14`、`LSC_ERR_DISK_SPACE_LOW = 108` 两项差异，二者只在用户的 `stash@{0}` 里；恢复暂存后应完全一致。
+- **全套回归**：`Scripts/Test-StateRefactor.ps1`（roomflow、createcancel、relaunch、hostsame、injectfallback、leavelaunch、botperm、p31leave、nonroomlaunch、roomisolation）结果 pass=82 fail=0 skip=0，无「玩家接管」。脚本的 Bot 日志目录改为自动选最近写入的 `C:\var\log\War3Bot` 或 `D:\var\log\war3bot`（从 `C:\War3Run` 启动的 Bot 写 C:）。
+- **结论**：Batch 1（RF-04、RF-07、RF-10、RF-11）完成，可以进入 Batch 2（RF-01 → RF-02 → RF-03）。
