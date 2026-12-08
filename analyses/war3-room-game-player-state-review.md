@@ -255,3 +255,176 @@ War3Bot 分支 `state-phase1`（基于 `0ef17bf`），叠加 1a→1f + c-protoco
 - **`Bot::gameListUpdated(QVector<GameListInfo>)` 可能同样没送到**：这是信号到信号的转发，`GameListInfo` 也没有注册元类型。未验证，待查。
 - **Launcher 的房间列表来自它自己向 bnetd 发的 `SID_GETADVLISTEX` 查询**，bnetd 断开后不清空，仍显示旧房间。双击时 Bot 正确回复 `ERR_GAME_NOT_FOUND`（"该房间已解散"）。属于 Launcher 侧问题，不在阶段 1 范围内。
 - **`fake_player.py` 的 W3GS REQJOIN 字段布局有误**：PeerKey 前多塞了 4 字节，导致 Bot 解析出的名字为空。已按 `client.cpp` 的解析顺序修正。
+
+## 10. 阶段 2 补丁复核（Claude，2026-12-07）
+
+> 模型：Claude Opus 5.5。目的：复核 Gemini 交付的 `patches/state-phase2`（2a 协议、2b Bot roomId、2c Launcher roomId、2d 元类型与 Qt 消息钩子、F-3 房间列表清空、fake_player）。方法：两个临时 worktree（Bot 基于 `a032714`，Launcher 基于 `4f422fd`）应用补丁并编译。
+
+### 10.1 结论
+
+方向正确，协议部分可以直接用。还有 1 个必修问题（R-1），以及 2 个建议修改（R-2、R-3），修完再上实机。
+
+已核对通过的部分：
+- 协议：5 个包在尾部追加 `quint32 roomId`，`k*BaseSize` 常量和 `static_assert` 都正确。接收端按 `>= BaseSize` 收包，并按实际长度决定是否读取 `roomId`，所以新旧两端可以互通。
+- 所有扩展包构造前都先 `memset` 清零。
+- `roomId = (botId<<16)|gen` 由 `Bot::makeRoomId` 统一生成。代数（gen）只在建房时 +1，房主交接热更新时不变，所以成员手里的 roomId 不会因为交接而过期。
+- Bot 上行校验：
+  - 以会话里的 gen 为准；
+  - `roomId==0` 时保持阶段 1 行为；
+  - `/leave` 放行；
+  - 没有会话时回 `ERR_ROOM_EXPIRED`。
+- BotManager 发出的房间事件统一带事件本身的 gen，不读 `currentRoomId()`，所以不会被已经开下一房的 Bot 串号。
+- Launcher 侧：
+  - `m_currentRoomId` 统一由 `m_stateLock` 保护；
+  - 在 PreJoin ACK、`MSG_HOST_CREATED_GAME`、`ENTER_ROOM` 时置位；
+  - 在 `cleanup` 和 `requestPreJoin` 时清零。
+- 2d：补齐 `GameListInfo` 等元类型注册；Qt 消息钩子用 `thread_local` 防重入，并串接旧 handler。
+- F-3：`ClientManager::onDisconnected` 清空房间缓存，并刷新 QML。
+- `fake_player`：新增 `--room-id` / `roomid`；不传时发 321B 旧包，可以用来测旧端兼容；接收端会打印各包的 roomId。
+- 编译：Bot 与 Launcher 都通过（MSVC x86 Release，无 error）。
+
+### 10.2 问题
+
+- **R-1（必修）Client 线程发出的消息不带 roomId。**
+  - 原因：`Client::sendMessageToClient` 信号经 `NetManager::onNetSendMessageToClient` 中转，但这个槽没有 `roomId` 参数，所以这些消息的 roomId 恒为 0。Launcher 对 roomId=0 的消息不做过滤。
+  - 影响最大的是 `client.cpp:8973` 的 `MSG_PLAYER_LEAVE_GAME`（踢人或断开通知）。设想：玩家已经进了另一个 Bot 的新房，旧 Bot 迟到的 LEAVE 仍会把他踢出新房。这正是阶段 2 要解决的那类问题。
+  - 同一路径的还有：
+    - `MSG_SYNC_PROTECTION_TIME`（3154）
+    - `/leave` 回执（8700）
+    - `ERR_NOT_IN_ROOM` / `ERR_NOT_ROOM_HOST` / `ERR_COOLDOWN`
+  - 修法：
+    - 给信号和槽都加上 `quint32 roomId = 0`；
+    - Client 侧用 `m_gameCreateInfo.botId/generation` 算出 roomId，与 `client.cpp:9289` 的 PreJoin 写法一致，最好抽成一个 `Client::currentRoomId()`。
+- **R-2（建议）Launcher 在 `currentRoomId==0` 的窗口期会接收任何旧房消息。**
+  - 场景：
+    - 离开 A 房后 `cleanup` 把 roomId 清成 0，接着 PreJoin B（或 `/host` 新建），在收到 ACK / CREATED 之前，A 房迟到的 `MSG_HOST_UNHOST_GAME` / `MSG_PLAYER_LEAVE_GAME` 会照常执行，可能打断 B 房的加入或建房流程。
+    - 现有规则是 current=0 时一律放行，挡不住这种情况。
+  - 修法：
+    - 在 `setCurrentRoomId` / `cleanup` 中，把被清掉的非 0 roomId 记进一个小的"已退役集合"，保留最近 4 个即可；
+    - 房间类消息如果 `packetRoomId` 在集合里就丢弃。
+    - 建房取消时 Bot 发来的 UNHOST 带的是 Launcher 从没见过的 roomId，不会被误丢。
+- **R-3（建议）`ERR_ROOM_EXPIRED` 一律 `cleanup(true)` 太激进。**
+  - Bot 回这个错误有两种情况：
+    1. Bot 端根本没有会话：回包带的是客户端自己发来的 roomId。
+    2. 会话 gen 和客户端发来的不一致：回包带的是会话里的 `expectedRoomId`。
+  - 第 2 种情况说明 Bot 认为玩家在另一个（当前）房间。此时清场会把玩家从他实际所在的房间踢出去。
+  - 修法：
+    - `packetRoomId == 自己当前的 roomId`（或为 0）→ 判定为无会话，执行 `cleanup`；
+    - 否则 → `setCurrentRoomId(packetRoomId)` 重新同步，只弹提示，不清场。
+
+### 10.3 小问题（不阻塞）
+
+- N-1：`MSG_HOST_CREATED_GAME` 收到就无条件覆盖 `currentRoomId`。Bot 侧已经用 `isStaleRoomEvent` 拦掉了旧房的 CreateSuccess，风险低。可以考虑加一个条件：只在本地正处于建房中时才置位。
+- N-2：Qt 消息钩子在 `QtFatalMsg` 时只是异步投递日志，进程随即 abort，最后一条日志多半写不进文件。另外 Logger 析构后如果 Qt 还在打 warning，钩子会访问已析构的 Logger。建议在 Logger 关闭前调用 `qInstallMessageHandler(s_prevQtMessageHandler)` 恢复旧钩子。
+- N-3：`fake_player.py` 使用 `int | None` 注解，需要 Python ≥ 3.10。本机是 3.15，没有问题。
+
+### 10.4 2e 复核（Claude，2026-12-07）
+
+应用顺序：
+- Bot：`a032714` 上依次应用 2a/2b/2d（`-p2`），再应用 2e（`-p1`）。
+- Launcher：`4f422fd` 加上外部改动快照，依次应用 2a/2c/2d-f3（`-p2`），再应用 2e（`-p1`）。
+
+全部干净应用，Bot 编译通过（Launcher 结果见下）。
+
+- **R-1 已修好。**
+  - 新增 `Client::currentRoomId()`，PreJoin 回包改用它。
+  - 信号和槽都加了 `roomId` 并透传；8 处 emit 全部带上 roomId。
+  - 踢人 / 断开路径在 `disconnectFromHost` 之前先缓存 `cachedRoomId`。
+- **R-2 已修好。**
+  - `m_retiredRoomIds` 保留最近 4 个，统一在 `m_stateLock` 下维护。
+  - 退役的入口：`cleanup`、`requestPreJoin`、`setCurrentRoomId`（新值不同时退役旧值；新值如果在集合里就移除）。
+  - 消息、错误、`MAP_CMD*` 三处在"与 current 比较"之前先查退役集合。
+  - `ERR_ROOM_EXPIRED` 属于全局错误，不受退役过滤影响。
+- **R-3 已修好。**
+  - `packetRoomId` 为 0 或等于本地 roomId → 判定为无会话，执行清场。
+  - 否则 → 重新同步 roomId，不清场。
+- **N-1 已做。** `MSG_HOST_CREATED_GAME` 带的 roomId 若已退役就丢弃；只有在建房校验中、处于建房流程或当前无房间时才置位。由于 `ENTER_ROOM` 先于 CREATED 到达并已置位，正常流程不受影响。
+- **N-2 已做。** `Logger::destroyInstance()` 之前恢复旧钩子。
+- **N-4（新发现，小问题，实机观察）：`/leave` 的回执现在一定会被丢弃。**
+  - 原因：Launcher 的 `MSG_TYPE_CMD_LEAVE` 和 war3 退出这两条路径，都是先发 `/leave`，然后立即 `cleanup`，roomId 随即被退役。Bot 随后回的 `MSG_PLAYER_LEAVE_GAME` 带的正是这个 roomId，于是被当作已退役消息丢掉。
+  - 以前的效果：这条回执在 cleanup 之后执行 `clearGameState(roomName()=="")`，会清空整张 `m_roomGameStates`。
+  - 现在的效果：刚离开那个房间的映射条目会残留。
+  - 实际影响很小：
+    - 没有地方以空房名调用 `gameState()`；
+    - 用同名 `/host` 重建时有"Host 自愈"分支会清掉残留条目；
+    - 其余按房名查询的地方只会看到那个房间的旧状态。
+  - 建议后续修法：在 `RoomManager::cleanup` / `requestLeave` 中顺手调用 `NetworkManager::clearGameState(旧房名)`，不再依赖回执。
+
+结论：R-1 到 R-3 都已正确修复，可以打补丁上实机。实机测试时重点观察：
+- 离房再进新房时，日志里出现 `⏭ [已退役房间]`；
+- 不应出现"踢出新房"或"建房被打断"；
+- N-4 的残留条目。
+
+### 10.5 阶段 2 + 2e 实机结果（Claude，2026-12-07）
+
+环境：War3Bot 分支 `state-phase2`，已应用全部补丁（含 2e），未提交；Launcher 在用户未提交的工作区上应用了 2a/2c/2d-f3/2e。两边均已编译并同步到 `C:\War3Run`。
+
+**Bot 侧（fake_player 驱动，全部符合预期）**
+
+| 场景 | 结果 |
+|---|---|
+| 房主带正确 roomId 发 `/roomset` | 执行成功（改名为 P2Match） |
+| 房主带错误 roomId 发 `/roomset` 或 `/unhost` | 回 `ERR_ROOM_EXPIRED`(37)，包内带会话 roomId 0x10001；日志打印 `⏭ [过时指令]` |
+| 不带 roomId 的旧包（321B） | 按阶段 1 行为执行 |
+| 房间解散后再发指令（Bot 端无会话） | 回 37，包内原样带回客户端发来的 roomId |
+| 成员带错误 roomId 发 `/leave` | 放行（`过时指令放行/leave`）；离开通知 `MSG_PLAYER_LEAVE_GAME` 带 roomId 0x20001，说明 R-1 生效 |
+| PreJoin ACK | 带 roomId 0x20001 |
+| Qt 消息钩子 | 运行期间没有出现 `[QtWarning]` |
+
+**Launcher 侧**
+
+- 建房后 roomId 正确置位（0x30001、0x50001、0x60001），没有出现误丢消息。
+- 未完成离房再建房的验证：用户反馈"创建房间后立刻就退出了房间"，经排查，原因与阶段 2 无关，见下。
+
+**"建房后立刻退出房间"的根因（既有问题，不是阶段 2 引入）**
+
+1. 15:20:46，我用 fake_player 建房，占用了空闲 Bot，触发 `ensureIdleBotCapacity` 补充空闲池。
+2. 补充时 `getBotFromJsonFiles` 从 `config/bots_auto_00.json` 取到 **TestUser01**，也就是 Launcher 测试模式使用的账号，并创建了 Bot-TestUser01（ID 11）。
+3. 防撞号检查只看该账号此刻是否已注册到 6116。当时 Launcher 已为同步而关闭，所以检查没有拦住。
+4. Launcher 启动后用 TestUser01 登录 bnetd，与 Bot-TestUser01 互相顶号（bnetd 日志：`forcing logout of previous login`），陷入每 5 秒一次的循环：
+   - Launcher 被断开；
+   - `ClientManager::onDisconnected` 调用 `requestLeave`，执行 cleanup，房间被清掉；
+   - 用户刚建的房间在约 1 秒内被清理。
+5. 今天 12:48、13:08、14:18 出现的 AutoRelogin 循环也是同一原因。
+6. 建议修法：
+   - Launcher 登录到 6116 时，Bot 如果有同名机器人，应当让该机器人下线或换号；
+   - 或者把测试账号从 `bots_auto_*.json` 中排除。
+
+**新发现**
+
+- **R-4（建议修）：房主自己的 PreJoin 会先把当前房间 roomId 退役。** 建房顺序是：`ENTER_ROOM` 置位 R → `joinGameRoom` → `requestPreJoin` 把 R 退役并清 0 → PreJoin ACK 再置位 R。在这约 70ms 的窗口里（本机实测；远程 RTT 下窗口更大），房间 R 的任何下行消息都会被当作"已退役"丢掉。修法：`requestPreJoin` 只清 0、不退役（离房时 cleanup 已经退役过）；或者目标就是当前房间时直接跳过。另外，`requestPreJoin` 中的清 0 没有经过 `setCurrentRoomId`，所以日志里看不到这次变更。
+- **N-5（小问题）：** `botmanager.cpp:3812/3894` 下发的 `ERR_NOT_ROOM_HOST` 没有带 roomId（其值为 0，Launcher 不会过滤）。
+
+### 10.6 账号让位修复与房间流程自动化（Claude，2026-12-07）
+
+**War3Bot：账号让位（`src/bot.cpp` `Bot::reconnectToHost`）**
+
+- 重连定时器到点时，如果 `NetManager::getPlayerInfoByUserName(userName)` 命中在线玩家，就不登录战网，而是按退避节奏（最长 30 秒）稍后再查；日志为 `⏸ [账号让位]`。
+- 玩家下线后，该 Bot 会自动回归。
+- 空闲池在该 Bot 断线时已由 `ensureIdleBotCapacity` 用其它账号补足，补号时同样会跳过在线玩家正在使用的账号。
+- 实测复现了原场景：Bot-TestUser01 处于空闲时启动 Launcher。bnetd 只出现 1 次 `forcing logout`（Launcher 顶掉 Bot），之后 Bot 让位，Launcher 不再触发 AutoRelogin，房间稳定保持。
+
+**War3Launcher：新增 RemoteControl 命令（`managers/AiControlManager.cpp`，仅供自动化测试）**
+
+- `host [房名]`：按配置的模式建房；带房名时只在本进程内覆盖 RoomName，不写回 ini。
+- `room`：返回 `inRoom / inGame / creating / host / name / roomId`。
+- `leave`：与 `RoomComponent.qml exitRoomAction` 规则一致：
+  - 建房中 → 发 `/unhost`（取消建房）；
+  - 房主且房内真人 ≤ 1 → 发 `/unhost`（人数按 slotStatus==2 且能解析出玩家名计数）；
+  - 其余情况 → 发 `/leave`；
+  - 发完后执行 `cleanup(false)`。
+- `unhost`：仅房主可用，强制解散。
+- 两个命令在游戏进行中都会拒绝执行。
+
+**War3Launcher：R-5（本轮自修，2c 的 R-3 逻辑漏洞）**
+
+- 漏洞：离房后迟到的 `ERR_ROOM_EXPIRED` 可能带着旧房 roomId。此时本地 roomId 为 0，被误判为"实际在另一房间"，Launcher 会重新认回旧房，并弹出"房间已变更"。
+- 修复：本地 roomId 为 0，或回报的是已退役 roomId 时，一律按"无会话"处理；本地已不在房间时静默收尾，不弹提示。
+- 现状：实测中 Launcher 发出的 `/unhost` 都带 roomId 0（`sendCommandMessage` 在 cleanup 之后才读 roomId），Bot 走旧端忽略分支，所以当前时序下不会触发此问题；这次修复是为防止时序变化后出问题。
+
+**自动化测试脚本 `D:\Qt\workspace\scripts\Test-RoomFlow.ps1 [-Rounds N]`**
+
+- 流程：`start hold` → (`leave` → `host RC_n` → 观察 8 秒) × N → `unhost`。
+- 每步核对：离房后 roomId 清零；新房 roomId 与之前所有房间都不同；新房 8 秒后仍在。
+- 结果：两次 3 轮全部 PASS（roomId 依次为 0x80001、0x50001、0x60001、0x90001 / 0xA0001、0xC0001、0xD0001、0x10002，最后一个是 Bot-1 复用后的第 2 代），Bot 侧所有房间都正常解散，空闲池恢复。
+- 观察：Launcher 本地 cleanup 断开 vSocket 时，Bot 已因"房主离开且无继承人"解散房间；随后到达的 `/unhost`（roomId 0）被忽略，因此看不到 UNHOST 回执。这与界面按钮的行为一致。

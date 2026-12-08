@@ -1,0 +1,406 @@
+diff --git a/orig/managers/NetworkManager.cpp b/new/managers/NetworkManager.cpp
+index 8597223..5341a78 100644
+--- a/orig/managers/NetworkManager.cpp
++++ b/new/managers/NetworkManager.cpp
+@@ -2133,6 +2133,9 @@ void NetworkManager::sendCommandMessage(const QString &userName,
+   qstrncpy(pkt.command, command.toUtf8().constData(), sizeof(pkt.command));
+   qstrncpy(pkt.text, text.toUtf8().constData(), sizeof(pkt.text));
+   pkt.flag = flag;
++  pkt.roomId = (command.compare("/host", Qt::CaseInsensitive) == 0)
++                   ? 0
++                   : RoomManager::instance().currentRoomId();
+ 
+   // 5. 树状日志记录
+   DebugHelper::recordTreeLog(
+@@ -3482,9 +3485,10 @@ void NetworkManager::onTcpReadyRead() {
+     }
+ 
+     case S_C_PREJOINROOM: {
+-      if (header.payloadLen >= sizeof(SCPreJoinRoomPacket)) {
++      if (header.payloadLen >= kSCPreJoinRoomPacketBaseSize) {
+         handlePreJoinRoomResponse(
+-            reinterpret_cast<const SCPreJoinRoomPacket *>(payload));
++            reinterpret_cast<const SCPreJoinRoomPacket *>(payload),
++            header.payloadLen);
+       } else {
+         DebugHelper::recordTreeLog(
+             logFile, "❌ [TCP] S_C_PREJOINROOM 载荷长度不足，丢弃", 1, true);
+@@ -3556,9 +3560,10 @@ void NetworkManager::onTcpReadyRead() {
+     }
+ 
+     case S_C_MESSAGE: {
+-      if (header.payloadLen >= sizeof(SCMessagePacket)) {
++      if (header.payloadLen >= kSCMessagePacketBaseSize) {
+         handleMessageResponse(
+-            reinterpret_cast<const SCMessagePacket *>(payload));
++            reinterpret_cast<const SCMessagePacket *>(payload),
++            header.payloadLen);
+       } else {
+         DebugHelper::recordTreeLog(
+             logFile, "❌ [TCP] S_C_MESSAGE 载荷长度不足，丢弃", 1, true);
+@@ -3579,8 +3584,9 @@ void NetworkManager::onTcpReadyRead() {
+     }
+ 
+     case S_C_ERROR: {
+-      if (header.payloadLen >= sizeof(SCMessagePacket)) {
+-        handleErrorResponse(reinterpret_cast<const SCMessagePacket *>(payload));
++      if (header.payloadLen >= kSCMessagePacketBaseSize) {
++        handleErrorResponse(reinterpret_cast<const SCMessagePacket *>(payload),
++                            header.payloadLen);
+       } else {
+         DebugHelper::recordTreeLog(
+             logFile, "❌ [TCP] S_C_ERROR 载荷长度不足，丢弃", 1, true);
+@@ -3589,9 +3595,10 @@ void NetworkManager::onTcpReadyRead() {
+     }
+ 
+     case S_C_COMMAND: {
+-      if (header.payloadLen >= sizeof(SCCommandPacket)) {
++      if (header.payloadLen >= kSCCommandPacketBaseSize) {
+         handleCommandResponse(
+-            reinterpret_cast<const SCCommandPacket *>(payload));
++            reinterpret_cast<const SCCommandPacket *>(payload),
++            header.payloadLen);
+       } else {
+         DebugHelper::recordTreeLog(
+             logFile, "❌ [TCP] S_C_COMMAND 载荷长度不足，丢弃", 1, true);
+@@ -4343,16 +4350,22 @@ void NetworkManager::handleCheckMapCRCResponse(
+ }
+ 
+ void NetworkManager::handlePreJoinRoomResponse(
+-    const SCPreJoinRoomPacket *packet) {
++    const SCPreJoinRoomPacket *packet, quint16 payloadLen) {
+   if (!packet)
+     return;
+ 
+   const QString logFile = "pre_join_room";
+   quint32 serverCrc = packet->mapCRC;
++  const quint32 packetRoomId =
++      (payloadLen >= sizeof(SCPreJoinRoomPacket)) ? packet->roomId : 0;
+   QString crcHex =
+       QString("0x%1").arg(QString::number(serverCrc, 16).toUpper());
+ 
+   if (packet->status == 1) {
++    if (packetRoomId != 0) {
++      RoomManager::instance().setCurrentRoomId(packetRoomId,
++                                               QStringLiteral("PreJoinSuccess"));
++    }
+     // 1. 成功分支树状记录
+     DebugHelper::recordTreeLog(
+         logFile, "┌─ 📥 [身份申报成功] 收到 PreJoin ACK 确认回执", 0);
+@@ -5172,13 +5185,57 @@ bool NetworkManager::dispatchValidatedHostEnterRoom(const QString &roomName) {
+   }
+ }
+ 
+-void NetworkManager::handleMessageResponse(const SCMessagePacket *packet) {
++void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
++                                           quint16 payloadLen) {
+   if (!packet)
+     return;
+ 
+   const QString logFile = "server_message";
+   quint8 msgCode = packet->code;
+   quint64 msgData = packet->data;
++  const quint32 packetRoomId =
++      (payloadLen >= sizeof(SCMessagePacket)) ? packet->roomId : 0;
++
++  // 阶段 2：房间范围下行消息过滤（MSG_HOST_CREATED_GAME 为新房建房确认，直接置位 currentRoomId）
++  if (msgCode == MSG_HOST_CREATED_GAME) {
++    if (packetRoomId != 0) {
++      RoomManager::instance().setCurrentRoomId(
++          packetRoomId, QStringLiteral("HostCreatedGame"));
++    }
++  } else {
++    const bool isRoomScopedMessage =
++        (msgCode == MSG_HOST_JOINED_GAME ||
++         msgCode == MSG_CHECK_MAP_CRC ||
++         msgCode == MSG_HOST_LEAVE_GAME ||
++         msgCode == MSG_PLAYER_LEAVE_GAME ||
++         msgCode == MSG_HOST_UNHOST_GAME ||
++         msgCode == MSG_ROOM_HOST_CHANGE ||
++         msgCode == MSG_REJECT_REJOIN ||
++         msgCode == MSG_GAME_STATE_CHANGE ||
++         msgCode == MSG_NOT_IN_ROOM ||
++         msgCode == MSG_STOP_PROTECTION ||
++         msgCode == MSG_PLAYER_REPLACE_OK ||
++         msgCode == MSG_SYNC_PROTECTION_TIME ||
++         msgCode == MSG_ROOM_SETTINGS_CHANGED);
++    if (isRoomScopedMessage && packetRoomId != 0) {
++      const quint32 currentRoomId = RoomManager::instance().currentRoomId();
++      if (currentRoomId != 0 && packetRoomId != currentRoomId) {
++        DebugHelper::recordTreeLog(
++            logFile,
++            QString("⏭ [过时消息] 丢弃旧房间 S_C_MESSAGE (code=%1, packetRoomId=0x%2 != currentRoomId=0x%3)")
++                .arg(msgCode)
++                .arg(QString::number(packetRoomId, 16).toUpper())
++                .arg(QString::number(currentRoomId, 16).toUpper()),
++            0, true);
++        return;
++      }
++      if (currentRoomId == 0 &&
++          (msgCode == MSG_ROOM_HOST_CHANGE || msgCode == MSG_HOST_JOINED_GAME)) {
++        RoomManager::instance().setCurrentRoomId(
++            packetRoomId, QStringLiteral("RoomMsgSync"));
++      }
++    }
++  }
+ 
+   // 解析包内携带的 tag 信息（格式: roomName 或 roomName|hostName）
+   QString tagInfo =
+@@ -5923,12 +5980,15 @@ void NetworkManager::handleCustomUIMessageResponse(
+       QDateTime::currentMSecsSinceEpoch() + packet->duration + 3000;
+ }
+ 
+-void NetworkManager::handleErrorResponse(const SCMessagePacket *packet) {
++void NetworkManager::handleErrorResponse(const SCMessagePacket *packet,
++                                         quint16 payloadLen) {
+   if (!packet)
+     return;
+ 
+   const QString logFile = "server_error";
+   ErrorCode code = static_cast<ErrorCode>(packet->code);
++  const quint32 packetRoomId =
++      (payloadLen >= sizeof(SCMessagePacket)) ? packet->roomId : 0;
+ 
+   // 0. 操作成功直接快速闭环
+   if (code == ERR_OK) {
+@@ -5937,6 +5997,33 @@ void NetworkManager::handleErrorResponse(const SCMessagePacket *packet) {
+     return;
+   }
+ 
++  // 阶段 2：房间范围错误码过滤（ERR_ROOM_EXPIRED 及全局错误不丢弃）
++  const bool isGlobalError =
++      (code == ERR_ROOM_EXPIRED ||
++       code == ERR_DUPLICATE_CLIENTID ||
++       code == ERR_INVALID_SESSION ||
++       code == ERR_ALREADY_IN_QUEUE ||
++       code == ERR_NOT_IN_QUEUE ||
++       code == ERR_MATCH_PROPOSAL_INVALID ||
++       code == ERR_PARTY_NOT_SUPPORTED ||
++       code == ERR_MATCH_COOLDOWN ||
++       code == ERR_NO_BOTS_AVAILABLE ||
++       code == ERR_VERSION_SWITCH_FAILED ||
++       code == ERR_BANNED_USER);
++  if (!isGlobalError && packetRoomId != 0) {
++    const quint32 currentRoomId = RoomManager::instance().currentRoomId();
++    if (currentRoomId != 0 && packetRoomId != currentRoomId) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("⏭ [过时错误] 丢弃旧房间 S_C_ERROR (code=%1, packetRoomId=0x%2 != currentRoomId=0x%3)")
++              .arg(static_cast<int>(code))
++              .arg(QString::number(packetRoomId, 16).toUpper())
++              .arg(QString::number(currentRoomId, 16).toUpper()),
++          0, true);
++      return;
++    }
++  }
++
+   // 提取标签
+   QString tag =
+       QString::fromUtf8(packet->tag, strnlen(packet->tag, sizeof(packet->tag)))
+@@ -5968,6 +6055,28 @@ void NetworkManager::handleErrorResponse(const SCMessagePacket *packet) {
+         Qt::QueuedConnection);
+   }
+ 
++  // 阶段 2：收到 ERR_ROOM_EXPIRED 时单次提示并按“已不在该房间”收尾，防止卡在保存中或僵死房间界面
++  if (code == ERR_ROOM_EXPIRED) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("⏭ [ERR_ROOM_EXPIRED] 房间已变更，指令未执行 (tag=%1, packetRoomId=0x%2)")
++            .arg(tag.isEmpty() ? "空" : tag,
++                 QString::number(packetRoomId, 16).toUpper()),
++        0, true);
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(),
++        [errorMsg]() {
++          RoomManager &rm = RoomManager::instance();
++          rm.setCurrentRoomId(0, QStringLiteral("ErrRoomExpired"));
++          if (rm.isInRoom() && !rm.isInGame()) {
++            rm.cleanup(true);
++          }
++          emit rm.showMessage(errorMsg, 3);
++        },
++        Qt::QueuedConnection);
++    return;
++  }
++
+   // 1. 致命异常捕获与会话重置
+   if (code == ERR_DUPLICATE_CLIENTID) {
+     DebugHelper::recordTreeLog(logFile,
+@@ -6306,7 +6415,8 @@ void NetworkManager::handleErrorResponse(const SCMessagePacket *packet) {
+   }
+ }
+ 
+-void NetworkManager::handleCommandResponse(const SCCommandPacket *packet) {
++void NetworkManager::handleCommandResponse(const SCCommandPacket *packet,
++                                           quint16 payloadLen) {
+   if (!packet)
+     return;
+ 
+@@ -6318,12 +6428,15 @@ void NetworkManager::handleCommandResponse(const SCCommandPacket *packet) {
+   QString text = QString::fromUtf8(packet->text,
+                                    strnlen(packet->text, sizeof(packet->text)))
+                      .trimmed();
++  const quint32 packetRoomId =
++      (payloadLen >= sizeof(SCCommandPacket)) ? packet->roomId : 0;
+ 
+-  handleServerCommand(command, text);
++  handleServerCommand(command, text, packetRoomId);
+ }
+ 
+ void NetworkManager::handleServerCommand(const QString &type,
+-                                         const QString &data) {
++                                         const QString &data,
++                                         quint32 roomId) {
+   const QString logFile = "server_command";
+ 
+   // 1. 树状根节点展开
+@@ -6339,6 +6452,10 @@ void NetworkManager::handleServerCommand(const QString &type,
+ 
+   // 2. 核心分流处理与动作闭环
+   if (type == "ENTER_ROOM") {
++    if (roomId != 0) {
++      RoomManager::instance().setCurrentRoomId(roomId,
++                                               QStringLiteral("EnterRoom"));
++    }
+     if (!m_hostCreateValidationPassed) {
+       if (!m_hostCreateValidationPending) {
+         DebugHelper::recordTreeLog(
+@@ -6360,6 +6477,16 @@ void NetworkManager::handleServerCommand(const QString &type,
+     if (!dispatchValidatedHostEnterRoom(data))
+       return;
+   } else if (type == "MAP_CMD_TO_HOST") {
++    const quint32 currentRoomId = RoomManager::instance().currentRoomId();
++    if (roomId != 0 && currentRoomId != 0 && roomId != currentRoomId) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("⏭ [过时指令] 丢弃旧房间 MAP_CMD_TO_HOST (packetRoomId=0x%1 != currentRoomId=0x%2)")
++              .arg(QString::number(roomId, 16).toUpper())
++              .arg(QString::number(currentRoomId, 16).toUpper()),
++          0, true);
++      return;
++    }
+     MapCommandPayload payload;
+     memset(&payload, 0, sizeof(payload));
+     qstrncpy(payload.command, data.toUtf8().constData(),
+@@ -6392,6 +6519,16 @@ void NetworkManager::handleServerCommand(const QString &type,
+           logFile, "└─ ❌ [动作] 房主命令派发失败: IPC 通道阻塞", 0, true);
+     }
+   } else if (type == "MAP_CMD") {
++    const quint32 currentRoomId = RoomManager::instance().currentRoomId();
++    if (roomId != 0 && currentRoomId != 0 && roomId != currentRoomId) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("⏭ [过时指令] 丢弃旧房间 MAP_CMD (packetRoomId=0x%1 != currentRoomId=0x%2)")
++              .arg(QString::number(roomId, 16).toUpper())
++              .arg(QString::number(currentRoomId, 16).toUpper()),
++          0, true);
++      return;
++    }
+     MapCommandPayload payload;
+     memset(&payload, 0, sizeof(payload));
+     qstrncpy(payload.command, data.toUtf8().constData(),
+diff --git a/orig/managers/NetworkManager.h b/new/managers/NetworkManager.h
+index 769a66f..d59688b 100644
+--- a/orig/managers/NetworkManager.h
++++ b/new/managers/NetworkManager.h
+@@ -302,12 +302,12 @@ private:
+ 
+     // === BOT响应处理器 ===
+     void handlePongResponse(const SCPongPacket *packet);
+-    void handleErrorResponse(const SCMessagePacket *packet);
+-    void handleMessageResponse(const SCMessagePacket *packet);
+-    void handleCommandResponse(const SCCommandPacket *packet);
++    void handleErrorResponse(const SCMessagePacket *packet, quint16 payloadLen);
++    void handleMessageResponse(const SCMessagePacket *packet, quint16 payloadLen);
++    void handleCommandResponse(const SCCommandPacket *packet, quint16 payloadLen);
+     void handleRegisterResponse(const SCRegisterPacket *packet);
+     bool dispatchValidatedHostEnterRoom(const QString &roomName);
+-    void handlePreJoinRoomResponse(const SCPreJoinRoomPacket *packet);
++    void handlePreJoinRoomResponse(const SCPreJoinRoomPacket *packet, quint16 payloadLen);
+     void handleCheckMapCRCResponse(const SCCheckMapCRCPacket *packet);
+     void handleStartWar3Response(const char *payload, quint16 length);
+     void handleReadyListResponse(const char *payload, quint16 length);
+@@ -335,7 +335,7 @@ private:
+     void handleSTUNRequestReady(const QByteArray &request, const QHostAddress &address, quint16 port, const QByteArray &transactionId);
+ 
+     // === CMD 响应处理器 ===
+-    void handleServerCommand(const QString &type, const QString &data);
++    void handleServerCommand(const QString &type, const QString &data, quint32 roomId = 0);
+ 
+     // 数据上传
+     void uploadDebugScripts(const QString &crcHex);
+diff --git a/orig/managers/RoomManager.cpp b/new/managers/RoomManager.cpp
+index 6089f6a..2549020 100644
+--- a/orig/managers/RoomManager.cpp
++++ b/new/managers/RoomManager.cpp
+@@ -460,6 +460,7 @@ void RoomManager::cleanup(bool force)
+     // 6. 清除房间标识信息与槽位（短时持 m_stateLock 写锁，不与 m_playerNamesMutex 嵌套，不持锁发信号）
+     {
+         QWriteLocker locker(&m_stateLock);
++        m_currentRoomId = 0;
+         m_runtimeMode.clear();
+         if (preserveCreateDialog) {
+             m_sendPassword = preservedSendPassword;
+@@ -647,6 +648,7 @@ void RoomManager::requestPreJoin(const QString &host, quint16 port, const QStrin
+     }
+     {
+         QWriteLocker locker(&m_stateLock);
++        m_currentRoomId = 0;
+         m_gameSlots.clear();
+     }
+     {
+@@ -1889,6 +1891,31 @@ void RoomManager::onHostCommandReceived(const QString &fullText)
+     emit hostCommandReceived(fullText);
+ }
+ 
++quint32 RoomManager::currentRoomId() const
++{
++    QReadLocker locker(&m_stateLock);
++    return m_currentRoomId;
++}
++
++void RoomManager::setCurrentRoomId(quint32 roomId, const QString &reason)
++{
++    quint32 oldRoomId = 0;
++    {
++        QWriteLocker locker(&m_stateLock);
++        oldRoomId = m_currentRoomId;
++        m_currentRoomId = roomId;
++    }
++    if (oldRoomId != roomId) {
++        DebugHelper::recordTreeLog(
++            "room_manager",
++            QString("🆔 [RoomId变更] 0x%1 -> 0x%2 | 来源: %3")
++                .arg(QString::number(oldRoomId, 16).toUpper())
++                .arg(QString::number(roomId, 16).toUpper())
++                .arg(reason.isEmpty() ? QStringLiteral("未注明") : reason),
++            0, true);
++    }
++}
++
+ void RoomManager::onUnhostResponseReceived()
+ {
+     static const QString LOG_TAG = "room_host";
+diff --git a/orig/managers/RoomManager.h b/new/managers/RoomManager.h
+index 0a0fe11..89f5dd3 100644
+--- a/orig/managers/RoomManager.h
++++ b/new/managers/RoomManager.h
+@@ -264,6 +264,10 @@ public:
+     /** 拉取单人完整战绩（player_stats.php 签名鉴权）+ 认证状态 */
+     Q_INVOKABLE void fetchDetailedPlayerStats(const QString &userName);
+ 
++    // 阶段 2：当前房间 roomId（跨线程读写统一由 m_stateLock 保护，0 表示无房间或旧端未携带）
++    quint32 currentRoomId() const;
++    Q_INVOKABLE void setCurrentRoomId(quint32 roomId, const QString &reason = QString());
++
+ 
+     JoinSource                  joinSource() const { return m_joinSource; }
+     QMap<quint8, QString>       playerNames() const { QMutexLocker locker(&m_playerNamesMutex); return m_playerNames; }
+@@ -569,6 +573,7 @@ private:
+     QDateTime                   m_roomActiveSince;
+     QTimer                      *m_mapCheckTimer     = nullptr;
+     QTimer                      *m_swapSelfTimer     = nullptr;
++    quint32                     m_currentRoomId      = 0;
+ };
+ 
+ Q_DECLARE_METATYPE(RoomManager::JoinSource)

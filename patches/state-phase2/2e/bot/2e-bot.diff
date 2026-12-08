@@ -1,0 +1,159 @@
+diff --git a/include/client.h b/include/client.h
+index 113ae8d..d2dcd25 100644
+--- a/include/client.h
++++ b/include/client.h
+@@ -639,6 +639,7 @@ public:
+   // 公共接口：房间与状态查询 (Room State & Queries)
+   // ==========================================================================
+   quint32 getMapCRC() const;                                                                                                                                                                                    // 获取地图 CRC
++  quint32 currentRoomId() const { return (m_gameCreateInfo.botId < 65536u && m_gameCreateInfo.generation != 0) ? ((m_gameCreateInfo.botId << 16) | static_cast<quint32>(m_gameCreateInfo.generation)) : 0; }    // 阶段 2 当前房间 roomId
+   QString getIniPath() const;                                                                                                                                                                                   // 获取配置文件路径
+   bool isSoloMode() const;                                                                                                                                                                                      // 是否为单挑模式
+   bool isHostJoined() const;                                                                                                                                                                                    // 房主是否已加入
+@@ -817,7 +818,7 @@ signals:
+   // --- 6. 网络包与客户端通信信号 ---
+   void gamePingsUpdated(const QHash<quint8, quint32> &inPings);                                                                                                                                                 // 延迟刷新
+   void sendTcpPacket(QTcpSocket *socket, const Protocol::PacketType type, const QByteArray &payload);                                                                                                           // 发送 TCP 数据包
+-  void sendMessageToClient(const QString &clientId, const Protocol::PacketType type, const quint8 code, const quint64 data = 0, const QString &tag = "", const bool isUdp = false);                             // 发送平台消息
++  void sendMessageToClient(const QString &clientId, const Protocol::PacketType type, const quint8 code, const quint64 data = 0, const QString &tag = "", const bool isUdp = false, quint32 roomId = 0);         // 发送平台消息
+   bool sendCustomUIMessage(const QString &clientId, const QString &id, const QString &text, const quint32 color, const quint32 duration, const quint8 effects, const int fontSize);                             // 发送自定义UI消息
+ 
+   // --- 7. 地图、动作与命令校验信号 ---
+diff --git a/include/netmanager.h b/include/netmanager.h
+index 1e01c2e..318bb33 100644
+--- a/include/netmanager.h
++++ b/include/netmanager.h
+@@ -186,7 +186,7 @@ signals:
+ public slots:
+     bool onNetSendReceivedMapCommand(const QString &hostClientId, const QString &receivedMapCommand);
+     bool onNetSendTcpPacket(QTcpSocket *socket, const Protocol::PacketType type, const QByteArray &payload);
+-    bool onNetSendMessageToClient(const QString &clientId, const Protocol::PacketType type, const quint8 code, const quint64 data, const QString &flag, const bool isUdp);
++    bool onNetSendMessageToClient(const QString &clientId, const Protocol::PacketType type, const quint8 code, const quint64 data, const QString &flag, const bool isUdp, quint32 roomId = 0);
+     bool onNetSendStartWar3(const QString &clientId, const quint8 status, const quint8 errorCode, const quint8 current, const quint8 required, const QByteArray &playerList);
+     bool onNetSendCustomUIMessage(const QString &clientId, const QString &id, const QString &text, const quint32 color, const quint32 duration, const quint8 effects, const int fontSize);
+     void onNetRequestReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const Protocol::BotState botState, const bool isLocal, quint32 roomId);
+diff --git a/src/client.cpp b/src/client.cpp
+index b99b54c..8d5e98c 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -3151,7 +3151,7 @@ void Client::onProtectionTick()
+ 
+             for (const QString &clientId : qAsConst(targetIds)) {
+                 successCount++;
+-                emit sendMessageToClient(clientId, S_C_MESSAGE, MSG_SYNC_PROTECTION_TIME, tickTime);
++                emit sendMessageToClient(clientId, S_C_MESSAGE, MSG_SYNC_PROTECTION_TIME, tickTime, "", false, currentRoomId());
+             }
+ 
+             if (shouldLog) {
+@@ -8374,7 +8374,7 @@ void Client::onClientSwapSlots(const Client *targetClient, const QString &client
+             LOG_INFO(QString("│   ├─ 👤 目标定位失败: ClientId [%1] 当前不在房间中").arg(clientId));
+         }
+ 
+-        emit sendMessageToClient(clientId, S_C_ERROR, ERR_PERMISSION_DENIED);
++        emit sendMessageToClient(clientId, S_C_ERROR, ERR_PERMISSION_DENIED, 0, "", false, currentRoomId());
+         LOG_CMD_SWAP(QString("│   └─ 📡 平台同步: 已向客户端 %1 发送权限拒绝码").arg(clientId));
+     }
+ }
+@@ -8697,14 +8697,14 @@ void Client::onClientCheckCooldown(const Client *targetClient, const QString &cl
+             if (returnTag == "leave" || returnTag == "unhost") {
+                 LOG_CMD_TIME(QString("ℹ [离线退房放行] 玩家 %1 请求离开，但在房间内已无残留槽位，直接回复离开确认")
+                              .arg(userName));
+-                emit sendMessageToClient(clientId, S_C_MESSAGE, MSG_PLAYER_LEAVE_GAME, now, returnTag);
++                emit sendMessageToClient(clientId, S_C_MESSAGE, MSG_PLAYER_LEAVE_GAME, now, returnTag, false, currentRoomId());
+                 return;
+             }
+ 
+             LOG_CMD_TIME(QString("❌ [检查中断] 指令 [%1] 需要在房间内执行，但房间内未匹配到该玩家 (客户端: %2, 玩家名: %3)")
+                          .arg(command, clientId, userName));
+ 
+-            emit sendMessageToClient(clientId, S_C_ERROR, ERR_NOT_IN_ROOM, now, returnTag);
++            emit sendMessageToClient(clientId, S_C_ERROR, ERR_NOT_IN_ROOM, now, returnTag, false, currentRoomId());
+             dumpPlayers(Logger::LOG_CMD_TIME);
+             return;
+         }
+@@ -8716,7 +8716,7 @@ void Client::onClientCheckCooldown(const Client *targetClient, const QString &cl
+                              .arg(userName, command));
+ 
+                 // 1. 下发统一的非房主错误码给平台客户端
+-                emit sendMessageToClient(clientId, S_C_ERROR, ERR_NOT_ROOM_HOST, now, returnTag);
++                emit sendMessageToClient(clientId, S_C_ERROR, ERR_NOT_ROOM_HOST, now, returnTag, false, currentRoomId());
+ 
+                 // 2. 构建魔兽争霸房间内多语言广播包，向所有人广播拦截提示
+                 QString cName = coloredRedText(userName);
+@@ -8752,7 +8752,7 @@ void Client::onClientCheckCooldown(const Client *targetClient, const QString &cl
+ 
+             if (diff < requiredWait) {
+                 quint64 remaining = requiredWait - diff;
+-                emit sendMessageToClient(clientId, S_C_ERROR, ERR_COOLDOWN, remaining, returnTag, false);
++                emit sendMessageToClient(clientId, S_C_ERROR, ERR_COOLDOWN, remaining, returnTag, false, currentRoomId());
+                 LOG_CMD_TIME(QString("⏳ [拦截命令] 冷却中！剩余: %1ms | 上次执行: %2").arg(remaining).arg(lastExec));
+ 
+                 quint8 pid = getPidByClientId(clientId);
+@@ -8940,6 +8940,9 @@ void Client::onClientDisconnectPlayer(const Client *targetClient, const QString
+         }
+     }
+ 
++    // R-1：在 disconnectFromHost / handlePlayerLeave 可能同步清空 m_gameCreateInfo 之前，先缓存房间 roomId
++    const quint32 cachedRoomId = currentRoomId();
++
+     // 执行最终的断开逻辑
+     if (targetPid != 0) {
+         kickedOrLeftPlayerName = m_players[targetPid].name;
+@@ -8970,7 +8973,7 @@ void Client::onClientDisconnectPlayer(const Client *targetClient, const QString
+     quint64 packedData = (leaveTimestamp << 8) | static_cast<quint8>(disconnectFlag);
+ 
+     // 发送打包后的 64 位数据
+-    emit sendMessageToClient(clientId, S_C_MESSAGE, MSG_PLAYER_LEAVE_GAME, packedData);
++    emit sendMessageToClient(clientId, S_C_MESSAGE, MSG_PLAYER_LEAVE_GAME, packedData, "", false, cachedRoomId);
+ 
+     if (success) {
+         LOG_CMD_ALL(QString("👞 [踢出/离线生效] 执行操作人: %1 | 被断开目标: %2 (PID: %3) | 房间当前房主: %4")
+@@ -9212,7 +9215,7 @@ void Client::onClientRejectCommandWithNotice(const Client *targetClient, const Q
+ 
+     // 3. 平台启动器端：向客户端下发 ERR_PERMISSION_DENIED 错误码
+     if (!clientId.isEmpty()) {
+-        emit sendMessageToClient(clientId, S_C_ERROR, ERR_PERMISSION_DENIED);
++        emit sendMessageToClient(clientId, S_C_ERROR, ERR_PERMISSION_DENIED, 0, "", false, currentRoomId());
+         LOG_CMD_INJECT(QString("│   └─ 📡 [平台反馈] 已向客户端 %1 下发错误码: ERR_PERMISSION_DENIED (Code: %2)")
+                  .arg(clientId).arg(static_cast<quint8>(ERR_PERMISSION_DENIED)));
+     }
+@@ -9285,9 +9288,7 @@ void Client::onClientPreJoinDataReceived(const Client *targetClient, const QStri
+             mapCRC = m_war3Map.getMapCRC();
+         }
+         responsePacket.mapCRC = mapCRC;
+-        responsePacket.roomId = (m_gameCreateInfo.botId < 65536u && m_gameCreateInfo.generation != 0)
+-                                    ? ((m_gameCreateInfo.botId << 16) | static_cast<quint32>(m_gameCreateInfo.generation))
+-                                    : 0;
++        responsePacket.roomId = currentRoomId();
+ 
+         QByteArray payloadData(reinterpret_cast<const char*>(&responsePacket), sizeof(responsePacket));
+         emit sendTcpPacket(preJoinData.socket, S_C_PREJOINROOM, payloadData);
+diff --git a/src/main.cpp b/src/main.cpp
+index 587dd20..286460a 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1403,6 +1403,8 @@ int main(int argc, char *argv[])
+     });
+ 
+     int result = SingleApplication::exec();
++    // N-2：在 Logger 析构前恢复旧 Qt 消息钩子，避免退出期 qWarning 访问已析构对象
++    qInstallMessageHandler(s_prevQtMessageHandler);
+     Logger::destroyInstance();
+ 
+ #ifdef HAS_GUI_SUPPORT
+diff --git a/src/netmanager.cpp b/src/netmanager.cpp
+index d7b413c..a68cab8 100644
+--- a/src/netmanager.cpp
++++ b/src/netmanager.cpp
+@@ -3367,9 +3367,9 @@ bool NetManager::sendMessageToClient(const QString &clientId, const PacketType t
+     return false;
+ }
+ 
+-bool NetManager::onNetSendMessageToClient(const QString &clientId, const PacketType type, const quint8 code, const quint64 data, const QString &flag, const bool isUdp)
++bool NetManager::onNetSendMessageToClient(const QString &clientId, const PacketType type, const quint8 code, const quint64 data, const QString &flag, const bool isUdp, quint32 roomId)
+ {
+-    return sendMessageToClient(clientId, type, code, data, flag, isUdp);
++    return sendMessageToClient(clientId, type, code, data, flag, isUdp, roomId);
+ }
+ 
+ bool NetManager::sendToClient(const QString &clientId, const QByteArray &data)

@@ -1,0 +1,620 @@
+diff --git a/orig/include/bot.h b/new/include/bot.h
+index 360a6d0..da845f0 100644
+--- a/orig/include/bot.h
++++ b/new/include/bot.h
+@@ -95,6 +95,8 @@ public:
+     std::atomic<quint16> roomGeneration{0};
+ 
+     quint16 currentRoomGeneration() const { return roomGeneration.load(std::memory_order_acquire); }
++    static quint32 makeRoomId(quint32 botId, quint16 generation);
++    quint32 currentRoomId() const { return makeRoomId(id, currentRoomGeneration()); }
+     quint16 advanceRoomGeneration() {
+         quint16 next = static_cast<quint16>(roomGeneration.load(std::memory_order_relaxed) + 1);
+         if (next == 0) {
+@@ -212,7 +214,7 @@ signals:
+     void roomHostChanged(const QHash<quint8, PlayerData> &players, const quint8 heirPid, const quint8 botPid, const QString &oldClientId, const QString &oldHostName, const bool needResponse, quint16 generation);
+     void cooldownCheckCompleted(const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, const quint8 flag, const bool success);
+     void gameStateChanged(const Protocol::GameState oldState, const Protocol::GameState newState, const QStringList &clientIds, const QString &clientId, const QString &roomName, const QString &hostName, quint16 generation);
+-    void requestReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const Protocol::BotState botState, const bool isLocal);
++    void requestReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const Protocol::BotState botState, const bool isLocal, quint32 roomId);
+     void gameCreateFail(const GameCreationStatus gameCreationStatus, const Protocol::ErrorCode &errorCode, const QString &reason, const QString &clientId, const QString &hostName, const QString &roomName, const bool needRemove, quint16 generation);
+     void gameCreateSuccess(const bool isHotRefresh, const quint16 controlPort, const quint32 serverMapCrc, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, const CommandSource commandSource, quint16 generation);
+     void visualHostLeft(const QHash<quint8, PlayerData> &players, const QString &clientId, const QString &hostName, const QString &roomName, const QString &newClientId, const QString &newHostName, const quint8 &newHostPid, const bool needRemove, quint16 generation);
+diff --git a/orig/include/botmanager.h b/new/include/botmanager.h
+index cc95e85..2df3305 100644
+--- a/orig/include/botmanager.h
++++ b/new/include/botmanager.h
+@@ -114,7 +114,7 @@ public slots:
+     void onBotDesignatedActionReceived(QPointer<Bot> bot, const quint8 actionId, const quint8 pid, const QString &playerName, const quint32 interval, const QString &data, const QStringList &clientIds);
+     void onBotPlayerInRoomCheckCompleted(QPointer<Bot> bot, const QString &clientId, const QString &userName, const QString &text, quint8 flag, bool inRoom, const QString &roomName);
+     void onBotStartLagFinished(QPointer<Bot> bot, const QHash<quint8, PlayerData> &players, const QString &userName, const QString &roomName, const QString &gameMode);
+-    void onBotCommandReceived(const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, quint8 flag);
++    void onBotCommandReceived(const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, quint8 flag, quint32 roomId = 0);
+     void onBotRoomPingReceived(const QHostAddress &address, quint16 port, const QString &identifier, quint64 probeId, PingSearchMode mode = ByHostName);
+     void onBotGameCancelled(QPointer<Bot> bot, const QString &clientId, const QString &hostName, const QString &roomName, const QStringList &clientIds, quint16 generation);
+     void onBotHostJoinedGame(QPointer<Bot> bot, const QString &clientId, const QString &hostName, const quint64 joinedTime, const bool needResponse);
+diff --git a/orig/include/netmanager.h b/new/include/netmanager.h
+index 15c5559..1e01c2e 100644
+--- a/orig/include/netmanager.h
++++ b/new/include/netmanager.h
+@@ -139,13 +139,13 @@ public:
+ 
+     void sendUpdateProgress(const QStringList &clientIds, const QString &userName, const QString &hostName, const QString &roomName, quint8 progress, quint16 stateCode, quint8 isError = 0, quint8 protectionCountdown = 0);
+     // void sendReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const BotState botState, const bool isLocal);
+-    void sendReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const BotState botState, const bool isLocal, const QString &serverName);
++    void sendReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const BotState botState, const bool isLocal, const QString &serverName, quint32 roomId = 0);
+     void sendRoomPong(const QHostAddress &targetAddr, quint16 targetPort, quint64 probeId, quint8 current, quint8 max, const QString &hostName, const QString &clientId);
+-    bool sendMessageToClient(const QString &clientId, const PacketType type, const quint8 code, const quint64 data = 0, const QString &tag = "", const bool isUdp = false);
++    bool sendMessageToClient(const QString &clientId, const PacketType type, const quint8 code, const quint64 data = 0, const QString &tag = "", const bool isUdp = false, quint32 roomId = 0);
+     void sendDesignatedActionReceived(quint8 actionId, quint32 interval, quint32 pid, const QString &playerName, const QString &data, const QStringList &clientIds);
+     bool sendCustomUIMessage(const QString &clientId, const QString &id, const QString &text, quint32 color, quint32 duration, quint8 effects, int fontSize);
+     bool sendStartWar3(const QString &clientId, quint8 status, quint8 errorCode, quint8 current, quint8 required, const QByteArray &playerList);
+-    bool sendEnterRoomCommand(const QString &clientId, const QString &roomName, bool isServerCmd);
++    bool sendEnterRoomCommand(const QString &clientId, const QString &roomName, bool isServerCmd, quint32 roomId = 0);
+     bool sendReceivedMapCommand(const QString &hostClientId, const QString &receivedMapCommand);
+     void sendRoomReadyStates(const QSet<QString> &clientIds, const QVariantMap &readyStates);
+     bool sendMapAutoCommandToHost(const QString &hostClientId, const QString &mapCommand);
+@@ -180,7 +180,7 @@ signals:
+     void preJoinDataReceived(Client *targetClient, const QString &userName, const PreJoinData &preJoinData);
+     void playerStateChanged(const QString &clientId, Protocol::PlayerState oldPlayerState, Protocol::PlayerState newPlayerState);
+     void roomPingReceived(const QHostAddress &senderAddr, quint16 senderPort, const QString &targetClientId, quint64 probeId, PingSearchMode mode);
+-    void commandReceived(const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, quint8 flag);
++    void commandReceived(const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, quint8 flag, quint32 roomId);
+     void updateProgressResponse(const Client *targetClient, const Protocol::CSUpdateProgressPacket &packet, const QHash<QString, QPointer<QTcpSocket>> &tcpClients);
+ 
+ public slots:
+@@ -189,7 +189,7 @@ public slots:
+     bool onNetSendMessageToClient(const QString &clientId, const Protocol::PacketType type, const quint8 code, const quint64 data, const QString &flag, const bool isUdp);
+     bool onNetSendStartWar3(const QString &clientId, const quint8 status, const quint8 errorCode, const quint8 current, const quint8 required, const QByteArray &playerList);
+     bool onNetSendCustomUIMessage(const QString &clientId, const QString &id, const QString &text, const quint32 color, const quint32 duration, const quint8 effects, const int fontSize);
+-    void onNetRequestReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const Protocol::BotState botState, const bool isLocal);
++    void onNetRequestReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const Protocol::BotState botState, const bool isLocal, quint32 roomId);
+ 
+ private slots:
+     void onUDPReadyRead();
+diff --git a/orig/src/bot.cpp b/new/src/bot.cpp
+index be00f09..1ee67b4 100644
+--- a/orig/src/bot.cpp
++++ b/new/src/bot.cpp
+@@ -215,6 +215,18 @@ void Bot::setupPendingTask(const QString &hostName, const QString &roomName, con
+     LOG_BOT_INFO(QString("│   └─ 📅 戳记时间: %1").arg(pendingTask.requestTime));
+ }
+ 
++quint32 Bot::makeRoomId(quint32 botId, quint16 generation)
++{
++    if (generation == 0) {
++        return 0;
++    }
++    if (botId >= 65536u) {
++        LOG_WARNING(QString("⚠ [roomId溢出] botId=%1 >= 65536，roomId 退回 0 (gen=%2)").arg(botId).arg(generation));
++        return 0;
++    }
++    return (botId << 16) | static_cast<quint32>(generation);
++}
++
+ bool Bot::isConnectedToBnet(BotState s)
+ {
+     return s != BotState::Unregistered &&
+@@ -1708,7 +1720,7 @@ void Bot::onBotUnhost(QPointer<Bot> targetBot, const QString &clientId, const QS
+ 
+         // 1. 通知房主 UI 退出
+         if (NetManager::instance()) {
+-            NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME);
++            NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME, 0, "", false, makeRoomId(id, gameCreateInfo.generation));
+         }
+ 
+         // 2. 通知战网停止游戏、回到大厅 (内部会发 0x02 + 0x0A)
+@@ -1726,7 +1738,7 @@ void Bot::onBotUnhost(QPointer<Bot> targetBot, const QString &clientId, const QS
+ 
+         // B-1. 通知原房主客户端 UI 退出房间
+         if (NetManager::instance()) {
+-            NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME);
++            NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME, 0, "", false, makeRoomId(id, gameCreateInfo.generation));
+         }
+ 
+         // B-2. 断开原房主的物理连接
+@@ -1827,7 +1839,8 @@ void Bot::setState(const BotState newState)
+     state = newState;
+ 
+     emit stateChanged(oldState, newState, userName, assignedThreadName, assignedThreadCode, port);
+-    emit requestReportBotInfo(gameCreateInfo.roomName, gameCreateInfo.hostName, userName, client->listenAddr(), client->listenPort(), newState, client->isLocal());
++    const quint32 reportRoomId = hasRoom(newState) ? makeRoomId(id, gameCreateInfo.generation) : 0;
++    emit requestReportBotInfo(gameCreateInfo.roomName, gameCreateInfo.hostName, userName, client->listenAddr(), client->listenPort(), newState, client->isLocal(), reportRoomId);
+ }
+ 
+ QString Bot::gameStateToString(const GameState gameState)
+diff --git a/orig/src/botmanager.cpp b/new/src/botmanager.cpp
+index 218c9e7..5d77d1d 100644
+--- a/orig/src/botmanager.cpp
++++ b/new/src/botmanager.cpp
+@@ -2184,8 +2184,9 @@ void BotManager::onBotProtectionTick(QPointer<Bot> bot, const quint8 remaining,
+ 
+     // 3. 执行分发
+     int successCount = 0;
++    const quint32 tickRoomId = bot->currentRoomId();
+     for (const QString &clientId : qAsConst(clientIds)) {
+-        bool ok = NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_SYNC_PROTECTION_TIME, tickTime);
++        bool ok = NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_SYNC_PROTECTION_TIME, tickTime, "", false, tickRoomId);
+         if (ok) successCount++;
+     }
+ 
+@@ -2358,7 +2359,7 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                 // 向平台客户端回执错误码
+                 if (NetManager::instance()) {
+                     NetManager::instance()->sendMessageToClient(clientId, S_C_ERROR, ERR_GAME_STARTED, 0,
+-                                                                makeErrorTraceTag(flag, "/unhost"));
++                                                                makeErrorTraceTag(flag, "/unhost"), false, bot->currentRoomId());
+                 }
+ 
+                 // 线程安全：发射信号通知 Client 子线程组装消息并发送魔兽聊天
+@@ -2371,13 +2372,14 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                 LOG_CMD_LEAVE("│   ├─ 🛑 [建房中断] 房主在建房初始化阶段点击取消，执行提前截断回收");
+                 LOG_CMD_LEAVE("└────────────────────────────────────────────────────────");
+ 
++                const quint32 cancelRoomId = bot->currentRoomId();
+                 syncPlayerStateForRoom(clientId, bot, bot->currentRoomGeneration(), PlayerState::Lobby, QString(), QString(), true);
+                 unbindRoom(bot, bot->currentRoomGeneration(), roomName, "onBotCooldownCheckCompleted-CancelCreating");
+                 emit resetGame(bot, false, "建房流程中途取消", true);
+                 emit setIdle(bot);
+ 
+                 if (NetManager::instance()) {
+-                    NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME);
++                    NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME, 0, "", false, cancelRoomId);
+                 }
+                 return;
+             }
+@@ -2397,9 +2399,10 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+             }
+ 
+             // 通知全员退房并统一恢复大厅空闲态，再注销房间全部会话映射
++            const quint32 unhostRoomId = bot->currentRoomId();
+             if (NetManager::instance()) {
+                 for (const QString &cid : qAsConst(roomMembers)) {
+-                    NetManager::instance()->sendMessageToClient(cid, S_C_MESSAGE, MSG_HOST_UNHOST_GAME);
++                    NetManager::instance()->sendMessageToClient(cid, S_C_MESSAGE, MSG_HOST_UNHOST_GAME, 0, "", false, unhostRoomId);
+                     syncPlayerStateForRoom(cid, bot, bot->currentRoomGeneration(), PlayerState::Lobby, QString(), QString(), true);
+                 }
+             }
+@@ -2479,7 +2482,7 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                 LOG_WARNING(QString("│   └─ ❌ [/roomset] 参数错误: %1").arg(parseError));
+                 if (NetManager::instance()) {
+                     NetManager::instance()->sendMessageToClient(clientId, S_C_ERROR, ERR_PARAM_ERROR, 0,
+-                                                                makeErrorTraceTag(flag, "/roomset"));
++                                                                makeErrorTraceTag(flag, "/roomset"), false, bot->currentRoomId());
+                 }
+                 return;
+             }
+@@ -2488,7 +2491,7 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                 LOG_WARNING(QString("│   └─ 🛑 [/roomset] 房间 [%1] 已进入启动/对局阶段，拒绝热更新").arg(bot->gameCreateInfo.roomName));
+                 if (NetManager::instance()) {
+                     NetManager::instance()->sendMessageToClient(clientId, S_C_ERROR, ERR_GAME_STARTED, 0,
+-                                                                makeErrorTraceTag(flag, "/roomset"));
++                                                                makeErrorTraceTag(flag, "/roomset"), false, bot->currentRoomId());
+                 }
+                 return;
+             }
+@@ -2500,7 +2503,7 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                 LOG_WARNING(QString("│   └─ ❌ [/roomset] 目标房名 [%1] 已被占用").arg(finalGameName));
+                 if (NetManager::instance()) {
+                     NetManager::instance()->sendMessageToClient(clientId, S_C_ERROR, ERR_GAME_NAME_EXISTS, 0,
+-                                                                makeErrorTraceTag(flag, "/roomset"));
++                                                                makeErrorTraceTag(flag, "/roomset"), false, bot->currentRoomId());
+                 }
+                 return;
+             }
+@@ -2534,9 +2537,10 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                 if (!memberIds.contains(clientId)) {
+                     memberIds.append(clientId);
+                 }
++                const quint32 settingsRoomId = bot->currentRoomId();
+                 for (const QString &memberId : qAsConst(memberIds)) {
+                     NetManager::instance()->sendMessageToClient(
+-                                memberId, S_C_MESSAGE, MSG_ROOM_SETTINGS_CHANGED, hasPasswordFlag, roomTag);
++                                memberId, S_C_MESSAGE, MSG_ROOM_SETTINGS_CHANGED, hasPasswordFlag, roomTag, false, settingsRoomId);
+                 }
+             }
+             return;
+@@ -2907,8 +2911,8 @@ void BotManager::onBotAddressAndPortChanged(QPointer<Bot> bot, const BotState bo
+         const QString serverName = NetManager::instance()->resolveReportServerName();
+         LOG_NET_PORT(QString("│   └─ 🚀 移交网络层: 更新底表并向全员广播，服务器标签: %1")
+                          .arg(serverName.isEmpty() ? "(未配置)" : serverName));
+-        // NetManager::instance()->sendReportBotInfo(finalRoomName, finalHostName, userName, displayAddr, port, botState, isLocal);
+-        NetManager::instance()->sendReportBotInfo(finalRoomName, finalHostName, userName, displayAddr, port, botState, isLocal, serverName);
++        const quint32 reportRoomId = Bot::hasRoom(botState) ? bot->currentRoomId() : 0;
++        NetManager::instance()->sendReportBotInfo(finalRoomName, finalHostName, userName, displayAddr, port, botState, isLocal, serverName, reportRoomId);
+     } else {
+         LOG_NET_PORT("│   └─ ❌ 网络层异常: NetManager::instance() 为空，无法同步端点信息");
+     }
+@@ -2967,15 +2971,17 @@ void BotManager::onBotGameCreateSuccess(QPointer<Bot> bot, const bool isHotRefre
+     LOG_CMD_HOST(QString("│   ├─ 🚩 游戏模式:  %1").arg(gameMode));
+     LOG_CMD_HOST(QString("│   └─ 💻 创建来源:  %1").arg(commandSource == 0 ? "服务端" : "客户端"));
+ 
++    const quint32 eventRoomId = Bot::makeRoomId(bot->id, generation);
++
+     if (isHotRefresh) {
+         // --- 场景 A: 房主交接热更新 ---
+         LOG_CMD_HOST("   🚀 [状态同步序列] 正在为新房主同步 UI 状态...");
+ 
+         // A-1. 发送 CRC 校验
+-        bool okCrc = NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_CHECK_MAP_CRC, (quint64)serverMapCrc);
++        bool okCrc = NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_CHECK_MAP_CRC, (quint64)serverMapCrc, "", false, eventRoomId);
+ 
+         // A-2. 发送 JOINED
+-        bool okSync = NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_HOST_JOINED_GAME, 1);
++        bool okSync = NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_HOST_JOINED_GAME, 1, "", false, eventRoomId);
+ 
+         if (okCrc && okSync) {
+             LOG_CMD_HOST("│   └─ ✅ 结果: 房主交接成功。已发送热更新标志 (data=1)");
+@@ -3004,13 +3010,13 @@ void BotManager::onBotGameCreateSuccess(QPointer<Bot> bot, const bool isHotRefre
+     LOG_CMD_HOST("   🚀 [控制指令] 正在通知 Launcher 进入房间...");
+ 
+     // B-1. 发送控制命令
+-    bool okCmd = NetManager::instance()->sendEnterRoomCommand(clientId, roomName, commandSource == From_Server);
++    bool okCmd = NetManager::instance()->sendEnterRoomCommand(clientId, roomName, commandSource == From_Server, eventRoomId);
+ 
+     bool okCreated = NetManager::instance()->sendMessageToClient(
+-                clientId, S_C_MESSAGE, MSG_HOST_CREATED_GAME, controlPort, roomInfoTag);
++                clientId, S_C_MESSAGE, MSG_HOST_CREATED_GAME, controlPort, roomInfoTag, false, eventRoomId);
+ 
+     // B-3. 发送地图校验
+-    bool okCrc = NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_CHECK_MAP_CRC, (quint64)serverMapCrc);
++    bool okCrc = NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_CHECK_MAP_CRC, (quint64)serverMapCrc, "", false, eventRoomId);
+ 
+     LOG_CMD_HOST(QString("│   ├─ 📤 ENTER_ROOM 指令: %1").arg(okCmd ? "已发送" : "发送失败"));
+     LOG_CMD_HOST(QString("│   ├─ 📤 建房成功回执(含房名): %1").arg(okCreated ? "已发送" : "发送失败"));
+@@ -3048,10 +3054,11 @@ void BotManager::onBotDisconnected(QPointer<Bot> bot, const QString &clientId, c
+         notifyList.removeAll(QString());
+ 
+         // 通知所有人主机已异常解散，并统一将全员重置为大厅空闲
++        const quint32 eventRoomId = Bot::makeRoomId(bot->id, generation);
+         for (const QString &targetId : notifyList) {
+-            NetManager::instance()->sendMessageToClient(targetId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME);
++            NetManager::instance()->sendMessageToClient(targetId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME, 0, "", false, eventRoomId);
+             NetManager::instance()->sendMessageToClient(targetId, S_C_ERROR, ERR_TASK_INTERRUPTED, 0,
+-                                                        makeErrorTraceTag(Flag_Unknown, "bot-disconnected"));
++                                                        makeErrorTraceTag(Flag_Unknown, "bot-disconnected"), false, eventRoomId);
+ 
+             // 全员状态回退大厅（经由会话归属校验，避免误清已迁入新房的玩家状态）
+             LOG_PLAYER_STATE(QString("🔌 [断开回退] 客户端: %1 | 决策: 恢复玩家状态为大厅").arg(targetId));
+@@ -3120,9 +3127,10 @@ void BotManager::onBotVisualHostLeft(QPointer<Bot> bot, const QHash<quint8, Play
+         LOG_INFO(QString("👑 [房主转移] 房间: %1 | 新房主: %2 (PID: %3)")
+                      .arg(roomName, newHostName).arg(newHostPid));
+ 
++        const quint32 eventRoomId = Bot::makeRoomId(bot->id, generation);
+         for (const auto &player : players) {
+             if (player.pid != 2 && !player.clientId.isEmpty()) {
+-                NetManager::instance()->sendMessageToClient(player.clientId, PacketType::S_C_MESSAGE, MSG_HOST_LEAVE_GAME, newHostPid);
++                NetManager::instance()->sendMessageToClient(player.clientId, PacketType::S_C_MESSAGE, MSG_HOST_LEAVE_GAME, newHostPid, "", false, eventRoomId);
+             }
+         }
+ 
+@@ -3161,11 +3169,13 @@ void BotManager::onBotSocketError(QPointer<Bot> bot, const QAbstractSocket::Sock
+         }
+         targetClientIds.removeAll(QString());
+ 
++        const quint32 eventRoomId = Bot::makeRoomId(bot->id, generation);
++
+         // 根据不同阶段，向所有受影响的客户端下发对应指令
+         if (botState == BotState::Creating || botState == BotState::Reserved) {
+             for (const QString &targetId : targetClientIds) {
+                 NetManager::instance()->sendMessageToClient(targetId, S_C_ERROR, ERR_CREATE_INTERRUPTED, 0,
+-                                                            makeErrorTraceTag(Flag_Unknown, "bot-create-interrupted"));
++                                                            makeErrorTraceTag(Flag_Unknown, "bot-create-interrupted"), false, eventRoomId);
+                 LOG_PLAYER_STATE(QString("🚨 [建房中断] 客户端: %1 | 决策: 恢复玩家状态为大厅").arg(targetId));
+                 syncPlayerStateForRoom(targetId, bot, generation, PlayerState::Lobby, QString(), QString(), true);
+             }
+@@ -3174,7 +3184,7 @@ void BotManager::onBotSocketError(QPointer<Bot> bot, const QAbstractSocket::Sock
+         else if (botState == BotState::Waiting) {
+             // 房间等待中解散：通知全员退房回到大厅
+             for (const QString &targetId : targetClientIds) {
+-                NetManager::instance()->sendMessageToClient(targetId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME);
++                NetManager::instance()->sendMessageToClient(targetId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME, 0, "", false, eventRoomId);
+                 LOG_PLAYER_STATE(QString("🚨 [等待中断] 客户端: %1 | 决策: 恢复玩家状态为大厅").arg(targetId));
+                 syncPlayerStateForRoom(targetId, bot, generation, PlayerState::Lobby, QString(), QString(), true);
+             }
+@@ -3184,8 +3194,8 @@ void BotManager::onBotSocketError(QPointer<Bot> bot, const QAbstractSocket::Sock
+             // 启动中或已开局（Starting / Started）崩溃：下发开局/对局中断通知并解锁全员状态回大厅（E-17）
+             for (const QString &targetId : targetClientIds) {
+                 NetManager::instance()->sendMessageToClient(targetId, S_C_ERROR, ERR_TASK_INTERRUPTED, 0,
+-                                                            makeErrorTraceTag(Flag_Unknown, "bot-game-interrupted"));
+-                NetManager::instance()->sendMessageToClient(targetId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME);
++                                                            makeErrorTraceTag(Flag_Unknown, "bot-game-interrupted"), false, eventRoomId);
++                NetManager::instance()->sendMessageToClient(targetId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME, 0, "", false, eventRoomId);
+                 LOG_PLAYER_STATE(QString("🚨 [对局中断] 客户端: %1 | 决策: 恢复玩家状态为大厅").arg(targetId));
+                 syncPlayerStateForRoom(targetId, bot, generation, PlayerState::Lobby, QString(), QString(), true);
+             }
+@@ -3195,7 +3205,7 @@ void BotManager::onBotSocketError(QPointer<Bot> bot, const QAbstractSocket::Sock
+         // 预约任务被中断时的申请人通知
+         if (taskInterrupted && !taskOwnerClientId.isEmpty()) {
+             NetManager::instance()->sendMessageToClient(taskOwnerClientId, S_C_ERROR, ERR_TASK_INTERRUPTED, 0,
+-                                                        makeErrorTraceTag(Flag_Unknown, "reserved-task-interrupted"));
++                                                        makeErrorTraceTag(Flag_Unknown, "reserved-task-interrupted"), false, eventRoomId);
+             LOG_ERROR(QString("│   ├─ ⚡ 任务撤销: 已告知预约申请人 [%1] 指令执行失败").arg(taskOwnerClientId));
+         }
+     }
+@@ -3328,7 +3338,7 @@ void BotManager::onBotHostJoinedGame(QPointer<Bot> bot, const QString &clientId,
+ 
+     if (needResponse) {
+         if (!clientId.isEmpty()) {
+-            NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_HOST_JOINED_GAME, joinedTime);
++            NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_HOST_JOINED_GAME, joinedTime, "", false, bot->currentRoomId());
+             LOG_CMD_JOIN(QString("🛰 [房主就绪] 房主 %1 已加入房间").arg(hostName));
+         } else {
+             LOG_ERROR(QString("❌ 无法回应玩家：因为 clientId 为空").arg(hostName));
+@@ -3361,7 +3371,7 @@ void BotManager::onBotRoomHostChanged(QPointer<Bot> bot, const QHash<quint8, Pla
+                                  .arg(oldHostName, oldClientId));
+                     continue;
+                 }
+-                NetManager::instance()->sendMessageToClient(targetClientId, S_C_MESSAGE, MSG_ROOM_HOST_CHANGE, heirPid);
++                NetManager::instance()->sendMessageToClient(targetClientId, S_C_MESSAGE, MSG_ROOM_HOST_CHANGE, heirPid, "", false, Bot::makeRoomId(bot->id, generation));
+             }
+         }
+     }
+@@ -3378,7 +3388,7 @@ void BotManager::onBotGameCreateFail(QPointer<Bot> bot, const GameCreationStatus
+     if (!clientId.isEmpty()) {
+         if (NetManager::instance()) {
+             NetManager::instance()->sendMessageToClient(clientId, S_C_ERROR, errorCode, 0,
+-                                                        makeErrorTraceTag(Flag_Unknown, "bot-create-failed"));
++                                                        makeErrorTraceTag(Flag_Unknown, "bot-create-failed"), false, Bot::makeRoomId(bot->id, generation));
+             syncPlayerStateForRoom(clientId, bot, generation, PlayerState::Lobby, QString(), QString(), true);
+             LOG_INFO(QString("│   ├─ 🛰 [错误下发] 已向 Client-%1 发送错误码: %2").arg(clientId).arg(static_cast<quint8>(errorCode)));
+         }
+@@ -3484,9 +3494,10 @@ void BotManager::onBotGameStateChanged(QPointer<Bot> bot, GameState oldState, Ga
+         break;
+     }
+ 
++    const quint32 eventRoomId = Bot::makeRoomId(bot->id, generation);
+     for (const QString &targetClientId : clientIds) {
+         if (!targetClientId.isEmpty()) {
+-            NetManager::instance()->sendMessageToClient(targetClientId, S_C_MESSAGE, MSG_GAME_STATE_CHANGE, static_cast<quint64>(newState), flagPayload);
++            NetManager::instance()->sendMessageToClient(targetClientId, S_C_MESSAGE, MSG_GAME_STATE_CHANGE, static_cast<quint64>(newState), flagPayload, false, eventRoomId);
+             if (shouldSync) {
+                 NetManager::instance()->setPlayerState(targetClientId, mapped, roomName, hostName);
+             }
+@@ -3510,7 +3521,7 @@ void BotManager::onBotRejoinRejected(QPointer<Bot> bot, const QString &clientId,
+     if (!checkBotExists(bot, "RejoinRejected")) return;
+ 
+     if (NetManager::instance() && !clientId.isEmpty()) {
+-        NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_REJECT_REJOIN, static_cast<quint64>(remainingMs));
++        NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_REJECT_REJOIN, static_cast<quint64>(remainingMs), "", false, bot->currentRoomId());
+     }
+ }
+ 
+@@ -3524,8 +3535,9 @@ void BotManager::onBotPlayerTransitioned(QPointer<Bot> bot, const quint8 pid, co
+                           .arg(playerName));
+             return;
+         }
+-        NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_PLAYER_REPLACE_OK, (quint64)pid);
+-        NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_GAME_STATE_CHANGE, (quint64)GAME_STATE_INROOM);
++        const quint32 transRoomId = bot->currentRoomId();
++        NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_PLAYER_REPLACE_OK, (quint64)pid, "", false, transRoomId);
++        NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_GAME_STATE_CHANGE, (quint64)GAME_STATE_INROOM, "", false, transRoomId);
+         LOG_INFO(QString("│   └─ ✅ 已通知 Launcher 终端 (ClientId: %1) 物理连接已就绪").arg(clientId));
+     } else {
+         LOG_ERROR(QString("❌ [系统错误] NetManager 未就绪，无法通知玩家 %1").arg(playerName));
+@@ -3536,10 +3548,11 @@ void BotManager::onBotProtectionTimeout(QPointer<Bot> bot, const QHash<quint8, P
+ {
+     if (!checkBotClient(bot, "ProtectionTimeout")) return;
+ 
++    const quint32 protRoomId = bot->currentRoomId();
+     for (auto it = players.begin(); it != players.end(); ++it) {
+         const PlayerData &playerData = it.value();
+         if (playerData.pid == botPid || playerData.clientId.isEmpty()) continue;
+-        NetManager::instance()->sendMessageToClient(playerData.clientId, S_C_MESSAGE, MSG_STOP_PROTECTION);
++        NetManager::instance()->sendMessageToClient(playerData.clientId, S_C_MESSAGE, MSG_STOP_PROTECTION, 0, "", false, protRoomId);
+     }
+ }
+ 
+@@ -3708,7 +3721,7 @@ void BotManager::onBotDesignatedActionReceived(QPointer<Bot> bot, const quint8 a
+     }
+ }
+ 
+-void BotManager::onBotCommandReceived(const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, quint8 flag)
++void BotManager::onBotCommandReceived(const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, quint8 flag, quint32 roomId)
+ {
+     const QString trimmedCommand = command.trimmed().toLower();
+     if (!trimmedCommand.startsWith('/')) {
+@@ -3819,11 +3832,50 @@ void BotManager::onBotCommandReceived(const QString &clientId, const QString &us
+ 
+     // 最终防御：未找到合法 Bot
+     if (!bot) {
++        if (roomId != 0 && trimmedCommand != "/leave") {
++            LOG_WARNING(QString("⏭ [过时指令] 玩家 %1 (CID: %2) 指令 %3 携带 roomId=0x%4，但当前无活跃会话，回发 ERR_ROOM_EXPIRED")
++                            .arg(userName, clientId, trimmedCommand)
++                            .arg(QString::number(roomId, 16).toUpper()));
++            NetManager::instance()->sendMessageToClient(clientId, S_C_ERROR, ERR_ROOM_EXPIRED, 0,
++                                                        makeErrorTraceTag(flag, trimmedCommand), false, roomId);
++            return;
++        }
+         LOG_CMD_ALL(QString("│   ├─ ℹ 忽略: 玩家 %1 当前不在任何房间内或已关闭连接").arg(userName));
+         LOG_CMD_ALL(QString("│   └─ 💻 命令: %1").arg(trimmedCommand));
+         return;
+     }
+ 
++    // 阶段 2 上行 roomId 校验（roomId == 0 兼容旧端，维持阶段 1 行为）
++    if (roomId != 0) {
++        quint16 expectedGen = bot->currentRoomGeneration();
++        {
++            QReadLocker locker(&m_botMapLock);
++            const QString key = makeSessionKey(clientId, userName.toLower());
++            auto itSess = m_sessions.constFind(key);
++            if (itSess != m_sessions.constEnd() && itSess.value().bot == bot && itSess.value().roomGeneration != 0) {
++                expectedGen = itSess.value().roomGeneration;
++            }
++        }
++        const quint32 expectedRoomId = Bot::makeRoomId(bot->id, expectedGen);
++        if (expectedRoomId != 0 && roomId != expectedRoomId) {
++            if (trimmedCommand == "/leave") {
++                // 对 /leave 网开一面：离开总是安全的，且能自愈，按当前会话继续执行
++                LOG_INFO(QString("ℹ [过时指令放行/leave] 玩家 %1 (CID: %2) 携带旧 roomId=0x%3 != 会话 roomId=0x%4，仍按当前会话执行离开")
++                             .arg(userName, clientId)
++                             .arg(QString::number(roomId, 16).toUpper())
++                             .arg(QString::number(expectedRoomId, 16).toUpper()));
++            } else {
++                LOG_WARNING(QString("⏭ [过时指令] 拒绝玩家 %1 (CID: %2) 指令 %3 | 包携带 roomId=0x%4 != 当前会话 roomId=0x%5")
++                                .arg(userName, clientId, trimmedCommand)
++                                .arg(QString::number(roomId, 16).toUpper())
++                                .arg(QString::number(expectedRoomId, 16).toUpper()));
++                NetManager::instance()->sendMessageToClient(clientId, S_C_ERROR, ERR_ROOM_EXPIRED, 0,
++                                                            makeErrorTraceTag(flag, trimmedCommand), false, expectedRoomId);
++                return;
++            }
++        }
++    }
++
+     // 仅用于核对与日志：若客户端附带的 roomName 与会话所在房间不一致，记录告警但仍以会话为准
+     if (!roomName.isEmpty() &&
+         !bot->gameCreateInfo.roomName.isEmpty() &&
+@@ -3845,12 +3897,13 @@ void BotManager::onBotCommandReceived(const QString &clientId, const QString &us
+             return;
+         }
+         LOG_CMD_HOST(QString("│   🛑 检测到房主 %1 在创建阶段取消建房，强制中止 Bot-%2").arg(userName).arg(bot->id));
++        const quint32 cancelRoomId = bot->currentRoomId();
+         syncPlayerStateForRoom(clientId, bot, bot->currentRoomGeneration(), PlayerState::Lobby, QString(), QString(), true);
+         unbindRoom(bot, bot->currentRoomGeneration(), bot->gameCreateInfo.roomName, "onBotCommandReceived-CancelCreatingEarly");
+         emit resetGame(bot, false, "用户建房中途取消", true);
+         emit setIdle(bot);
+         if (NetManager::instance()) {
+-            NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME);
++            NetManager::instance()->sendMessageToClient(clientId, S_C_MESSAGE, MSG_HOST_UNHOST_GAME, 0, "", false, cancelRoomId);
+         }
+         return;
+     }
+@@ -4062,7 +4115,7 @@ void BotManager::onBotPeriodicCheck()
+ 
+                 if (!notifyClientId.isEmpty() && NetManager::instance()) {
+                     NetManager::instance()->sendMessageToClient(notifyClientId, S_C_ERROR, ERR_TASK_TIMEOUT, 0,
+-                                                                makeErrorTraceTag(Flag_Unknown, "create-timeout"));
++                                                                makeErrorTraceTag(Flag_Unknown, "create-timeout"), false, bot->currentRoomId());
+                     NetManager::instance()->unlockPlayerCreating(notifyClientId, PlayerState::Lobby);
+                 }
+ 
+@@ -4082,7 +4135,7 @@ void BotManager::onBotPeriodicCheck()
+                 if (!bot->gameCreateInfo.clientId.isEmpty()) {
+                     NetManager::instance()->sendMessageToClient(bot->gameCreateInfo.clientId, S_C_ERROR,
+                                                                 ERR_WAIT_HOST_TIMEOUT, 0,
+-                                                                makeErrorTraceTag(Flag_Unknown, "wait-host-timeout"));
++                                                                makeErrorTraceTag(Flag_Unknown, "wait-host-timeout"), false, bot->currentRoomId());
+                     // 确保将房主状态释放回 Lobby
+                     LOG_PLAYER_STATE(QString("🚨 [进房超时] 玩家: %1 | 客户端: %2 | 决策: 释放房主状态为大厅").arg(bot->gameCreateInfo.hostName, bot->gameCreateInfo.clientId));
+                     NetManager::instance()->unlockPlayerCreating(bot->gameCreateInfo.clientId, PlayerState::Lobby);
+diff --git a/orig/src/client.cpp b/new/src/client.cpp
+index a1e90c1..b99b54c 100644
+--- a/orig/src/client.cpp
++++ b/new/src/client.cpp
+@@ -9285,6 +9285,9 @@ void Client::onClientPreJoinDataReceived(const Client *targetClient, const QStri
+             mapCRC = m_war3Map.getMapCRC();
+         }
+         responsePacket.mapCRC = mapCRC;
++        responsePacket.roomId = (m_gameCreateInfo.botId < 65536u && m_gameCreateInfo.generation != 0)
++                                    ? ((m_gameCreateInfo.botId << 16) | static_cast<quint32>(m_gameCreateInfo.generation))
++                                    : 0;
+ 
+         QByteArray payloadData(reinterpret_cast<const char*>(&responsePacket), sizeof(responsePacket));
+         emit sendTcpPacket(preJoinData.socket, S_C_PREJOINROOM, payloadData);
+diff --git a/orig/src/netmanager.cpp b/new/src/netmanager.cpp
+index 1cde28e..d7b413c 100644
+--- a/orig/src/netmanager.cpp
++++ b/new/src/netmanager.cpp
+@@ -2033,6 +2033,7 @@ void NetManager::handleCommand(const PacketHeader *header, const CSCommandPacket
+     QString command = QString::fromUtf8(packet->command, strnlen(packet->command, sizeof(packet->command)));
+     QString text = QString::fromUtf8(packet->text, strnlen(packet->text, sizeof(packet->text)));
+     quint8 flag = packet->flag;
++    const quint32 roomId = (header && header->payloadLen >= sizeof(CSCommandPacket)) ? packet->roomId : 0;
+ 
+     {
+         QWriteLocker locker(&m_registerInfosLock);
+@@ -2080,10 +2081,11 @@ void NetManager::handleCommand(const PacketHeader *header, const CSCommandPacket
+     LOG_CMD_ALL(QString("│   ├─ 🟢 状态: %1").arg(flag));
+     LOG_CMD_ALL(QString("│   ├─ 🔗 ClientId: %1").arg(clientId));
+     LOG_CMD_ALL(QString("│   ├─ 💬 指令:   %1").arg(command));
++    if (roomId != 0) LOG_CMD_ALL(QString("│   ├─ 🆔 RoomId: 0x%1").arg(QString::number(roomId, 16).toUpper()));
+     if (!text.isEmpty()) LOG_CMD_ALL(QString("│   ├─ 📄 参数:   %1").arg(text));
+     LOG_CMD_ALL("│   └─ 🚀 动作:    分发至 BotManager");
+ 
+-    emit commandReceived(clientId, userName, roomName, command, text, flag);
++    emit commandReceived(clientId, userName, roomName, command, text, flag, roomId);
+ }
+ 
+ void NetManager::hardwareBan(const QString &targetUser, const QString &reason, uint days)
+@@ -2654,7 +2656,7 @@ void NetManager::handleTcpCustomMessage(QTcpSocket *socket)
+         }
+ 
+         case C_S_COMMAND: {
+-            if (pHeader->payloadLen >= sizeof(CSCommandPacket)) {
++            if (pHeader->payloadLen >= kCSCommandPacketBaseSize) {
+                 handleCommand(pHeader, reinterpret_cast<const CSCommandPacket*>(payload), socket);
+             } else {
+                 LOG_ERROR(QString("⚠ [TCP] C_S_COMMAND 长度异常: %1").arg(pHeader->payloadLen));
+@@ -2890,7 +2892,7 @@ bool NetManager::onNetSendCustomUIMessage(const QString &clientId, const QString
+     return sendCustomUIMessage(clientId, id, text, color, duration, effects, fontSize);
+ }
+ 
+-bool NetManager::sendEnterRoomCommand(const QString &clientId, const QString &roomName, bool isServerCmd)
++bool NetManager::sendEnterRoomCommand(const QString &clientId, const QString &roomName, bool isServerCmd, quint32 roomId)
+ {
+     if(isServerCmd){
+         return true;
+@@ -2931,6 +2933,7 @@ bool NetManager::sendEnterRoomCommand(const QString &clientId, const QString &ro
+     strncpy(pkt.command, cmd, sizeof(pkt.command) - 1);
+ 
+     strncpy(pkt.text, roomName.toUtf8().constData(), sizeof(pkt.text) - 1);
++    pkt.roomId = roomId;
+ 
+     // 4. 发送
+     bool ok = sendTcpPacket(socket, S_C_COMMAND, &pkt, sizeof(pkt));
+@@ -3145,7 +3148,7 @@ QString NetManager::resolveReportServerName() const
+ }
+ 
+ // void NetManager::sendReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const BotState botState, const bool isLocal)
+-void NetManager::sendReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const BotState botState, const bool isLocal, const QString &serverName)
++void NetManager::sendReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const BotState botState, const bool isLocal, const QString &serverName, quint32 roomId)
+ {
+     const QString resolvedServerName = [&]() {
+         const QString incoming = serverName.trimmed();
+@@ -3168,6 +3171,7 @@ void NetManager::sendReportBotInfo(const QString &roomName, const QString &hostN
+     pkt.botState = botState;
+     pkt.isLocal = isLocal;
+     qstrncpy(pkt.serverName, resolvedServerName.toUtf8().constData(), sizeof(pkt.serverName));
++    pkt.roomId = roomId;
+ 
+     // 2. 存入/更新本地底表缓存
+     {
+@@ -3189,10 +3193,10 @@ void NetManager::sendReportBotInfo(const QString &roomName, const QString &hostN
+     }
+ }
+ 
+-void NetManager::onNetRequestReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const BotState botState, const bool isLocal)
++void NetManager::onNetRequestReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const BotState botState, const bool isLocal, quint32 roomId)
+ {
+     // sendReportBotInfo(roomName, hostName, userName, address, port, botState, isLocal);
+-    sendReportBotInfo(roomName, hostName, userName, address, port, botState, isLocal, resolveReportServerName());
++    sendReportBotInfo(roomName, hostName, userName, address, port, botState, isLocal, resolveReportServerName(), roomId);
+ }
+ 
+ void NetManager::sendAllReportBotInfos(const QString &clientId)
+@@ -3305,7 +3309,7 @@ bool NetManager::onNetSendStartWar3(const QString &clientId, const quint8 status
+     return sendStartWar3(clientId, status, errorCode, current, required, playerList);
+ }
+ 
+-bool NetManager::sendMessageToClient(const QString &clientId, const PacketType type, const quint8 code, const quint64 data, const QString &tag, const bool isUdp)
++bool NetManager::sendMessageToClient(const QString &clientId, const PacketType type, const quint8 code, const quint64 data, const QString &tag, const bool isUdp, quint32 roomId)
+ {
+     // 1. 构造协议包
+     SCMessagePacket pkt;
+@@ -3313,6 +3317,7 @@ bool NetManager::sendMessageToClient(const QString &clientId, const PacketType t
+     pkt.type = static_cast<quint8>(type);
+     pkt.code = code;
+     pkt.data = data;
++    pkt.roomId = roomId;
+ 
+     if (!tag.isEmpty()) {
+         QByteArray ba = tag.toUtf8();
+@@ -4252,6 +4257,7 @@ QString NetManager::errorCodeToString(quint8 code)
+     case ERR_PARTY_NOT_SUPPORTED:   return "ERR_PARTY_NOT_SUPPORTED";
+     case ERR_MATCH_COOLDOWN:        return "ERR_MATCH_COOLDOWN";
+     case ERR_WRONG_PASSWORD:        return "ERR_WRONG_PASSWORD";
++    case ERR_ROOM_EXPIRED:          return "ERR_ROOM_EXPIRED";
+     default:
+         return QString("UNKNOWN_ERR(0x%1)").arg(static_cast<int>(code), 2, 16, QChar('0')).toUpper();
+     }

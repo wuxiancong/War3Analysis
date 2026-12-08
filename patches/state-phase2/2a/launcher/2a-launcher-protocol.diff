@@ -1,0 +1,97 @@
+diff --git a/orig/Protocol.h b/new/Protocol.h
+index d6bf0cb..d556716 100644
+--- a/orig/Protocol.h
++++ b/new/Protocol.h
+@@ -127,7 +127,8 @@ enum ErrorCode : quint8 {
+     ERR_MATCH_PROPOSAL_INVALID      = 33,
+     ERR_PARTY_NOT_SUPPORTED         = 34,
+     ERR_MATCH_COOLDOWN              = 35,
+-    ERR_WRONG_PASSWORD              = 36
++    ERR_WRONG_PASSWORD              = 36,
++    ERR_ROOM_EXPIRED                = 37
+ };
+ #ifdef QT_CORE_LIB
+ Q_ENUM_NS(ErrorCode)
+@@ -269,7 +270,9 @@ struct SCMessagePacket {
+     quint8 code;
+     quint64 data;
+     char tag[64];
++    quint32 roomId; // 阶段 2 追加（0 表示无房间 / 非房间消息 / 旧端未携带）
+ };
++static constexpr quint16 kSCMessagePacketBaseSize = 74;
+ 
+ struct CSRegisterPacket {
+     char clientId[40];
+@@ -298,14 +301,18 @@ struct CSCommandPacket {
+     char command[16];
+     char text[200];
+     quint8 flag;
++    quint32 roomId; // 阶段 2 追加（0 表示无房间 / 旧端未携带）
+ };
++static constexpr quint16 kCSCommandPacketBaseSize = 321;
+ 
+ struct SCCommandPacket {
+     char clientId[40];
+     char userName[32];
+     char command[16];
+     char text[200];
++    quint32 roomId; // 阶段 2 追加（0 表示无房间 / 旧端未携带）
+ };
++static constexpr quint16 kSCCommandPacketBaseSize = 288;
+ 
+ struct CSCheckMapCRCPacket {
+     char crcHex[10];
+@@ -342,7 +349,9 @@ struct SCPreJoinRoomPacket {
+     quint8 status;
+     quint8 errorCode;
+     quint32 mapCRC;
++    quint32 roomId; // 阶段 2 追加（成功时填目标房间 roomId，否则填 0）
+ };
++static constexpr quint16 kSCPreJoinRoomPacketBaseSize = 70;
+ 
+ struct CSRoomPingPacket {
+     union {
+@@ -443,7 +452,9 @@ struct SCReportBotInfoPacket {
+     BotState botState;
+     bool isLocal;
+     char serverName[64];
++    quint32 roomId; // 阶段 2 追加（该 Bot 当前房间 roomId，无房间时为 0）
+ };
++static constexpr quint16 kSCReportBotInfoPacketBaseSize = 228;
+ 
+ struct MatchPlayerWire {
+     char userName[32];
+@@ -530,6 +541,11 @@ struct SCMatchResultPacket {
+     MatchPlayerResultWire players[10];
+ };
+ 
++static_assert(sizeof(SCMessagePacket) == 78, "SCMessagePacket wire size changed");
++static_assert(sizeof(CSCommandPacket) == 325, "CSCommandPacket wire size changed");
++static_assert(sizeof(SCCommandPacket) == 292, "SCCommandPacket wire size changed");
++static_assert(sizeof(SCPreJoinRoomPacket) == 74, "SCPreJoinRoomPacket wire size changed");
++static_assert(sizeof(SCReportBotInfoPacket) == 232, "SCReportBotInfoPacket wire size changed");
+ static_assert(sizeof(MatchPlayerWire) == 77, "MatchPlayerWire wire size changed");
+ static_assert(sizeof(CSMatchEnqueuePacket) == 92, "CSMatchEnqueuePacket wire size changed");
+ static_assert(sizeof(CSMatchCancelPacket) == 40, "CSMatchCancelPacket wire size changed");
+diff --git a/orig/managers/NetworkManager.cpp b/new/managers/NetworkManager.cpp
+index 8f7b155..8597223 100644
+--- a/orig/managers/NetworkManager.cpp
++++ b/new/managers/NetworkManager.cpp
+@@ -11908,6 +11908,8 @@ QString NetworkManager::errorCodeToString(quint8 code) const {
+     return "ERR_MATCH_COOLDOWN";
+   case ERR_WRONG_PASSWORD:
+     return "ERR_WRONG_PASSWORD";
++  case ERR_ROOM_EXPIRED:
++    return "ERR_ROOM_EXPIRED";
+   default:
+     return QString("UNKNOWN_ERR(0x%1)")
+         .arg(static_cast<int>(code), 2, 16, QChar('0'))
+@@ -11991,6 +11993,8 @@ QString NetworkManager::getErrorMessage(ErrorCode code) const {
+     return tr("匹配冷却中，请稍后再试");
+   case ERR_WRONG_PASSWORD:
+     return tr("房间密码错误");
++  case ERR_ROOM_EXPIRED:
++    return tr("房间已变更，指令未执行");
+   default:
+     // 使用 %1 作为占位符，确保翻译文件可以灵活处理数字位置
+     return tr("未知错误 (Code: %1)").arg(static_cast<uint8_t>(code));

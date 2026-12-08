@@ -239,8 +239,9 @@ class FakeControlClient:
         self._send(PKT_C_S_REGISTER, payload)
         print(f"[SEND] C_S_REGISTER user={self.user_name} cid={self.client_id}")
 
-    def send_command(self, command: str, text: str = "", room_name: str = "", flag: int = 0):
-        # CSCommandPacket: char[40] cid, char[32] user, char[32] room, char[16] cmd, char[200] text, uint8 flag
+    def send_command(self, command: str, text: str = "", room_name: str = "", flag: int = 0, room_id: int | None = None):
+        # CSCommandPacket: char[40] cid, char[32] user, char[32] room, char[16] cmd, char[200] text, uint8 flag [, uint32 roomId]
+        # room_id is None 时发 321 字节旧包（测试旧端兼容）；传入整数时发 325 字节新包
         payload = struct.pack(
             "<40s32s32s16s200sB",
             pad_bytes(self.client_id, 40),
@@ -250,8 +251,11 @@ class FakeControlClient:
             pad_bytes(text, 200),
             flag,
         )
+        if room_id is not None:
+            payload += struct.pack("<I", room_id & 0xFFFFFFFF)
         self._send(PKT_C_S_COMMAND, payload)
-        print(f"[SEND] C_S_COMMAND cmd={command!r} text={text!r} room={room_name!r} flag={flag}")
+        rid_str = f"0x{room_id:08X}" if room_id is not None else "<legacy-321B>"
+        print(f"[SEND] C_S_COMMAND cmd={command!r} text={text!r} room={room_name!r} flag={flag} roomId={rid_str}")
 
     def pre_join_room(self, room_name: str, host_name: str, password: str = "", join_source: int = 1):
         # CSPreJoinRoomPacket: uint8 joinSource, char[32] user, char[32] room, char[32] host, char[64] cid, char[16] pwd
@@ -311,14 +315,35 @@ class FakeControlClient:
             self.session_id = new_sid
             print(f"[RECV] {name} sessionId={new_sid} status={status}")
         elif cmd in (PKT_S_C_MESSAGE, PKT_S_C_ERROR) and len(payload) >= struct.calcsize(SC_MSG_FMT):
+            base_sz = struct.calcsize(SC_MSG_FMT)
             msg_type, code, data, tag_raw = struct.unpack_from(SC_MSG_FMT, payload, 0)
-            print(f"[RECV] {name} type={msg_type} code={code} data={data} tag={cstr(tag_raw)!r}")
+            room_id = struct.unpack_from("<I", payload, base_sz)[0] if len(payload) >= base_sz + 4 else 0
+            print(f"[RECV] {name} type={msg_type} code={code} data={data} tag={cstr(tag_raw)!r} roomId=0x{room_id:08X}")
         elif cmd == PKT_S_C_PREJOINROOM and len(payload) >= struct.calcsize(SC_PREJOIN_FMT):
+            base_sz = struct.calcsize(SC_PREJOIN_FMT)
             u, h, status, err, crc = struct.unpack_from(SC_PREJOIN_FMT, payload, 0)
+            room_id = struct.unpack_from("<I", payload, base_sz)[0] if len(payload) >= base_sz + 4 else 0
             print(
                 f"[RECV] {name} user={cstr(u)!r} host={cstr(h)!r} "
-                f"status={status} errorCode={err} mapCRC=0x{crc:08X}"
+                f"status={status} errorCode={err} mapCRC=0x{crc:08X} roomId=0x{room_id:08X}"
             )
+        elif cmd == PKT_S_C_COMMAND and len(payload) >= 288:
+            c_cid, c_user, c_cmd, c_text = struct.unpack_from("<40s32s16s200s", payload, 0)
+            room_id = struct.unpack_from("<I", payload, 288)[0] if len(payload) >= 292 else 0
+            print(
+                f"[RECV] {name} cmd={cstr(c_cmd)!r} text={cstr(c_text)!r} "
+                f"cid={cstr(c_cid)!r} roomId=0x{room_id:08X}"
+            )
+        elif cmd == PKT_S_C_REPORT_BOT_INFO and len(payload) >= 228:
+            r_name, h_name, u_name, addr, port, b_state, is_local, srv = struct.unpack_from(
+                "<32s32s32s64sHBB64s", payload, 0
+            )
+            room_id = struct.unpack_from("<I", payload, 228)[0] if len(payload) >= 232 else 0
+            if room_id != 0:
+                print(
+                    f"[RECV] {name} bot={cstr(u_name)!r} state={b_state} "
+                    f"room={cstr(r_name)!r} host={cstr(h_name)!r} roomId=0x{room_id:08X}"
+                )
         elif cmd == PKT_S_C_PONG:
             pass
         else:
@@ -392,8 +417,9 @@ def run_interactive(ctrl: FakeControlClient):
     w3gs: FakeW3GSClient | None = None
     print(
         "\n交互命令：\n"
-        "  cmd <command> [text]        发送 C_S_COMMAND（当前 roomName 可用 room <name> 设置）\n"
+        "  cmd <command> [text]        发送 C_S_COMMAND（当前 roomName / roomId 可用 room / roomid 设置）\n"
         "  room <roomName>             设置后续命令携带的 roomName 字段（空表示不带）\n"
+        "  roomid <hex|int|none>       设置后续命令携带的 roomId（none=发旧321B包，0x...或十进制=发新325B包）\n"
         "  prejoin <room> <host> [pwd] 发送 C_S_PREJOINROOM\n"
         "  w3gs join <port> [counter]  发送 W3GS REQJOIN (0x1E) 到本地 Bot 端口\n"
         "  w3gs drop                   断开当前 W3GS 连接\n"
@@ -401,6 +427,7 @@ def run_interactive(ctrl: FakeControlClient):
         "  quit                        退出\n"
     )
     current_room = ""
+    current_room_id: int | None = None
     while True:
         try:
             line = input("fake_player> ").strip()
@@ -415,10 +442,18 @@ def run_interactive(ctrl: FakeControlClient):
         elif op == "room":
             current_room = line[len("room") :].strip()
             print(f"[STATE] current_room={current_room!r}")
+        elif op == "roomid" and len(parts) >= 2:
+            val = parts[1].lower()
+            if val in ("none", "legacy"):
+                current_room_id = None
+                print("[STATE] current_room_id=None (321B 旧包)")
+            else:
+                current_room_id = int(val, 0)
+                print(f"[STATE] current_room_id=0x{current_room_id:08X}")
         elif op == "cmd" and len(parts) >= 2:
             cmd_name = parts[1]
             cmd_text = line.split(None, 2)[2] if len(parts) >= 3 else ""
-            ctrl.send_command(cmd_name, cmd_text, current_room)
+            ctrl.send_command(cmd_name, cmd_text, current_room, 0, current_room_id)
         elif op == "prejoin" and len(parts) >= 3:
             pwd = parts[3] if len(parts) >= 4 else ""
             ctrl.pre_join_room(parts[1], parts[2], pwd)
@@ -461,6 +496,7 @@ def main():
     p_cmd.add_argument("--command", required=True, help="命令，如 /unhost /leave /roomset")
     p_cmd.add_argument("--text", default="", help="命令参数")
     p_cmd.add_argument("--flag", type=int, default=0, help="CommandFlag")
+    p_cmd.add_argument("--room-id", default=None, help="阶段 2 roomId（支持十进制或 0x 十六进制；不传则发 321B 旧包）")
     p_cmd.add_argument("--no-heartbeat", action="store_true", help="不发送心跳")
     p_cmd.add_argument("--wait", type=float, default=3.0, help="发送后等待接收响应的秒数")
 
@@ -487,7 +523,8 @@ def main():
         if args.mode == "interactive":
             run_interactive(ctrl)
         elif args.mode == "cmd":
-            ctrl.send_command(args.command, args.text, args.room, args.flag)
+            rid = int(args.room_id, 0) if args.room_id is not None else None
+            ctrl.send_command(args.command, args.text, args.room, args.flag, rid)
             time.sleep(args.wait)
         elif args.mode == "join-and-leave":
             ctrl.pre_join_room(args.room, args.host_name, args.password)

@@ -1,0 +1,232 @@
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index 5341a78..637794d 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -5196,11 +5196,23 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
+   const quint32 packetRoomId =
+       (payloadLen >= sizeof(SCMessagePacket)) ? packet->roomId : 0;
+ 
+-  // 阶段 2：房间范围下行消息过滤（MSG_HOST_CREATED_GAME 为新房建房确认，直接置位 currentRoomId）
++  // 阶段 2：房间范围下行消息过滤（MSG_HOST_CREATED_GAME 仅在建房流程中或无当前房间时置位 currentRoomId）
+   if (msgCode == MSG_HOST_CREATED_GAME) {
+     if (packetRoomId != 0) {
+-      RoomManager::instance().setCurrentRoomId(
+-          packetRoomId, QStringLiteral("HostCreatedGame"));
++      if (RoomManager::instance().isRetiredRoomId(packetRoomId)) {
++        DebugHelper::recordTreeLog(
++            logFile,
++            QString("⏭ [已退役房间] 丢弃旧房间 MSG_HOST_CREATED_GAME (packetRoomId=0x%1)")
++                .arg(QString::number(packetRoomId, 16).toUpper()),
++            0, true);
++        return;
++      }
++      // N-1：仅在本地正处于建房流程（或当前无房间，如匹配建房）时才置位 currentRoomId
++      if (m_hostCreateValidationPending || RoomManager::instance().isCreating() ||
++          RoomManager::instance().currentRoomId() == 0) {
++        RoomManager::instance().setCurrentRoomId(
++            packetRoomId, QStringLiteral("HostCreatedGame"));
++      }
+     }
+   } else {
+     const bool isRoomScopedMessage =
+@@ -5218,6 +5230,16 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
+          msgCode == MSG_SYNC_PROTECTION_TIME ||
+          msgCode == MSG_ROOM_SETTINGS_CHANGED);
+     if (isRoomScopedMessage && packetRoomId != 0) {
++      // R-2：已退役房间消息无论 currentRoomId 是否为 0 一律丢弃，堵住离房后至进新房前的空窗期
++      if (RoomManager::instance().isRetiredRoomId(packetRoomId)) {
++        DebugHelper::recordTreeLog(
++            logFile,
++            QString("⏭ [已退役房间] 丢弃旧房间 S_C_MESSAGE (code=%1, packetRoomId=0x%2)")
++                .arg(msgCode)
++                .arg(QString::number(packetRoomId, 16).toUpper()),
++            0, true);
++        return;
++      }
+       const quint32 currentRoomId = RoomManager::instance().currentRoomId();
+       if (currentRoomId != 0 && packetRoomId != currentRoomId) {
+         DebugHelper::recordTreeLog(
+@@ -6011,6 +6033,16 @@ void NetworkManager::handleErrorResponse(const SCMessagePacket *packet,
+        code == ERR_VERSION_SWITCH_FAILED ||
+        code == ERR_BANNED_USER);
+   if (!isGlobalError && packetRoomId != 0) {
++    // R-2：已退役房间的错误包无论 currentRoomId 是否为 0 一律丢弃
++    if (RoomManager::instance().isRetiredRoomId(packetRoomId)) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("⏭ [已退役房间] 丢弃旧房间 S_C_ERROR (code=%1, packetRoomId=0x%2)")
++              .arg(static_cast<int>(code))
++              .arg(QString::number(packetRoomId, 16).toUpper()),
++          0, true);
++      return;
++    }
+     const quint32 currentRoomId = RoomManager::instance().currentRoomId();
+     if (currentRoomId != 0 && packetRoomId != currentRoomId) {
+       DebugHelper::recordTreeLog(
+@@ -6055,21 +6087,31 @@ void NetworkManager::handleErrorResponse(const SCMessagePacket *packet,
+         Qt::QueuedConnection);
+   }
+ 
+-  // 阶段 2：收到 ERR_ROOM_EXPIRED 时单次提示并按“已不在该房间”收尾，防止卡在保存中或僵死房间界面
++  // 阶段 2（R-3）：区分“无会话”与“实际在另一房间”两种 ERR_ROOM_EXPIRED 场景
+   if (code == ERR_ROOM_EXPIRED) {
++    const quint32 localRoomId = RoomManager::instance().currentRoomId();
++    const bool hasNoSession = (packetRoomId == 0 || packetRoomId == localRoomId);
+     DebugHelper::recordTreeLog(
+         logFile,
+-        QString("⏭ [ERR_ROOM_EXPIRED] 房间已变更，指令未执行 (tag=%1, packetRoomId=0x%2)")
++        QString("⏭ [ERR_ROOM_EXPIRED] 房间已变更，指令未执行 (tag=%1, packetRoomId=0x%2, localRoomId=0x%3, mode=%4)")
+             .arg(tag.isEmpty() ? "空" : tag,
+-                 QString::number(packetRoomId, 16).toUpper()),
++                 QString::number(packetRoomId, 16).toUpper(),
++                 QString::number(localRoomId, 16).toUpper(),
++                 hasNoSession ? QStringLiteral("无会话-清理") : QStringLiteral("重同步-不清场")),
+         0, true);
++    if (!hasNoSession) {
++      RoomManager::instance().setCurrentRoomId(
++          packetRoomId, QStringLiteral("ErrRoomExpiredResync"));
++    }
+     QMetaObject::invokeMethod(
+         &RoomManager::instance(),
+-        [errorMsg]() {
++        [errorMsg, hasNoSession]() {
+           RoomManager &rm = RoomManager::instance();
+-          rm.setCurrentRoomId(0, QStringLiteral("ErrRoomExpired"));
+-          if (rm.isInRoom() && !rm.isInGame()) {
+-            rm.cleanup(true);
++          if (hasNoSession) {
++            rm.setCurrentRoomId(0, QStringLiteral("ErrRoomExpired"));
++            if (rm.isInRoom() && !rm.isInGame()) {
++              rm.cleanup(true);
++            }
+           }
+           emit rm.showMessage(errorMsg, 3);
+         },
+@@ -6477,6 +6519,14 @@ void NetworkManager::handleServerCommand(const QString &type,
+     if (!dispatchValidatedHostEnterRoom(data))
+       return;
+   } else if (type == "MAP_CMD_TO_HOST") {
++    if (roomId != 0 && RoomManager::instance().isRetiredRoomId(roomId)) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("⏭ [已退役房间] 丢弃旧房间 MAP_CMD_TO_HOST (packetRoomId=0x%1)")
++              .arg(QString::number(roomId, 16).toUpper()),
++          0, true);
++      return;
++    }
+     const quint32 currentRoomId = RoomManager::instance().currentRoomId();
+     if (roomId != 0 && currentRoomId != 0 && roomId != currentRoomId) {
+       DebugHelper::recordTreeLog(
+@@ -6519,6 +6569,14 @@ void NetworkManager::handleServerCommand(const QString &type,
+           logFile, "└─ ❌ [动作] 房主命令派发失败: IPC 通道阻塞", 0, true);
+     }
+   } else if (type == "MAP_CMD") {
++    if (roomId != 0 && RoomManager::instance().isRetiredRoomId(roomId)) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("⏭ [已退役房间] 丢弃旧房间 MAP_CMD (packetRoomId=0x%1)")
++              .arg(QString::number(roomId, 16).toUpper()),
++          0, true);
++      return;
++    }
+     const quint32 currentRoomId = RoomManager::instance().currentRoomId();
+     if (roomId != 0 && currentRoomId != 0 && roomId != currentRoomId) {
+       DebugHelper::recordTreeLog(
+diff --git a/managers/RoomManager.cpp b/managers/RoomManager.cpp
+index 2549020..bc0be22 100644
+--- a/managers/RoomManager.cpp
++++ b/managers/RoomManager.cpp
+@@ -460,6 +460,9 @@ void RoomManager::cleanup(bool force)
+     // 6. 清除房间标识信息与槽位（短时持 m_stateLock 写锁，不与 m_playerNamesMutex 嵌套，不持锁发信号）
+     {
+         QWriteLocker locker(&m_stateLock);
++        if (m_currentRoomId != 0) {
++            retireRoomIdLocked(m_currentRoomId);
++        }
+         m_currentRoomId = 0;
+         m_runtimeMode.clear();
+         if (preserveCreateDialog) {
+@@ -648,6 +651,9 @@ void RoomManager::requestPreJoin(const QString &host, quint16 port, const QStrin
+     }
+     {
+         QWriteLocker locker(&m_stateLock);
++        if (m_currentRoomId != 0) {
++            retireRoomIdLocked(m_currentRoomId);
++        }
+         m_currentRoomId = 0;
+         m_gameSlots.clear();
+     }
+@@ -1891,18 +1897,45 @@ void RoomManager::onHostCommandReceived(const QString &fullText)
+     emit hostCommandReceived(fullText);
+ }
+ 
++void RoomManager::retireRoomIdLocked(quint32 oldRoomId)
++{
++    if (oldRoomId == 0) {
++        return;
++    }
++    m_retiredRoomIds.removeAll(oldRoomId);
++    m_retiredRoomIds.append(oldRoomId);
++    while (m_retiredRoomIds.size() > 4) {
++        m_retiredRoomIds.removeFirst();
++    }
++}
++
+ quint32 RoomManager::currentRoomId() const
+ {
+     QReadLocker locker(&m_stateLock);
+     return m_currentRoomId;
+ }
+ 
++bool RoomManager::isRetiredRoomId(quint32 roomId) const
++{
++    if (roomId == 0) {
++        return false;
++    }
++    QReadLocker locker(&m_stateLock);
++    return m_retiredRoomIds.contains(roomId);
++}
++
+ void RoomManager::setCurrentRoomId(quint32 roomId, const QString &reason)
+ {
+     quint32 oldRoomId = 0;
+     {
+         QWriteLocker locker(&m_stateLock);
+         oldRoomId = m_currentRoomId;
++        if (oldRoomId != 0 && oldRoomId != roomId) {
++            retireRoomIdLocked(oldRoomId);
++        }
++        if (roomId != 0) {
++            m_retiredRoomIds.removeAll(roomId);
++        }
+         m_currentRoomId = roomId;
+     }
+     if (oldRoomId != roomId) {
+diff --git a/managers/RoomManager.h b/managers/RoomManager.h
+index 89f5dd3..0635d82 100644
+--- a/managers/RoomManager.h
++++ b/managers/RoomManager.h
+@@ -266,6 +266,7 @@ public:
+ 
+     // 阶段 2：当前房间 roomId（跨线程读写统一由 m_stateLock 保护，0 表示无房间或旧端未携带）
+     quint32 currentRoomId() const;
++    bool isRetiredRoomId(quint32 roomId) const;
+     Q_INVOKABLE void setCurrentRoomId(quint32 roomId, const QString &reason = QString());
+ 
+ 
+@@ -507,6 +508,7 @@ private:
+     void                        handleMapCheck(const QByteArray &payload);
+ 
+     void                        fetchPlayersStats();
++    void                        retireRoomIdLocked(quint32 oldRoomId);
+     QByteArray                  createJoinPayload(const QString &name);
+     RoomChatPacket              parseRoomChatPacket(const QByteArray &payload);
+ 
+@@ -574,6 +576,7 @@ private:
+     QTimer                      *m_mapCheckTimer     = nullptr;
+     QTimer                      *m_swapSelfTimer     = nullptr;
+     quint32                     m_currentRoomId      = 0;
++    QVector<quint32>            m_retiredRoomIds;
+ };
+ 
+ Q_DECLARE_METATYPE(RoomManager::JoinSource)
