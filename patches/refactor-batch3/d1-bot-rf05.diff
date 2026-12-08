@@ -1,0 +1,140 @@
+diff --git a/include/protocol.h b/include/protocol.h
+index 18599ec..638980e 100644
+--- a/include/protocol.h
++++ b/include/protocol.h
+@@ -334,12 +334,10 @@ struct CSPreJoinRoomPacket {
+     char roomName[32];
+     char hostName[32];
+     char clientId[64];
+-    char passWord[16]; // 可选字段：旧客户端可不带；含结尾 '\0'，有效密码最长 15
++    char passWord[16]; // 密码字段（无密房填全 0；含结尾 '\0'，有效密码最长 15）
+ };
+ 
+-// 不含 passWord 的基础载荷长度，用于兼容旧客户端
+-static constexpr quint16 kCSPreJoinRoomPacketBaseSize =
+-        sizeof(quint8) + 32 + 32 + 32 + 64;
++static_assert(sizeof(CSPreJoinRoomPacket) == 177, "CSPreJoinRoomPacket wire size changed");
+ 
+ struct SCPreJoinRoomPacket {
+     quint32 roomId; // 成功时填目标房间 roomId，否则填 0
+@@ -351,19 +349,13 @@ struct SCPreJoinRoomPacket {
+ };
+ 
+ struct CSRoomPingPacket {
+-    union {
+-        quint64 probeId;
+-        quint64 clientSendTime; // 兼容旧字段名，线上内容现在是探测 ID
+-    };
++    quint64 probeId;
+     char targetHostName[32];
+     char targetClientId[64];
+ };
+ 
+ struct SCRoomPongPacket {
+-    union {
+-        quint64 probeId;
+-        quint64 clientSendTime; // 兼容旧字段名，线上内容现在是探测 ID
+-    };
++    quint64 probeId;
+     quint8 currentPlayers;
+     quint8 maxPlayers;
+     char targetHostName[32];
+diff --git a/src/botmanager.cpp b/src/botmanager.cpp
+index d2640fe..45bb8b5 100644
+--- a/src/botmanager.cpp
++++ b/src/botmanager.cpp
+@@ -4516,8 +4516,32 @@ void BotManager::onBotCommandReceived(const QString &clientId, const QString &us
+         return;
+     }
+ 
+-    // 阶段 2 上行 roomId 校验（roomId == 0 兼容旧端，维持阶段 1 行为）
+-    if (roomId != 0) {
++    // 上行 roomId 校验（在房命令必须携带有效 roomId；/leave 与建房确认前取消 /unhost 例外）
++    const bool isCreatingCancelUnhost =
++        (trimmedCommand == "/unhost") &&
++        (mirrorForBot(bot).state == BotState::Creating || mirrorForBot(bot).state == BotState::Reserved);
++    if (roomId == 0) {
++        if (Client::commandNeedInRoom(trimmedCommand) &&
++            trimmedCommand != "/leave" &&
++            !isCreatingCancelUnhost) {
++            quint16 expectedGen = bot->currentRoomGeneration();
++            {
++                QReadLocker locker(&m_botMapLock);
++                const QString key = makeSessionKey(clientId, userName.toLower());
++                auto itSess = m_sessions.constFind(key);
++                if (itSess != m_sessions.constEnd() && itSess.value().bot == bot && itSess.value().roomGeneration != 0) {
++                    expectedGen = itSess.value().roomGeneration;
++                }
++            }
++            const quint32 expectedRoomId = Bot::makeRoomId(bot->id, expectedGen);
++            LOG_WARNING(QString("⏭ [过时指令] 拒绝玩家 %1 (CID: %2) 指令 %3 | roomId=0（在房命令必须携带有效 roomId，当前会话 roomId=0x%4）")
++                            .arg(userName, clientId, trimmedCommand)
++                            .arg(QString::number(expectedRoomId, 16).toUpper()));
++            NetManager::instance()->sendMessageToClient(clientId, S_C_ERROR, ERR_ROOM_EXPIRED, 0,
++                                                        makeErrorTraceTag(flag, trimmedCommand), false, expectedRoomId);
++            return;
++        }
++    } else {
+         quint16 expectedGen = bot->currentRoomGeneration();
+         {
+             QReadLocker locker(&m_botMapLock);
+diff --git a/src/client.cpp b/src/client.cpp
+index 3c5887f..caec635 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -3350,9 +3350,9 @@ void Client::handlePlatformTcpPacket(const QByteArray &data, QTcpSocket *socket)
+     // 3. 业务指令分发
+     switch (cmd) {
+     case PacketType::C_S_PREJOINROOM: {
+-        if (header->payloadLen < kCSPreJoinRoomPacketBaseSize) {
+-            LOG_NET_CUSTOM(QString("❌ [C_S_PREJOINROOM 失败] 载荷长度不足！实际: %1, 需要: %2")
+-                           .arg(header->payloadLen).arg(kCSPreJoinRoomPacketBaseSize));
++        if (header->payloadLen != sizeof(CSPreJoinRoomPacket)) {
++            LOG_NET_CUSTOM(QString("❌ [C_S_PREJOINROOM 失败] 载荷长度非法！实际: %1, 需要: %2")
++                           .arg(header->payloadLen).arg(sizeof(CSPreJoinRoomPacket)));
+             break;
+         }
+ 
+@@ -3363,10 +3363,7 @@ void Client::handlePlatformTcpPacket(const QByteArray &data, QTcpSocket *socket)
+         QString clientId = QString::fromUtf8(packet->clientId, strnlen(packet->clientId, sizeof(packet->clientId))).trimmed();
+         QString roomName = QString::fromUtf8(packet->roomName, strnlen(packet->roomName, sizeof(packet->roomName))).trimmed();
+         QString hostName = QString::fromUtf8(packet->hostName, strnlen(packet->hostName, sizeof(packet->hostName))).trimmed();
+-        QString passWord;
+-        if (header->payloadLen >= sizeof(CSPreJoinRoomPacket)) {
+-            passWord = QString::fromUtf8(packet->passWord, strnlen(packet->passWord, sizeof(packet->passWord))).trimmed();
+-        }
++        QString passWord = QString::fromUtf8(packet->passWord, strnlen(packet->passWord, sizeof(packet->passWord))).trimmed();
+ 
+         if (userName.isEmpty()) {
+             LOG_NET_CUSTOM("❌ [C_S_PREJOINROOM 失败] 解析失败: 玩家名称为空！");
+diff --git a/src/netmanager.cpp b/src/netmanager.cpp
+index 8310851..f5725e0 100644
+--- a/src/netmanager.cpp
++++ b/src/netmanager.cpp
+@@ -1598,10 +1598,7 @@ void NetManager::handlePreJoinRoom(const PacketHeader *header, const CSPreJoinRo
+     QString roomName = QString::fromUtf8(packet->roomName, strnlen(packet->roomName, sizeof(packet->roomName))).trimmed();
+     QString hostName = QString::fromUtf8(packet->hostName, strnlen(packet->hostName, sizeof(packet->hostName))).trimmed();
+     JoinSource joinSource = static_cast<JoinSource>(packet->joinSource);
+-    QString passWord;
+-    if (header && header->payloadLen >= sizeof(CSPreJoinRoomPacket)) {
+-        passWord = QString::fromUtf8(packet->passWord, strnlen(packet->passWord, sizeof(packet->passWord))).trimmed();
+-    }
++    QString passWord = QString::fromUtf8(packet->passWord, strnlen(packet->passWord, sizeof(packet->passWord))).trimmed();
+ 
+     // 树状日志根节点
+     LOG_CMD_JOIN(QString("📥 [加入申报] 收到预加入房间意向请求 (Session: 0x%1)")
+@@ -2547,11 +2544,11 @@ void NetManager::handleTcpCustomMessage(QTcpSocket *socket)
+         }
+ 
+         case C_S_PREJOINROOM: {
+-            if (pHeader->payloadLen >= kCSPreJoinRoomPacketBaseSize) {
++            if (pHeader->payloadLen == sizeof(CSPreJoinRoomPacket)) {
+                 handlePreJoinRoom(pHeader, reinterpret_cast<const CSPreJoinRoomPacket*>(payload), socket);
+             } else {
+-                LOG_ERROR(QString("⚠ [TCP] C_S_PREJOINROOM 负载长度不足 (%1 < %2)")
+-                              .arg(pHeader->payloadLen).arg(kCSPreJoinRoomPacketBaseSize));
++                LOG_ERROR(QString("⚠ [TCP] C_S_PREJOINROOM 负载长度非法 (%1 != %2)")
++                              .arg(pHeader->payloadLen).arg(sizeof(CSPreJoinRoomPacket)));
+             }
+             break;
+         }

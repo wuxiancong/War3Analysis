@@ -1,0 +1,214 @@
+diff --git a/managers/IpcManager.cpp b/managers/IpcManager.cpp
+index e557b4d..37d5949 100644
+--- a/managers/IpcManager.cpp
++++ b/managers/IpcManager.cpp
+@@ -341,8 +341,9 @@ void IpcManager::updateGlobalConfigToSharedMemory(const QString &updateFrom)
+ 
+     {
+         QMutexLocker locker(&m_playerListWriteMutex);
+-        m_pSharedData->isProtecting = m_isLaunchProtecting;
+-        if (m_isLaunchProtecting) {
++        const bool protecting = RoomManager::instance().isLaunchProtecting();
++        m_pSharedData->isProtecting = protecting;
++        if (protecting) {
+             memset(m_pSharedData->player_list, 0, sizeof(m_pSharedData->player_list));
+             int count = 0;
+             for (const QString &name : qAsConst(m_lockedPlayerList)) {
+@@ -421,30 +422,31 @@ void IpcManager::updatePidMapping(quint8 pid, const QString &userName)
+ void IpcManager::lockLaunchPlayerList(const QStringList &playerList)
+ {
+     static const QString LOG_TAG = "ipc_manager";
+-    QMutexLocker locker(&m_playerListWriteMutex);
+-
+-    // 1. 更新本地缓存
+-    m_lockedPlayerList = playerList;
+-    m_isLaunchProtecting = true;
++    {
++        QMutexLocker locker(&m_playerListWriteMutex);
+ 
+-    if (!m_pSharedData) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "ℹ [IPC] 共享内存未就绪，白名单已暂存至 IpcManager 缓存", 0, true);
+-        return;
+-    }
++        // 1. 更新本地缓存
++        m_lockedPlayerList = playerList;
+ 
+-    // 2. 如果共享内存可用，立即执行物理写入
+-    m_pSharedData->isProtecting = true;
+-    memset(m_pSharedData->player_list, 0, sizeof(m_pSharedData->player_list));
++        if (!m_pSharedData) {
++            DebugHelper::recordTreeLog(LOG_TAG, "ℹ [IPC] 共享内存未就绪，白名单已暂存至 IpcManager 缓存", 0, true);
++        } else {
++            // 2. 如果共享内存可用，立即执行物理写入
++            m_pSharedData->isProtecting = true;
++            memset(m_pSharedData->player_list, 0, sizeof(m_pSharedData->player_list));
+ 
+-    quint8 count = 0;
+-    for (const QString &name : qAsConst(m_lockedPlayerList)) {
+-        if (count < 12) {
+-            QByteArray nameBytes = name.toUtf8();
+-            strncpy_s(m_pSharedData->player_list[count], 32, nameBytes.constData(), _TRUNCATE);
+-            count++;
++            quint8 count = 0;
++            for (const QString &name : qAsConst(m_lockedPlayerList)) {
++                if (count < 12) {
++                    QByteArray nameBytes = name.toUtf8();
++                    strncpy_s(m_pSharedData->player_list[count], 32, nameBytes.constData(), _TRUNCATE);
++                    count++;
++                }
++            }
++            DebugHelper::recordTreeLog(LOG_TAG, QString("🛡 [IPC] 物理写入白名单成功，人数: %1").arg(count), 0, true);
+         }
+     }
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("🛡 [IPC] 物理写入白名单成功，人数: %1").arg(count), 0, true);
++    RoomManager::instance().setLaunchProtecting(true, QStringLiteral("IpcManager::lockLaunchPlayerList"));
+ }
+ 
+ void IpcManager::syncSettingsPanelTitleAndLabels()
+@@ -532,7 +534,6 @@ void IpcManager::syncLaunchingPanelTitle(const QString &customTitle)
+ void IpcManager::setProtectionStatus(bool protect)
+ {
+     QMutexLocker locker(&m_playerListWriteMutex);
+-    m_isLaunchProtecting = protect;
+     if (!protect) m_lockedPlayerList.clear();
+ 
+     if (m_pSharedData) {
+diff --git a/managers/IpcManager.h b/managers/IpcManager.h
+index 52005cc..7138055 100644
+--- a/managers/IpcManager.h
++++ b/managers/IpcManager.h
+@@ -68,7 +68,6 @@ public:
+ private:
+     QMutex m_ipcSendMutex;
+     QStringList m_lockedPlayerList;
+-    bool m_isLaunchProtecting = false;
+     QTimer *m_uiCleanupTimer = nullptr;
+     mutable QMutex m_playerListWriteMutex;
+     mutable QMutex m_roomSnapshotMutex;
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index 373f841..5f568dc 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -1422,12 +1422,16 @@ void NetworkManager::resetConnectionState() {
+   m_localSeq = 0;
+ }
+ 
++bool NetworkManager::isLaunchProtecting() const {
++  return RoomManager::instance().isLaunchProtecting();
++}
++
+ void NetworkManager::resetLaunchingState() {
+-  m_isLaunchProtecting = false;
+   m_maxProgressMap.clear();
+   m_lastStateCodeMap.clear();
+   m_lockedPlayerList.clear();
+-  IpcManager::instance().setProtectionStatus(false);
++  RoomManager::instance().setLaunchProtecting(
++      false, QStringLiteral("NetworkManager::resetLaunchingState"));
+   DebugHelper::recordTreeLog("launch_progress",
+                              "💀 [Process] 游戏进程已结束，清理玩家启动状态", 0,
+                              true);
+@@ -4515,7 +4519,6 @@ void NetworkManager::handleStartWar3Response(const char *payload,
+ 
+   // 6. 通知 DLL 处理
+   if (success) {
+-    m_isLaunchProtecting = true;
+     m_lockedPlayerList = playerList;
+     int initialProgress = (status == 2) ? 255 : 5;
+     sendLaunchProgress(initialProgress, LSC_IDLE, false);
+@@ -5980,8 +5983,8 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
+     DebugHelper::recordTreeLog(
+         logFile, "🛡 [服务端指令] 120s 启动保护期已过，已解除本地 DLL 拦截状态",
+         0, true);
+-    IpcManager::instance().setProtectionStatus(false);
+-    m_isLaunchProtecting = false;
++    RoomManager::instance().setLaunchProtecting(
++        false, QStringLiteral("MSG_STOP_PROTECTION"));
+     m_lockedPlayerList.clear();
+     RoomManager::instance().expireLaunchProtection();
+   }
+diff --git a/managers/NetworkManager.h b/managers/NetworkManager.h
+index 814a1ca..9fc1e01 100644
+--- a/managers/NetworkManager.h
++++ b/managers/NetworkManager.h
+@@ -184,7 +184,7 @@ public:
+     void resetGameExitCleanupGuard();
+     void cleanupAfterGameExitOnce(const QString &source);
+     void finishGameExitCleanup(const QString &source, bool stayedForRelaunch);
+-    bool isLaunchProtecting() const { return m_isLaunchProtecting; }
++    bool isLaunchProtecting() const;
+     void resetLaunchProtection();
+ #ifdef ENABLE_TEST_HOOKS
+     // 自动化验证专用：构造一条 MSG_GAME_STATE_CHANGE 注入 handleMessageResponse 全链路（不影响正常流程）
+@@ -512,7 +512,6 @@ private:
+     RoomManager::JoinSource m_lastPreJoinSource = RoomManager::Unknown;
+ 
+     // 启动有关
+-    bool m_isLaunchProtecting = false;
+     QStringList m_lockedPlayerList;
+     QHash<QString, uint8_t> m_maxProgressMap;
+     QHash<QString, quint16> m_lastStateCodeMap;
+diff --git a/managers/RoomManager.cpp b/managers/RoomManager.cpp
+index 60b896b..53fa35e 100644
+--- a/managers/RoomManager.cpp
++++ b/managers/RoomManager.cpp
+@@ -259,7 +259,7 @@ bool RoomManager::handleWar3ProcessExited(const QString &source)
+     const bool wasLaunching = isLaunching();
+     const bool wasInGame = isInGame();
+     const bool wasInRoom = isInRoom();
+-    const bool launchProtecting = NetworkManager::instance().isLaunchProtecting();
++    const bool launchProtecting = isLaunchProtecting();
+ 
+     setIsGameRunning(false, source);
+ 
+@@ -318,6 +318,21 @@ bool RoomManager::handleWar3ProcessExited(const QString &source)
+     return true;
+ }
+ 
++void RoomManager::setLaunchProtecting(bool protecting, const QString &source)
++{
++    const bool prev = m_isLaunchProtecting.exchange(protecting, std::memory_order_acq_rel);
++    IpcManager::instance().setProtectionStatus(protecting);
++    if (prev != protecting) {
++        DebugHelper::recordTreeLog(
++            "launch_progress",
++            QString("🛡 [LaunchProtect] %1 -> %2 | 来源: %3")
++                .arg(prev ? QStringLiteral("ON") : QStringLiteral("OFF"),
++                     protecting ? QStringLiteral("ON") : QStringLiteral("OFF"),
++                     source.isEmpty() ? QStringLiteral("unknown") : source),
++            0, true);
++    }
++}
++
+ void RoomManager::beginWar3Exit(const QString &source)
+ {
+     if (QThread::currentThread() != this->thread()) {
+diff --git a/managers/RoomManager.h b/managers/RoomManager.h
+index 412b442..8a899e3 100644
+--- a/managers/RoomManager.h
++++ b/managers/RoomManager.h
+@@ -5,6 +5,7 @@
+ #include <QTcpSocket>
+ #include <QDateTime>
+ #include <QObject>
++#include <atomic>
+ #include <QVector>
+ #include <QTimer>
+ #include <QMutex>
+@@ -321,6 +322,8 @@ public:
+     bool                        isReplacingSlot() const { return m_launchState.isReplacingSlot(); }
+     bool                        isEditingSettings() const { return m_isEditingSettings; }
+     bool                        isLaunchFailed() const { return m_isLaunchFailed; }
++    bool                        isLaunchProtecting() const { return m_isLaunchProtecting.load(std::memory_order_acquire); }
++    void                        setLaunchProtecting(bool protecting, const QString &source = QString());
+     bool                        isGameRunning() const { return m_isGameRunning; }
+     bool                        isWar3Exiting() const { return m_isWar3Exiting; }
+     bool                        isMapMissing() const { return m_isMapMissing; }
+@@ -560,6 +563,7 @@ private:
+     bool                        m_isGameRunning       = false;
+     bool                        m_isWar3Exiting       = false;
+     bool                        m_isMapMissing        = false;
++    std::atomic<bool>           m_isLaunchProtecting{false};
+     RoomLaunchState             m_launchState;
+     bool                        m_isOnHost            = false;
+     bool                        m_hasMap              = false;

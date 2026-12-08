@@ -1,0 +1,112 @@
+diff --git a/Protocol.h b/Protocol.h
+index fed5b97..d416516 100644
+--- a/Protocol.h
++++ b/Protocol.h
+@@ -332,12 +332,10 @@ struct CSPreJoinRoomPacket {
+     char roomName[32];
+     char hostName[32];
+     char clientId[64];
+-    char passWord[16]; // 可选字段：旧客户端可不带；含结尾 '\0'，有效密码最长 15
++    char passWord[16]; // 密码字段（无密房填全 0；含结尾 '\0'，有效密码最长 15）
+ };
+ 
+-// 不含 passWord 的基础载荷长度，用于兼容旧客户端
+-static constexpr quint16 kCSPreJoinRoomPacketBaseSize =
+-        sizeof(quint8) + 32 + 32 + 32 + 64;
++static_assert(sizeof(CSPreJoinRoomPacket) == 177, "CSPreJoinRoomPacket wire size changed");
+ 
+ struct SCPreJoinRoomPacket {
+     quint32 roomId; // 成功时填目标房间 roomId，否则填 0
+@@ -349,19 +347,13 @@ struct SCPreJoinRoomPacket {
+ };
+ 
+ struct CSRoomPingPacket {
+-    union {
+-        quint64 probeId;
+-        quint64 clientSendTime; // 兼容旧字段名，线上内容现在是探测 ID
+-    };
++    quint64 probeId;
+     char targetHostName[32];
+     char targetClientId[64];
+ };
+ 
+ struct SCRoomPongPacket {
+-    union {
+-        quint64 probeId;
+-        quint64 clientSendTime; // 兼容旧字段名，线上内容现在是探测 ID
+-    };
++    quint64 probeId;
+     quint8 currentPlayers;
+     quint8 maxPlayers;
+     char targetHostName[32];
+diff --git a/hooker/war3hook_ipc.cpp b/hooker/war3hook_ipc.cpp
+index f9d4cd8..adfdaac 100644
+--- a/hooker/war3hook_ipc.cpp
++++ b/hooker/war3hook_ipc.cpp
+@@ -1889,7 +1889,7 @@ bool sendPreJoinOverGameSocket(SOCKET s)
+ 
+     // 2. 填充协议头
+     header->magic      = PROTOCOL_MAGIC;            // 0xF801
+-    header->version    = PROTOCOL_VERSION;          // 0x01
++    header->version    = PROTOCOL_VERSION;          // 0x02
+     header->command    = C_S_PREJOINROOM;           // 0x14
+     header->sessionId  = g_pSharedData->sessionId;
+     header->seq        = ++g_gameSocketSeq;
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index 47ee927..733888a 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -2134,6 +2134,21 @@ void NetworkManager::sendCommandMessage(const QString &userName,
+                    ? 0
+                    : RoomManager::instance().currentRoomId();
+ 
++  const bool isLeaveCmd = (command.compare("/leave", Qt::CaseInsensitive) == 0);
++  const bool isCreatingUnhost =
++      (command.compare("/unhost", Qt::CaseInsensitive) == 0) &&
++      (RoomManager::instance().isCreating() ||
++       RoomManager::instance().isCreateProcessing());
++  if (pkt.roomId == 0 && commandNeedInRoom(command) && !isLeaveCmd &&
++      !isCreatingUnhost) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("⛔ [Bot 指令拦截] 在房命令 %1 触发时 currentRoomId==0，已阻止发送")
++            .arg(command),
++        0, true);
++    return;
++  }
++
+   // 5. 树状日志记录
+   DebugHelper::recordTreeLog(
+       logFile, QString("┌─ 📤 [Bot 指令] 发送 C_S_COMMAND: %1").arg(command),
+@@ -5833,7 +5848,7 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
+     emit gameStateChanged(newState, syncRoomName, syncHostName);
+ 
+     // 4. 【多机器人隔离核心】：判断当前状态包是否属于我所在的房间
+-    // 阶段 4 (E-26)：优先按 roomId 精确匹配；仅在 roomId 为 0（旧端或建房确认前）时回退房名匹配
++    // 优先按 roomId 精确匹配；仅在 roomId 为 0（建房确认前等过渡窗口）时回退房名匹配
+     const quint32 myRoomId = RoomManager::instance().currentRoomId();
+     QString myCurrentRoom = RoomManager::instance().roomName();
+     if (myCurrentRoom.isEmpty() && RoomManager::instance().isCreating()) {
+@@ -11089,7 +11104,8 @@ bool NetworkManager::commandNeedInRoom(const QString &command) {
+       "/l",        // 设置游戏延迟简写
+       "/mute",     // 房间全局/单人禁言
+       "/unmute",   // 解除禁言
+-      "/swapall"   // 阵营一键互换/全员换位
++      "/swapall",  // 阵营一键互换/全员换位
++      "/roomset"   // 热更新房间设置
+   };
+ 
+   return s_roomRequiredCommands.contains(cmd);
+diff --git a/managers/RoomManager.h b/managers/RoomManager.h
+index 5b3c6ba..412b442 100644
+--- a/managers/RoomManager.h
++++ b/managers/RoomManager.h
+@@ -290,7 +290,7 @@ public:
+     /** 拉取单人完整战绩（player_stats.php 签名鉴权）+ 认证状态 */
+     Q_INVOKABLE void fetchDetailedPlayerStats(const QString &userName);
+ 
+-    // 阶段 2：当前房间 roomId（跨线程读写统一由 m_stateLock 保护，0 表示无房间或旧端未携带）
++    // 当前房间 roomId（跨线程读写统一由 m_stateLock 保护，0 表示无房间或尚未收到建房/入房确认）
+     quint32 currentRoomId() const;
+     bool isRetiredRoomId(quint32 roomId) const;
+     Q_INVOKABLE void setCurrentRoomId(quint32 roomId, const QString &reason = QString(), bool retireOld = true);

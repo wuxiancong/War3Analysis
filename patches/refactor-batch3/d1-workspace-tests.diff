@@ -1,0 +1,102 @@
+diff --git a/Scripts/Test-StateRefactor.ps1 b/Scripts/Test-StateRefactor.ps1
+index ad4d490..dc4d6b7 100644
+--- a/Scripts/Test-StateRefactor.ps1
++++ b/Scripts/Test-StateRefactor.ps1
+@@ -363,16 +363,21 @@ if ($Only -contains 'botperm') {
+         $botShort = Get-NewLog $mShort 'bot'
+         $mLegacy = Get-LogMark
+         $proc.StandardInput.WriteLine("roomid 0"); $proc.StandardInput.WriteLine("cmd /unhost"); $proc.StandardInput.Flush()
++        Start-Sleep 2
++        $botLegacy = Get-NewLog $mLegacy 'bot'
++        $mAuto = Get-LogMark
++        $proc.StandardInput.WriteLine("roomid auto"); $proc.StandardInput.WriteLine("cmd /unhost"); $proc.StandardInput.Flush()
+         Start-Sleep 3
+         $proc.StandardInput.WriteLine("quit"); $proc.StandardInput.Close()
+         if (-not $proc.WaitForExit(10000)) { try { $proc.Kill() } catch {} }
+         $bcOut = $outTask.GetAwaiter().GetResult() + "`n" + $errTask.GetAwaiter().GetResult()
+-        $botLegacy = Get-NewLog $mLegacy 'bot'
++        $botAuto = Get-NewLog $mAuto 'bot'
+         "  fakeHostG1 RECV: $((($bcOut -split "`r?`n") | Where-Object { $_ -match 'RECV' } | Select-Object -First 8) -join ' ; ')"
+         Check 'G1-B' '房主带错误 roomId 发 /unhost 收到 ERR_ROOM_EXPIRED(37)' ($bcOut -match 'S_C_ERROR.*code=37') ''
+         Check 'G1-B' 'Bot 日志记录拒绝过时指令（未提前解散）' ($botBad -match '过时指令' -and $botBad -notmatch '房间已解散') ''
+         Check 'G1-C' '协议 0x02：321B 短包（旧布局）按长度不足丢弃，房间未解散' ($botShort -match 'C_S_COMMAND 长度异常: 321' -and $botShort -notmatch "房间解绑[^`n]*$g1Room") ''
+-        Check 'G1-C' 'roomId=0 的完整包 /unhost 正常解散房间' ($botLegacy -match "房间解绑[^`n]*$g1Room") ''
++        Check 'G1-C' 'RF-05：roomId=0 在房命令 /unhost 被拒绝（ERR_ROOM_EXPIRED），房间未解散' ($botLegacy -match '过时指令.*roomId=0' -and $botLegacy -notmatch "房间解绑[^`n]*$g1Room") ''
++        Check 'G1-C' 'RF-05：roomid auto 携带有效 roomId 发 /unhost 正常解散房间' ($botAuto -match "房间解绑[^`n]*$g1Room") ''
+     }
+ }
+ 
+diff --git a/Scripts/Test-Batch2Concurrency.ps1 b/Scripts/Test-Batch2Concurrency.ps1
+index 4456122..eca2635 100644
+--- a/Scripts/Test-Batch2Concurrency.ps1
++++ b/Scripts/Test-Batch2Concurrency.ps1
+@@ -15,6 +15,7 @@
+       6. MirrorConsistency  : Repeated poolstatus + mirrordump, asserting mismatch=0 at end
+       7. DuplicateHostRace  : Two fake players send /host with the same room name at the same instant; exactly one
+                               room is created, the other gets ERR_GAME_NAME_EXISTS (11) from the in-flight name check
++      8. RoomIdStrict       : RF-05 strict roomId check: roomId=0 /unhost rejected with ERR_ROOM_EXPIRED(37), roomid auto /unhost succeeds, roomId=0 /leave allowed
+     Global assertions:
+       - Zero Qt cross-thread warnings in War3Bot log
+       - War3Bot PID unchanged throughout the run (no crash/exit)
+@@ -27,7 +28,7 @@ param(
+     [int]$Workers = 3,
+     [int]$RoomSetIterations = 12,
+     [string]$ToggleAccount = 'TestBot01',
+-    [string[]]$Only = @('MultiRoomChurn', 'RoomSetPreJoinRace', 'StartUnhostRace', 'PoolOpsUnderLoad', 'CreateFailRecovery', 'DuplicateHostRace', 'MirrorConsistency')
++    [string[]]$Only = @('MultiRoomChurn', 'RoomSetPreJoinRace', 'StartUnhostRace', 'PoolOpsUnderLoad', 'CreateFailRecovery', 'DuplicateHostRace', 'RoomIdStrict', 'MirrorConsistency')
+ )
+ 
+ $ErrorActionPreference = 'Stop'
+@@ -505,6 +506,52 @@ if ($Only -contains 'DuplicateHostRace') {
+     Check 'S7 rejection came from the in-flight name check (not a post-create bind)' ($s7InFlight -ge 1) "inFlightHits=$s7InFlight"
+ }
+ 
++# ---------------- Scenario 8: RoomIdStrict (RF-05) ----------------
++if ($Only -contains 'RoomIdStrict') {
++    Write-Output '== S8: RoomIdStrict (RF-05: roomId=0 /unhost rejected, roomid auto /unhost succeeds, roomId=0 /leave allowed) =='
++    $s8Mark = Get-LogMark
++    $ridBase = "B2Rid$RunTag"
++    $ridFull = "[AP83] $ridBase"
++    $pl8 = Start-InteractivePlayer 'B2RidHost' "cid-b2-ridhost-$RunTag"
++    Start-Sleep -Seconds 1
++
++    Send-PlayerLines $pl8 @("cmd /host AP83 $ridBase")
++    $s8Created = Wait-BotLog $s8Mark ([regex]::Escape($ridFull)) 12
++    Check 'S8 precondition: room created for RoomIdStrict' ([bool]$s8Created) "room=$ridFull"
++
++    $mZero = Get-LogMark
++    Send-PlayerLines $pl8 @("room $ridFull", "roomid 0", "cmd /unhost")
++    Start-Sleep -Seconds 2
++    $botZero = Get-NewBotLog $mZero 'war3bot.log'
++
++    $mAuto = Get-LogMark
++    Send-PlayerLines $pl8 @("roomid auto", "cmd /unhost")
++    $s8Unbound = Wait-BotLog $mAuto "房间解绑[^`n]*$([regex]::Escape($ridBase))" 10
++
++    # Second room to verify /leave with roomId=0 is still allowed
++    $lvBase = "B2RidLv$RunTag"
++    $lvFull = "[AP83] $lvBase"
++    $mLvCreate = Get-LogMark
++    Send-PlayerLines $pl8 @("room ", "roomid auto", "cmd /host AP83 $lvBase")
++    $s8LvCreated = Wait-BotLog $mLvCreate ([regex]::Escape($lvFull)) 12
++    $mLvZero = Get-LogMark
++    Send-PlayerLines $pl8 @("room $lvFull", "roomid 0", "cmd /leave")
++    Start-Sleep -Seconds 2
++    $botLvZero = Get-NewBotLog $mLvZero 'war3bot.log'
++    # Clean up if host /leave left the room open or already dissolved
++    Send-PlayerLines $pl8 @("roomid auto", "cmd /unhost")
++    Start-Sleep -Seconds 1
++    $outS8 = Stop-InteractivePlayer $pl8 15000
++
++    $code37Hit = ($outS8 -match '\[RECV\] S_C_ERROR .*?code=37\b')
++    $zeroRejectedLog = ($botZero -match '过时指令.*roomId=0')
++    $zeroNotUnbound = ($botZero -notmatch "房间解绑[^`n]*$([regex]::Escape($ridBase))")
++    $lvNotRejected = ($botLvZero -notmatch '过时指令.*roomId=0')
++    Check 'S8 roomId=0 /unhost rejected with ERR_ROOM_EXPIRED(37) and room intact' ($code37Hit -and $zeroRejectedLog -and $zeroNotUnbound) "code37=$code37Hit log=$zeroRejectedLog intact=$zeroNotUnbound"
++    Check 'S8 roomid auto /unhost succeeded' ([bool]$s8Unbound) "room=$ridFull"
++    Check 'S8 roomId=0 /leave allowed (not rejected)' ([bool]$s8LvCreated -and $lvNotRejected) "lvCreated=$([bool]$s8LvCreated) notRejected=$lvNotRejected"
++}
++
+ # ---------------- Scenario 6: MirrorConsistency & Global Assertions ----------------
+ if ($Only -contains 'MirrorConsistency') {
+     Write-Output '== S6: MirrorConsistency & Global Assertions =='
