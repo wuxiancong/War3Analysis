@@ -1,0 +1,69 @@
+diff --git a/managers/RoomManager.cpp b/managers/RoomManager.cpp
+index bc0be22..f0c2c6f 100644
+--- a/managers/RoomManager.cpp
++++ b/managers/RoomManager.cpp
+@@ -512,7 +512,13 @@ void RoomManager::cleanup(bool force)
+     emit isOnHostChanged(m_isOnHost);
+     emit runtimeModeChanged(m_runtimeMode);
+     emit effectiveModeChanged(effectiveMode());
++    // N-4：主动通知 NetworkManager 清理已离开房间的 m_roomGameStates 缓存（含 m_lastRoomName 别名），
++    // 不再依赖可能被退役 roomId 过滤的离房回执
+     emit clearGameState(roomToClear);
++    const QString lastRoomToClear = m_lastRoomName.trimmed();
++    if (!lastRoomToClear.isEmpty() && lastRoomToClear.compare(roomToClear, Qt::CaseInsensitive) != 0) {
++        emit clearGameState(lastRoomToClear);
++    }
+     emit isLaunchFailedChanged(false);
+     emit isLaunchingChanged(false);
+     emit isReplacingSlotChanged(false);
+@@ -651,12 +657,17 @@ void RoomManager::requestPreJoin(const QString &host, quint16 port, const QStrin
+     }
+     {
+         QWriteLocker locker(&m_stateLock);
+-        if (m_currentRoomId != 0) {
+-            retireRoomIdLocked(m_currentRoomId);
+-        }
+-        m_currentRoomId = 0;
+         m_gameSlots.clear();
+     }
++    // R-4：房主自进刚刚建好的房间时保留已由 ENTER_ROOM / MSG_HOST_CREATED_GAME 置位的 roomId；
++    // 否则仅清 0、不退役（离房时 cleanup 已退役过），避免 70ms 窗口内误丢目标房间的下行消息
++    const bool isHostSelfPreJoin =
++        (currentRoomId() != 0 &&
++         hostName.compare(userName, Qt::CaseInsensitive) == 0 &&
++         (m_isCreating || m_isCreateProcessing));
++    if (!isHostSelfPreJoin && currentRoomId() != 0) {
++        setCurrentRoomId(0, QStringLiteral("RequestPreJoin"), false);
++    }
+     {
+         QMutexLocker locker(&m_playerNamesMutex);
+         m_playerNames.clear();
+@@ -1924,13 +1935,13 @@ bool RoomManager::isRetiredRoomId(quint32 roomId) const
+     return m_retiredRoomIds.contains(roomId);
+ }
+ 
+-void RoomManager::setCurrentRoomId(quint32 roomId, const QString &reason)
++void RoomManager::setCurrentRoomId(quint32 roomId, const QString &reason, bool retireOld)
+ {
+     quint32 oldRoomId = 0;
+     {
+         QWriteLocker locker(&m_stateLock);
+         oldRoomId = m_currentRoomId;
+-        if (oldRoomId != 0 && oldRoomId != roomId) {
++        if (retireOld && oldRoomId != 0 && oldRoomId != roomId) {
+             retireRoomIdLocked(oldRoomId);
+         }
+         if (roomId != 0) {
+diff --git a/managers/RoomManager.h b/managers/RoomManager.h
+index 0635d82..c22be91 100644
+--- a/managers/RoomManager.h
++++ b/managers/RoomManager.h
+@@ -267,7 +267,7 @@ public:
+     // 阶段 2：当前房间 roomId（跨线程读写统一由 m_stateLock 保护，0 表示无房间或旧端未携带）
+     quint32 currentRoomId() const;
+     bool isRetiredRoomId(quint32 roomId) const;
+-    Q_INVOKABLE void setCurrentRoomId(quint32 roomId, const QString &reason = QString());
++    Q_INVOKABLE void setCurrentRoomId(quint32 roomId, const QString &reason = QString(), bool retireOld = true);
+ 
+ 
+     JoinSource                  joinSource() const { return m_joinSource; }

@@ -428,3 +428,121 @@ War3Bot 分支 `state-phase1`（基于 `0ef17bf`），叠加 1a→1f + c-protoco
 - 每步核对：离房后 roomId 清零；新房 roomId 与之前所有房间都不同；新房 8 秒后仍在。
 - 结果：两次 3 轮全部 PASS（roomId 依次为 0x80001、0x50001、0x60001、0x90001 / 0xA0001、0xC0001、0xD0001、0x10002，最后一个是 Bot-1 复用后的第 2 代），Bot 侧所有房间都正常解散，空闲池恢复。
 - 观察：Launcher 本地 cleanup 断开 vSocket 时，Bot 已因"房主离开且无继承人"解散房间；随后到达的 `/unhost`（roomId 0）被忽略，因此看不到 UNHOST 回执。这与界面按钮的行为一致。
+
+## 11. 阶段 3 审核（Gemini 交付 `patches/state-phase3/`，审核：Claude Opus 5.5，2026-12-07）
+
+目的：审核 Launcher 房间状态机重构（RoomPhase + `transition()`）及 Bot 残留项。基线 Launcher `8bc82ae`、Bot `2d3bc40`。
+
+### 11.1 编译
+
+在独立 worktree 中依次应用、每步单独编译（MSVC x86 Release）：
+
+| 步骤 | 内容 | 结果 |
+|---|---|---|
+| 3a | Bot：N-5 `ERR_NOT_ROOM_HOST` 带 roomId；`Client::resetGame` 先 `socket->disconnect(this)` | exit=0，0 错误 |
+| 3b | Launcher：R-4（自进新房保留 roomId，其余清 0 不退役）、N-4（cleanup 主动 `clearGameState` 含 `m_lastRoomName`） | exit=0，0 错误 |
+| 3c | Launcher：`RoomPhase` + `transition()`，删除 4 个 bool，旧 setter 转发 | exit=0，0 错误 |
+| 3d | Launcher：5 个属性去 WRITE，RoomComponent.qml 28 处写改意图调用 | exit=0，0 错误 |
+
+Gemini 自检只做了 `git apply --check`，以上编译为本轮补做。
+
+### 11.2 结论
+
+- 3a、3b：通过。
+- 3c：设计正确（单入口、锁内改相位、锁外发信号、派生属性只读），有 1 处必须修（P3-2）。
+- 3d：有 1 处必须修（P3-1），否则会出现"点退出房间但界面留在房间"。
+- 修完 P3-1、P3-2 后可应用并实机测试。
+
+### 11.3 问题
+
+**P3-1（必须修，3d）：显式离房被 cleanup 保护拦截，界面卡在房间。**
+
+- 原因：`RoomLaunchState::m_gameConnection` 在 `confirmHandover()` 置位后，InGame→InRoom 不会清掉它（只有 cleanup / launch fail / 控制链路断开才 reset）。
+- 旧代码：`exitRoomAction` 里 `cleanup(false)` 同样会被 `hasGameConnection()` 拦截，但 QML 随后强写 `isInRoom=false` 等，界面照样回大厅（状态分裂但用户无感）。
+- 3d 删掉了这些强写，于是：打完一局回到房间 → 点"退出房间" → `/leave` 已发出、Bot 已移除玩家 → C++ cleanup 被拦截 → 界面仍在房间。替换槽位期间（`isReplacingSlot`）同理。
+- 修法：用户/服务端明确离房的路径改为强制清理：
+  - `exitRoomAction` → `cleanupRoomUIState(true, true)`；
+  - `onUnhostCommandConfirmed`、`onRoomJoinedFailed`、`onRoomJoined(false)` 同样用 force。
+  - `onDisconnected` 已自带启动/对局保护，保持 `false`。
+  - 3c 已把 RC `leave` 改为 `cleanup(true)`，与此一致。
+
+**P3-2（必须修，3c）：非房间启动被白名单拦截，`RoomManager.isLaunching` 语义改变。**
+
+- `MainUIFunction::continueLaunchGame1`（登录页 / 匹配页 / 录像启动也走这里）在大厅调用 `setIsLaunching(true)`。白名单没有 Lobby→Launching，每次启动都打一条 🚫 日志，`isLaunching()` 保持 false。
+- 旧行为：`m_launchState.begin()` 使 `isLaunching()` 为 true。受影响：
+  - `NetworkDetector.cpp:107/151` 用它在启动期间抑制网络检测；
+  - `MainUIFunction::shouldReuseRunningWar3Process` 还 OR 了共享内存标志，基本不受影响。
+- `MainUIFunction.cpp` 是用户未提交的文件，不宜改它。
+- 修法（二选一）：
+  1. `setIsLaunching(true)` 在相位不在房间时退回旧行为：`m_launchState.begin()` + 发 `isLaunchingChanged`，并令 `isLaunching() = phase()==Launching || (phase()==Lobby && m_launchState.isLaunching())`。
+  2. 引入独立的"平台启动中"标志给非房间启动用，`isLaunching` 只表示房间启动。
+- 推荐 1（改动最小，保持外部语义）。
+
+**P3-3（建议）：InGame→Launching 不在白名单。**
+
+- `GAME_STATE_STARTING/LOADING` 若在 InGame 时到达（状态乱序，或两局之间未经 `GAME_STATE_INROOM`），会被拦截；旧代码会接受。
+- 影响小，且有 🚫 日志可查。实测若出现再加。
+
+**P3-4（说明）：跨线程 `transition()` 返回 true 仅代表"已投递"。**
+
+- 目前没有调用方依赖返回值，可接受。
+- `cleanup()` 本身没有线程转发：若在工作线程被调用，其余字段同步复位，相位稍后异步复位。现有调用点都在主线程，保持现状。
+
+**P3-5（3b 说明）：R-4 不退役旧 roomId。**
+
+- 正常离房时 cleanup 已退役旧 id，因此只影响"未经 cleanup 直接 PreJoin 另一房间"的窗口。窗口内本地 roomId 为 0，旧房迟到消息会通过过滤。
+- 概率低，可接受。
+
+### 11.4 实机测试计划（修完 P3-1/P3-2 后）
+
+- `Test-RoomFlow.ps1 -Rounds 3`（回归）。
+- Gemini 列出的 5 个场景：
+  - 建房取消；
+  - 加入失败；
+  - 启动中退出；
+  - 对局中杀 war3；
+  - 建房弹窗打开时 bnetd 断开。
+- 补充 P3-1 场景：进局 → 退回房间 → RC `leave`。
+- 检查 `room_phase.log` 中没有 🚫 拦截记录（启动阶段除外，需 P3-2 修好后为 0）。
+
+### 11.5 修复与实机结果（Claude Opus 5.5，2026-12-07）
+
+已把 3a 应用到 War3Bot 工作区、3b/3c/3d 应用到 War3Launcher 工作区（未提交），并做以下修复：
+
+- **P3-1**（`components/RoomComponent.qml`）：`exitRoomAction`、`onRoomJoined(false)`、`onRoomJoinedFailed`、`onUnhostCommandConfirmed` 改为 `cleanupRoomUIState(true, true)`。`onDisconnected` / `onNetworkDisconnected` 保持非强制。
+- **P3-2**（`managers/RoomManager.{h,cpp}`）：
+  - `setIsLaunching(true)` 在大厅类相位（Lobby / Creating / Joining）只置 `m_launchState` 标志并发出 `isLaunchingChanged`，不做相位迁移。
+  - `isLaunching() = phase==Launching || (大厅类相位 && m_launchState.isLaunching())`。
+  - `transition()` 新旧 launching 判断都按此公式计算。
+  - 只有离开房间时才 `m_launchState.reset()`；大厅类相位 → InRoom 时 `finishLaunch()`，清掉大厅启动标志。
+  - `setIsLaunching(false)` 兜底路径、`cleanup()`、`onNetworkDisconnected()` 补发 `isLaunchingChanged(false)`。
+  - `onNetworkDisconnected` 原先在 Launching 相位下漏发 `isReplacingSlotChanged(false)`（reset 早于 transition），一并修正。
+- **P3-6（实机发现，3c 回归）**：
+  - 旧 `"NetworkManager Revert To InRoom"` 是 `RoomLaunchState::fail(keepReplaceProtection)` 唯一的保护触发来源，3c 把它改名为 `NetworkManager::GAME_STATE_INROOM`。
+  - 后果：war3 回到房间时（槽位替换 / 已接管）会清掉 `m_gameConnection` / `m_replacingSlot` 保护，之后旧虚拟连接断开可能把玩家踢出房间。
+  - 修复：来源恢复为 `NetworkManager Revert To InRoom (GAME_STATE_INROOM)`。
+
+编译：Bot、Launcher 均 exit=0、0 错误；已同步到 `C:\War3Run\War3Launcher`。Bot 同步到 `C:\War3Run\War3Bot` 时 robocopy 返回 11 失败；用户运行的 Bot 来自 `D:\War3Run\War3Bot`，3a 未在实机中生效。
+
+实机（RemoteControl 自动化，脚本 `Test-RoomFlow.ps1` + 临时场景脚本）：
+
+| 场景 | 相位序列 | 结果 |
+|---|---|---|
+| 房间流程回归 3 轮 + 2 轮 | Lobby→Joining→InRoom→Lobby ×N，roomId 全部唯一 | PASS |
+| 建房中取消 | Lobby→Joining→InRoom→Lobby，8 s 后无残留 | PASS |
+| 启动中杀 war3 | InRoom→Launching→InRoom，仍在房间（可重新启动） | PASS |
+| 启动中离房 | InRoom→Launching→Lobby | PASS |
+| 对局中杀 war3 | …→Launching→InGame→Lobby（cleanup） | PASS（两次） |
+| `room_phase.log` 🚫 拦截 | 0 条 | PASS |
+
+未覆盖：
+- 加入失败：RC 无 join 命令。
+- 建房弹窗打开时 bnetd 断开：bnetd 归用户管。
+- P3-1 的"对局结束回房后离房"：需要正常打完一局。
+- P3-2 的登录页 / 匹配页启动：RC 不能触发。
+- 以上仅经代码审查。
+
+观察（与阶段 3 无关）：
+- 同一房间里启动中杀 war3 后再次 `/start`，新 war3 进不了房，120 s 启动保护到期后回到 InRoom。
+- bnetd 日志显示首次 `/start` 之后游戏列表为 "sent 0 of 0 games"：Bot 房间已进入启动态、从战网列表下架，新 war3 找不到房间。
+- Launcher 两次启动的日志一致，判断为 Bot / 战网侧原有限制（未在旧版本上复现确认）。

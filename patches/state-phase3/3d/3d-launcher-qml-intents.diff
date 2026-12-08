@@ -1,0 +1,269 @@
+diff --git a/components/RoomComponent.qml b/components/RoomComponent.qml
+index e41612e..d1a49c3 100644
+--- a/components/RoomComponent.qml
++++ b/components/RoomComponent.qml
+@@ -1129,7 +1129,7 @@ Item {
+             MessagePopupComponent.showConfirm(qsTr("检测到游戏正在运行，是否强制关闭并继续加入房间？"), function () {
+                 console.log("✅ 用户确认：强制关闭并加入");
+                 if (ProcessHelper.forceTerminateAllProcesses("war3.exe")) {
+-                    RoomManager.isInGame = false;
++                    RoomManager.notifyExitedGame("QML::joinRoomForceKill");
+                 }
+                 GameManager.cleanup();
+                 Qt.callLater(function () {
+@@ -1226,7 +1226,7 @@ Item {
+                 if (ProcessHelper.isProcessRunning("war3.exe")) {
+                     console.log("🛑 [UI] 秒退确认：强制结束 war3.exe");
+                     if (ProcessHelper.forceTerminateAllProcesses("war3.exe")) {
+-                        RoomManager.isInGame = false;
++                        RoomManager.notifyExitedGame("QML::exitRoomLaunchConfirm");
+                         RoomManager.isGameRunning = false;
+                     }
+                     GameManager.cleanup();
+@@ -1277,7 +1277,7 @@ Item {
+         }
+ 
+         // 主动点击返回大厅时，清理本地 UI 并退回房间列表
+-        RoomManager.isLaunching = false;
++        RoomManager.notifyLaunchStopped(false, "QML::exitRoomAction");
+         // cleanupRoomUIState();
+         cleanupRoomUIState(false, true);
+     }
+@@ -1297,7 +1297,7 @@ Item {
+ 
+             // 2. 物理杀掉游戏进程
+             if (ProcessHelper.forceTerminateAllProcesses("war3.exe")) {
+-                RoomManager.isInGame = false;
++                RoomManager.notifyExitedGame("QML::exitGameAction");
+             }
+             GameManager.cleanup();
+ 
+@@ -1317,7 +1317,7 @@ Item {
+         if (RoomManager.isLaunchFailed) {
+             console.log("🔄 [UI] 玩家点击 [重新启动]，正在重新调起游戏启动流程...");
+             RoomManager.isLaunchFailed = false;
+-            RoomManager.isLaunching = true;
++            RoomManager.requestStartLaunch("QML::handleReadyAction::retry");
+             RoomManager.launchProgress = 0.0;
+             RoomManager.launchStatusText = qsTr("启动中...");
+             GlobalConfig.silentMode = true;
+@@ -1351,7 +1351,7 @@ Item {
+ 
+         // 设置状态
+         RoomManager.isCreateProcessing = false;
+-        RoomManager.isJoining = false;
++        RoomManager.confirmEnteredRoom();
+         // 停止超时保护
+         safetyTimeoutTimer.stop();
+         roomComponent.resetChatCooldown();
+@@ -1368,27 +1368,14 @@ Item {
+         var keepCreateDialog = !force && RoomManager.isWar3Exiting && RoomManager.isCreating;
+         console.log("🧹 [UI彻底清理] 执行清空房间UI状态并退回列表大厅 (force=" + force + ", keepCreateDialog=" + keepCreateDialog + ")...");
+ 
+-        // 1. 将 force 参数透传给 C++
++        // 1. 将 force 参数透传给 C++（由 RoomManager::cleanup 统一复位所有业务状态与 RoomPhase）
+         RoomManager.cleanup(force);
+ 
+-        // 2. 清理 QML 属性与状态。退出 war3 / 战网重登期间保留创建游戏模态框和已填房名。
++        // 2. 仅清理 QML 侧草稿与本地 UI 状态（不再直接覆写 RoomManager 业务/阶段属性）。
++        //    退出 war3 / 战网重登期间保留创建游戏模态框已填房名。
+         if (!keepCreateDialog) {
+             RoomManager.sendName = "";
+-            RoomManager.isCreating = false;
+-        }
+-        RoomManager.roomName = "";
+-        RoomManager.isInRoom = false;
+-        RoomManager.isInGame = false;
+-        RoomManager.isJoining = false;
+-        RoomManager.isLaunching = false;
+-        RoomManager.isMapMissing = false;
+-        RoomManager.isEditingSettings = false;
+-        RoomManager.isVersionSwitching = false;
+-        RoomManager.isCreateProcessing = false;
+-        RoomManager.isChatPopupVisible = false;
+-        RoomManager.isScorePopupVisible = false;
+-        RoomManager.launchProgress = 0;
+-        RoomManager.launchStatusText = qsTr("开始游戏");
++        }
+ 
+         roomComponent.pendingRoomServerJoin = null;
+         roomComponent.roomServerSwitchReadyId = -1;
+@@ -2063,7 +2050,7 @@ Item {
+                 console.log("⚠ 触发房间名红框警告");
+                 if (createRoomView.opacity > 0) {
+                     console.log("🛠 [UI] 保留创建窗口供用户修改");
+-                    RoomManager.isCreating = true;
++                    RoomManager.beginCreateRoom();
+                     AnimationManager.startRoomNameError();
+                     createRoomNameInput.forceActiveFocus();
+                 } else {
+@@ -2135,7 +2122,7 @@ Item {
+                 roomComponent.forceHideSettingsView();
+                 console.log("✅ 准入检查通过，服务器同步名单: " + JSON.stringify(playerList));
+ 
+-                RoomManager.isLaunching = true;
++                RoomManager.requestStartLaunch("QML::onStartWar3Received");
+ 
+                 // 复用条件：war3 在跑 + 平台拉起 + 钩子已装 + isLaunching（普通/AI 共用）
+                 if (MainUIFunction.shouldReuseRunningWar3Process()) {
+@@ -2143,14 +2130,14 @@ Item {
+                     RoomManager.launchProgress = 1.0;
+                     RoomManager.launchStatusText = qsTr("运行中");
+                     RoomManager.isGameRunning = true;
+-                    RoomManager.isLaunching = false;
++                    RoomManager.notifyLaunchStopped(false, "QML::onStartWar3Received::reuseWar3");
+                 } else if (RoomManager.joinSource === RoomManager.War3Client && ProcessHelper.isProcessRunning("war3.exe")) {
+                     // 魔兽客户端列表进房：进程本就由游戏侧打开，跳过平台二次拉起
+                     console.log("☕ [启动过滤] War3Client 入局且 war3 已在运行，跳过平台调起");
+                     RoomManager.launchProgress = 1.0;
+                     RoomManager.launchStatusText = qsTr("运行中");
+                     RoomManager.isGameRunning = true;
+-                    RoomManager.isLaunching = false;
++                    RoomManager.notifyLaunchStopped(false, "QML::onStartWar3Received::war3ClientReuse");
+                 } else {
+                     console.log("🚀 [启动过滤] 执行物理调起（joinSource=" + RoomManager.joinSource + ", war3=" + ProcessHelper.isProcessRunning("war3.exe") + ", hook=" + MainUIFunction.isWar3HookPresent() + ")");
+                     GlobalConfig.silentMode = true;
+@@ -2158,7 +2145,7 @@ Item {
+                 }
+             } else {
+                 console.log("❌ 启动被拦截: " + errorMsg);
+-                RoomManager.isLaunching = false;
++                RoomManager.notifyLaunchStopped(false, "QML::onStartWar3Received::rejected");
+                 RoomManager.launchProgress = 0.0;
+                 if (RoomManager.isOnHost) {
+                     RoomManager.launchStatusText = qsTr("开始游戏");
+@@ -2223,8 +2210,8 @@ Item {
+                     heroPickView.pendingHeroPickId = -1;
+             }
+             if (GameManager.isHeroPicking && !RoomManager.isInGame) {
+-                console.log("🔄 [状态自动纠偏] 选人开始，同步置 RoomManager.isInGame = true");
+-                RoomManager.setIsInGame(true, "GameManager::onIsHeroPickingChanged");
++                console.log("🔄 [状态自动纠偏] 选人开始，同步推进 RoomPhase::InGame");
++                RoomManager.notifyEnteredGame("GameManager::onIsHeroPickingChanged");
+             }
+ 
+             if (GameManager.isHeroPicking) {
+@@ -2264,8 +2251,8 @@ Item {
+ 
+         function onIsHeroWaitingChanged() {
+             if (GameManager.isHeroWaiting && !RoomManager.isInGame) {
+-                console.log("🔄 [状态自动纠偏] 进入等待阶段，同步置 RoomManager.isInGame = true");
+-                RoomManager.setIsInGame(true, "GameManager::onIsHeroWaitingChanged");
++                console.log("🔄 [状态自动纠偏] 进入等待阶段，同步推进 RoomPhase::InGame");
++                RoomManager.notifyEnteredGame("GameManager::onIsHeroWaitingChanged");
+             }
+         }
+ 
+@@ -2275,8 +2262,8 @@ Item {
+             heroPickView.pendingHeroPickId = -1;
+             heroPickView.confirmedLocalHeroId = -1;
+             if (!RoomManager.isInGame) {
+-                console.log("🔄 [状态自动纠偏] 收到 heroWaitTimerStart，同步置 RoomManager.isInGame = true");
+-                RoomManager.setIsInGame(true, "GameManager::onHeroWaitTimerStart");
++                console.log("🔄 [状态自动纠偏] 收到 heroWaitTimerStart，同步推进 RoomPhase::InGame");
++                RoomManager.notifyEnteredGame("GameManager::onHeroWaitTimerStart");
+             }
+         }
+ 
+@@ -2509,7 +2496,7 @@ Item {
+             console.log("状态校验：非启动流程检测到游戏运行，弹出清理请求");
+             MessagePopupComponent.showConfirm(qsTr("检测到游戏正在运行，为避免启动冲突并确保功能生效，是否强制关闭当前进程？"), function () {
+                 if (ProcessHelper.forceTerminateAllProcesses("war3.exe")) {
+-                    RoomManager.isInGame = false;
++                    RoomManager.notifyExitedGame("QML::delayAskTimerForceKill");
+                 }
+                 GameManager.cleanup();
+             }, function () {
+@@ -2568,7 +2555,7 @@ Item {
+                 return;
+             console.log("启动进度:", percent, "% - ", status);
+             if (percent === 0) {
+-                RoomManager.isLaunching = false;
++                RoomManager.notifyLaunchStopped(false, "QML::onLaunchProgress::0");
+                 RoomManager.isGameRunning = false;
+                 RoomManager.launchProgress = 0.0;
+                 RoomManager.launchStatusText = qsTr("开始游戏");
+@@ -2613,7 +2600,6 @@ Item {
+                     RoomManager.isGameRunning = false;
+                 } else if (!RoomManager.isInRoom) {
+                     RoomManager.isGameRunning = false;
+-                    RoomManager.isInGame = false;
+                     RoomManager.launchProgress = 0.0;
+                     RoomManager.launchStatusText = qsTr("开始游戏");
+                 } else if (!RoomManager.isLaunching) {
+@@ -2652,7 +2638,7 @@ Item {
+             // 普通/AI 共用：仅当平台拉起 + 钩子已装 + isLaunching 时复用，不弹窗
+             if (MainUIFunction.shouldReuseRunningWar3Process()) {
+                 console.log("☕ [启动复用] 平台 war3+钩子会话有效，跳过确认弹窗与二次启动");
+-                RoomManager.isLaunching = false;
++                RoomManager.notifyLaunchStopped(false, "QML::onAskToTerminateProcessWhenLaunch::reuse");
+                 RoomManager.isGameRunning = true;
+                 RoomManager.launchProgress = 1.0;
+                 RoomManager.launchStatusText = qsTr("运行中");
+@@ -2663,7 +2649,7 @@ Item {
+                 MainUIFunction.forceKillAndLaunch();
+             }, function () {
+                 console.log("用户取消启动，由于游戏已在运行，更新UI为运行中状态");
+-                RoomManager.isLaunching = false;
++                RoomManager.notifyLaunchStopped(false, "QML::onAskToTerminateProcessWhenLaunch::cancel");
+                 RoomManager.isGameRunning = true;
+                 RoomManager.launchProgress = 1.0;
+                 RoomManager.launchStatusText = qsTr("运行中");
+@@ -4452,7 +4438,7 @@ Item {
+                                         AnimationManager.stopRoomNameError();
+ 
+                                         // 5. 激活创建视图
+-                                        RoomManager.isCreating = true;
++                                        RoomManager.beginCreateRoom();
+ 
+                                         console.log("│   └─ ✅ 状态已重置，创建弹窗已弹出");
+                                     }
+@@ -5151,14 +5137,14 @@ Item {
+                                 interval: 150
+                                 repeat: false
+                                 onTriggered: {
+-                                    RoomManager.isLaunching = true;
++                                    RoomManager.requestStartLaunch("QML::launchGameTimer");
+                                     RoomManager.launchProgress = 0.0;
+                                     RoomManager.launchStatusText = qsTr("启动中...");
+                                     roomComponent.forceHideSettingsView();
+                                     var finalRoomName = RoomManager.roomName;
+                                     if (finalRoomName === "") {
+                                         console.log("❌ [UI] 启动失败：未能获取到有效的房间名");
+-                                        RoomManager.isLaunching = false;
++                                        RoomManager.notifyLaunchStopped(false, "QML::launchGameTimer::emptyRoomName");
+                                         return;
+                                     }
+                                     NetworkManager.sendStartWar3(finalRoomName);
+@@ -7632,7 +7618,7 @@ Item {
+                     var flag = fromEsc ? NetworkManager.Flag_QmlCreateCancelEsc : NetworkManager.Flag_QmlCreateCancelBtn;
+                     exitRoomAction(flag);
+                 }
+-                RoomManager.isCreating = false;
++                RoomManager.cancelCreateRoom();
+                 AnimationManager.stopRoomNameError();
+                 roomComponent.popAndRestoreFocus();
+             }
+diff --git a/managers/RoomManager.h b/managers/RoomManager.h
+index bc6eb2e..8c6f354 100644
+--- a/managers/RoomManager.h
++++ b/managers/RoomManager.h
+@@ -179,13 +179,13 @@ class RoomManager : public QObject {
+     Q_PROPERTY(quint32 serverMapCrc READ serverMapCrc NOTIFY serverMapCrcChanged)
+     Q_PROPERTY(bool isWar3Exiting READ isWar3Exiting NOTIFY isWar3ExitingChanged)
+     Q_PROPERTY(RoomPhase phase READ phase NOTIFY phaseChanged)
+-    Q_PROPERTY(bool isInGame READ isInGame WRITE setIsInGame NOTIFY isInGameChanged)
+-    Q_PROPERTY(bool isInRoom READ isInRoom WRITE setIsInRoom NOTIFY isInRoomChanged)
++    Q_PROPERTY(bool isInGame READ isInGame NOTIFY isInGameChanged)
++    Q_PROPERTY(bool isInRoom READ isInRoom NOTIFY isInRoomChanged)
+     Q_PROPERTY(bool isOnHost READ isOnHost WRITE setIsOnHost NOTIFY isOnHostChanged)
+     Q_PROPERTY(bool isReplacingSlot READ isReplacingSlot NOTIFY isReplacingSlotChanged)
+-    Q_PROPERTY(bool isJoining READ isJoining WRITE setIsJoining NOTIFY isJoiningChanged)
+-    Q_PROPERTY(bool isCreating READ isCreating WRITE setIsCreating NOTIFY isCreatingChanged)
+-    Q_PROPERTY(bool isLaunching READ isLaunching WRITE setIsLaunching NOTIFY isLaunchingChanged)
++    Q_PROPERTY(bool isJoining READ isJoining NOTIFY isJoiningChanged)
++    Q_PROPERTY(bool isCreating READ isCreating NOTIFY isCreatingChanged)
++    Q_PROPERTY(bool isLaunching READ isLaunching NOTIFY isLaunchingChanged)
+     Q_PROPERTY(bool isMapMissing READ isMapMissing WRITE setIsMapMissing NOTIFY isMapMissingChanged)
+     Q_PROPERTY(bool isGameRunning READ isGameRunning WRITE setIsGameRunning NOTIFY isGameRunningChanged)
+     Q_PROPERTY(bool isLaunchFailed READ isLaunchFailed WRITE setIsLaunchFailed NOTIFY isLaunchFailedChanged)

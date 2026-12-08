@@ -1,0 +1,40 @@
+diff --git a/src/botmanager.cpp b/src/botmanager.cpp
+index 5d77d1d..6420b00 100644
+--- a/src/botmanager.cpp
++++ b/src/botmanager.cpp
+@@ -3810,7 +3810,7 @@ void BotManager::onBotCommandReceived(const QString &clientId, const QString &us
+                 LOG_WARNING(QString("│   🚫 [权限拦截] 非房主成员 %1 (CID: %2) 试图执行房主命令 %3，已拒绝")
+                                 .arg(userName, clientId, trimmedCommand));
+                 NetManager::instance()->sendMessageToClient(clientId, S_C_ERROR, ERR_NOT_ROOM_HOST, 0,
+-                                                            makeErrorTraceTag(flag, trimmedCommand));
++                                                            makeErrorTraceTag(flag, trimmedCommand), false, memberBot->currentRoomId());
+                 return;
+             }
+         }
+@@ -3892,7 +3892,7 @@ void BotManager::onBotCommandReceived(const QString &clientId, const QString &us
+                             .arg(userName, clientId).arg(bot->id));
+             if (NetManager::instance()) {
+                 NetManager::instance()->sendMessageToClient(clientId, S_C_ERROR, ERR_NOT_ROOM_HOST, 0,
+-                                                            makeErrorTraceTag(flag, trimmedCommand));
++                                                            makeErrorTraceTag(flag, trimmedCommand), false, bot->currentRoomId());
+             }
+             return;
+         }
+diff --git a/src/client.cpp b/src/client.cpp
+index 8d5e98c..2217910 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -4270,11 +4270,12 @@ void Client::resetGame(const QString &stopReason)
+         saveAllPlayerMatchLogs();
+     }
+ 
+-    // 3. 清理玩家连接
++    // 3. 清理玩家连接（先解绑到 this 的信号，防止 disconnectFromHost 同步触发 onPlayerDisconnected -> handlePlayerLeave 走多余的房主继承）
+     if (!m_playerSockets.isEmpty()) {
+         LOG_INFO(QString("│   ├─ 🔌 正在释放 %1 个玩家 Socket").arg(m_playerSockets.size()));
+         for (auto socket : qAsConst(m_playerSockets)) {
+             if (socket) {
++                socket->disconnect(this);
+                 socket->disconnectFromHost();
+                 socket->deleteLater();
+             }
