@@ -1,0 +1,390 @@
+diff --git a/include/bot.h b/include/bot.h
+index da845f0..691ca20 100644
+--- a/include/bot.h
++++ b/include/bot.h
+@@ -83,8 +83,13 @@ public:
+     quint32 osThreadId             = 0;
+     int     m_reconnectAttempts    = 0;
+     bool    m_reconnectPending     = false;
++    bool    m_autoReconnectDisabled = false;
+     static constexpr int MAX_RECONNECT_DELAY_MS = 30000;
+ 
++    // BNET SRP 登录认证失败原因共享常量（与 Client::handleBNETTcpPacket 0x54 状态码 0x02/0x0D 对应）
++    static QString authFailWrongPassword()   { return QStringLiteral("密码错误"); }
++    static QString authFailAccountNotFound() { return QStringLiteral("账号不存在"); }
++
+     QString displayName = "CC.Dota.XXX";
+ 
+     QString lastGameCreateFailReason;
+@@ -228,6 +233,7 @@ public slots:
+     void onBotResetGameCreateInfo(QPointer<Bot> targetBot);
+     void onBotRequestAudit(QPointer<Bot> targetBot, quint32 index);
+     void onBotConnectToHost(QPointer<Bot> targetBot, const QString &server, quint16 port);
++    void onBotSetAutoReconnectEnabled(QPointer<Bot> targetBot, bool enabled);
+     void onBotUnhost(QPointer<Bot> targetBot, const QString &clientId, const QString &userName);
+     void onBotResetGame(QPointer<Bot> targetBot, const bool disconnectFlag, const QString &reason = "", const bool isForceReset = false);
+     void onBotCreateGame(QPointer<Bot> targetBot, quint16 generation, const QString &clientId, const QString &hostName, const QString &gamename, const QString &gameMode, CommandSource commandSource, const bool isSolo, const QString &displayName = "CC.Dota.XXX", const QString &passWord = "");
+diff --git a/include/botmanager.h b/include/botmanager.h
+index d9a673e..f3cc95d 100644
+--- a/include/botmanager.h
++++ b/include/botmanager.h
+@@ -168,6 +168,7 @@ signals:
+     void swapSelfSlot(const Client *targetClient, const QString &clientId, const QString &userName);
+     void replaceSlot(const Client *targetClient, const QString &clientId, const QString &userName);
+     void connectToHost(QPointer<Bot> targetBot, const QString &server, const quint16 port);
++    void setAutoReconnectEnabled(QPointer<Bot> targetBot, bool enabled);
+     void unhost(QPointer<Bot> targetBot, const QString &clientId, const QString &userName);
+     void setGameTickInterval(const Client *targetClient, const quint16 value);
+     void showInformation(const QString &userName, const QString &information);
+@@ -240,6 +241,15 @@ private:
+     void setupBotConnections(QPointer<Bot> bot);
+     void dispatchPendingGameRequests();
+     void ensureIdleBotCapacity();
++    struct QuarantinedBotInfo {
++        QString reason;
++        qint64  quarantinedAtMs = 0;
++    };
++
++    static bool isPermanentAuthFailure(const QString &reason);
++    void quarantineBot(quint32 botId, const QString &reason);
++    void clearBotQuarantine(quint32 botId);
++    void checkDroppedBotTimeouts();
+     void noteBotDropped(quint32 botId);
+     void pruneDestroyedBotFromPools(quint32 botId, const QString &reason = QString());
+     void purgeBotFromAllPools(QPointer<Bot> targetBot, const QString &reason = QString());
+@@ -274,6 +284,9 @@ private:
+     QSet<quint32>                           m_droppedBotIds;              // 在线后掉线、尚未恢复的 Bot
+     int                                     m_droppedBotPeak              = 0; // 本轮掉线峰值（用于恢复进度）
+     QSet<quint32>                           m_manualOfflineBotIds;        // 管理员手动下线的 Bot
++    QHash<quint32, QuarantinedBotInfo>      m_quarantinedBots;            // 永久失败/持续超时被隔离的 Bot（不计入在途容量）
++    QHash<quint32, qint64>                  m_droppedTimerStartMs;        // 风暴保护解除后的掉线计时起点
++    static constexpr qint64                 DROPPED_QUARANTINE_TIMEOUT_MS = 5 * 60 * 1000; // 5 分钟持续重连失败上限
+ 
+     int                                     m_currentFileIndex            = 0;
+     quint32                                 m_currentAccountIndex         = 0;
+diff --git a/src/bot.cpp b/src/bot.cpp
+index 0b237b7..3f951d6 100644
+--- a/src/bot.cpp
++++ b/src/bot.cpp
+@@ -41,6 +41,7 @@ Bot::Bot(quint32 id, QString userName, QString passWord)
+     connect(BotManager::instance(), &BotManager::createGame, this, &Bot::onBotCreateGame, Qt::QueuedConnection);
+     connect(BotManager::instance(), &BotManager::setupClient, this, &Bot::onBotSetupClient, Qt::QueuedConnection);
+     connect(BotManager::instance(), &BotManager::connectToHost, this, &Bot::onBotConnectToHost, Qt::QueuedConnection);
++    connect(BotManager::instance(), &BotManager::setAutoReconnectEnabled, this, &Bot::onBotSetAutoReconnectEnabled, Qt::QueuedConnection);
+     connect(BotManager::instance(), &BotManager::resetPendingTask, this, &Bot::onBotResetPendingTask, Qt::QueuedConnection);
+     connect(BotManager::instance(), &BotManager::resetGameCreateInfo, this, &Bot::onBotResetGameCreateInfo, Qt::QueuedConnection);
+ 
+@@ -718,6 +719,11 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+ 
+ void Bot::reconnectToHost()
+ {
++    if (m_autoReconnectDisabled) {
++        LOG_BOT_INFO(QString("└─ ⏸ [自动重连] Bot-%1 已被隔离，停止自动重连").arg(id));
++        return;
++    }
++
+     // 不设次数上限（bnetd 重启可能远超几十秒），按指数退避、单次最长 MAX_RECONNECT_DELAY_MS；
+     // 同一时刻只挂一个重连定时器，避免多个错误信号叠出并发连接
+     if (m_reconnectPending) {
+@@ -735,6 +741,10 @@ void Bot::reconnectToHost()
+ 
+     QTimer::singleShot(retryDelay, this, [this]() {
+         m_reconnectPending = false;
++        if (m_autoReconnectDisabled) {
++            LOG_BOT_INFO(QString("⏸ [自动重连] Bot-%1 延时期间已被隔离，放弃本次重连").arg(id));
++            return;
++        }
+         // 延时到达后，二次检查状态，防止延时期间状态已被外部改变
+         if (state == BotState::Disconnected) {
+             // 账号让位：该账号正被真人玩家（Launcher）登录使用时不登录战网，
+@@ -912,7 +922,7 @@ void Bot::afterAuthenticationFailed(const QString &botUserName, const QString &b
+     LOG_ERROR(QString("│   ├─ 🔑 密码: %1").arg(botPassWord));
+     LOG_ERROR(QString("│   └─ 🚨 错误: %1").arg(reason));
+ 
+-    if (reason == "账号不存在") {
++    if (reason == authFailAccountNotFound()) {
+         setState(BotState::Unregistered);
+     } else {
+         setState(BotState::Disconnected);
+@@ -1685,6 +1695,19 @@ void Bot::onBotRequestAudit(QPointer<Bot> targetBot, const quint32 index)
+     }
+ }
+ 
++void Bot::onBotSetAutoReconnectEnabled(QPointer<Bot> targetBot, bool enabled)
++{
++    if (this != targetBot) {
++        return;
++    }
++    m_autoReconnectDisabled = !enabled;
++    if (enabled) {
++        m_reconnectAttempts = 0;
++    }
++    LOG_BOT_INFO(QString("🔒 [自动重连开关] Bot-%1 (%2) 自动重连已%3")
++                     .arg(id).arg(userName, enabled ? QStringLiteral("恢复") : QStringLiteral("禁用(隔离)")));
++}
++
+ void Bot::onBotLogin(QPointer<Bot> targetBot, const QString &userName, const QString &passWord, const QString &server, quint16 port)
+ {
+     // 1. 过滤：判断是不是发给自己
+@@ -1692,6 +1715,9 @@ void Bot::onBotLogin(QPointer<Bot> targetBot, const QString &userName, const QSt
+         return;
+     }
+ 
++    m_autoReconnectDisabled = false;
++    m_reconnectAttempts = 0;
++
+     if (client) {
+         client->setCredentials(this->userName, this->passWord, Protocol_SRP_0x53);
+         client->connectToHost(server, port);
+diff --git a/src/botmanager.cpp b/src/botmanager.cpp
+index 9eb240b..501f1c6 100644
+--- a/src/botmanager.cpp
++++ b/src/botmanager.cpp
+@@ -465,6 +465,7 @@ void BotManager::setManualOffline(quint32 botId, bool manualOffline)
+ {
+     if (manualOffline) {
+         m_manualOfflineBotIds.insert(botId);
++        m_droppedTimerStartMs.remove(botId);
+         if (m_droppedBotIds.remove(botId)) {
+             const int remaining = m_droppedBotIds.size();
+             emit massDisconnectRecovered(remaining, m_droppedBotPeak);
+@@ -472,6 +473,7 @@ void BotManager::setManualOffline(quint32 botId, bool manualOffline)
+         }
+     } else {
+         m_manualOfflineBotIds.remove(botId);
++        clearBotQuarantine(botId);
+     }
+ }
+ 
+@@ -490,6 +492,10 @@ int BotManager::reconnectDroppedBots()
+             LOG_INFO(QString("│   ├─ ⏭ Bot-%1 (%2) 为手动下线，跳过").arg(botId).arg(name));
+             continue;
+         }
++        if (m_quarantinedBots.contains(botId)) {
++            LOG_INFO(QString("│   ├─ ⏭ Bot-%1 (%2) 已被隔离，跳过").arg(botId).arg(name));
++            continue;
++        }
+         if (bot->state != BotState::Disconnected) {
+             LOG_INFO(QString("│   ├─ ⏭ Bot-%1 (%2) 当前状态 %3，无需重连").arg(botId).arg(name, Bot::botStateToString(bot->state)));
+             continue;
+@@ -586,6 +592,8 @@ void BotManager::cleanup()
+     m_droppedBotIds.clear();
+     m_droppedBotPeak = 0;
+     m_manualOfflineBotIds.clear();
++    m_quarantinedBots.clear();
++    m_droppedTimerStartMs.clear();
+     m_recentDisconnectTimestamps.clear();
+     m_lastMassDisconnectAlertTime = 0;
+     m_registrationQueue.clear();
+@@ -2783,6 +2791,8 @@ void BotManager::pruneDestroyedBotFromPools(quint32 botId, const QString &reason
+ 
+     m_initializingBotIds.remove(botId);
+     m_manualOfflineBotIds.remove(botId);
++    m_quarantinedBots.remove(botId);
++    m_droppedTimerStartMs.remove(botId);
+     if (m_droppedBotIds.remove(botId)) {
+         const int remaining = m_droppedBotIds.size();
+         LOG_BOT_LINK(QString("🧹 [池清理] Bot-%1 已从掉线集合移除 (%2) | 剩余未恢复: %3/%4")
+@@ -2819,6 +2829,8 @@ void BotManager::purgeBotFromAllPools(QPointer<Bot> targetBot, const QString &re
+ 
+     m_initializingBotIds.remove(botId);
+     m_manualOfflineBotIds.remove(botId);
++    m_quarantinedBots.remove(botId);
++    m_droppedTimerStartMs.remove(botId);
+     if (m_droppedBotIds.remove(botId)) {
+         const int remaining = m_droppedBotIds.size();
+         LOG_BOT_LINK(QString("🧹 [池清理] Bot-%1 已从掉线集合移除 (%2) | 剩余未恢复: %3/%4")
+@@ -2860,6 +2872,8 @@ void BotManager::onBotStateChanged(QPointer<Bot> bot, const BotState oldState, c
+ 
+     if (newState == BotState::Idle) {
+         m_initializingBotIds.remove(bot->id);
++        m_droppedTimerStartMs.remove(bot->id);
++        m_quarantinedBots.remove(bot->id);
+         if (m_droppedBotIds.remove(bot->id)) {
+             const int remaining = m_droppedBotIds.size();
+             LOG_BOT_LINK(QString("✅ [掉线恢复] Bot-%1 (%2) 已重新上线 | 剩余未恢复: %3/%4")
+@@ -2946,8 +2960,135 @@ void BotManager::dispatchPendingGameRequests()
+     }
+ }
+ 
++bool BotManager::isPermanentAuthFailure(const QString &reason)
++{
++    return reason == Bot::authFailWrongPassword() || reason == Bot::authFailAccountNotFound();
++}
++
++void BotManager::quarantineBot(quint32 botId, const QString &reason)
++{
++    if (botId == 0) return;
++
++    const qint64 now = QDateTime::currentMSecsSinceEpoch();
++    const bool alreadyQuarantined = m_quarantinedBots.contains(botId);
++    m_quarantinedBots.insert(botId, QuarantinedBotInfo{ reason, now });
++
++    m_initializingBotIds.remove(botId);
++    m_droppedTimerStartMs.remove(botId);
++
++    QPointer<Bot> targetBot;
++    for (const QPointer<Bot> &b : qAsConst(m_bots)) {
++        if (b && b->id == botId) {
++            targetBot = b;
++            break;
++        }
++    }
++
++    if (targetBot) {
++        m_idleBots.removeAll(targetBot);
++        m_busyBots.removeAll(targetBot);
++        emit setAutoReconnectEnabled(targetBot, false);
++    }
++
++    if (m_droppedBotIds.remove(botId)) {
++        const int remaining = m_droppedBotIds.size();
++        LOG_WARNING(QString("🚧 [掉线隔离] Bot-%1 (%2) 已移出掉线重连集合并隔离 | 原因: %3 | 剩余未恢复: %4/%5")
++                        .arg(botId)
++                        .arg(targetBot ? targetBot->userName : QStringLiteral("Unknown"), reason)
++                        .arg(remaining).arg(m_droppedBotPeak));
++        emit massDisconnectRecovered(remaining, m_droppedBotPeak);
++        if (remaining == 0) m_droppedBotPeak = 0;
++    } else if (!alreadyQuarantined) {
++        LOG_WARNING(QString("🚧 [机器人隔离] Bot-%1 (%2) 已被隔离 | 原因: %3")
++                        .arg(botId)
++                        .arg(targetBot ? targetBot->userName : QStringLiteral("Unknown"), reason));
++    }
++
++    ensureIdleBotCapacity();
++}
++
++void BotManager::clearBotQuarantine(quint32 botId)
++{
++    if (botId == 0 || !m_quarantinedBots.remove(botId)) {
++        return;
++    }
++
++    QPointer<Bot> targetBot;
++    for (const QPointer<Bot> &b : qAsConst(m_bots)) {
++        if (b && b->id == botId) {
++            targetBot = b;
++            break;
++        }
++    }
++    if (targetBot) {
++        emit setAutoReconnectEnabled(targetBot, true);
++    }
++    LOG_BOT_LINK(QString("🔓 [解除隔离] Bot-%1 (%2) 已解除隔离并恢复自动重连")
++                     .arg(botId)
++                     .arg(targetBot ? targetBot->userName : QStringLiteral("Unknown")));
++}
++
++void BotManager::checkDroppedBotTimeouts()
++{
++    if (m_droppedBotIds.isEmpty()) {
++        m_droppedTimerStartMs.clear();
++        return;
++    }
++
++    // 风暴保护：仅凭主线程自身池集合判断（不跨线程读 bot->state）。
++    // 当没有任何 Bot 在线（m_idleBots 与 m_busyBots 均为空，例如 bnetd 整体宕机）时，
++    // 不得隔离任何 Bot，并重置计时起点；待至少一台 Bot 恢复在线后才开始为其余仍掉线的 Bot 计时。
++    const bool hasOnlineBot = !m_idleBots.isEmpty() || !m_busyBots.isEmpty();
++    if (!hasOnlineBot) {
++        if (!m_droppedTimerStartMs.isEmpty()) {
++            m_droppedTimerStartMs.clear();
++        }
++        return;
++    }
++
++    const qint64 now = QDateTime::currentMSecsSinceEpoch();
++    QVector<quint32> toQuarantine;
++
++    for (quint32 botId : qAsConst(m_droppedBotIds)) {
++        if (m_manualOfflineBotIds.contains(botId) || m_quarantinedBots.contains(botId)) {
++            m_droppedTimerStartMs.remove(botId);
++            continue;
++        }
++
++        // 账号让位中的 Bot 暂停计时（其本身已不计入 reconnectingDroppedBotCount）
++        QPointer<Bot> bot;
++        for (const QPointer<Bot> &b : qAsConst(m_bots)) {
++            if (b && b->id == botId) {
++                bot = b;
++                break;
++            }
++        }
++        if (bot && NetManager::instance()) {
++            PlayerInfo onlinePlayer;
++            if (NetManager::instance()->getPlayerInfoByUserName(bot->userName, onlinePlayer)) {
++                m_droppedTimerStartMs.remove(botId);
++                continue;
++            }
++        }
++
++        auto it = m_droppedTimerStartMs.find(botId);
++        if (it == m_droppedTimerStartMs.end()) {
++            m_droppedTimerStartMs.insert(botId, now);
++        } else if (now - it.value() >= DROPPED_QUARANTINE_TIMEOUT_MS) {
++            toQuarantine.append(botId);
++        }
++    }
++
++    for (quint32 botId : toQuarantine) {
++        quarantineBot(botId, QStringLiteral("持续重连失败超时(5分钟)"));
++    }
++}
++
+ void BotManager::noteBotDropped(quint32 botId)
+ {
++    if (m_quarantinedBots.contains(botId)) {
++        return;
++    }
+     const int before = m_droppedBotIds.size();
+     m_droppedBotIds.insert(botId);
+     m_droppedBotPeak = qMax(m_droppedBotPeak, m_droppedBotIds.size());
+@@ -2962,7 +3103,7 @@ quint32 BotManager::reconnectingDroppedBotCount() const
+ {
+     quint32 count = 0;
+     for (const QPointer<Bot> &bot : m_bots) {
+-        if (!bot || !m_droppedBotIds.contains(bot->id) || m_manualOfflineBotIds.contains(bot->id)) continue;
++        if (!bot || !m_droppedBotIds.contains(bot->id) || m_manualOfflineBotIds.contains(bot->id) || m_quarantinedBots.contains(bot->id)) continue;
+         // 不读 bot->state：它在 Bot 线程里先变成 Idle，主线程的 stateChanged 尚未处理时，该 Bot 既不在空闲池也不算在途，会被误判缺口而补池。
+         // m_droppedBotIds 只在主线程处理到 Idle 时才移除，用它判断即可。
+         PlayerInfo onlinePlayer;
+@@ -3048,8 +3189,12 @@ void BotManager::onBotAuthenticationFailed(QPointer<Bot> bot, const QString &bot
+ {
+     if (!checkBotClient(bot, "AuthenticationFailed")) return;
+ 
+-    m_initializingBotIds.remove(bot->id);
+-    ensureIdleBotCapacity();
++    if (isPermanentAuthFailure(reason)) {
++        quarantineBot(bot->id, QStringLiteral("认证失败: ") + reason);
++    } else {
++        m_initializingBotIds.remove(bot->id);
++        ensureIdleBotCapacity();
++    }
+     if (m_initializingBotIds.isEmpty() && m_idleBots.isEmpty()) {
+         rejectPendingGameRequests(QString("所有正在初始化的机器人均不可用：%1").arg(reason));
+     }
+@@ -4440,6 +4585,9 @@ void BotManager::onBotPeriodicCheck()
+     if (currentActiveGames > 0) {
+         cleanupGhostRooms();
+     }
++
++    // 检查掉线 Bot 是否持续重连失败超时（含全服断网风暴保护）
++    checkDroppedBotTimeouts();
+ }
+ 
+ void BotManager::onBotRoomPingReceived(const QHostAddress &address, quint16 port, const QString &identifier, quint64 probeId, PingSearchMode mode)
+diff --git a/src/client.cpp b/src/client.cpp
+index b0696d6..3c5887f 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -1246,8 +1246,8 @@ void Client::handleBNETTcpPacket(BNCSPacketID id, const QByteArray &data)
+             emit authenticated();
+         } else {
+             QString reason = "未知错误";
+-            if (status == 0x02) reason = "密码错误";
+-            else if (status == 0x0D) reason = "账号不存在";
++            if (status == 0x02) reason = Bot::authFailWrongPassword();
++            else if (status == 0x0D) reason = Bot::authFailAccountNotFound();
+ 
+             LOG_ERROR(QString("│   ├─ ❌ 结果: 验证失败 (0x%1)").arg(QString::number(status, 16)));
+             LOG_ERROR(QString("│   └─ 📝 原因: %1").arg(reason));
