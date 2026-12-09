@@ -1,0 +1,67 @@
+diff --git a/functions/MainUIFunction.cpp b/functions/MainUIFunction.cpp
+index aa711cc..34aa4ce 100644
+--- a/functions/MainUIFunction.cpp
++++ b/functions/MainUIFunction.cpp
+@@ -477,16 +477,15 @@ void MainUIFunction::continueLaunchGame2(const QString &gamePath)
+     updateProgress(30, tr("启动引擎"), LSC_STARTING_PROCESS);
+ 
+     // 两种方式启动进程
+-    // 精确注入失败会自动回退到延迟注入，期间的错误先暂存，避免提前退出启动态（见状态重构复核 §12.4）
+-    m_deferLaunchErrors = true;
+-    m_deferredErrorMsg.clear();
+-    m_deferredErrorCode = 0;
+-    const int preciseResult = launchGameWithPreciseInjection(gamePath);
+-    m_deferLaunchErrors = false;
+-    const QString deferredMsg = m_deferredErrorMsg;
+-    const quint16 deferredCode = m_deferredErrorCode;
+-    m_deferredErrorMsg.clear();
+-    m_deferredErrorCode = 0;
++    // 精确注入失败会自动回退到延迟注入，期间的错误由 RAII scope guard 暂存，避免提前退出启动态
++    int preciseResult = 0;
++    QString deferredMsg;
++    quint16 deferredCode = 0;
++    {
++        LaunchErrorDeferScope deferGuard(this);
++        preciseResult = launchGameWithPreciseInjection(gamePath);
++        deferGuard.take(deferredMsg, deferredCode);
++    }
+ 
+     if (preciseResult != 0) {
+         DebugHelper::recordTreeLog("game_launch", "├─ ⚠ 精确注入模式未成功，准备切换至延迟注入模式", 1);
+diff --git a/functions/MainUIFunction.h b/functions/MainUIFunction.h
+index 5c5065c..6ca4561 100644
+--- a/functions/MainUIFunction.h
++++ b/functions/MainUIFunction.h
+@@ -135,7 +135,31 @@ private:
+     // 将录像路径转成 War3 能吃的 -loadfile 参数（相对路径 / 8.3 短路径）
+     QString resolveReplayLoadArgument(const QString &w3gPath) const;
+ 
+-    // 精确注入失败后会自动回退到延迟注入：期间暂存错误，不立即上报（否则界面退出启动态、战网被顶号时会误退房）
++    // RF-12 (E1)：精确注入失败会自动回退到延迟注入，RAII 作用域内暂存错误、离开作用域自动复位
++    struct LaunchErrorDeferScope {
++        MainUIFunction *owner;
++        bool prevDefer;
++        explicit LaunchErrorDeferScope(MainUIFunction *fn)
++            : owner(fn), prevDefer(fn->m_deferLaunchErrors) {
++            owner->m_deferLaunchErrors = true;
++            owner->m_deferredErrorMsg.clear();
++            owner->m_deferredErrorCode = 0;
++        }
++        ~LaunchErrorDeferScope() {
++            owner->m_deferLaunchErrors = prevDefer;
++            owner->m_deferredErrorMsg.clear();
++            owner->m_deferredErrorCode = 0;
++        }
++        void take(QString &msg, quint16 &code) {
++            msg = owner->m_deferredErrorMsg;
++            code = owner->m_deferredErrorCode;
++            owner->m_deferredErrorMsg.clear();
++            owner->m_deferredErrorCode = 0;
++        }
++        LaunchErrorDeferScope(const LaunchErrorDeferScope &) = delete;
++        LaunchErrorDeferScope &operator=(const LaunchErrorDeferScope &) = delete;
++    };
++
+     bool m_deferLaunchErrors = false;
+ #ifdef ENABLE_TEST_HOOKS
+     QString m_testFault;   // 自动化验证用的一次性故障注入（RemoteControl testfault）

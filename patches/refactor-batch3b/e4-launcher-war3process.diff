@@ -1,0 +1,383 @@
+diff --git a/components/RoomComponent.qml b/components/RoomComponent.qml
+index 665bb94..b3ccc4a 100644
+--- a/components/RoomComponent.qml
++++ b/components/RoomComponent.qml
+@@ -760,7 +760,11 @@ Item {
+ 
+     function setButtonStatus(flag) {
+         var isRunning = GameMonitor.checkGameStatus();
+-        RoomManager.isGameRunning = isRunning;
++        if (isRunning) {
++            RoomManager.markWar3Running("RoomComponent::setButtonStatus");
++        } else {
++            RoomManager.markWar3Stopped("RoomComponent::setButtonStatus");
++        }
+         RoomManager.launchProgress = isRunning ? 1.0 : 0.0;
+         RoomManager.launchStatusText = isRunning ? qsTr("运行中") : flag ? qsTr("开始游戏") : qsTr("准备");
+         launchFinishTimer.stop();
+@@ -1137,7 +1141,7 @@ Item {
+                 });
+             }, function () {
+                 console.log("❌ 用户取消：仅更新 UI 状态");
+-                RoomManager.isGameRunning = true;
++                RoomManager.markWar3Running("RoomComponent::joinRoomCancel");
+                 RoomManager.launchStatusText = qsTr("运行中");
+             });
+             return;
+@@ -1227,7 +1231,7 @@ Item {
+                     console.log("🛑 [UI] 秒退确认：强制结束 war3.exe");
+                     if (ProcessHelper.forceTerminateAllProcesses("war3.exe")) {
+                         RoomManager.notifyExitedGame("QML::exitRoomLaunchConfirm");
+-                        RoomManager.isGameRunning = false;
++                        RoomManager.markWar3Stopped("QML::exitRoomLaunchConfirm");
+                     }
+                     GameManager.cleanup();
+                 }
+@@ -2129,14 +2133,14 @@ Item {
+                     console.log("☕ [启动过滤] 复用平台已启动的 war3（joinSource=" + RoomManager.joinSource + ", hook=" + MainUIFunction.isWar3HookPresent() + ", launching=" + RoomManager.isLaunching + ")");
+                     RoomManager.launchProgress = 1.0;
+                     RoomManager.launchStatusText = qsTr("运行中");
+-                    RoomManager.isGameRunning = true;
++                    RoomManager.markWar3Running("QML::onStartWar3Received::reuseWar3");
+                     RoomManager.notifyLaunchStopped(false, "QML::onStartWar3Received::reuseWar3");
+                 } else if (RoomManager.joinSource === RoomManager.War3Client && ProcessHelper.isProcessRunning("war3.exe")) {
+                     // 魔兽客户端列表进房：进程本就由游戏侧打开，跳过平台二次拉起
+                     console.log("☕ [启动过滤] War3Client 入局且 war3 已在运行，跳过平台调起");
+                     RoomManager.launchProgress = 1.0;
+                     RoomManager.launchStatusText = qsTr("运行中");
+-                    RoomManager.isGameRunning = true;
++                    RoomManager.markWar3Running("QML::onStartWar3Received::war3ClientReuse");
+                     RoomManager.notifyLaunchStopped(false, "QML::onStartWar3Received::war3ClientReuse");
+                 } else {
+                     console.log("🚀 [启动过滤] 执行物理调起（joinSource=" + RoomManager.joinSource + ", war3=" + ProcessHelper.isProcessRunning("war3.exe") + ", hook=" + MainUIFunction.isWar3HookPresent() + ")");
+@@ -2556,7 +2560,7 @@ Item {
+             console.log("启动进度:", percent, "% - ", status);
+             if (percent === 0) {
+                 RoomManager.notifyLaunchStopped(false, "QML::onLaunchProgress::0");
+-                RoomManager.isGameRunning = false;
++                RoomManager.markWar3Stopped("QML::onLaunchProgress::0");
+                 RoomManager.launchProgress = 0.0;
+                 RoomManager.launchStatusText = qsTr("开始游戏");
+                 launchFinishTimer.stop();
+@@ -2597,13 +2601,13 @@ Item {
+                 // C++ 已按启动阶段/120s 保护决定留房重开或退房；QML 只停动画，避免覆盖「重新启动」。
+                 launchFinishTimer.stop();
+                 if (RoomManager.isLaunchFailed) {
+-                    RoomManager.isGameRunning = false;
++                    RoomManager.markWar3Stopped("RoomComponent::gameStateChanged(launchFailed)");
+                 } else if (!RoomManager.isInRoom) {
+-                    RoomManager.isGameRunning = false;
++                    RoomManager.markWar3Stopped("RoomComponent::gameStateChanged(notInRoom)");
+                     RoomManager.launchProgress = 0.0;
+                     RoomManager.launchStatusText = qsTr("开始游戏");
+                 } else if (!RoomManager.isLaunching) {
+-                    RoomManager.isGameRunning = false;
++                    RoomManager.markWar3Stopped("RoomComponent::gameStateChanged(notLaunching)");
+                     RoomManager.launchProgress = 0.0;
+                     if (!RoomManager.launchStatusText || RoomManager.launchStatusText.length === 0)
+                         RoomManager.launchStatusText = qsTr("开始游戏");
+@@ -2639,7 +2643,7 @@ Item {
+             if (MainUIFunction.shouldReuseRunningWar3Process()) {
+                 console.log("☕ [启动复用] 平台 war3+钩子会话有效，跳过确认弹窗与二次启动");
+                 RoomManager.notifyLaunchStopped(false, "QML::onAskToTerminateProcessWhenLaunch::reuse");
+-                RoomManager.isGameRunning = true;
++                RoomManager.markWar3Running("QML::onAskToTerminateProcessWhenLaunch::reuse");
+                 RoomManager.launchProgress = 1.0;
+                 RoomManager.launchStatusText = qsTr("运行中");
+                 launchFinishTimer.stop();
+@@ -2650,7 +2654,7 @@ Item {
+             }, function () {
+                 console.log("用户取消启动，由于游戏已在运行，更新UI为运行中状态");
+                 RoomManager.notifyLaunchStopped(false, "QML::onAskToTerminateProcessWhenLaunch::cancel");
+-                RoomManager.isGameRunning = true;
++                RoomManager.markWar3Running("QML::onAskToTerminateProcessWhenLaunch::cancel");
+                 RoomManager.launchProgress = 1.0;
+                 RoomManager.launchStatusText = qsTr("运行中");
+                 launchFinishTimer.stop();
+diff --git a/managers/RoomManager.cpp b/managers/RoomManager.cpp
+index 6c2234b..a6044f4 100644
+--- a/managers/RoomManager.cpp
++++ b/managers/RoomManager.cpp
+@@ -144,7 +144,7 @@ RoomManager::RoomManager(QObject *parent)
+ 
+     connect(&MainUIFunction::instance(), &MainUIFunction::gameStateChanged,
+             this, [this](bool running, int) {
+-                const bool wasRunning = m_isGameRunning;
++                const bool wasRunning = isGameRunning();
+                 const bool wasLaunching = isLaunching();
+                 const bool wasInGame = isInGame();
+                 setIsGameRunning(running, "MainUIFunction::gameStateChanged");
+@@ -333,6 +333,22 @@ void RoomManager::setLaunchProtecting(bool protecting, const QString &source)
+     }
+ }
+ 
++RoomManager::War3ProcessState RoomManager::war3ProcessState() const
++{
++    QReadLocker locker(&m_stateLock);
++    return m_war3ProcessState;
++}
++
++QString RoomManager::war3ProcessStateToString(War3ProcessState state)
++{
++    switch (state) {
++    case War3ProcessState::Stopped: return QStringLiteral("Stopped");
++    case War3ProcessState::Running: return QStringLiteral("Running");
++    case War3ProcessState::Exiting: return QStringLiteral("Exiting");
++    }
++    return QStringLiteral("Unknown");
++}
++
+ void RoomManager::beginWar3Exit(const QString &source)
+ {
+     if (QThread::currentThread() != this->thread()) {
+@@ -342,14 +358,26 @@ void RoomManager::beginWar3Exit(const QString &source)
+         return;
+     }
+ 
+-    if (!m_isWar3Exiting) {
+-        m_isWar3Exiting = true;
++    War3ProcessState prev = War3ProcessState::Stopped;
++    {
++        QWriteLocker locker(&m_stateLock);
++        prev = m_war3ProcessState;
++        if (prev != War3ProcessState::Exiting) {
++            m_war3ProcessState = War3ProcessState::Exiting;
++        }
++    }
++
++    if (prev != War3ProcessState::Exiting) {
+         DebugHelper::recordTreeLog(
+             "game_process",
+             QString("🚩 [War3Exit] 进入退出流程，保留创建游戏模态框 | 来源: %1 | 创建视图: %2")
+                 .arg(source, isCreating() ? "打开" : "关闭"),
+             0,
+             true);
++        if (prev == War3ProcessState::Running) {
++            emit isGameRunningChanged(false);
++        }
++        emit war3ProcessStateChanged(War3ProcessState::Exiting);
+         emit isWar3ExitingChanged(true);
+     }
+ 
+@@ -357,7 +385,7 @@ void RoomManager::beginWar3Exit(const QString &source)
+     // 连接已经断开时，旗标保持到 ClientManager 重登成功。
+     if (ClientManager::instance().isConnected()) {
+         QTimer::singleShot(0, this, [this]() {
+-            if (m_isWar3Exiting && ClientManager::instance().isConnected()) {
++            if (isWar3Exiting() && ClientManager::instance().isConnected()) {
+                 endWar3Exit("battle.net already connected");
+             }
+         });
+@@ -373,17 +401,21 @@ void RoomManager::endWar3Exit(const QString &source)
+         return;
+     }
+ 
+-    if (!m_isWar3Exiting) {
+-        return;
++    {
++        QWriteLocker locker(&m_stateLock);
++        if (m_war3ProcessState != War3ProcessState::Exiting) {
++            return;
++        }
++        m_war3ProcessState = War3ProcessState::Stopped;
+     }
+ 
+-    m_isWar3Exiting = false;
+     DebugHelper::recordTreeLog(
+         "game_process",
+         QString("🏁 [War3Exit] 退出流程结束，创建视图维持现状 | 来源: %1 | 创建视图: %2")
+             .arg(source, isCreating() ? "打开" : "关闭"),
+         0,
+         true);
++    emit war3ProcessStateChanged(War3ProcessState::Stopped);
+     emit isWar3ExitingChanged(false);
+ }
+ 
+@@ -438,7 +470,7 @@ void RoomManager::cleanup(bool force)
+     }
+ 
+     // 退出 / 战网重登期间，创建游戏模态框和已填写的房间草稿保持打开。
+-    const bool preserveCreateDialog = m_isWar3Exiting && isCreating();
++    const bool preserveCreateDialog = isWar3Exiting() && isCreating();
+     const QString preservedSendName = m_sendName;
+     const QString preservedSendPassword = m_sendPassword;
+     const QString preservedSelectedMap = m_selectedMap;
+@@ -452,13 +484,17 @@ void RoomManager::cleanup(bool force)
+     // 5. 核心状态全部归零
+     m_isScorePopupVisible = false;
+     m_isChatPopupVisible  = false;
++    bool war3WasRunning = false;
+     {
+         QWriteLocker locker(&m_stateLock);
+         m_createSubState = preserveCreateDialog ? CreateSubState::Editing : CreateSubState::Idle;
++        if (m_war3ProcessState == War3ProcessState::Running) {
++            m_war3ProcessState = War3ProcessState::Stopped;
++            war3WasRunning = true;
++        }
+     }
+     m_isVersionSwitching  = false;
+     m_isEditingSettings   = false;
+-    m_isGameRunning       = false;
+     m_isMapMissing        = false;
+     m_isOnHost            = false;
+     m_hasMap              = false;
+@@ -550,6 +586,10 @@ void RoomManager::cleanup(bool force)
+     if (wasLobbyLaunching) {
+         emit isLaunchingChanged(false);
+     }
++    if (war3WasRunning) {
++        emit war3ProcessStateChanged(War3ProcessState::Stopped);
++        emit isGameRunningChanged(false);
++    }
+     emit hasMapChanged(m_hasMap);
+     emit serverMapCrcChanged();
+     emit roomNameChanged("");
+@@ -1018,7 +1058,7 @@ void RoomManager::processForwardedW3GSPacket(W3GSPacketID id, const QByteArray &
+         }
+ 
+         // 对局中由 TRANSLATE IPC 写入「发送者：正文」；此处只处理进局前房间聊天，避免重复
+-        if (isInGame() || m_isGameRunning) {
++        if (isInGame() || isGameRunning()) {
+             break;
+         }
+ 
+@@ -2655,19 +2695,51 @@ void RoomManager::setIsLaunchFailed(bool isFailed, const QString &setFrom)
+     }
+ }
+ 
+-void RoomManager::setIsGameRunning(bool isGameRunning, const QString &setFrom)
++void RoomManager::markWar3Running(const QString &setFrom)
+ {
+-    if (m_isGameRunning != isGameRunning) {
+-        m_isGameRunning = isGameRunning;
++    setIsGameRunning(true, setFrom);
++}
+ 
+-        QString logMsg = QString("🎮 [RoomManager] 游戏进程运行状态变更: %1").arg(m_isGameRunning ? "运行中" : "未运行");
+-        if (!setFrom.isEmpty()) {
+-            logMsg += QString(" | 来源: [%1]").arg(setFrom);
++void RoomManager::markWar3Stopped(const QString &setFrom)
++{
++    setIsGameRunning(false, setFrom);
++}
++
++void RoomManager::setIsGameRunning(bool isGameRunning, const QString &setFrom)
++{
++    War3ProcessState prev = War3ProcessState::Stopped;
++    War3ProcessState next = War3ProcessState::Stopped;
++    {
++        QWriteLocker locker(&m_stateLock);
++        prev = m_war3ProcessState;
++        if (isGameRunning) {
++            if (prev == War3ProcessState::Running) {
++                return;
++            }
++            next = War3ProcessState::Running;
++            m_war3ProcessState = next;
++        } else {
++            // 仅允许 Running -> Stopped；若当前处于 Exiting（刚进入退出流程），禁止覆盖回 Stopped
++            if (prev != War3ProcessState::Running) {
++                return;
++            }
++            next = War3ProcessState::Stopped;
++            m_war3ProcessState = next;
+         }
+-        DebugHelper::recordTreeLog("game_process", logMsg, 0, true);
++    }
++
++    QString logMsg = QString("🎮 [RoomManager] 游戏进程运行状态变更: %1")
++                         .arg(next == War3ProcessState::Running ? "运行中" : "未运行");
++    if (!setFrom.isEmpty()) {
++        logMsg += QString(" | 来源: [%1]").arg(setFrom);
++    }
++    DebugHelper::recordTreeLog("game_process", logMsg, 0, true);
+ 
+-        emit isGameRunningChanged(m_isGameRunning);
++    emit war3ProcessStateChanged(next);
++    if (prev == War3ProcessState::Exiting) {
++        emit isWar3ExitingChanged(false);
+     }
++    emit isGameRunningChanged(next == War3ProcessState::Running);
+ }
+ 
+ void RoomManager::setIsMapMissing(bool isMapMissing, const QString &setFrom)
+diff --git a/managers/RoomManager.h b/managers/RoomManager.h
+index 4b7f20a..4ea1524 100644
+--- a/managers/RoomManager.h
++++ b/managers/RoomManager.h
+@@ -111,6 +111,7 @@ class RoomManager : public QObject {
+     Q_PROPERTY(bool hasMap READ hasMap WRITE setHasMap NOTIFY hasMapChanged)
+     Q_PROPERTY(QVariantList getGameSlots READ getGameSlots NOTIFY slotUpdated)
+     Q_PROPERTY(quint32 serverMapCrc READ serverMapCrc NOTIFY serverMapCrcChanged)
++    Q_PROPERTY(War3ProcessState war3ProcessState READ war3ProcessState NOTIFY war3ProcessStateChanged)
+     Q_PROPERTY(bool isWar3Exiting READ isWar3Exiting NOTIFY isWar3ExitingChanged)
+     Q_PROPERTY(RoomPhase phase READ phase NOTIFY phaseChanged)
+     Q_PROPERTY(bool isInGame READ isInGame NOTIFY isInGameChanged)
+@@ -123,7 +124,7 @@ class RoomManager : public QObject {
+     Q_PROPERTY(bool isCreateActive READ isCreateActive NOTIFY isCreateActiveChanged)
+     Q_PROPERTY(bool isLaunching READ isLaunching NOTIFY isLaunchingChanged)
+     Q_PROPERTY(bool isMapMissing READ isMapMissing WRITE setIsMapMissing NOTIFY isMapMissingChanged)
+-    Q_PROPERTY(bool isGameRunning READ isGameRunning WRITE setIsGameRunning NOTIFY isGameRunningChanged)
++    Q_PROPERTY(bool isGameRunning READ isGameRunning NOTIFY isGameRunningChanged)
+     Q_PROPERTY(bool isLaunchFailed READ isLaunchFailed NOTIFY isLaunchFailedChanged)
+     Q_PROPERTY(LaunchSubState launchSubState READ launchSubState NOTIFY launchSubStateChanged)
+     Q_PROPERTY(QString lastTransitionError READ lastTransitionError NOTIFY lastTransitionErrorChanged)
+@@ -211,8 +212,17 @@ public:
+     };
+     Q_ENUM(LaunchRevertPolicy)
+ 
++    // RF-12 (E4)：War3 OS 进程状态（折叠原互斥的 m_isGameRunning + m_isWar3Exiting；不重复 Launching，由 m_stateLock 保护）
++    enum class War3ProcessState {
++        Stopped = 0,
++        Running = 1,
++        Exiting = 2
++    };
++    Q_ENUM(War3ProcessState)
++
+     static QString phaseToString(RoomPhase phase);
+     static QString launchSubStateToString(LaunchSubState state);
++    static QString war3ProcessStateToString(War3ProcessState state);
+     static bool isAllowedTransition(RoomPhase from, RoomPhase to);
+     RoomPhase phase() const;
+     bool transition(RoomPhase to, const QString &source,
+@@ -290,8 +300,9 @@ public:
+     bool                        isLaunchFailed() const;
+     bool                        isLaunchProtecting() const { return m_isLaunchProtecting.load(std::memory_order_acquire); }
+     void                        setLaunchProtecting(bool protecting, const QString &source = QString());
+-    bool                        isGameRunning() const { return m_isGameRunning; }
+-    bool                        isWar3Exiting() const { return m_isWar3Exiting; }
++    War3ProcessState            war3ProcessState() const;
++    bool                        isGameRunning() const { return war3ProcessState() == War3ProcessState::Running; }
++    bool                        isWar3Exiting() const { return war3ProcessState() == War3ProcessState::Exiting; }
+     bool                        isMapMissing() const { return m_isMapMissing; }
+     bool                        isCreating() const { return phase() == RoomPhase::Creating; }
+     bool                        isJoining() const { return phase() == RoomPhase::Joining; }
+@@ -375,7 +386,9 @@ public:
+     Q_INVOKABLE void            setIsEditingSettings(bool isEditingSettings, const QString &setFrom = "QML");
+     Q_INVOKABLE void            setIsLaunchFailed(bool sLaunchFailed, const QString &setFrom = "QML");
+     Q_INVOKABLE void            clearLaunchFailed(const QString &setFrom = "QML") { setIsLaunchFailed(false, setFrom); }
+-    Q_INVOKABLE void            setIsGameRunning(bool isGameRunning, const QString &setFrom = "QML");
++    Q_INVOKABLE void            markWar3Running(const QString &setFrom = "QML");
++    Q_INVOKABLE void            markWar3Stopped(const QString &setFrom = "QML");
++    void                        setIsGameRunning(bool isGameRunning, const QString &setFrom = QString());
+     Q_INVOKABLE void            setIsMapMissing(bool isMapMissing, const QString &setFrom = "QML");
+     Q_INVOKABLE void            setIsLaunching(bool isLaunching, const QString &setFrom = "QML",
+                                                RoomManager::LaunchRevertPolicy revertPolicy = RoomManager::LaunchRevertPolicy::ResetAll);
+@@ -413,6 +426,7 @@ signals:
+     void                        isOnHostChanged(bool isOnHost);
+     void                        isJoiningChanged(bool isJoining);
+     void                        isCreatingChanged(bool isCreating);
++    void                        war3ProcessStateChanged(RoomManager::War3ProcessState state);
+     void                        isWar3ExitingChanged(bool isWar3Exiting);
+     void                        isLaunchingChanged(bool isLaunching);
+     void                        isReplacingSlotChanged(bool isReplacingSlot);
+@@ -543,8 +557,7 @@ private:
+     }
+ 
+     bool                        m_isVerifyingMap      = false;
+-    bool                        m_isGameRunning       = false;
+-    bool                        m_isWar3Exiting       = false;
++    War3ProcessState            m_war3ProcessState    = War3ProcessState::Stopped;
+     bool                        m_isMapMissing        = false;
+     std::atomic<bool>           m_isLaunchProtecting{false};
+     LaunchSubState              m_launchSubState      = LaunchSubState::Idle;

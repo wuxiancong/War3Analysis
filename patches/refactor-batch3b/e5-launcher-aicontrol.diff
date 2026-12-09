@@ -1,0 +1,829 @@
+diff --git a/managers/AiControlManager.cpp b/managers/AiControlManager.cpp
+index 1624924..f41ad0b 100644
+--- a/managers/AiControlManager.cpp
++++ b/managers/AiControlManager.cpp
+@@ -404,7 +404,7 @@ QString AiControlManager::statusLine() const
+ {
+     return QStringLiteral("OK enabled=%1 running=%2 state=%3 lastError=%4 remote=%5:%6 testMode=%7 testUser=%8 windowMode=%9 displayMode=%10")
+         .arg(m_enabled ? QStringLiteral("1") : QStringLiteral("0"))
+-        .arg(m_running ? QStringLiteral("1") : QStringLiteral("0"))
++        .arg(isRunning() ? QStringLiteral("1") : QStringLiteral("0"))
+         .arg(stateText())
+         .arg(m_lastError.isEmpty() ? QStringLiteral("-") : m_lastError)
+         .arg(isRemoteControlListening() ? QStringLiteral("127.0.0.1") : QStringLiteral("off"))
+@@ -729,7 +729,7 @@ QString AiControlManager::handleRemoteCommand(const QString &line)
+                 // 这里主动走与正常退出相同的统一清理（/leave + RoomManager/GameManager 重置，按局去重）。
+                 if (ok) {
+                     NetworkManager::instance().cleanupAfterGameExitOnce(QStringLiteral("RemoteControl killgame"));
+-                    if (m_running)
++                    if (isRunning())
+                         stopAutomation();
+                     DebugHelper::recordTreeLog(
+                         LOG_TAG, QStringLiteral("💀 [AiControl] killgame：已结束 war3.exe 并执行对局退出清理"), 0, true);
+@@ -1362,17 +1362,17 @@ QString AiControlManager::handleRemoteCommand(const QString &line)
+     // start hold：登录 + 建房后停在房间里，不发 /start（之后可 swap 换阵营，再 startgame 开局）
+     if (cmd == QLatin1String("start hold") || cmd == QLatin1String("start nostart")
+         || cmd == QLatin1String("hostonly")) {
+-        if (m_running)
++        if (isRunning())
+             return QStringLiteral("ERR busy ") + statusLine();
+-        m_holdInRoomOnce = true;
++        m_runPolicy.holdInRoomOnce = true;
+         startAutomation();
+         return QStringLiteral("OK started (hold in room) ") + statusLine();
+     }
+     if (cmd == QLatin1String("start") || cmd == QLatin1String("run")
+         || cmd == QLatin1String("autostart")) {
+-        if (m_running)
++        if (isRunning())
+             return QStringLiteral("ERR busy ") + statusLine();
+-        m_holdInRoomOnce = false;
++        m_runPolicy.holdInRoomOnce = false;
+         startAutomation();
+         return QStringLiteral("OK started ") + statusLine();
+     }
+@@ -1426,7 +1426,7 @@ QString AiControlManager::handleRemoteCommand(const QString &line)
+         return QStringLiteral("OK slot command sent %1").arg(chat);
+     }
+     if (cmd == QLatin1String("startgame") || cmd == QLatin1String("/start")) {
+-        m_holdInRoomOnce = false;
++        m_runPolicy.holdInRoomOnce = false;
+     }
+     // host [房名]：按配置的模式建房；带房名时仅本次进程内覆盖 RoomName（不写回 ini）
+     if (cmd == QLatin1String("host") || cmd == QLatin1String("createroom")
+@@ -1438,7 +1438,7 @@ QString AiControlManager::handleRemoteCommand(const QString &line)
+             m_roomName = rawName;
+         }
+         // host 只建房：建好后停在房间，开局另发 startgame（否则上一次 startgame 清掉的 hold 会让建房后自动开局）
+-        m_holdInRoomOnce = true;
++        m_runPolicy.holdInRoomOnce = true;
+         stepCreateRoom();
+         return QStringLiteral("OK host %1 ").arg(m_roomName) + statusLine();
+     }
+@@ -1506,7 +1506,7 @@ QString AiControlManager::handleRemoteCommand(const QString &line)
+     }
+ 
+ #ifdef ENABLE_TEST_HOOKS
+-    return QStringLiteral("ERR unknown cmd (ping|status|start|host [name]|room|probe|testfault|uileave|testlaunch|testdetect|testinject|leave|unhost|startgame|stop|reload|version|versions|window|borderless|minimap|move|attack|lasthit|deny|units|tree|trees|eattree|cuttree|bag|use|item|inv|learn|cast|autolearn|skills|lhparam|tactic|aichat|pick|shop|buy|random|heroes|taverns|say|loadmap|focus|key|text|click|rclick|killgame|quit)");
++    return QStringLiteral("ERR unknown cmd (ping|status|start|host [name]|room|probe|testfault|uileave|testlaunch|testdetect|testinject|testregister|testregstatus|testswitch|testcreateview|testwar3exit|leave|unhost|startgame|stop|reload|version|versions|window|borderless|minimap|move|attack|lasthit|deny|units|tree|trees|eattree|cuttree|bag|use|item|inv|learn|cast|autolearn|skills|lhparam|tactic|aichat|pick|shop|buy|random|heroes|taverns|say|loadmap|focus|key|text|click|rclick|killgame|quit)");
+ #else
+     return QStringLiteral("ERR unknown cmd (ping|status|start|host [name]|room|leave|unhost|startgame|stop|reload|version|versions|window|borderless|minimap|move|attack|lasthit|deny|units|tree|trees|eattree|cuttree|bag|use|item|inv|learn|cast|autolearn|skills|lhparam|tactic|aichat|pick|shop|buy|random|heroes|taverns|say|loadmap|focus|key|text|click|rclick|killgame|quit)");
+ #endif
+@@ -2109,7 +2109,7 @@ void AiControlManager::loadConfig()
+     m_startGameDelayMs = settings.value(QStringLiteral("StartGameDelayMs"), 5000).toInt();
+     m_stepTimeoutMs = settings.value(QStringLiteral("StepTimeoutMs"), 60000).toInt();
+     m_botCheckDelayMs = settings.value(QStringLiteral("BotCheckDelayMs"), 2500).toInt();
+-    m_autoStartGame = settings.value(QStringLiteral("AutoStartGame"), true).toBool();
++    m_runPolicy.autoStartGame = settings.value(QStringLiteral("AutoStartGame"), true).toBool();
+     m_skipIfAlreadyLoggedIn = settings.value(QStringLiteral("SkipIfAlreadyLoggedIn"), true).toBool();
+     // 测试/调试模式（兼容旧 GuestLogin）：用测试账号真实登录，不跳过战网认证
+ #ifdef QT_DEBUG
+@@ -2196,7 +2196,7 @@ void AiControlManager::loadConfig()
+         QStringLiteral("├─ Enabled=%1 AutoStart=%2 AutoStartGame=%3")
+             .arg(enabled ? "true" : "false")
+             .arg(m_autoStart ? "true" : "false")
+-            .arg(m_autoStartGame ? "true" : "false"),
++            .arg(m_runPolicy.autoStartGame ? "true" : "false"),
+         1, false);
+     DebugHelper::recordTreeLog(
+         LOG_TAG,
+@@ -2306,23 +2306,19 @@ void AiControlManager::setEnabled(bool enabled)
+     emit enabledChanged(m_enabled);
+ }
+ 
+-void AiControlManager::setRunning(bool running)
+-{
+-    if (m_running == running)
+-        return;
+-    m_running = running;
+-    emit runningChanged(m_running);
+-}
+-
+ void AiControlManager::setState(State state)
+ {
+     if (m_state == state)
+         return;
++    const bool wasRunning = isActiveState(m_state);
+     m_state = state;
++    const bool nowRunning = isActiveState(m_state);
+     DebugHelper::recordTreeLog(
+         LOG_TAG,
+         QStringLiteral("🔄 [AiControl] 状态 -> %1").arg(stateText()),
+         0, true);
++    if (wasRunning != nowRunning)
++        emit runningChanged(nowRunning);
+     emit stateChanged(m_state);
+ }
+ 
+@@ -2345,7 +2341,7 @@ void AiControlManager::connectSignals()
+             this, &AiControlManager::onTcpStatusChanged, Qt::UniqueConnection);
+             connect(&NetworkManager::instance(), &NetworkManager::udpConnectionStatusChanged,
+             this, [this](RegistrationState registrationState) {
+-                if (!m_running || m_state != WaitingNetwork)
++                if (!isRunning() || m_state != WaitingNetwork)
+                     return;
+                 if (registrationState != Registered)
+                     return;
+@@ -2440,10 +2436,7 @@ void AiControlManager::enableSessionAutoStart(bool enable)
+     }
+ 
+     // 构造阶段可能已错过 ini AutoStart；命令行补开时在此预约
+-    if (!m_running && m_state != LoggingIn && m_state != WaitingNetwork
+-        && m_state != CheckingBots && m_state != EnsuringGamePath && m_state != PreparingUi
+-        && m_state != CreatingRoom && m_state != WaitingInRoom
+-        && m_state != StartingGame && m_state != SwitchingServer) {
++    if (!isRunning()) {
+         m_startupTimer->start(qMax(0, m_startupDelayMs));
+         DebugHelper::recordTreeLog(
+             LOG_TAG,
+@@ -2458,27 +2451,21 @@ void AiControlManager::startAutomation()
+         fail(QStringLiteral("AiControl 未启用（检查 ENABLED_AI_CONTROL 或 DebugConfig.ini [AiControl] Enabled）"));
+         return;
+     }
+-    if (m_running) {
++    if (isRunning()) {
+         DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("⚠ [AiControl] 流程已在运行，忽略重复 start"), 0, true);
+         return;
+     }
+ 
+     setLastError(QString());
+-    m_roomReadyHandled = false;
++    m_guards.resetAll();
+     m_mapDownloadAttempted = false;
+     m_versionSwitchAttempted = false;
+-    m_startHandled = false;
+-    m_uiPreparedHandled = false;
+-    m_lobbyCommandHandled = false;
+-    m_waitingPathScan = false;
+     m_stateAfterPathReady = Idle;
+     m_serverRetryCount = 0;
+     m_roomLostRetryCount = 0;
+     connectSignals();
+-    // 清掉上一轮的终态，否则下面的 m_state == Failed 检查会让重新 start 直接返回
+-    if (m_state == Failed || m_state == Stopped || m_state == Completed)
+-        setState(Idle);
+-    setRunning(true);
++    // 进入活跃初始态（isRunning() 派生为 true 并触发 runningChanged(true)）
++    setState(WaitingReady);
+     emit automationStarted();
+ 
+     DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("🚀 [AiControl] 开始自动化流程"), 0, true);
+@@ -2486,7 +2473,7 @@ void AiControlManager::startAutomation()
+     if (m_windowMode)
+         applyWindowMode();
+     applyCustomOrPresetServer();
+-    if (!m_running || m_state == Failed)
++    if (!isRunning())
+         return;
+     // 先确保 war3.exe 路径，再登录
+     ensureGamePathOrContinue(LoggingIn);
+@@ -2498,13 +2485,12 @@ void AiControlManager::stopAutomation()
+     m_stepDelayTimer->stop();
+     clearStepTimeout();
+ 
+-    if (!m_running && m_state != WaitingReady) {
+-        setState(Stopped);
++    const bool wasActive = isRunning();
++    setState(Stopped);
++    if (!wasActive) {
+         return;
+     }
+ 
+-    setRunning(false);
+-    setState(Stopped);
+     DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("🛑 [AiControl] 自动化已停止"), 0, true);
+     emit automationFinished(false, QStringLiteral("stopped"));
+ }
+@@ -2514,7 +2500,6 @@ void AiControlManager::stepLogin()
+     if (!m_enabled)
+         return;
+     connectSignals();
+-    setRunning(true);
+     setLastError(QString());
+     scheduleNextStep(LoggingIn, 0);
+ }
+@@ -2524,11 +2509,8 @@ void AiControlManager::stepCreateRoom()
+     if (!m_enabled)
+         return;
+     connectSignals();
+-    setRunning(true);
+     setLastError(QString());
+-    m_roomReadyHandled = false;
+-    m_uiPreparedHandled = false;
+-    m_lobbyCommandHandled = false;
++    m_guards.resetRoomCycle();
+     scheduleNextStep(PreparingUi, 0);
+ }
+ 
+@@ -2537,9 +2519,8 @@ void AiControlManager::stepStartGame()
+     if (!m_enabled)
+         return;
+     connectSignals();
+-    setRunning(true);
+     setLastError(QString());
+-    m_startHandled = false;
++    m_guards.startHandled = false;
+     scheduleNextStep(StartingGame, 0);
+ }
+ 
+@@ -2552,9 +2533,6 @@ void AiControlManager::onStartupDelayElapsed()
+ 
+ void AiControlManager::scheduleNextStep(State nextState, int delayMs)
+ {
+-    if (!m_running && nextState != Idle && nextState != Stopped && nextState != Failed && nextState != Completed)
+-        setRunning(true);
+-
+     setState(nextState);
+     const int waitMs = (delayMs >= 0) ? delayMs : m_stepDelayMs;
+     if (waitMs <= 0) {
+@@ -2576,7 +2554,7 @@ void AiControlManager::onStepDelayElapsed()
+ 
+ void AiControlManager::executeCurrentState()
+ {
+-    if (!m_running && m_state != Completed && m_state != Failed && m_state != Stopped)
++    if (!isRunning() && m_state != Completed && m_state != Failed && m_state != Stopped)
+         return;
+ 
+     switch (m_state) {
+@@ -2600,7 +2578,7 @@ void AiControlManager::executeCurrentState()
+                 *connection = connect(&VersionManager::instance(), &VersionManager::switchFinished, this,
+                                       [this, connection](bool ok, const QString &versionName, const QString &message) {
+                     disconnect(*connection);
+-                    if (!m_running || m_state != LoggingIn)
++                    if (!isRunning() || m_state != LoggingIn)
+                         return;
+                     clearStepTimeout();
+                     if (!ok) {
+@@ -2666,7 +2644,7 @@ void AiControlManager::executeCurrentState()
+         DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("🌐 [AiControl] 等待 NetworkManager 就绪..."), 0, true);
+         armStepTimeout(qMax(m_stepTimeoutMs, 30000));
+         QTimer::singleShot(qMax(m_stepDelayMs, 2000), this, [this]() {
+-            if (!m_running || m_state != WaitingNetwork)
++            if (!isRunning() || m_state != WaitingNetwork)
+                 return;
+             DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("↪️ [AiControl] 网络等待结束，开始检测机器人"), 0, true);
+             clearStepTimeout();
+@@ -2678,7 +2656,7 @@ void AiControlManager::executeCurrentState()
+         armStepTimeout(qMax(m_stepTimeoutMs, 30000));
+         // 给 botInfos 同步一点时间（刚切服/连上本地 Bot 时缓存可能为空）
+         QTimer::singleShot(qMax(0, m_botCheckDelayMs), this, [this]() {
+-            if (!m_running || m_state != CheckingBots)
++            if (!isRunning() || m_state != CheckingBots)
+                 return;
+ 
+             // 自定义/本地：优先用 botInfos 里的服务器简称（Test）对齐建房端点
+@@ -2751,7 +2729,7 @@ void AiControlManager::executeCurrentState()
+         break;
+     }
+     case PreparingUi: {
+-        m_uiPreparedHandled = false;
++        m_guards.uiPreparedHandled = false;
+         DebugHelper::recordTreeLog(
+             LOG_TAG,
+             QStringLiteral("🧭 [AiControl] 模拟真人：关闭欢迎框并切换到房间 Tab (mainIndex=1)"),
+@@ -2760,7 +2738,7 @@ void AiControlManager::executeCurrentState()
+         emit prepareUiRequested();
+         // QML 异步加载房间页；若未回调则超时兜底继续，避免卡死
+         QTimer::singleShot(qMax(m_stepDelayMs, 800), this, [this]() {
+-            if (!m_running || m_state != PreparingUi || m_uiPreparedHandled)
++            if (!isRunning() || m_state != PreparingUi || m_guards.uiPreparedHandled)
+                 return;
+             DebugHelper::recordTreeLog(
+                 LOG_TAG,
+@@ -2777,7 +2755,7 @@ void AiControlManager::executeCurrentState()
+         if (RoomManager::instance().isInRoom()) {
+             // start hold 需要随后 /comp /swap：上一局残留的 isInRoom=true 若直接跳过建房，
+             // 往往马上变 false，RemoteControl `comp` 会一直 ERR not in room（2026-11-30 实测）。
+-            if (m_holdInRoomOnce) {
++            if (m_runPolicy.holdInRoomOnce) {
+                 DebugHelper::recordTreeLog(
+                     LOG_TAG,
+                     QStringLiteral("⚠ [AiControl] start hold 检测到残留房间，先 /leave 再重建（保证可加电脑）"),
+@@ -2792,7 +2770,7 @@ void AiControlManager::executeCurrentState()
+             } else {
+                 DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("✅ [AiControl] 已在房间内，跳过建房"), 0, true);
+                 emit stepCompleted(QStringLiteral("createRoom"), true, QStringLiteral("already in room"));
+-                if (m_autoStartGame)
++                if (m_runPolicy.autoStartGame)
+                     scheduleNextStep(StartingGame, m_startGameDelayMs);
+                 else
+                     finishSuccess(QStringLiteral("in room, AutoStartGame=false"));
+@@ -2822,7 +2800,7 @@ void AiControlManager::executeCurrentState()
+                 if (name.compare(mapFile, Qt::CaseInsensitive) != 0)
+                     return;
+                 disconnect(*connection);
+-                if (!m_running || m_state != CreatingRoom)
++                if (!isRunning() || m_state != CreatingRoom)
+                     return;
+                 clearStepTimeout();
+                 if (!ok) {
+@@ -2957,9 +2935,6 @@ void AiControlManager::setSessionCredentials(const QString &userName, const QStr
+ 
+ void AiControlManager::ensureGamePathOrContinue(State nextState)
+ {
+-    if (!m_running && nextState != Idle && nextState != Stopped && nextState != Failed && nextState != Completed)
+-        setRunning(true);
+-
+     if (PathHelper::instance().hasConfiguredWar3Path()) {
+         const QString path = PathHelper::instance().normalizeWar3ExePath(
+             SettingsManager::instance().getGamePath());
+@@ -2967,13 +2942,11 @@ void AiControlManager::ensureGamePathOrContinue(State nextState)
+             LOG_TAG,
+             QStringLiteral("✅ [AiControl] 游戏路径已就绪: %1").arg(path),
+             0, true);
+-        m_waitingPathScan = false;
+         scheduleNextStep(nextState, 0);
+         return;
+     }
+ 
+     m_stateAfterPathReady = nextState;
+-    m_waitingPathScan = true;
+     setState(EnsuringGamePath);
+     armStepTimeout(qMax(m_stepTimeoutMs, 30000));
+ 
+@@ -3011,11 +2984,10 @@ bool AiControlManager::applyFirstScannedGamePath(const QStringList &paths)
+ 
+ void AiControlManager::onPathScanFinished(const QStringList &paths)
+ {
+-    if (!m_running || !m_waitingPathScan || m_state != EnsuringGamePath)
++    if (m_state != EnsuringGamePath)
+         return;
+ 
+     clearStepTimeout();
+-    m_waitingPathScan = false;
+ 
+     if (!applyFirstScannedGamePath(paths)) {
+         fail(QStringLiteral("没有搜索到有效的魔兽争霸3路径，请下载后重试"));
+@@ -3029,11 +3001,10 @@ void AiControlManager::onPathScanFinished(const QStringList &paths)
+ 
+ void AiControlManager::onPathScanFailed(const QString &reason)
+ {
+-    if (!m_running || !m_waitingPathScan || m_state != EnsuringGamePath)
++    if (m_state != EnsuringGamePath)
+         return;
+ 
+     clearStepTimeout();
+-    m_waitingPathScan = false;
+     m_stateAfterPathReady = Idle;
+     fail(reason.isEmpty()
+              ? QStringLiteral("没有搜索到有效的魔兽争霸3路径，请下载后重试")
+@@ -3058,7 +3029,6 @@ void AiControlManager::fail(const QString &reason, bool showPopup)
+     m_stepDelayTimer->stop();
+     setLastError(reason);
+     setState(Failed);
+-    setRunning(false);
+     DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("❌ [AiControl] 失败: %1").arg(reason), 0, true);
+     if (showPopup)
+         notifyUser(reason, 3);
+@@ -3070,14 +3040,13 @@ void AiControlManager::finishSuccess(const QString &message)
+     clearStepTimeout();
+     m_stepDelayTimer->stop();
+     setState(Completed);
+-    setRunning(false);
+     DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("🎉 [AiControl] 完成: %1").arg(message), 0, true);
+     emit automationFinished(true, message);
+ }
+ 
+ void AiControlManager::onLoginResult(bool success, const QString &message)
+ {
+-    if (!m_running || m_state != LoggingIn)
++    if (!isRunning() || m_state != LoggingIn)
+         return;
+ 
+     clearStepTimeout();
+@@ -3686,7 +3655,7 @@ bool AiControlManager::trySwitchServer(const QString &reason)
+     DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("🔁 [AiControl] %1").arg(tip), 0, true);
+     notifyUser(tip, 2);
+ 
+-    m_roomReadyHandled = false;
++    m_guards.roomReadyHandled = false;
+     SettingsManager::instance().setSelectedServer(serverStr);
+     RoomManager::instance().setSelectedServer(serverStr, QStringLiteral("AiControl"));
+     NetworkManager::instance().setupServer(serverName);
+@@ -3698,7 +3667,7 @@ bool AiControlManager::trySwitchServer(const QString &reason)
+ 
+ void AiControlManager::onTcpStatusChanged(bool connected, const QString &statusText)
+ {
+-    if (!m_running || m_state != WaitingNetwork || !connected)
++    if (!isRunning() || m_state != WaitingNetwork || !connected)
+         return;
+ 
+     DebugHelper::recordTreeLog(
+@@ -3711,30 +3680,28 @@ void AiControlManager::onTcpStatusChanged(bool connected, const QString &statusT
+ 
+ void AiControlManager::advanceAfterRoomReady(const QString &reason)
+ {
+-    if (m_roomReadyHandled)
++    if (m_guards.roomReadyHandled)
+         return;
+-    m_roomReadyHandled = true;
++    m_guards.roomReadyHandled = true;
+ 
+     clearStepTimeout();
+     emit stepCompleted(QStringLiteral("createRoom"), true, reason);
+-    if (m_autoStartGame && !m_holdInRoomOnce)
++    if (m_runPolicy.shouldAutoStartGame())
+         scheduleNextStep(StartingGame, m_startGameDelayMs);
+     else
+-        finishSuccess(QStringLiteral("%1, %2").arg(reason, m_holdInRoomOnce ? QStringLiteral("start hold: waiting in room (swap / startgame)")
+-                                                                             : QStringLiteral("AutoStartGame=false")));
++        finishSuccess(QStringLiteral("%1, %2").arg(reason, m_runPolicy.holdInRoomOnce ? QStringLiteral("start hold: waiting in room (swap / startgame)")
++                                                                                        : QStringLiteral("AutoStartGame=false")));
+ }
+ 
+ bool AiControlManager::tryRecreateAfterRoomLost(const QString &reason)
+ {
+-    if (!m_running || m_startHandled)
++    if (!isRunning() || m_guards.startHandled)
+         return false;
+     if (m_roomLostRetryCount >= m_maxRoomLostRetries)
+         return false;
+ 
+     ++m_roomLostRetryCount;
+-    m_roomReadyHandled = false;
+-    m_uiPreparedHandled = false;
+-    m_lobbyCommandHandled = false;
++    m_guards.resetRoomCycle();
+     m_stepDelayTimer->stop();
+     clearStepTimeout();
+ 
+@@ -3752,10 +3719,10 @@ bool AiControlManager::tryRecreateAfterRoomLost(const QString &reason)
+ 
+ void AiControlManager::notifyUiPrepared()
+ {
+-    if (!m_running || m_state != PreparingUi || m_uiPreparedHandled)
++    if (!isRunning() || m_state != PreparingUi || m_guards.uiPreparedHandled)
+         return;
+ 
+-    m_uiPreparedHandled = true;
++    m_guards.uiPreparedHandled = true;
+     clearStepTimeout();
+     DebugHelper::recordTreeLog(
+         LOG_TAG,
+@@ -3767,12 +3734,12 @@ void AiControlManager::notifyUiPrepared()
+ 
+ void AiControlManager::notifyLobbyCommandHandled(bool ok, const QString &detail)
+ {
+-    if (!m_running)
++    if (!isRunning())
+         return;
+     if (m_state != CreatingRoom && m_state != WaitingInRoom && m_state != StartingGame)
+         return;
+ 
+-    m_lobbyCommandHandled = true;
++    m_guards.lobbyCommandHandled = true;
+     DebugHelper::recordTreeLog(
+         LOG_TAG,
+         QStringLiteral("%1 [AiControl] QML 已模拟发送指令: %2")
+@@ -3806,12 +3773,12 @@ QString AiControlManager::buildHostCommand() const
+ 
+ void AiControlManager::requestLobbyChatCommand(const QString &command, const QString &fallbackSource)
+ {
+-    m_lobbyCommandHandled = false;
++    m_guards.lobbyCommandHandled = false;
+     emit lobbyChatCommandRequested(command);
+ 
+     // 若房间页尚未加载/未接线，短暂等待后走 C++ 聊天指令兜底（仍不提前 launchGame）
+     QTimer::singleShot(qMax(m_stepDelayMs, 1200), this, [this, command, fallbackSource]() {
+-        if (!m_running || m_lobbyCommandHandled)
++        if (!isRunning() || m_guards.lobbyCommandHandled)
+             return;
+         if (m_state != CreatingRoom && m_state != WaitingInRoom && m_state != StartingGame)
+             return;
+@@ -3842,7 +3809,7 @@ void AiControlManager::sendChatCommandFallback(const QString &command, const QSt
+     }
+ 
+     NetworkManager::instance().handleChatCommand(command, userName, source);
+-    m_lobbyCommandHandled = true;
++    m_guards.lobbyCommandHandled = true;
+ }
+ 
+ QString AiControlManager::modeFromModeAndMap(const QString &modeAndMap) const
+@@ -3866,16 +3833,16 @@ QString AiControlManager::mapFromModeAndMap(const QString &modeAndMap) const
+ 
+ void AiControlManager::onRoomCreatedSuccessfully(bool /*isMigration*/)
+ {
+-    if (!m_running || (m_state != CreatingRoom && m_state != WaitingInRoom))
++    if (!isRunning() || (m_state != CreatingRoom && m_state != WaitingInRoom))
+         return;
+     advanceAfterRoomReady(QStringLiteral("room created"));
+ }
+ 
+ void AiControlManager::onRoomCreatedFailed(const QString &reason, int errorCode)
+ {
+-    if (!m_running || (m_state != CreatingRoom && m_state != WaitingInRoom && m_state != CheckingBots))
++    if (!isRunning() || (m_state != CreatingRoom && m_state != WaitingInRoom && m_state != CheckingBots))
+         return;
+-    if (m_roomReadyHandled)
++    if (m_guards.roomReadyHandled)
+         return;
+ 
+     clearStepTimeout();
+@@ -3890,7 +3857,7 @@ void AiControlManager::onRoomCreatedFailed(const QString &reason, int errorCode)
+ 
+ void AiControlManager::onIsInRoomChanged(bool inRoom)
+ {
+-    if (!m_running)
++    if (!isRunning())
+         return;
+ 
+     if (inRoom) {
+@@ -3902,7 +3869,7 @@ void AiControlManager::onIsInRoomChanged(bool inRoom)
+     }
+ 
+     // 进房成功后、/start 前被二次 FindRoom/CloseSocket 踢出时，尝试重建
+-    if (!m_roomReadyHandled || m_startHandled)
++    if (!m_guards.roomReadyHandled || m_guards.startHandled)
+         return;
+     if (m_state != WaitingInRoom && m_state != StartingGame)
+         return;
+@@ -3960,11 +3927,11 @@ static void aiScheduleAutoBorderlessFullscreen(QObject *owner)
+ 
+ void AiControlManager::onIsLaunchingChanged(bool launching)
+ {
+-    if (!m_running || m_state != StartingGame || !launching)
++    if (!isRunning() || m_state != StartingGame || !launching)
+         return;
+-    if (m_startHandled)
++    if (m_guards.startHandled)
+         return;
+-    m_startHandled = true;
++    m_guards.startHandled = true;
+ 
+ #ifdef Q_OS_WIN
+     aiScheduleAutoBorderlessFullscreen(this);
+@@ -3977,11 +3944,11 @@ void AiControlManager::onIsLaunchingChanged(bool launching)
+ 
+ void AiControlManager::onIsInGameChanged(bool inGame)
+ {
+-    if (!m_running || m_state != StartingGame || !inGame)
++    if (!isRunning() || m_state != StartingGame || !inGame)
+         return;
+-    if (m_startHandled)
++    if (m_guards.startHandled)
+         return;
+-    m_startHandled = true;
++    m_guards.startHandled = true;
+ 
+ #ifdef Q_OS_WIN
+     aiScheduleAutoBorderlessFullscreen(this);
+@@ -3994,7 +3961,7 @@ void AiControlManager::onIsInGameChanged(bool inGame)
+ 
+ void AiControlManager::onStepTimeout()
+ {
+-    if (!m_running)
++    if (!isRunning())
+         return;
+     fail(QStringLiteral("步骤超时: %1").arg(stateText()));
+ }
+diff --git a/managers/AiControlManager.h b/managers/AiControlManager.h
+index a358d7d..59eba8c 100644
+--- a/managers/AiControlManager.h
++++ b/managers/AiControlManager.h
+@@ -108,10 +108,14 @@ public:
+ 
+     static AiControlManager &instance();
+ 
++    static constexpr bool isActiveState(State s) {
++        return s != Idle && s != Completed && s != Failed && s != Stopped;
++    }
++
+     QString stateText() const;
+     State state() const { return m_state; }
+     bool isEnabled() const { return m_enabled; }
+-    bool isRunning() const { return m_running; }
++    bool isRunning() const { return isActiveState(m_state); }
+     bool isAutoStart() const { return m_autoStart; }
+     QString lastError() const { return m_lastError; }
+     quint16 remoteControlPort() const { return m_remoteControlPort; }
+@@ -246,7 +250,6 @@ private:
+     QString resolveHost() const;
+     quint16 resolvePort() const;
+     void setEnabled(bool enabled);
+-    void setRunning(bool running);
+     void armStepTimeout(int timeoutMs);
+     void setLastError(const QString &error);
+     void finishSuccess(const QString &message);
+@@ -296,20 +299,41 @@ private:
+     bool matchReportedServerEndpoint(const QString &serverLabel, QString *outIp, quint16 *outPort, QString *outBotUser = nullptr) const;
+ 
+ private:
++    struct StepGuards {
++        bool startHandled = false;
++        bool roomReadyHandled = false;
++        bool uiPreparedHandled = false;
++        bool lobbyCommandHandled = false;
++
++        void resetAll() {
++            startHandled = false;
++            roomReadyHandled = false;
++            uiPreparedHandled = false;
++            lobbyCommandHandled = false;
++        }
++        void resetRoomCycle() {
++            roomReadyHandled = false;
++            uiPreparedHandled = false;
++            lobbyCommandHandled = false;
++        }
++    };
++
++    struct RunPolicy {
++        bool autoStartGame = true;
++        bool holdInRoomOnce = false; // RemoteControl「start hold」：本次建房后停在房间（swap 换阵营后再 startgame）
++        bool shouldAutoStartGame() const { return autoStartGame && !holdInRoomOnce; }
++    };
++
+     State m_state = Idle;
+     bool m_enabled = false;
+-    bool m_running = false;
+     bool m_autoStart = false;
+-    bool m_startHandled = false;
+     bool m_requireIdleBot = true;
+     int m_roomLostRetryCount = 0;
+     int m_maxRoomLostRetries = 1;
+     bool m_autoSwitchServer = true;
+     bool m_useCustomServer = false;
+     bool m_signalsConnected = false;
+-    bool m_roomReadyHandled = false;
+-    bool m_uiPreparedHandled = false;
+-    bool m_lobbyCommandHandled = false;
++    StepGuards m_guards;
+ 
+     QString m_host;
+     QString m_userName;
+@@ -334,9 +358,7 @@ private:
+     int m_botCheckDelayMs = 2500;
+     int m_startGameDelayMs = 5000;
+ 
+-    bool m_autoStartGame = true;
+-    bool m_holdInRoomOnce = false;   // RemoteControl「start hold」：本次建房后停在房间（swap 换阵营后再 startgame）
+-    bool m_waitingPathScan = false;
++    RunPolicy m_runPolicy;
+     bool m_skipIfAlreadyLoggedIn = true;
+     // 测试/调试模式：用 TestUserName/TestPassword 登录战网（兼容旧 GuestLogin）
+     bool m_testMode = false;
+diff --git a/managers/AiTestCommands.cpp b/managers/AiTestCommands.cpp
+index a92d506..e14b96f 100644
+--- a/managers/AiTestCommands.cpp
++++ b/managers/AiTestCommands.cpp
+@@ -2,14 +2,48 @@
+ 
+ #include "AiControlManager.h"
+ 
++#include "ClientManager.h"
+ #include "IpcManager.h"
+ #include "NetworkManager.h"
+ #include "RoomManager.h"
++#include "../GlobalConfig.h"
+ #include "../detectors/NetworkDetector.h"
+ #include "../functions/MainUIFunction.h"
+ #include "../helpers/DebugHelper.h"
+ #include "../helpers/ProcessHelper.h"
+ 
++namespace {
++struct TestRegisterTracker {
++    bool connected = false;
++    int count = 0;
++    bool lastOk = false;
++    QString lastMsg;
++
++    void ensureConnected(QObject *ctx) {
++        if (connected)
++            return;
++        connected = true;
++        QObject::connect(&ClientManager::instance(), &ClientManager::registerResult,
++                         ctx, [this](bool ok, const QString &msg) {
++            ++count;
++            lastOk = ok;
++            lastMsg = msg;
++        });
++    }
++    void reset() {
++        count = 0;
++        lastOk = false;
++        lastMsg.clear();
++    }
++};
++
++TestRegisterTracker &testRegisterTracker()
++{
++    static TestRegisterTracker tracker;
++    return tracker;
++}
++} // namespace
++
+ QString AiControlManager::handleTestRemoteCommand(const QString &cmd, const QString &rawLine)
+ {
+     // probe：状态机内部字段快照（自动化验证用，Scripts/Test-StateRefactor.ps1）
+@@ -24,7 +58,11 @@ QString AiControlManager::handleTestRemoteCommand(const QString &cmd, const QStr
+                    .arg(QString::number(rm.currentRoomId(), 16).toUpper())
+                    .arg(last.isEmpty() ? QStringLiteral("-") : QString(last).replace(QLatin1Char(' '), QLatin1Char('_')))
+                    .arg(MainUIFunction::instance().testFault().isEmpty() ? QStringLiteral("-") : MainUIFunction::instance().testFault())
+-               + IpcManager::instance().connectRedirectProbe();
++               + IpcManager::instance().connectRedirectProbe()
++               + QStringLiteral(" war3proc=%1 switch=%2 authflow=%3")
++                     .arg(RoomManager::war3ProcessStateToString(rm.war3ProcessState()))
++                     .arg(NetworkManager::instance().serverSwitchProbeSummary())
++                     .arg(ClientManager::authFlowToString(ClientManager::instance().authFlow()));
+     }
+     // testfault <preciseinject|off>：一次性故障注入（自动化验证用）
+     if (cmd == QLatin1String("testfault") || cmd.startsWith(QLatin1String("testfault "))) {
+@@ -95,6 +133,98 @@ QString AiControlManager::handleTestRemoteCommand(const QString &cmd, const QStr
+         return QStringLiteral("OK testinject gamestate roomId=0x%1 state=%2 room=%3")
+             .arg(QString::number(roomId, 16).toUpper()).arg(stateVal).arg(roomName);
+     }
++    // testregister <user> <pass> [email]：自动化验证专用（Batch 3b E2 AuthFlow）
++    if (cmd.startsWith(QLatin1String("testregister "))) {
++        const QStringList sp = rawLine.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
++        if (sp.size() < 3) {
++            return QStringLiteral("ERR testregister: usage testregister <user> <pass> [email]");
++        }
++        const QString user = sp[1];
++        const QString pass = sp[2];
++        const QString email = (sp.size() >= 4) ? sp[3] : QStringLiteral("%1@test.local").arg(user.toLower());
++        TestRegisterTracker &tr = testRegisterTracker();
++        tr.ensureConnected(this);
++        tr.reset();
++        DebugHelper::recordTreeLog("ai_control",
++            QStringLiteral("🧪 [AiControl] testregister user=%1").arg(user), 0, true);
++        ClientManager::instance().registerAccount(user, pass, email);
++        return QStringLiteral("OK testregister user=%1 authflow=%2")
++            .arg(user, ClientManager::authFlowToString(ClientManager::instance().authFlow()));
++    }
++    // testregstatus：查询最近一次 testregister 的 registerResult 回调计数与结果
++    if (cmd == QLatin1String("testregstatus")) {
++        const TestRegisterTracker &tr = testRegisterTracker();
++        QString msg = tr.lastMsg.trimmed();
++        if (msg.isEmpty()) msg = QStringLiteral("-");
++        msg.replace(QLatin1Char(' '), QLatin1Char('_'));
++        return QStringLiteral("OK testregstatus count=%1 ok=%2 authflow=%3 msg=%4")
++            .arg(tr.count)
++            .arg(tr.lastOk ? 1 : 0)
++            .arg(ClientManager::authFlowToString(ClientManager::instance().authFlow()))
++            .arg(msg);
++    }
++    // testswitch <bot <target> | room <target> [ip]>：自动化验证专用（Batch 3b E3 ServerSwitch）
++    if (cmd.startsWith(QLatin1String("testswitch "))) {
++        const QStringList sp = rawLine.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
++        if (sp.size() < 3) {
++            return QStringLiteral("ERR testswitch: usage testswitch <bot <target> | room <target> [ip]>");
++        }
++        const QString kind = sp[1].toLower();
++        const QString target = sp[2];
++        if (kind == QLatin1String("bot")) {
++            QString user = GlobalConfig::instance().userName().trimmed();
++            if (user.isEmpty()) user = m_testUserName;
++            DebugHelper::recordTreeLog("ai_control",
++                QStringLiteral("🧪 [AiControl] testswitch bot target=%1").arg(target), 0, true);
++            NetworkManager::instance().handleChatCommand(
++                QStringLiteral("/bots ") + target, user, QStringLiteral("RemoteControl testswitch"));
++            return QStringLiteral("OK testswitch bot target=%1 switch=%2")
++                .arg(target, NetworkManager::instance().serverSwitchProbeSummary());
++        }
++        if (kind == QLatin1String("room")) {
++            const QString ip = (sp.size() >= 4) ? sp[3] : QString();
++            DebugHelper::recordTreeLog("ai_control",
++                QStringLiteral("🧪 [AiControl] testswitch room target=%1 ip=%2").arg(target, ip), 0, true);
++            RoomManager::instance().switchServerForRoom(target, ip);
++            return QStringLiteral("OK testswitch room target=%1 switch=%2")
++                .arg(target, NetworkManager::instance().serverSwitchProbeSummary());
++        }
++        return QStringLiteral("ERR testswitch: unknown kind (bot|room)");
++    }
++    // testcreateview <open|close>：自动化验证专用（Batch 3b E4 War3Exit preserveCreateDialog）
++    if (cmd.startsWith(QLatin1String("testcreateview "))) {
++        const QString action = cmd.section(QLatin1Char(' '), 1, 1).trimmed();
++        RoomManager &rm = RoomManager::instance();
++        if (action == QLatin1String("open")) {
++            rm.beginCreateEdit(QStringLiteral("RemoteControl testcreateview"));
++            return QStringLiteral("OK testcreateview open phase=%1")
++                .arg(RoomManager::phaseToString(rm.phase()));
++        }
++        if (action == QLatin1String("close")) {
++            rm.abortCreateFlow(QStringLiteral("RemoteControl testcreateview"));
++            return QStringLiteral("OK testcreateview close phase=%1")
++                .arg(RoomManager::phaseToString(rm.phase()));
++        }
++        return QStringLiteral("ERR testcreateview: usage testcreateview <open|close>");
++    }
++    // testwar3exit <begin|end>：自动化验证专用（Batch 3b E4 War3ProcessState）
++    if (cmd.startsWith(QLatin1String("testwar3exit "))) {
++        const QString action = cmd.section(QLatin1Char(' '), 1, 1).trimmed();
++        RoomManager &rm = RoomManager::instance();
++        if (action == QLatin1String("begin")) {
++            rm.beginWar3Exit(QStringLiteral("RemoteControl testwar3exit"));
++            return QStringLiteral("OK testwar3exit begin war3proc=%1 phase=%2")
++                .arg(RoomManager::war3ProcessStateToString(rm.war3ProcessState()))
++                .arg(RoomManager::phaseToString(rm.phase()));
++        }
++        if (action == QLatin1String("end")) {
++            rm.endWar3Exit(QStringLiteral("RemoteControl testwar3exit"));
++            return QStringLiteral("OK testwar3exit end war3proc=%1 phase=%2")
++                .arg(RoomManager::war3ProcessStateToString(rm.war3ProcessState()))
++                .arg(RoomManager::phaseToString(rm.phase()));
++        }
++        return QStringLiteral("ERR testwar3exit: usage testwar3exit <begin|end>");
++    }
+     return QString();
+ }
+ 

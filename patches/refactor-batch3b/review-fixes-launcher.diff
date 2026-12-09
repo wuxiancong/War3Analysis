@@ -1,0 +1,129 @@
+diff --git a/managers/AiControlManager.cpp b/managers/AiControlManager.cpp
+index f41ad0b..8f865dd 100644
+--- a/managers/AiControlManager.cpp
++++ b/managers/AiControlManager.cpp
+@@ -502,7 +502,9 @@ QString AiControlManager::handleRemoteCommand(const QString &line)
+         }
+         if (sub == QLatin1String("login")) {
+             // 只登录战网（与自动化 LoggingIn 步骤同一套凭据：会话 / ini / 测试账号），不建房、不开游戏
+-            if (GlobalConfig::instance().isLauncherLoggedIn() && ClientManager::instance().isConnected())
++            // ui login force：即使 socket 已连（如注册会话刚结束）也重新登录
++            const bool force = (arg == QLatin1String("force"));
++            if (!force && GlobalConfig::instance().isLauncherLoggedIn() && ClientManager::instance().isConnected())
+                 return QStringLiteral("OK already logged in as %1").arg(GlobalConfig::instance().userName());
+             QString user;
+             QString pass;
+diff --git a/managers/AiTestCommands.cpp b/managers/AiTestCommands.cpp
+index e14b96f..1946bc9 100644
+--- a/managers/AiTestCommands.cpp
++++ b/managers/AiTestCommands.cpp
+@@ -18,6 +18,8 @@ struct TestRegisterTracker {
+     int count = 0;
+     bool lastOk = false;
+     QString lastMsg;
++    bool restoreCredentialScreen = false;   // 注册期间模拟「注册界面」，回执后恢复
++    bool prevCredentialScreen = false;
+ 
+     void ensureConnected(QObject *ctx) {
+         if (connected)
+@@ -28,6 +30,10 @@ struct TestRegisterTracker {
+             ++count;
+             lastOk = ok;
+             lastMsg = msg;
++            if (restoreCredentialScreen) {
++                restoreCredentialScreen = false;
++                GlobalConfig::instance().setIsCredentialScreen(prevCredentialScreen);
++            }
+         });
+     }
+     void reset() {
+@@ -147,6 +153,13 @@ QString AiControlManager::handleTestRemoteCommand(const QString &cmd, const QStr
+         tr.reset();
+         DebugHelper::recordTreeLog("ai_control",
+             QStringLiteral("🧪 [AiControl] testregister user=%1").arg(user), 0, true);
++        // 真实注册只在登录/注册界面发生（isCredentialScreen=true），此时 GameMonitor 不会自动重登；
++        // 大厅里直接调 registerAccount 会被自动重登抢走连接，所以注册期间模拟注册界面，回执后恢复。
++        if (!tr.restoreCredentialScreen) {
++            tr.prevCredentialScreen = GlobalConfig::instance().isCredentialScreen();
++            tr.restoreCredentialScreen = true;
++        }
++        GlobalConfig::instance().setIsCredentialScreen(true);
+         ClientManager::instance().registerAccount(user, pass, email);
+         return QStringLiteral("OK testregister user=%1 authflow=%2")
+             .arg(user, ClientManager::authFlowToString(ClientManager::instance().authFlow()));
+@@ -196,11 +209,13 @@ QString AiControlManager::handleTestRemoteCommand(const QString &cmd, const QStr
+         const QString action = cmd.section(QLatin1Char(' '), 1, 1).trimmed();
+         RoomManager &rm = RoomManager::instance();
+         if (action == QLatin1String("open")) {
++            rm.beginCreateRoom();
+             rm.beginCreateEdit(QStringLiteral("RemoteControl testcreateview"));
+             return QStringLiteral("OK testcreateview open phase=%1")
+                 .arg(RoomManager::phaseToString(rm.phase()));
+         }
+         if (action == QLatin1String("close")) {
++            rm.cancelCreateRoom();
+             rm.abortCreateFlow(QStringLiteral("RemoteControl testcreateview"));
+             return QStringLiteral("OK testcreateview close phase=%1")
+                 .arg(RoomManager::phaseToString(rm.phase()));
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index 1d83461..46b59c9 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -313,6 +313,7 @@ void NetworkManager::setupServer(GlobalConfig::ServerName serverName) {
+   // 6. 执行物理切换
+   DebugHelper::recordTreeLog(logFile, "├─ 🔌 强制回收当前链路 (Abort)...", 1);
+   if (m_tcpSocket) {
++    flushPendingTcpWrites(QStringLiteral("setupServer"));
+     m_tcpSocket->abort();
+   }
+ 
+@@ -799,7 +800,8 @@ void NetworkManager::changeServerAddress(const QString &newIp,
+   m_tcpHeartbeatTimer->stop();
+ 
+   // 2. 强行中断旧连接
+-  // abort() 比 disconnectFromHost() 更适合立即切换场景，因为它不等待缓冲区刷新
++  // abort() 比 disconnectFromHost() 更适合立即切换场景；先把已排队的指令推出去（离房 /unhost 不能丢）
++  flushPendingTcpWrites(QStringLiteral("handleCustomServer"));
+   m_tcpSocket->abort();
+   DebugHelper::recordTreeLog(logFile, "│   ├─ 🔌 旧链路已强制释放 (Abort)", 1);
+ 
+@@ -1404,6 +1406,26 @@ void NetworkManager::cleanupExistingTcpSocket() {
+   }
+ }
+ 
++void NetworkManager::flushPendingTcpWrites(const QString &reason) {
++  if (!m_tcpSocket ||
++      m_tcpSocket->state() != QAbstractSocket::ConnectedState ||
++      m_tcpSocket->bytesToWrite() <= 0) {
++    return;
++  }
++  const qint64 pending = m_tcpSocket->bytesToWrite();
++  m_tcpSocket->flush();
++  if (m_tcpSocket->bytesToWrite() > 0) {
++    m_tcpSocket->waitForBytesWritten(300);
++  }
++  DebugHelper::recordTreeLog(
++      "server_change",
++      QString("📤 [切服前冲刷] %1: 待发 %2 字节，剩余 %3 字节")
++          .arg(reason)
++          .arg(pending)
++          .arg(m_tcpSocket->bytesToWrite()),
++      1, true);
++}
++
+ void NetworkManager::resetConnectionState() {
+   if (IpcManager::instance().m_pSharedData) {
+     IpcManager::instance().m_pSharedData->sessionId = 0;
+diff --git a/managers/NetworkManager.h b/managers/NetworkManager.h
+index aeac35b..f683fa5 100644
+--- a/managers/NetworkManager.h
++++ b/managers/NetworkManager.h
+@@ -275,6 +275,8 @@ private:
+     void cleanupExistingTcpSocket();
+     void resetLaunchingState();
+     void resetConnectionState();
++    // 切服前先把已排队的指令（如离房 /unhost）推出去再 abort，否则 abort 会丢弃写缓冲
++    void flushPendingTcpWrites(const QString &reason);
+     void startNetworkTimers();
+     void cleanupSockets();
+     void cleanupTimers();

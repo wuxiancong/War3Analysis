@@ -1,0 +1,306 @@
+diff --git a/Scripts/Test-Batch3b.ps1 b/Scripts/Test-Batch3b.ps1
+new file mode 100644
+index 0000000..9671970
+--- /dev/null
++++ b/Scripts/Test-Batch3b.ps1
+@@ -0,0 +1,300 @@
++﻿# Batch 3b（RF-12 剩余 5 组生命周期状态）自动验证脚本：全程 RemoteControl + 日志断言，无需人工点界面。
++# 前提：
++#   1. 本地服务已由用户启动：bnetd(6112)、War3Bot(6116)、War3Launcher(RC 6120)
++#   2. War3Launcher 必须使用 -DENABLE_TEST_HOOKS=ON 编译（含 probe/testregister/testregstatus/testswitch/testcreateview/testwar3exit）
++#   3. 本脚本不会启动或停止任何后台服务进程；测试注册产生的 zreg* 账号留在本地测试库 users.db 中（脚本不直接修改数据库）。
++# 用法：
++#   .\Test-Batch3b.ps1                                        # 全部 3 个场景
++#   .\Test-Batch3b.ps1 -Only serverswitch,register,war3exit   # 指定场景子集
++param(
++    [string[]]$Only = @('serverswitch', 'register', 'war3exit'),
++    [string]$BotSwitchTarget = 'Test',
++    [string]$RoomSwitchTarget = 'Test',
++    [string]$RoomSwitchIp = '127.0.0.1'
++)
++$ErrorActionPreference = 'Stop'
++$LauncherLogs = 'C:\War3Run\War3Launcher\logs'
++
++# ---------------- 端口与 RemoteControl ----------------
++function Test-LocalPort([int]$Port) {
++    $client = New-Object Net.Sockets.TcpClient
++    try {
++        $iar = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
++        if (-not $iar.AsyncWaitHandle.WaitOne(1000, $false)) { return $false }
++        $client.EndConnect($iar)
++        return $true
++    } catch {
++        return $false
++    } finally {
++        $client.Close()
++    }
++}
++
++function Send-Rc([string]$Cmd, [int]$WaitMs = 1500) {
++    $c = New-Object Net.Sockets.TcpClient('127.0.0.1', 6120)
++    $s = $c.GetStream()
++    $w = New-Object IO.StreamWriter($s)
++    $r = New-Object IO.StreamReader($s)
++    $w.AutoFlush = $true
++    $w.WriteLine($Cmd)
++    $end = (Get-Date).AddMilliseconds($WaitMs)
++    $out = @()
++    while ((Get-Date) -lt $end) {
++        if ($s.DataAvailable) { $out += $r.ReadLine() } else { Start-Sleep -Milliseconds 100 }
++    }
++    $c.Close()
++    return ($out -join ' ')
++}
++
++function ConvertTo-Kv([string]$Line) {
++    $h = @{ raw = $Line }
++    foreach ($m in [regex]::Matches($Line, '(\w+)=(\S+)')) {
++        $h[$m.Groups[1].Value] = $m.Groups[2].Value
++    }
++    return $h
++}
++
++function Send-RcOk([string]$Cmd, [string]$Expect) {
++    $l = ''
++    for ($i = 0; $i -lt 4; $i++) {
++        $l = Send-Rc $Cmd (800 + 700 * $i)
++        if ($l -match "^OK $Expect") { return $l }
++    }
++    return $l
++}
++
++function Get-Room {
++    $h = ConvertTo-Kv (Send-RcOk 'room' 'room')
++    if ($h.raw -match 'name=(.+?) roomId=') { $h['name'] = $Matches[1] }
++    return $h
++}
++
++function Get-Probe {
++    ConvertTo-Kv (Send-RcOk 'probe' 'probe')
++}
++
++function Wait-Room([scriptblock]$Cond, [int]$TimeoutSec, [string]$What) {
++    $end = (Get-Date).AddSeconds($TimeoutSec)
++    while ((Get-Date) -lt $end) {
++        $r = Get-Room
++        if (& $Cond $r) { return $r }
++        Start-Sleep -Milliseconds 500
++    }
++    throw "超时：$What | 最后状态: $((Get-Room).raw)"
++}
++
++function Wait-Probe([scriptblock]$Cond, [int]$TimeoutSec, [string]$What) {
++    $end = (Get-Date).AddSeconds($TimeoutSec)
++    while ((Get-Date) -lt $end) {
++        $p = Get-Probe
++        if (& $Cond $p) { return $p }
++        Start-Sleep -Milliseconds 300
++    }
++    throw "超时：$What | 最后 probe: $((Get-Probe).raw)"
++}
++
++# ---------------- 断言 ----------------
++$script:Results = New-Object System.Collections.ArrayList
++function Check([string]$Id, [string]$What, [bool]$Ok, [string]$Detail = '') {
++    $tag = if ($Ok) { 'PASS' } else { 'FAIL' }
++    [void]$script:Results.Add([pscustomobject]@{ Result = $tag; Id = $Id; Check = $What; Detail = $Detail })
++    Write-Host "  $tag [$Id] $What$(if ($Detail) { "  ($Detail)" })"
++}
++
++function Wait-War3([int]$TimeoutSec = 40) {
++    $end = (Get-Date).AddSeconds($TimeoutSec)
++    while ((Get-Date) -lt $end) {
++        $w = Get-Process war3 -ErrorAction SilentlyContinue | Select-Object -First 1
++        if ($w) { return $w }
++        Start-Sleep -Milliseconds 300
++    }
++    return $null
++}
++
++function Stop-TestWar3 {
++    if (Get-Process war3 -ErrorAction SilentlyContinue) {
++        $resp = Send-Rc 'killgame' 2000
++        Write-Host "  killgame: $resp"
++    }
++    $end = (Get-Date).AddSeconds(15)
++    while ((Get-Process war3 -ErrorAction SilentlyContinue) -and (Get-Date) -lt $end) {
++        Start-Sleep -Milliseconds 500
++    }
++}
++
++function Enter-Lobby {
++    $r = Get-Room
++    if ($r.inGame -eq '1') {
++        Stop-TestWar3
++        $r = Wait-Room { param($x) $x.inGame -eq '0' } 30 '退出对局'
++    }
++    if ($r.inRoom -eq '1' -or $r.creating -eq '1') {
++        $resp = Send-Rc 'leave' 1500
++        Write-Host "  leave: $resp"
++        Wait-Room { param($x) $x.inRoom -eq '0' -and $x.creating -eq '0' } 20 '离房' | Out-Null
++        Start-Sleep -Seconds 2
++    }
++}
++
++function Enter-Room([string]$Name) {
++    $r = Get-Room
++    if ($r.inRoom -eq '1' -and $r.inGame -eq '0') { return $r }
++    Enter-Lobby
++    $st = Send-Rc 'status' 800
++    $o = if ($st -match 'state=Idle') { Send-Rc 'start hold' 2000 } else { Send-Rc "host $Name" 2000 }
++    Write-Host "  建房: $o"
++    return (Wait-Room { param($x) $x.inRoom -eq '1' -and $x.roomId -ne '0x0' } 60 '进房')
++}
++
++# ---------------- 预检（不启停任何服务） ----------------
++Write-Host '=== Batch 3b 自动化验证预检 ==='
++foreach ($svc in @(
++    @{ Name = 'bnetd'; Port = 6112 },
++    @{ Name = 'War3Bot'; Port = 6116 },
++    @{ Name = 'War3Launcher RemoteControl'; Port = 6120 }
++)) {
++    if (-not (Test-LocalPort $svc.Port)) {
++        throw "前置服务未监听：$($svc.Name) (127.0.0.1:$($svc.Port))。请先在用户终端启动本地服务后再运行本脚本。"
++    }
++}
++
++$probeRaw = Send-Rc 'probe' 1500
++if ($probeRaw -match 'ERR unknown cmd' -or $probeRaw -notmatch '^OK probe ') {
++    throw "War3Launcher 未开启测试钩子（probe 返回: '$probeRaw'）。请使用 -DENABLE_TEST_HOOKS=ON 重新编译并同步到 C:\War3Run 后重试。"
++}
++$p0 = ConvertTo-Kv $probeRaw
++if (-not ($p0.ContainsKey('war3proc') -and $p0.ContainsKey('switch') -and $p0.ContainsKey('authflow'))) {
++    throw "probe 缺少 Batch 3b 扩展字段（war3proc / switch / authflow），当前返回: $probeRaw"
++}
++Check 'PRE' 'ENABLE_TEST_HOOKS=ON 且 probe 含 Batch 3b 扩展字段' $true "war3proc=$($p0.war3proc) switch=$($p0.switch) authflow=$($p0.authflow)"
++
++# ---------------- 场景 1: serverswitch (E3) ----------------
++if ($Only -contains 'serverswitch') {
++    Write-Host "`n=== 场景 1: serverswitch (E3 BotSwitchState / RoomServerSwitchState) ==="
++    Enter-Lobby
++    $pInit = Get-Probe
++    Check 'E3-1' '大厅初始 switch 状态为 Idle' ($pInit.switch -eq 'Idle') "switch=$($pInit.switch)"
++
++    $swBotResp = Send-Rc "testswitch bot $BotSwitchTarget" 2000
++    Check 'E3-2' '大厅触发 testswitch bot 返回 OK' ($swBotResp -match '^OK testswitch bot') $swBotResp
++    $pAfterBot = Wait-Probe { param($x) $x.switch -eq 'Idle' } 15 '大厅切服回到 Idle'
++    Check 'E3-3' '大厅切服完成后 switch 归位 Idle' ($pAfterBot.switch -eq 'Idle') "switch=$($pAfterBot.switch)"
++
++    $roomName1 = "B3B_SW1_$(Get-Random -Minimum 1000 -Maximum 9999)"
++    $r1 = Enter-Room $roomName1
++    Check 'E3-4' '进房成功准备房间内切服' ($r1.inRoom -eq '1' -and $r1.roomId -ne '0x0') "roomId=$($r1.roomId)"
++
++    $swRoomResp = Send-Rc "testswitch room $RoomSwitchTarget $RoomSwitchIp" 2000
++    Check 'E3-5' '房内触发 testswitch room 返回 OK' ($swRoomResp -match '^OK testswitch room') $swRoomResp
++    $pAfterRoom = Wait-Probe { param($x) $x.switch -eq 'Idle' } 15 '房内切服回到 Idle'
++    Check 'E3-6' '房内切服完成后 switch 归位 Idle' ($pAfterRoom.switch -eq 'Idle') "switch=$($pAfterRoom.switch)"
++
++    Enter-Lobby
++    $roomName2 = "B3B_SW2_$(Get-Random -Minimum 1000 -Maximum 9999)"
++    $r2 = Enter-Room $roomName2
++    Check 'E3-7' '切服后再次建房成功（无残留挂起状态）' ($r2.inRoom -eq '1' -and $r2.roomId -ne '0x0') "roomId=$($r2.roomId)"
++    Enter-Lobby
++    $pEnd = Get-Probe
++    Check 'E3-8' '收尾回大厅 switch=Idle 且 roomId=0x0' ($pEnd.switch -eq 'Idle' -and $pEnd.roomId -eq '0x0') "switch=$($pEnd.switch) roomId=$($pEnd.roomId)"
++}
++
++# ---------------- 场景 2: register (E2) ----------------
++if ($Only -contains 'register') {
++    Write-Host "`n=== 场景 2: register (E2 ClientManager::AuthFlow) ==="
++    Enter-Lobby
++    $randId = Get-Random -Minimum 100000 -Maximum 999999
++    $regUser = "zreg$randId"
++    $regPass = "TmpReg#$randId"
++
++    $r1 = Send-Rc "testregister $regUser $regPass" 2000
++    Check 'E2-1' '首次注册指令发出返回 OK' ($r1 -match '^OK testregister ') "user=$regUser"
++
++    $end = (Get-Date).AddSeconds(15)
++    $st1 = $null
++    while ((Get-Date) -lt $end) {
++        $st1 = ConvertTo-Kv (Send-RcOk 'testregstatus' 'testregstatus')
++        if ([int]$st1.count -ge 1) { break }
++        Start-Sleep -Milliseconds 300
++    }
++    Check 'E2-2' '新账号注册 registerResult 仅触发 1 次且成功' ($st1 -ne $null -and $st1.count -eq '1' -and $st1.ok -eq '1') "count=$($st1.count) ok=$($st1.ok) msg=$($st1.msg)"
++    Check 'E2-3' '注册完成后 authflow 复位为 Login' ($st1.authflow -eq 'Login') "authflow=$($st1.authflow)"
++
++    $r2 = Send-Rc "testregister $regUser $regPass" 2000
++    Check 'E2-4' '重复账号注册指令发出返回 OK' ($r2 -match '^OK testregister ') "user=$regUser"
++
++    $end2 = (Get-Date).AddSeconds(15)
++    $st2 = $null
++    while ((Get-Date) -lt $end2) {
++        $st2 = ConvertTo-Kv (Send-RcOk 'testregstatus' 'testregstatus')
++        if ([int]$st2.count -ge 1) { break }
++        Start-Sleep -Milliseconds 300
++    }
++    Check 'E2-5' '重复账号注册 registerResult 仅触发 1 次且失败' ($st2 -ne $null -and $st2.count -eq '1' -and $st2.ok -eq '0') "count=$($st2.count) ok=$($st2.ok) msg=$($st2.msg)"
++    Check 'E2-6' '失败注册后 authflow 复位为 Login' ($st2.authflow -eq 'Login') "authflow=$($st2.authflow)"
++
++    $pRegEnd = Get-Probe
++    Check 'E2-7' '注册场景结束 probe 报告 authflow=Login' ($pRegEnd.authflow -eq 'Login') "authflow=$($pRegEnd.authflow)"
++}
++
++# ---------------- 场景 3: war3exit (E4) ----------------
++if ($Only -contains 'war3exit') {
++    Write-Host "`n=== 场景 3: war3exit (E4 RoomManager::War3ProcessState) ==="
++    Enter-Lobby
++    $pBase = Get-Probe
++    Check 'E4-1' '大厅初始 war3proc=Stopped 且 phase=Lobby' ($pBase.war3proc -eq 'Stopped' -and $pBase.phase -eq 'Lobby') "war3proc=$($pBase.war3proc) phase=$($pBase.phase)"
++
++    # 子场景 3a: Creating 相位下触发 beginWar3Exit，验证 preserveCreateDialog 与 Exiting -> Stopped 收敛
++    $openResp = Send-Rc 'testcreateview open' 1500
++    Check 'E4-2' '打开创建视图进入 Creating 相位' ($openResp -match '^OK testcreateview open phase=Creating') $openResp
++
++    $exitResp = Send-Rc 'testwar3exit begin' 1500
++    Check 'E4-3' 'Creating 相位下 beginWar3Exit 进入 Exiting' ($exitResp -match '^OK testwar3exit begin war3proc=Exiting phase=Creating') $exitResp
++
++    # 若战网在线，singleShot(0) 会自动收敛到 Stopped；若离线则主动 end 兜底
++    $settled = $false
++    $endW = (Get-Date).AddSeconds(5)
++    while ((Get-Date) -lt $endW) {
++        $pw = Get-Probe
++        if ($pw.war3proc -eq 'Stopped') { $settled = $true; break }
++        Start-Sleep -Milliseconds 200
++    }
++    if (-not $settled) {
++        [void](Send-Rc 'testwar3exit end' 1500)
++        $pw = Get-Probe
++    }
++    Check 'E4-4' 'Exiting 收敛为 Stopped 且保留 Creating 视图 (preserveCreateDialog)' ($pw.war3proc -eq 'Stopped' -and $pw.phase -eq 'Creating') "war3proc=$($pw.war3proc) phase=$($pw.phase)"
++
++    $closeResp = Send-Rc 'testcreateview close' 1500
++    Check 'E4-5' '关闭创建视图回到 Lobby' ($closeResp -match '^OK testcreateview close phase=Lobby') $closeResp
++
++    # 子场景 3b: InRoom 相位下启动 war3 -> killgame -> 回到 Stopped
++    $roomW3 = Enter-Room "B3B_W3E_$(Get-Random -Minimum 1000 -Maximum 9999)"
++    Check 'E4-6' '进房成功准备实测 war3 启动/退出' ($roomW3.inRoom -eq '1') "roomId=$($roomW3.roomId)"
++
++    $sgResp = Send-Rc 'startgame' 2000
++    Write-Host "  startgame: $sgResp"
++    $w3 = Wait-War3 45
++    Check 'E4-7' 'startgame 成功拉起 war3.exe' ($w3 -ne $null) $(if ($w3) { "pid=$($w3.Id)" } else { 'no war3.exe' })
++
++    if ($w3) {
++        $pRun = Wait-Probe { param($x) $x.war3proc -eq 'Running' -or $x.phase -eq 'InGame' } 30 'war3proc=Running'
++        Check 'E4-8' 'war3 运行期间 war3proc=Running' ($pRun.war3proc -eq 'Running') "war3proc=$($pRun.war3proc) phase=$($pRun.phase)"
++        Stop-TestWar3
++        $pStop = Wait-Probe { param($x) $x.war3proc -eq 'Stopped' } 25 'killgame 后 war3proc=Stopped'
++        Check 'E4-9' 'killgame 后 war3proc 归位 Stopped' ($pStop.war3proc -eq 'Stopped') "war3proc=$($pStop.war3proc) phase=$($pStop.phase)"
++    }
++    Enter-Lobby
++    $pFinal = Get-Probe
++    Check 'E4-10' '收尾回大厅 phase=Lobby 且 war3proc=Stopped' ($pFinal.phase -eq 'Lobby' -and $pFinal.war3proc -eq 'Stopped') "phase=$($pFinal.phase) war3proc=$($pFinal.war3proc)"
++}
++
++# ---------------- 汇总 ----------------
++$pass = @($script:Results | Where-Object { $_.Result -eq 'PASS' }).Count
++$fail = @($script:Results | Where-Object { $_.Result -eq 'FAIL' }).Count
++$skip = @($script:Results | Where-Object { $_.Result -eq 'SKIP' }).Count
++Write-Host "`n=== Batch 3b 验证汇总: PASS=$pass FAIL=$fail SKIP=$skip ==="
++if ($fail -gt 0) {
++    $script:Results | Where-Object { $_.Result -eq 'FAIL' } | Format-Table -AutoSize
++    exit 1
++}
++exit 0
