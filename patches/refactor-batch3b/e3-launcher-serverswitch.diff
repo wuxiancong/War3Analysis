@@ -1,0 +1,354 @@
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index 69c2064..1d83461 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -334,7 +334,7 @@ void NetworkManager::switchServerForRoom(const QString &serverName,
+   }
+ 
+   const QString label = serverName.trimmed();
+-  if (m_roomServerSwitchPending) {
++  if (m_roomServerSwitchState == RoomServerSwitchState::Pending) {
+     // emit roomServerSwitchCompleted(false, label,
+     // tr("另一个服务器切换仍在进行"));
+     DebugHelper::recordTreeLog(
+@@ -354,7 +354,7 @@ void NetworkManager::switchServerForRoom(const QString &serverName,
+     const QHostAddress targetAddress(
+         GlobalConfig::instance().serverAddresses(presetServer));
+     const quint16 targetPort = GlobalConfig::instance().serverPort();
+-    m_roomServerSwitchTarget =
++    const QString presetTarget =
+         GlobalConfig::instance().serverNameToString(presetServer);
+ 
+     if (m_serverAddress == targetAddress && m_serverPort == targetPort &&
+@@ -362,11 +362,12 @@ void NetworkManager::switchServerForRoom(const QString &serverName,
+         m_tcpSocket->state() == QAbstractSocket::ConnectedState &&
+         m_registrationState == Registered) {
+       emit botChanged(presetServer);
+-      emit roomServerSwitchCompleted(true, m_roomServerSwitchTarget, QString());
++      emit roomServerSwitchCompleted(true, presetTarget, QString());
+       return;
+     }
+ 
+-    m_roomServerSwitchPending = true;
++    m_roomServerSwitchTarget = presetTarget;
++    setRoomServerSwitchState(RoomServerSwitchState::Pending);
+     if (m_serverAddress == targetAddress && m_serverPort == targetPort &&
+         m_tcpSocket &&
+         m_tcpSocket->state() == QAbstractSocket::ConnectedState) {
+@@ -436,11 +437,11 @@ void NetworkManager::switchServerForRoom(const QString &serverName,
+         m_tcpSocket &&
+         m_tcpSocket->state() == QAbstractSocket::ConnectedState &&
+         m_registrationState == Registered) {
+-      m_roomServerSwitchTarget = QString("Custom (%1:%2)")
++      const QString fastTarget = QString("Custom (%1:%2)")
+                                      .arg(parsedAddress.toString())
+                                      .arg(targetPort);
+       emit botChanged(GlobalConfig::UNKNOWN);
+-      emit roomServerSwitchCompleted(true, m_roomServerSwitchTarget, QString());
++      emit roomServerSwitchCompleted(true, fastTarget, QString());
+       return;
+     }
+ 
+@@ -459,7 +460,7 @@ void NetworkManager::switchServerForRoom(const QString &serverName,
+   }
+ 
+   m_roomServerSwitchTarget = QString("Custom (%1)").arg(endpoint);
+-  m_roomServerSwitchPending = true;
++  setRoomServerSwitchState(RoomServerSwitchState::Pending);
+   m_registrationState = Unregistered;
+   m_sessionId = 0;
+   handleCustomServer();
+@@ -468,9 +469,10 @@ void NetworkManager::switchServerForRoom(const QString &serverName,
+       m_registrationState == Registered &&
+       m_tcpSocket->peerAddress() == m_serverAddress &&
+       m_tcpSocket->peerPort() == m_serverPort) {
+-    m_roomServerSwitchPending = false;
++    const QString doneTarget = m_roomServerSwitchTarget;
++    setRoomServerSwitchState(RoomServerSwitchState::Idle);
+     emit botChanged(GlobalConfig::UNKNOWN);
+-    emit roomServerSwitchCompleted(true, m_roomServerSwitchTarget, QString());
++    emit roomServerSwitchCompleted(true, doneTarget, QString());
+   }
+ }
+ 
+@@ -1506,6 +1508,27 @@ void NetworkManager::finishGameExitCleanup(const QString &source,
+   }
+ }
+ 
++QString NetworkManager::serverSwitchProbeSummary() const {
++  const auto botState = static_cast<BotSwitchState>(
++      m_botSwitchStateAtomic.load(std::memory_order_acquire));
++  const auto roomState = static_cast<RoomServerSwitchState>(
++      m_roomServerSwitchStateAtomic.load(std::memory_order_acquire));
++  const bool roomPending = (roomState == RoomServerSwitchState::Pending);
++  if (botState == BotSwitchState::Idle && !roomPending) {
++    return QStringLiteral("Idle");
++  }
++  QStringList parts;
++  if (botState == BotSwitchState::PendingAfterRoom) {
++    parts << QStringLiteral("PendingAfterRoom");
++  } else if (botState == BotSwitchState::Switching) {
++    parts << QStringLiteral("Switching");
++  }
++  if (roomPending) {
++    parts << QStringLiteral("RoomSwitchPending");
++  }
++  return parts.join(QLatin1Char('+'));
++}
++
+ void NetworkManager::executePendingServerSwitch() {
+   // 线程安全重定向
+   if (thread() != QThread::currentThread()) {
+@@ -1514,7 +1537,7 @@ void NetworkManager::executePendingServerSwitch() {
+     return;
+   }
+ 
+-  if (!m_hasPendingBotSwitch)
++  if (m_botSwitchState != BotSwitchState::PendingAfterRoom)
+     return;
+ 
+   if (RoomManager::instance().isInRoom() ||
+@@ -1522,27 +1545,29 @@ void NetworkManager::executePendingServerSwitch() {
+     return;
+   }
+ 
++  const PendingBotSwitch pending = m_pendingBotSwitch;
+   const QString logFile = "server_change";
+   DebugHelper::recordTreeLog(
+       logFile,
+       QString("┌─ 🚀 [预约切服执行] 检测到已离开房间，开始执行服务器切换 ➔ %1")
+-          .arg(m_pendingServerDisplayName),
++          .arg(pending.displayName),
+       0);
+ 
+-  m_hasPendingBotSwitch = false;
+-  m_isBotSwitching = true;
++  m_pendingBotSwitch.clear();
++  m_pendingBotSwitch.displayName = pending.displayName;
++  setBotSwitchState(BotSwitchState::Switching);
+   m_isConnectionReportedBroken.store(false, std::memory_order_relaxed);
+ 
+-  if (m_isPendingCustom) {
++  if (pending.isCustom) {
+     QSettings s(GlobalConfig::instance().getConfigFilePath(),
+                 QSettings::IniFormat);
+-    s.setValue("Bot/custom_ip", m_pendingCustomIp);
+-    s.setValue("Bot/custom_port", m_pendingCustomPort);
++    s.setValue("Bot/custom_ip", pending.customIp);
++    s.setValue("Bot/custom_port", pending.customPort);
+     s.sync();
+ 
+     handleCustomServer();
+   } else {
+-    setupServer(m_pendingServerName);
++    setupServer(pending.serverName);
+   }
+ }
+ 
+@@ -3267,7 +3292,7 @@ void NetworkManager::onTcpConnected() {
+     m_isConnectionReportedBroken.store(false, std::memory_order_relaxed);
+     DebugHelper::recordTreeLog(
+         logFile, "💚 [网络恢复] 已成功重新连上服务器，解除静默状态", 0, true);
+-    if (!m_roomServerSwitchPending) {
++    if (m_roomServerSwitchState != RoomServerSwitchState::Pending) {
+       emit RoomManager::instance().showMessage(
+           tr("网络已恢复，成功连接至服务器！"), 1, false);
+     }
+@@ -4122,16 +4147,16 @@ void NetworkManager::handleRegisterResponse(const SCRegisterPacket *packet) {
+       IpcManager::instance().m_pSharedData->sessionId = packet->sessionId;
+     }
+ 
+-    if (m_isBotSwitching) {
+-      m_isBotSwitching = false;
+-      QString currentTarget = m_pendingServerDisplayName.isEmpty()
++    if (m_botSwitchState == BotSwitchState::Switching) {
++      QString currentTarget = m_pendingBotSwitch.displayName.isEmpty()
+                                   ? m_serverAddress.toString()
+-                                  : m_pendingServerDisplayName;
++                                  : m_pendingBotSwitch.displayName;
++      setBotSwitchState(BotSwitchState::Idle);
+       DebugHelper::recordTreeLog(
+           logFile,
+           QString("🎉 [切服成功] 新服务器准入完成: %1").arg(currentTarget), 0,
+           true);
+-      if (!m_roomServerSwitchPending) {
++      if (m_roomServerSwitchState != RoomServerSwitchState::Pending) {
+         emit RoomManager::instance().showMessage(
+             tr("服务器切换成功！当前节点: %1").arg(currentTarget), 1, false);
+       }
+@@ -4162,9 +4187,9 @@ void NetworkManager::handleRegisterResponse(const SCRegisterPacket *packet) {
+     pingServerByUdp();
+ 
+     emit registrationStatus(true, "注册成功");
+-    if (m_roomServerSwitchPending) {
++    if (m_roomServerSwitchState == RoomServerSwitchState::Pending) {
+       const QString target = m_roomServerSwitchTarget;
+-      m_roomServerSwitchPending = false;
++      setRoomServerSwitchState(RoomServerSwitchState::Idle);
+       emit roomServerSwitchCompleted(true, target, QString());
+     }
+     emit udpConnectionStatusChanged(Registered);
+@@ -4183,9 +4208,9 @@ void NetworkManager::handleRegisterResponse(const SCRegisterPacket *packet) {
+         0, true);
+ 
+     emit registrationStatus(false, "服务器拒绝");
+-    if (m_roomServerSwitchPending) {
++    if (m_roomServerSwitchState == RoomServerSwitchState::Pending) {
+       const QString target = m_roomServerSwitchTarget;
+-      m_roomServerSwitchPending = false;
++      setRoomServerSwitchState(RoomServerSwitchState::Idle);
+       emit roomServerSwitchCompleted(false, target, tr("目标服务器拒绝注册"));
+     }
+   }
+@@ -7919,11 +7944,12 @@ void NetworkManager::handleChatCommand(const QString &fullText,
+       QString displayName = QString("%1:%2").arg(customIp).arg(customPort);
+ 
+       if (inRoomOrGame) {
+-        m_hasPendingBotSwitch = true;
+-        m_isPendingCustom = true;
+-        m_pendingCustomIp = customIp;
+-        m_pendingCustomPort = customPort;
+-        m_pendingServerDisplayName = displayName;
++        m_pendingBotSwitch.clear();
++        m_pendingBotSwitch.isCustom = true;
++        m_pendingBotSwitch.customIp = customIp;
++        m_pendingBotSwitch.customPort = customPort;
++        m_pendingBotSwitch.displayName = displayName;
++        setBotSwitchState(BotSwitchState::PendingAfterRoom);
+ 
+         DebugHelper::recordTreeLog(
+             logTarget,
+@@ -7935,8 +7961,9 @@ void NetworkManager::handleChatCommand(const QString &fullText,
+                 .arg(displayName),
+             2, false);
+       } else {
+-        m_isBotSwitching = true;
+-        m_pendingServerDisplayName = displayName;
++        m_pendingBotSwitch.clear();
++        m_pendingBotSwitch.displayName = displayName;
++        setBotSwitchState(BotSwitchState::Switching);
+ 
+         QSettings s(GlobalConfig::instance().getConfigFilePath(),
+                     QSettings::IniFormat);
+@@ -7956,10 +7983,11 @@ void NetworkManager::handleChatCommand(const QString &fullText,
+             GlobalConfig::instance().serverNameToString(serverName);
+ 
+         if (inRoomOrGame) {
+-          m_hasPendingBotSwitch = true;
+-          m_isPendingCustom = false;
+-          m_pendingServerName = serverName;
+-          m_pendingServerDisplayName = displayName;
++          m_pendingBotSwitch.clear();
++          m_pendingBotSwitch.isCustom = false;
++          m_pendingBotSwitch.serverName = serverName;
++          m_pendingBotSwitch.displayName = displayName;
++          setBotSwitchState(BotSwitchState::PendingAfterRoom);
+ 
+           DebugHelper::recordTreeLog(
+               logTarget,
+@@ -7972,8 +8000,9 @@ void NetworkManager::handleChatCommand(const QString &fullText,
+                   .arg(displayName),
+               2, false);
+         } else {
+-          m_isBotSwitching = true;
+-          m_pendingServerDisplayName = displayName;
++          m_pendingBotSwitch.clear();
++          m_pendingBotSwitch.displayName = displayName;
++          setBotSwitchState(BotSwitchState::Switching);
+ 
+           setupServer(serverName);
+         }
+@@ -8337,9 +8366,9 @@ void NetworkManager::onRegistrationTimeout() {
+         true);
+     m_registrationState = Failed;
+     emit registrationStatus(false, "超时");
+-    if (m_roomServerSwitchPending) {
++    if (m_roomServerSwitchState == RoomServerSwitchState::Pending) {
+       const QString target = m_roomServerSwitchTarget;
+-      m_roomServerSwitchPending = false;
++      setRoomServerSwitchState(RoomServerSwitchState::Idle);
+       emit roomServerSwitchCompleted(false, target, tr("连接目标服务器超时"));
+     }
+   }
+@@ -8355,7 +8384,7 @@ void NetworkManager::onNetworkCheckTimeout() {
+ void NetworkManager::onRoomStateChangedForPendingSwitch() {
+   bool inRoomOrGame =
+       RoomManager::instance().isInRoom() || RoomManager::instance().isInGame();
+-  if (!inRoomOrGame && m_hasPendingBotSwitch) {
++  if (!inRoomOrGame && m_botSwitchState == BotSwitchState::PendingAfterRoom) {
+     executePendingServerSwitch();
+   }
+ }
+diff --git a/managers/NetworkManager.h b/managers/NetworkManager.h
+index caf07f2..aeac35b 100644
+--- a/managers/NetworkManager.h
++++ b/managers/NetworkManager.h
+@@ -186,6 +186,7 @@ public:
+     void finishGameExitCleanup(const QString &source, bool stayedForRelaunch);
+     bool isLaunchProtecting() const;
+     void resetLaunchProtection();
++    QString serverSwitchProbeSummary() const;
+ #ifdef ENABLE_TEST_HOOKS
+     // 自动化验证专用：构造一条 MSG_GAME_STATE_CHANGE 注入 handleMessageResponse 全链路（不影响正常流程）
+     void injectTestGameState(const QString &roomName, quint32 roomId, quint8 gameState);
+@@ -530,15 +531,51 @@ private:
+     // 机器人信息
+     QHash<QString, BotInfo> m_cachedBotInfos;
+ 
+-    // 服务器切换
+-    bool m_isBotSwitching = false;
+-    bool m_hasPendingBotSwitch = false;
+-    bool m_isPendingCustom = false;
+-    QString m_pendingCustomIp;
+-    int m_pendingCustomPort = 6116;
+-    GlobalConfig::ServerName m_pendingServerName = GlobalConfig::UNKNOWN;
+-    QString m_pendingServerDisplayName;
+-    bool m_roomServerSwitchPending = false;
++    // RF-12 (E3)：服务器切换状态（两条流程可重叠，按正交拆为两个单写者小状态，全部在 networkThread 写）
++    enum class BotSwitchState : int {
++        Idle             = 0,
++        PendingAfterRoom = 1,
++        Switching        = 2
++    };
++    struct PendingBotSwitch {
++        bool isCustom = false;
++        QString customIp;
++        int customPort = 6116;
++        GlobalConfig::ServerName serverName = GlobalConfig::UNKNOWN;
++        QString displayName;
++        void clear() {
++            isCustom = false;
++            customIp.clear();
++            customPort = 6116;
++            serverName = GlobalConfig::UNKNOWN;
++            displayName.clear();
++        }
++    };
++    enum class RoomServerSwitchState : int {
++        Idle    = 0,
++        Pending = 1
++    };
++
++    void setBotSwitchState(BotSwitchState state) {
++        m_botSwitchState = state;
++        m_botSwitchStateAtomic.store(static_cast<int>(state), std::memory_order_release);
++        if (state == BotSwitchState::Idle) {
++            m_pendingBotSwitch.clear();
++        }
++    }
++    void setRoomServerSwitchState(RoomServerSwitchState state) {
++        m_roomServerSwitchState = state;
++        m_roomServerSwitchStateAtomic.store(static_cast<int>(state), std::memory_order_release);
++        if (state == RoomServerSwitchState::Idle) {
++            m_roomServerSwitchTarget.clear();
++        }
++    }
++
++    BotSwitchState m_botSwitchState = BotSwitchState::Idle;
++    std::atomic<int> m_botSwitchStateAtomic{0};
++    PendingBotSwitch m_pendingBotSwitch;
++    RoomServerSwitchState m_roomServerSwitchState = RoomServerSwitchState::Idle;
++    std::atomic<int> m_roomServerSwitchStateAtomic{0};
+     QString m_roomServerSwitchTarget;
+ 
+     // 自定义界面

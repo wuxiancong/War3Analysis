@@ -1,0 +1,121 @@
+diff --git a/managers/ClientManager.cpp b/managers/ClientManager.cpp
+index c5d48aa..fd53696 100644
+--- a/managers/ClientManager.cpp
++++ b/managers/ClientManager.cpp
+@@ -94,7 +94,7 @@ ClientManager::ClientManager(QObject *parent)
+     });
+     connect(&SettingsManager::instance(), &SettingsManager::advancedSettingsChanged, this, [this]() {
+         if (SettingsManager::instance().gameVersion() == m_authGameVersion) return;
+-        if (m_isRegistering || m_socket->state() != QAbstractSocket::ConnectedState) return;
++        if (m_authFlow == AuthFlow::Register || m_socket->state() != QAbstractSocket::ConnectedState) return;
+         const QString host = m_socket->peerName();
+         const quint16 port = m_socket->peerPort();
+         m_gameListUpdateTimer->stop();
+@@ -199,7 +199,7 @@ void ClientManager::login(const QString &user, const QString &pass, const QStrin
+     m_pass = pass;
+     m_bnetHost = host;
+     m_bnetPort = port;
+-    m_isRegistering = false;
++    m_authFlow = AuthFlow::Login;
+     emit currentUserNameChanged(m_user);
+ 
+     // 树状日志记录登录参数
+@@ -276,7 +276,7 @@ void ClientManager::registerAccount(const QString &user, const QString &pass, co
+     m_user = user.trimmed();
+     m_pass = pass;
+     m_email = email;
+-    m_isRegistering = true;
++    m_authFlow = AuthFlow::Register;
+ 
+     QString targetHost = GlobalConfig::instance().bnetLoginHost();
+     m_bnetHost = targetHost;
+@@ -534,7 +534,7 @@ void ClientManager::onConnected()
+         m_socket->abort();
+         const QString error = tr("无法识别所选游戏版本：%1").arg(version);
+         emit statusChanged(error);
+-        if (m_isRegistering) emit registerResult(false, error);
++        if (m_authFlow == AuthFlow::Register) emit registerResult(false, error);
+         else emit loginResult(false, error);
+         return;
+     }
+@@ -1601,7 +1601,7 @@ void ClientManager::handleAuthCheck(const QByteArray &data)
+     }
+     DebugHelper::recordTreeLog("client_auth",
+                                "版本校验通过 (0x51)，开始账号认证", 0, true);
+-    if (!m_isRegistering) {
++    if (m_authFlow != AuthFlow::Register) {
+         // 提前查询并预缓存战网配置与图标文件，避免进游戏首次登录触发 BNFTP 下载
+         requestBnetFileTime(QStringLiteral("bnserver-WAR3.ini"), 0x80000007u);
+         requestBnetIconData();
+@@ -1612,7 +1612,7 @@ void ClientManager::handleAuthCheck(const QByteArray &data)
+ 
+ void ClientManager::handleAccountCreate(const QByteArray &data)
+ {
+-    if (m_authState != AuthState::AwaitAccount || !m_isRegistering) return;
++    if (m_authState != AuthState::AwaitAccount || m_authFlow != AuthFlow::Register) return;
+     if (data.size() < 4) return;
+ 
+     const QString logFile = "client_auth";
+@@ -1633,7 +1633,7 @@ void ClientManager::handleAccountCreate(const QByteArray &data)
+ 
+ void ClientManager::handleAccountLogon(const QByteArray &data)
+ {
+-    if (m_authState != AuthState::AwaitAccount || m_isRegistering) return;
++    if (m_authState != AuthState::AwaitAccount || m_authFlow == AuthFlow::Register) return;
+     if (data.size() < 68) return;
+ 
+     const QString logFile = "client_auth";
+@@ -1759,14 +1759,19 @@ void ClientManager::failAuthentication(const QString &message)
+     m_socket->abort();
+     DebugHelper::recordTreeLog("client_auth", message, 0, true);
+     emit statusChanged(message);
+-    if (m_isRegistering) emit registerResult(false, message);
++    if (m_authFlow == AuthFlow::Register) emit registerResult(false, message);
+     else emit loginResult(false, message);
+ }
+ 
++QString ClientManager::authFlowToString(AuthFlow flow)
++{
++    return (flow == AuthFlow::Register) ? QStringLiteral("Register") : QStringLiteral("Login");
++}
++
+ void ClientManager::beginAccountAuthentication()
+ {
+     const QString logFile = "client_auth";
+-    if (m_isRegistering) {
++    if (m_authFlow == AuthFlow::Register) {
+         DebugHelper::recordTreeLog(logFile, "├─ 📋 执行分支: 账号注册流程 (SID_AUTH_ACCOUNTCREATE 0x52)", 1);
+ 
+         // 1. 生成 32 字节的随机 Salt (盐值)
+diff --git a/managers/ClientManager.h b/managers/ClientManager.h
+index e782cce..79a7458 100644
+--- a/managers/ClientManager.h
++++ b/managers/ClientManager.h
+@@ -72,9 +72,18 @@ public:
+     };
+     Q_ENUM(GameFilter)
+ 
++    // RF-12 (E2)：认证流程模式（与 AuthState 的 Disconnected/AwaitInfo/AwaitCheck/AwaitAccount 四个共享握手态正交）
++    enum class AuthFlow : quint8 {
++        Login    = 0,
++        Register = 1
++    };
++    Q_ENUM(AuthFlow)
++
+     // 获取单例实例
+     static ClientManager &instance();
+     static QString makeRoomKey(const QString &roomName, const QString &hostName);
++    static QString authFlowToString(AuthFlow flow);
++    AuthFlow authFlow() const { return m_authFlow; }
+ 
+     // --- QML 接口 ---
+     Q_INVOKABLE void login(const QString &user, const QString &pass, const QString &host = "127.0.0.1", quint16 port = 6112);
+@@ -163,7 +172,7 @@ private:
+     QTimer *m_roomPingRefreshTimer = nullptr;
+     bool m_preserveRoomListDuringLogin = false;
+     QTimer *m_gameListUpdateTimer;
+-    bool m_isRegistering = false;
++    AuthFlow m_authFlow = AuthFlow::Login;
+     BnetSRP3 *m_srp = nullptr;
+     QTcpSocket *m_socket;
+     QString m_bnetHost;
