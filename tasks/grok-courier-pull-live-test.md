@@ -76,7 +76,7 @@ Get-NetTCPConnection -State Listen -LocalPort 6112,6116,6120 -EA SilentlyContinu
 
 ## 4. 注意（红线和这几天的坑）
 
-- **测试局禁止玩家接管，且不锁窗口、不锁鼠标**（2026-11-30）：AI 保持全程控制。不要在 war3 窗口右键或点地；日志出现 `玩家接管` 的局作废重开，不把英雄交给真人，也不记成绩。不要锁定 war3 窗口，不要锁定鼠标。窗口保持解锁，鼠标保持解锁，玩家可以自由操作鼠标和窗口。
+- **玩家输入永远优先**：用户在游戏里一下指令，AI 全部停手（日志 `[玩家接管]`）。之后**不要再发命令、不要自动重开**，先问用户。
 - **启动进度卡 84%** → 先按 `ai-autostart.md`「常见失败」逐项查：`C:\War3Run\War3Launcher\DebugConfig.ini` 应 ~7.5 KB 以上（2026-11-29 被截断成 341 字节，只剩 `[AiControl]`；已用 D: 编译目录那份补全，截断版备份在 Claude 草稿目录）；`[AiControl] Host=` 是本机 IPv4（现在 `172.16.0.4`）；`CustomServerIp`、`GameConfig.ini custom_ip`、两份 `war3bot.ini control_addr` 一致。改 Launcher 的 ini 要先关 Launcher。
 - **读图卡在 27% / 6% / 84%**：`axe_test_game.ps1` 会自动重开（2026-11-29 第 2 次就进去了）；连续 3 次失败再查 Bot 是否「在线 11/11」（`C:\War3Run\War3Bot\logs\war3bot.log` 的「机器人概览」）。
 - **War3Bot 刚启动很慢**：2026-11-29 实测启动后 ~3 分钟才监听 6116、日志只有一行，不是卡死，别急着杀。
