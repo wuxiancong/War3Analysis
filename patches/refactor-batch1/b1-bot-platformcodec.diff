@@ -1,0 +1,440 @@
+diff --git a/include/platformcodec.h b/include/platformcodec.h
+new file mode 100644
+index 0000000..0fbfa3c
+--- /dev/null
++++ b/include/platformcodec.h
+@@ -0,0 +1,56 @@
++#ifndef PLATFORMCODEC_H
++#define PLATFORMCODEC_H
++
++#include "protocol.h"
++#include <QByteArray>
++#include <QString>
++
++namespace PlatformCodec {
++
++enum class VerifyResult : quint8 {
++    Ok           = 0,
++    TooShort     = 1,
++    BadSignature = 2,
++    BadChecksum  = 3
++};
++
++struct VerifyDetail {
++    QString recvSigHex;
++    QString expSigHex;
++    quint16 recvChecksum = 0;
++    quint16 calcChecksum = 0;
++};
++
++/**
++ * 构建带标准包头、CRC16 校验与 SHA-256 签名的平台二进制包（无状态纯函数，可安全跨线程调用）。
++ * 签名顺序与既有线上协议一致：先在 checksum=0、signature=0 时计算 CRC16 并写入 header->checksum，
++ * 再对 (buffer + secret) 计算 SHA-256，取前 16 字节写入 header->signature。
++ */
++QByteArray buildPacket(Protocol::PacketType type,
++                       const void *payload,
++                       quint16 payloadLen,
++                       quint32 sessionId,
++                       quint64 seq,
++                       const QByteArray &secret);
++
++/**
++ * 校验客户端上行平台包的 SHA-256 签名与 CRC16（无状态纯函数）。
++ * 校验顺序与既有 NetManager::handleIncomingDatagram 一致：
++ * 先将 checksum 与 signature 清零后比对 SHA-256(data + secret) 前 16 字节，
++ * 再恢复 signature 参与 CRC16 计算并与收到的 checksum 比对。
++ * 注意：函数会在内部就地清零/恢复头部字段（通过时 header->checksum 保持为 0、signature 已恢复，与原逻辑一致）。
++ */
++VerifyResult verifyPacket(QByteArray &data,
++                          const QByteArray &secret,
++                          VerifyDetail *outDetail = nullptr);
++
++/**
++ * 仅校验平台包 CRC16（用于 Client::handlePlatformTcpPacket，与原逻辑一致）。
++ */
++bool verifyChecksum(QByteArray &data,
++                    quint16 *outRecvChecksum = nullptr,
++                    quint16 *outCalcChecksum = nullptr);
++
++} // namespace PlatformCodec
++
++#endif // PLATFORMCODEC_H
+diff --git a/src/client.cpp b/src/client.cpp
+index 87b042b..b0696d6 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -4,6 +4,8 @@
+ #include "bnetsrp3.h"
+ #include "dbmanager.h"
+ #include "calculate.h"
++#include "netmanager.h"
++#include "platformcodec.h"
+ #include "botmanager.h"
+ #include "memorymeasurer.h"
+ #include "ladderscoreengine.h"
+@@ -3263,44 +3265,13 @@ void Client::handleW3GSUdpPacket(const QByteArray &data, const QHostAddress &sen
+ 
+ QByteArray Client::createPlatformPacket(PacketType type, const void *payload, quint16 payloadSize)
+ {
+-    // 1. 计算总长度并初始化缓冲区
+-    int headerSize = sizeof(PacketHeader);
+-    int totalSize = headerSize + payloadSize;
+-    QByteArray buffer(totalSize, 0);
++    const quint64 seq = ++m_platformSeq;
++    QByteArray buffer = PlatformCodec::buildPacket(
++        type, payload, payloadSize, 0, seq, NetManager::instance()->getAppSecret());
+ 
+-    // 2. 填充包头基础字段
+-    PacketHeader *header = reinterpret_cast<PacketHeader*>(buffer.data());
+-    header->magic      = PROTOCOL_MAGIC;
+-    header->version    = PROTOCOL_VERSION;
+-    header->command    = static_cast<quint8>(type);
+-    header->sessionId  = 0;
+-    header->seq        = ++m_platformSeq;
+-    header->payloadLen = payloadSize;
+-
+-    // 预清空校验位
+-    header->checksum = 0;
+-    memset(header->signature, 0, 16);
+-
+-    // 3. 拷贝负载数据
+-    if (payload && payloadSize > 0) {
+-        memcpy(buffer.data() + headerSize, payload, payloadSize);
+-    }
+-
+-    // 4. 计算标准 CRC16 校验
+-    header->checksum = calculateStandardCRC16(buffer);
+-
+-    // 5. 计算安全签名
+-    QByteArray secret = "CC_War3_@#_Platform_2026_SecureKey";
+-    QByteArray signSource = buffer + secret;
+-    QByteArray fullHash = QCryptographicHash::hash(signSource, QCryptographicHash::Sha256);
+-
+-    // 取 Hash 的前 16 字节作为签名
+-    memcpy(header->signature, fullHash.constData(), 16);
+-
+-    // 6. 打印构建日志
+     LOG_DEBUG(QString("📦 [Bot-Packet] 构建完成: Type=0x%1, Size=%2, Seq=%3")
+               .arg(QString::number(type, 16).toUpper())
+-              .arg(totalSize).arg(header->seq));
++              .arg(buffer.size()).arg(seq));
+ 
+     return buffer;
+ }
+@@ -3362,20 +3333,18 @@ void Client::handlePlatformTcpPacket(const QByteArray &data, QTcpSocket *socket)
+ {
+     if (data.size() < static_cast<int>(sizeof(PacketHeader))) return;
+ 
+-    // 1. 映射包头
+-    PacketHeader *header = reinterpret_cast<PacketHeader*>(const_cast<char*>(data.constData()));
+-
+     // 2. 校验 CRC16
+-    quint16 recvChecksum = header->checksum;
+-    header->checksum = 0;
+-    quint16 calcChecksum = calculateStandardCRC16(data);
+-    if (calcChecksum != recvChecksum) {
++    QByteArray mutableData = data;
++    quint16 recvChecksum = 0;
++    quint16 calcChecksum = 0;
++    if (!PlatformCodec::verifyChecksum(mutableData, &recvChecksum, &calcChecksum)) {
+         LOG_NET_CUSTOM(QString("❌ [自定义包] CRC16 校验失败！接收值: 0x%1 | 计算值: 0x%2")
+                        .arg(QString::number(recvChecksum, 16).toUpper(), QString::number(calcChecksum, 16).toUpper()));
+         return;
+     }
+ 
+-    const char *payload = data.constData() + sizeof(PacketHeader);
++    const PacketHeader *header = reinterpret_cast<const PacketHeader*>(mutableData.constData());
++    const char *payload = mutableData.constData() + sizeof(PacketHeader);
+     PacketType cmd = static_cast<PacketType>(header->command);
+ 
+     // 3. 业务指令分发
+diff --git a/src/netmanager.cpp b/src/netmanager.cpp
+index 70b65d0..300dc79 100644
+--- a/src/netmanager.cpp
++++ b/src/netmanager.cpp
+@@ -3,6 +3,7 @@
+ #include "matchmanager.h"
+ #include "netmanager.h"
+ #include "calculate.h"
++#include "platformcodec.h"
+ #include "war3map.h"
+ #include "logger.h"
+ #include <QDir>
+@@ -756,39 +757,16 @@ qint64 NetManager::sendUdpPacket(const QHostAddress &target, quint16 port, Packe
+         return -1;
+     }
+ 
+-    // 1. 准备 Buffer
+-    int totalSize = sizeof(PacketHeader) + payloadLen;
+-    QByteArray buffer;
+-    buffer.resize(totalSize);
+-
+-    // 2. 填充 Header
+-    PacketHeader *header = reinterpret_cast<PacketHeader*>(buffer.data());
+-    header->magic = PROTOCOL_MAGIC;
+-    header->version = PROTOCOL_VERSION;
+-    header->command = static_cast<quint8>(type);
+-    header->sessionId = sessionId;
+-    header->seq = ++m_serverSeq;
+-    header->payloadLen = payloadLen;
+-    header->checksum = 0;
+-    memset(header->signature, 0, 16);
+-
+-    // 3. 填充 Payload
+-    if (payloadLen > 0) {
+-        if (payload != nullptr) {
+-            memcpy(buffer.data() + sizeof(PacketHeader), payload, payloadLen);
+-        } else {
+-            LOG_WARNING(QString("⚠ [UDP] 潜在逻辑错误: 指定了负载长度 (%1) 但 payload 指针为空").arg(payloadLen));
+-        }
++    // 1. 校验负载空指针告警并构建数据包
++    if (payloadLen > 0 && payload == nullptr) {
++        LOG_WARNING(QString("⚠ [UDP] 潜在逻辑错误: 指定了负载长度 (%1) 但 payload 指针为空").arg(payloadLen));
+     }
+ 
+-    // 4. 计算 CRC
+-    header->checksum = calculateStandardCRC16(buffer);
+-
+-    // 5. 后计算安全签名
+-    QByteArray secret = getAppSecret();
+-    QByteArray signSource = buffer + secret;
+-    QByteArray signature = QCryptographicHash::hash(signSource, QCryptographicHash::Sha256);
+-    memcpy(header->signature, signature.constData(), 16);
++    const quint64 seq = ++m_serverSeq;
++    QByteArray buffer = PlatformCodec::buildPacket(
++        type, payload, static_cast<quint16>(payloadLen), sessionId, seq, getAppSecret());
++    const int totalSize = buffer.size();
++    const PacketHeader *header = reinterpret_cast<const PacketHeader*>(buffer.constData());
+ 
+     // 获取易读的命令类型
+     QString typeStr = packetTypeToString(type);
+@@ -856,17 +834,6 @@ bool NetManager::sendTcpPacket(QTcpSocket *socket, const PacketType type, const
+         return false;
+     }
+ 
+-    // 3. 准备数据 Buffer
+-    int totalSize = sizeof(PacketHeader) + payloadLen;
+-    QByteArray buffer;
+-    buffer.resize(totalSize);
+-
+-    // 4. 填充 Header
+-    PacketHeader *header = reinterpret_cast<PacketHeader*>(buffer.data());
+-    header->magic = PROTOCOL_MAGIC;
+-    header->version = PROTOCOL_VERSION;
+-    header->command = static_cast<quint8>(type);
+-
+     quint32 finalSessionId = sessionId;
+     if (finalSessionId == 0) {
+         QVariant sidProp = socket->property("sessionId");
+@@ -879,26 +846,16 @@ bool NetManager::sendTcpPacket(QTcpSocket *socket, const PacketType type, const
+     // 预先获取对端网络信息，用于日志输出
+     QString peerInfo = QString("%1:%2").arg(socket->peerAddress().toString()).arg(socket->peerPort());
+ 
+-    header->sessionId = finalSessionId;
+-    header->seq = ++m_serverSeq;
+-    header->payloadLen = payloadLen;
+-    header->checksum = 0;
+-    memset(header->signature, 0, 16);
+-
+-    // 5. 填充负载
+-    if (payloadLen > 0) {
+-        if (payload != nullptr) {
+-            memcpy(buffer.data() + sizeof(PacketHeader), payload, payloadLen);
+-        } else {
+-            LOG_WARNING(QString("⚠ [TCP] 潜在逻辑错误: 指定了负载长度 (%1) 但 payload 指针为空").arg(payloadLen));
+-        }
++    // 3. 校验负载空指针告警并构建数据包
++    if (payloadLen > 0 && payload == nullptr) {
++        LOG_WARNING(QString("⚠ [TCP] 潜在逻辑错误: 指定了负载长度 (%1) 但 payload 指针为空").arg(payloadLen));
+     }
+ 
+-    // 6. 计算校验
+-    header->checksum = calculateStandardCRC16(buffer);
+-    QByteArray secret = getAppSecret();
+-    QByteArray signature = QCryptographicHash::hash(buffer + secret, QCryptographicHash::Sha256);
+-    memcpy(header->signature, signature.constData(), 16);
++    const quint64 seq = ++m_serverSeq;
++    QByteArray buffer = PlatformCodec::buildPacket(
++        type, payload, static_cast<quint16>(payloadLen), finalSessionId, seq, getAppSecret());
++    const int totalSize = buffer.size();
++    const PacketHeader *header = reinterpret_cast<const PacketHeader*>(buffer.constData());
+ 
+     // 打印数据包构建完成的调试日志
+     LOG_NET_DATA(QString("📦 [TCP] 准备发送 -> 目标:%1 | 类型:%2 | 序列号:%3 | SID:%4 | CID:%5 | 总长:%6 字节")
+@@ -1022,51 +979,33 @@ void NetManager::handleIncomingDatagram(const QNetworkDatagram &datagram)
+         return;
+     }
+ 
+-    // 5. 准备签名与 CRC 比对
+-    PacketHeader *mutableHeader = reinterpret_cast<PacketHeader*>(data.data());
+-    quint16 receivedChecksum = mutableHeader->checksum;
+-    char receivedSignature[16];
+-    memcpy(receivedSignature, mutableHeader->signature, 16);
+-
+-    // 清空签名与校验位以计算对比
+-    memset(mutableHeader->signature, 0, 16);
+-    mutableHeader->checksum = 0;
+-
+-    // 6. HMAC-SHA256 签名校验
+-    QByteArray secret = getAppSecret();
+-    QCryptographicHash hasher(QCryptographicHash::Sha256);
+-    hasher.addData(data);
+-    hasher.addData(secret);
+-    QByteArray expectedHash = hasher.result();
+-
+-    if (memcmp(receivedSignature, expectedHash.constData(), 16) != 0) {
+-        QString recvHex = QString::fromLatin1(QByteArray(receivedSignature, 16).toHex().toUpper());
+-        QString expHex  = QString::fromLatin1(expectedHash.left(16).toHex().toUpper());
++    // 5. 签名与 CRC16 统一校验
++    PlatformCodec::VerifyDetail verifyDetail;
++    const PlatformCodec::VerifyResult verifyRes = PlatformCodec::verifyPacket(data, getAppSecret(), &verifyDetail);
++    if (verifyRes == PlatformCodec::VerifyResult::BadSignature) {
+         if (isRoomPing) {
+             LOG_ERROR("❌ [拦截-签名失败] 安全密钥可能不一致！");
+-            LOG_ERROR(QString("├─ 收到签名: %1").arg(recvHex));
+-            LOG_ERROR(QString("└─ 期望签名: %1").arg(expHex));
++            LOG_ERROR(QString("├─ 收到签名: %1").arg(verifyDetail.recvSigHex));
++            LOG_ERROR(QString("└─ 期望签名: %1").arg(verifyDetail.expSigHex));
+             LOG_ROOM_INFO("└────────────────────────────────────────────────────────");
+         } else {
+-            LOG_NET_DATA(QString("│   └─ ❌ [丢弃] 签名失败 (Recv: %1, Exp: %2)").arg(recvHex, expHex));
++            LOG_NET_DATA(QString("│   └─ ❌ [丢弃] 签名失败 (Recv: %1, Exp: %2)").arg(verifyDetail.recvSigHex, verifyDetail.expSigHex));
+         }
+         return;
+     }
+-
+-    // 7. CRC16 校验
+-    memcpy(mutableHeader->signature, receivedSignature, 16); // 恢复签名参与 CRC 计算
+-    quint16 calculatedCrc = calculateStandardCRC16(data);
+-
+-    if (calculatedCrc != receivedChecksum) {
++    if (verifyRes == PlatformCodec::VerifyResult::BadChecksum) {
+         if (isRoomPing) {
+             LOG_ERROR(QString("❌ [拦截-CRC失败] 报文损坏 (收到: 0x%1 != 计算: 0x%2)")
+-                          .arg(QString::number(receivedChecksum, 16).toUpper(), QString::number(calculatedCrc, 16).toUpper()));
++                          .arg(QString::number(verifyDetail.recvChecksum, 16).toUpper(), QString::number(verifyDetail.calcChecksum, 16).toUpper()));
+             LOG_ROOM_INFO("└────────────────────────────────────────────────────────");
+         } else {
+             LOG_NET_DATA("│   └─ ❌ [丢弃] CRC 校验未通过");
+         }
+         return;
+     }
++    if (verifyRes != PlatformCodec::VerifyResult::Ok) {
++        return;
++    }
+ 
+     // 8. 业务分发
+     char *payload = data.data() + sizeof(PacketHeader);
+diff --git a/src/platformcodec.cpp b/src/platformcodec.cpp
+new file mode 100644
+index 0000000..8f52ad3
+--- /dev/null
++++ b/src/platformcodec.cpp
+@@ -0,0 +1,106 @@
++#include "platformcodec.h"
++#include "calculate.h"
++#include <QCryptographicHash>
++#include <cstring>
++
++namespace PlatformCodec {
++
++QByteArray buildPacket(Protocol::PacketType type,
++                       const void *payload,
++                       quint16 payloadLen,
++                       quint32 sessionId,
++                       quint64 seq,
++                       const QByteArray &secret)
++{
++    const int headerSize = static_cast<int>(sizeof(Protocol::PacketHeader));
++    const int totalSize = headerSize + static_cast<int>(payloadLen);
++    QByteArray buffer(totalSize, 0);
++
++    auto *header = reinterpret_cast<Protocol::PacketHeader *>(buffer.data());
++    header->magic      = Protocol::PROTOCOL_MAGIC;
++    header->version    = Protocol::PROTOCOL_VERSION;
++    header->command    = static_cast<quint8>(type);
++    header->sessionId  = sessionId;
++    header->seq        = seq;
++    header->payloadLen = payloadLen;
++    header->checksum   = 0;
++    std::memset(header->signature, 0, sizeof(header->signature));
++
++    if (payloadLen > 0 && payload != nullptr) {
++        std::memcpy(buffer.data() + headerSize, payload, payloadLen);
++    }
++
++    header->checksum = calculateStandardCRC16(buffer);
++
++    QCryptographicHash hasher(QCryptographicHash::Sha256);
++    hasher.addData(buffer);
++    hasher.addData(secret);
++    const QByteArray fullHash = hasher.result();
++    std::memcpy(header->signature, fullHash.constData(), sizeof(header->signature));
++
++    return buffer;
++}
++
++VerifyResult verifyPacket(QByteArray &data,
++                          const QByteArray &secret,
++                          VerifyDetail *outDetail)
++{
++    if (data.size() < static_cast<int>(sizeof(Protocol::PacketHeader))) {
++        return VerifyResult::TooShort;
++    }
++
++    auto *mutableHeader = reinterpret_cast<Protocol::PacketHeader *>(data.data());
++    const quint16 receivedChecksum = mutableHeader->checksum;
++    char receivedSignature[16];
++    std::memcpy(receivedSignature, mutableHeader->signature, sizeof(receivedSignature));
++
++    std::memset(mutableHeader->signature, 0, sizeof(mutableHeader->signature));
++    mutableHeader->checksum = 0;
++
++    QCryptographicHash hasher(QCryptographicHash::Sha256);
++    hasher.addData(data);
++    hasher.addData(secret);
++    const QByteArray expectedHash = hasher.result();
++
++    if (std::memcmp(receivedSignature, expectedHash.constData(), sizeof(receivedSignature)) != 0) {
++        if (outDetail) {
++            outDetail->recvSigHex = QString::fromLatin1(QByteArray(receivedSignature, 16).toHex().toUpper());
++            outDetail->expSigHex  = QString::fromLatin1(expectedHash.left(16).toHex().toUpper());
++        }
++        return VerifyResult::BadSignature;
++    }
++
++    std::memcpy(mutableHeader->signature, receivedSignature, sizeof(receivedSignature));
++    const quint16 calculatedCrc = calculateStandardCRC16(data);
++
++    if (calculatedCrc != receivedChecksum) {
++        if (outDetail) {
++            outDetail->recvChecksum = receivedChecksum;
++            outDetail->calcChecksum = calculatedCrc;
++        }
++        return VerifyResult::BadChecksum;
++    }
++
++    return VerifyResult::Ok;
++}
++
++bool verifyChecksum(QByteArray &data,
++                    quint16 *outRecvChecksum,
++                    quint16 *outCalcChecksum)
++{
++    if (data.size() < static_cast<int>(sizeof(Protocol::PacketHeader))) {
++        return false;
++    }
++
++    auto *header = reinterpret_cast<Protocol::PacketHeader *>(data.data());
++    const quint16 recvChecksum = header->checksum;
++    header->checksum = 0;
++    const quint16 calcChecksum = calculateStandardCRC16(data);
++
++    if (outRecvChecksum) *outRecvChecksum = recvChecksum;
++    if (outCalcChecksum) *outCalcChecksum = calcChecksum;
++
++    return calcChecksum == recvChecksum;
++}
++
++} // namespace PlatformCodec
