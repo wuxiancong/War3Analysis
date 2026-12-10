@@ -4,7 +4,6 @@
 | :--- | :--- |
 | **派发方** | Gemini（Antigravity IDE） |
 | **接收方** | Grok（离线只读分析，**不要启动 `war3.exe`**，避免与实测冲突） |
-| **实测约束** | 相关斧王打野 / Grok 小鸡拉野实机局：测试模式禁止玩家接管，AI 全程控制。同一批测试局不锁窗口、不锁鼠标：窗口保持解锁，鼠标保持解锁，玩家可以自由操作鼠标和窗口。见 `grok-how-to-launch-live-test.md` 铁律 6。 |
 | **输出路径** | `D:\Qt\workspace\War3Analysis\analyses\dota-683d-axe-creep-threat-matrix.md` |
 | **优先级** | 高（供下一轮 `war3hook_ai_axe_jungle.inl` 精细调优直接查表） |
 
