@@ -1,0 +1,256 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 273cba3..035ac56 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -358,6 +358,7 @@ add_library(War3Hook SHARED
+     hooker/war3hook_process.cpp
+     hooker/war3hook_ai.cpp
+     hooker/war3hook_ipc.cpp
++    hooker/war3hook_watchdog.cpp
+     hooker/war3hook_threads.cpp
+     hooker/war3hook_overlay.cpp
+     hooker/war3hook_memhud.cpp
+diff --git a/hooker/war3hook.cpp b/hooker/war3hook.cpp
+index e4290f1..264d052 100644
+--- a/hooker/war3hook.cpp
++++ b/hooker/war3hook.cpp
+@@ -794,11 +794,13 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD dwReason, LPVOID lpReserved)
+ #endif
+ #endif
+         CloseHandle(CreateThread(NULL, 0, antiMinimizeGuardThread, NULL, 0, NULL));
++        startLaunchWatchdog();
+         if (GetEnvironmentVariableW(L"WAR3_EARLY_HOOK", NULL, 0) == 0) {
+             CloseHandle(CreateThread(NULL, 0, startupHookSystem, NULL, 0, NULL));
+         }
+         break;
+     case DLL_PROCESS_DETACH:
++        stopLaunchWatchdog(lpReserved == NULL);
+         stopMemoryMonitor();
+         // 如果在 load.cpp 中强制退出程序，这里不会执行
+         // lpReserved != NULL 表示进程正在退出: 其他线程 (含 GDI+ 后台线程) 已被系统终止,
+diff --git a/hooker/war3hook_internal.h b/hooker/war3hook_internal.h
+index 171527c..8c0a8e6 100644
+--- a/hooker/war3hook_internal.h
++++ b/hooker/war3hook_internal.h
+@@ -4204,3 +4204,14 @@ size_t getContainerMemoryUsage(const T *t) {
+     return sizeof(*t);
+ }
+ #endif
++
++// ---- 启动单阶段看门狗（war3hook_watchdog.cpp）----
++constexpr uint64_t kLaunchWatchdogStageTimeoutMs = 15000ULL; // 单阶段停留超时阈值（15 秒）
++constexpr DWORD    kLaunchWatchdogPollMs         = 500U;     // 看门狗轮询间隔
++constexpr uint8_t  kLaunchWatchdogArmProgress    = 120U;     // 上膛进度（Code:305 ConnectDialog ret4）
++constexpr uint8_t  kLaunchWatchdogDoneProgress   = 255U;     // 完成进度（解除看门狗）
++constexpr uint16_t kLaunchWatchdogTimeoutCode    = 124U;     // 对应 Protocol::LSC_ERR_TIMEOUT
++
++void startLaunchWatchdog();
++void stopLaunchWatchdog(bool waitThread);
++void launchWatchdogOnProgress(uint8_t progress, uint16_t stateCode, bool isError);
+diff --git a/hooker/war3hook_ipc.cpp b/hooker/war3hook_ipc.cpp
+index adfdaac..15911f1 100644
+--- a/hooker/war3hook_ipc.cpp
++++ b/hooker/war3hook_ipc.cpp
+@@ -1624,6 +1624,7 @@ bool sendIpcDirectMessage(IpcMessageType type, const void *data, size_t dataSize
+ void sendLaunchProgress(uint8_t progress, uint16_t stateCode, bool isError)
+ {
+     PERF_FUNCTION();
++    launchWatchdogOnProgress(progress, stateCode, isError);
+     ProgressSyncPayload payload;
+     memset(&payload, 0, sizeof(payload));
+ #ifdef ENABLED_LOG
+diff --git a/hooker/war3hook_process.cpp b/hooker/war3hook_process.cpp
+index 64a4b41..b1f17c5 100644
+--- a/hooker/war3hook_process.cpp
++++ b/hooker/war3hook_process.cpp
+@@ -683,18 +683,36 @@ DWORD getModuleSize(DWORD baseAddress)
+     PERF_FUNCTION();
+     if (baseAddress == 0) return 0;
+ 
+-    try {
+-        PIMAGE_DOS_HEADER pDosHeader = (PIMAGE_DOS_HEADER)baseAddress;
+-        if (pDosHeader->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+-
+-        PIMAGE_NT_HEADERS pNtHeaders = (PIMAGE_NT_HEADERS)(baseAddress + pDosHeader->e_lfanew);
+-        if (pNtHeaders->Signature != IMAGE_NT_SIGNATURE) return 0;
++    const auto *pDosHeader = reinterpret_cast<const IMAGE_DOS_HEADER *>(static_cast<uintptr_t>(baseAddress));
++    if (!isReadable(pDosHeader, sizeof(IMAGE_DOS_HEADER))) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"⚠ [getModuleSize] DOS 头不可读: base=0x%08X", baseAddress);
++        return 0;
++    }
++    if (pDosHeader->e_magic != IMAGE_DOS_SIGNATURE) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"⚠ [getModuleSize] DOS 签名无效: base=0x%08X magic=0x%04X",
++                        baseAddress, static_cast<unsigned>(pDosHeader->e_magic));
++        return 0;
++    }
++    if (pDosHeader->e_lfanew <= 0 || pDosHeader->e_lfanew > 0x100000) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"⚠ [getModuleSize] e_lfanew 越界: base=0x%08X e_lfanew=0x%08X",
++                        baseAddress, static_cast<unsigned>(pDosHeader->e_lfanew));
++        return 0;
++    }
+ 
+-        return pNtHeaders->OptionalHeader.SizeOfImage;
++    const auto *pNtHeaders = reinterpret_cast<const IMAGE_NT_HEADERS *>(
++        static_cast<uintptr_t>(baseAddress) + static_cast<uintptr_t>(pDosHeader->e_lfanew));
++    if (!isReadable(pNtHeaders, sizeof(IMAGE_NT_HEADERS))) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"⚠ [getModuleSize] NT 头不可读: base=0x%08X e_lfanew=0x%08X",
++                        baseAddress, static_cast<unsigned>(pDosHeader->e_lfanew));
++        return 0;
+     }
+-    catch (...) {
++    if (pNtHeaders->Signature != IMAGE_NT_SIGNATURE) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"⚠ [getModuleSize] NT 签名无效: base=0x%08X sig=0x%08X",
++                        baseAddress, static_cast<unsigned>(pNtHeaders->Signature));
+         return 0;
+     }
++
++    return pNtHeaders->OptionalHeader.SizeOfImage;
+ }
+ 
+ bool getModuleInfo(const char *moduleName, DWORD &base, DWORD &size)
+diff --git a/hooker/war3hook_watchdog.cpp b/hooker/war3hook_watchdog.cpp
+new file mode 100644
+index 0000000..15b0f4b
+--- /dev/null
++++ b/hooker/war3hook_watchdog.cpp
+@@ -0,0 +1,140 @@
++#include "war3hook_internal.h"
++#include <atomic>
++
++namespace {
++
++std::atomic<bool>     g_watchdogArmed{false};
++std::atomic<uint8_t>  g_watchdogProgress{0};
++std::atomic<uint16_t> g_watchdogStateCode{0};
++std::atomic<uint64_t> g_watchdogLastAdvanceMs{0};
++
++HANDLE g_watchdogStopEvent = nullptr;
++HANDLE g_watchdogThread    = nullptr;
++
++void launchWatchdogTick()
++{
++    if (!g_watchdogArmed.load(std::memory_order_acquire)) {
++        return;
++    }
++
++    const uint64_t lastMs = g_watchdogLastAdvanceMs.load(std::memory_order_acquire);
++    const uint64_t nowMs  = static_cast<uint64_t>(GetTickCount64());
++    const uint64_t elapsedMs = (nowMs >= lastMs) ? (nowMs - lastMs) : 0;
++
++    if (elapsedMs < kLaunchWatchdogStageTimeoutMs) {
++        return;
++    }
++
++    // Atomically disarm so a stalled stage triggers at most once.
++    if (!g_watchdogArmed.exchange(false, std::memory_order_acq_rel)) {
++        return;
++    }
++
++    const uint8_t  stalledProgress = g_watchdogProgress.load(std::memory_order_acquire);
++    const uint16_t stalledCode     = g_watchdogStateCode.load(std::memory_order_acquire);
++    const bool     silent          = isSilentMode();
++    bool           restored        = false;
++
++    if (silent && g_gameConnectDialogVtablePatched
++        && g_gameConnectDialogVtable_RenderAddress != nullptr
++        && g_gameConnectDialogOriginalRenderAddress != nullptr
++        && isReadable(g_gameConnectDialogVtable_RenderAddress, sizeof(DWORD))) {
++        modifyGameConnectDialogVtableRenderAddress(false);
++        restored = !g_gameConnectDialogVtablePatched;
++    }
++
++    WriteAsyncLogTo(
++        g_wlogWar3HookPath,
++        L"⏱ [LaunchWatchdog] 启动阶段超时: progress=%u stateCode=%u elapsedMs=%llu silent=%d restoredConnectDialog=%d",
++        static_cast<unsigned>(stalledProgress),
++        static_cast<unsigned>(stalledCode),
++        static_cast<unsigned long long>(elapsedMs),
++        silent ? 1 : 0,
++        restored ? 1 : 0);
++
++    // Report timeout once; sendLaunchProgress calls launchWatchdogOnProgress(..., true)
++    // which keeps the watchdog disarmed.
++    sendLaunchProgress(stalledProgress, kLaunchWatchdogTimeoutCode, true);
++}
++
++DWORD WINAPI launchWatchdogThreadProc(LPVOID)
++{
++    while (g_watchdogStopEvent != nullptr) {
++        const DWORD waitRes = WaitForSingleObject(g_watchdogStopEvent, kLaunchWatchdogPollMs);
++        if (waitRes == WAIT_OBJECT_0 || waitRes == WAIT_FAILED) {
++            break;
++        }
++        launchWatchdogTick();
++    }
++    return 0;
++}
++
++} // namespace
++
++void startLaunchWatchdog()
++{
++    if (g_watchdogThread != nullptr) {
++        return;
++    }
++    g_watchdogStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
++    if (g_watchdogStopEvent == nullptr) {
++        return;
++    }
++    g_watchdogThread = CreateThread(nullptr, 0, launchWatchdogThreadProc, nullptr, 0, nullptr);
++    if (g_watchdogThread == nullptr) {
++        CloseHandle(g_watchdogStopEvent);
++        g_watchdogStopEvent = nullptr;
++    }
++}
++
++void stopLaunchWatchdog(bool waitThread)
++{
++    g_watchdogArmed.store(false, std::memory_order_release);
++
++    if (g_watchdogStopEvent != nullptr) {
++        SetEvent(g_watchdogStopEvent);
++    }
++
++    if (g_watchdogThread != nullptr) {
++        if (waitThread) {
++            WaitForSingleObject(g_watchdogThread, 2000);
++        }
++        CloseHandle(g_watchdogThread);
++        g_watchdogThread = nullptr;
++    }
++
++    if (g_watchdogStopEvent != nullptr) {
++        CloseHandle(g_watchdogStopEvent);
++        g_watchdogStopEvent = nullptr;
++    }
++}
++
++void launchWatchdogOnProgress(uint8_t progress, uint16_t stateCode, bool isError)
++{
++    if (isError || progress >= kLaunchWatchdogDoneProgress) {
++        g_watchdogArmed.store(false, std::memory_order_release);
++        g_watchdogProgress.store(progress, std::memory_order_release);
++        g_watchdogStateCode.store(stateCode, std::memory_order_release);
++        return;
++    }
++
++    if (progress < kLaunchWatchdogArmProgress) {
++        g_watchdogArmed.store(false, std::memory_order_release);
++        g_watchdogProgress.store(progress, std::memory_order_release);
++        g_watchdogStateCode.store(stateCode, std::memory_order_release);
++        return;
++    }
++
++    const bool wasArmed = g_watchdogArmed.load(std::memory_order_acquire);
++    const uint8_t prevProgress = g_watchdogProgress.load(std::memory_order_acquire);
++
++    // Arm at progress >= 120 (Code:305), reset timer when advancing to a larger progress,
++    // or when a new launch cycle starts at a smaller progress >= 120.
++    // Repeated reports at the same progress do NOT reset the timer.
++    if (!wasArmed || progress != prevProgress) {
++        g_watchdogProgress.store(progress, std::memory_order_release);
++        g_watchdogStateCode.store(stateCode, std::memory_order_release);
++        g_watchdogLastAdvanceMs.store(static_cast<uint64_t>(GetTickCount64()), std::memory_order_release);
++        g_watchdogArmed.store(true, std::memory_order_release);
++    }
++}

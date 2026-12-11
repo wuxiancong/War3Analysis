@@ -1,0 +1,341 @@
+diff --git a/include/bot.h b/include/bot.h
+index aea3818..f426715 100644
+--- a/include/bot.h
++++ b/include/bot.h
+@@ -39,12 +39,6 @@ struct CommandInfo {
+     qint64 timestamp;
+ };
+ 
+-// === 3. 信号审计结构体 ===
+-struct SignalAudit {
+-    quint32 physicalLinks       = 0;
+-    quint32 triggerCount        = 0;
+-};
+-
+ struct BotSnapshot {
+     quint32             botId = 0;
+     quint64             snapshotSeq = 0;        // 工作线程单调递增序号（同代内判新旧）
+@@ -144,7 +138,7 @@ public:
+     quint16 advanceRoomGeneration() {
+         quint16 next = static_cast<quint16>(roomGeneration.load(std::memory_order_relaxed) + 1);
+         if (next == 0) {
+-            next = 1; // 跳过 0，兼容阶段 2 roomId = (botId << 16) | generation
++            next = 1; // 跳过 0，roomId 编码为 (botId << 16) | generation，0 保留表示无房间
+         }
+         roomGeneration.store(next, std::memory_order_release);
+         return next;
+@@ -215,7 +209,6 @@ public:
+     void setState(const BotState newState);
+     void setupClient(QPointer<Bot> targetBot);
+     void incrementSignalCount(const QString &sigName);
+-    SignalAudit getAudit(const char* signalSignature);
+     quint64 calculateRamUsage(bool needLog = false) const;
+     QString getRamUsageString(bool needLog = false) const;
+     bool checkBotClient(const QString &context = QString()) const;
+@@ -272,10 +265,8 @@ signals:
+ public slots:
+     void onBotSetIdle(QPointer<Bot> targetBot);
+     void onBotSetupClient(QPointer<Bot> targetBot);
+-    void onBotResetPendingTask(QPointer<Bot> targetBot);
+     void onBotResetGameCreateInfo(QPointer<Bot> targetBot);
+     void onBotUpdateRoomSettings(QPointer<Bot> targetBot, const QString &roomName, const QString &passWord, const QString &gameMode, bool isSolo);
+-    void onBotRequestAudit(QPointer<Bot> targetBot, quint32 index);
+     void onBotConnectToHost(QPointer<Bot> targetBot, const QString &server, quint16 port);
+     void onBotSetAutoReconnectEnabled(QPointer<Bot> targetBot, bool enabled);
+     void onBotUnhost(QPointer<Bot> targetBot, const QString &clientId, const QString &userName);
+diff --git a/include/botmanager.h b/include/botmanager.h
+index 82f7533..f3c03ca 100644
+--- a/include/botmanager.h
++++ b/include/botmanager.h
+@@ -306,10 +306,8 @@ signals:
+     // 掉线 Bot 恢复进度：remaining=仍未回到在线的数量（0 表示全部恢复）
+     void massDisconnectRecovered(int remaining, int total);
+     void threadAssigned(const QString &userName, const quint32 threadId);
+-    void requestAudit(QPointer<Bot> targetBot, const quint32 index);
+     void gameListUpdated(const QVector<GameListInfo> &gameList);
+     void resetGameCreateInfo(QPointer<Bot> targetBot);
+-    void resetPendingTask(QPointer<Bot> targetBot);
+     void controlPortChanged(const quint16 port);
+     void setupClient(QPointer<Bot> targetBot);
+     void setIdle(QPointer<Bot> targetBot);
+diff --git a/include/client.h b/include/client.h
+index 4275f04..2ccf24d 100644
+--- a/include/client.h
++++ b/include/client.h
+@@ -586,7 +586,6 @@ public:
+   QUdpSocket *getUdpSocket() const;                                                                                                                                                                             // 获取 UdpSocket
+   void syncPlayerReadyStates();                                                                                                                                                                                 // 同步玩家准备状态
+   Q_INVOKABLE bool isConnected() const;                                                                                                                                                                         // 是否已经连接
+-  Q_INVOKABLE bool isConnecting() const;                                                                                                                                                                        // 是否正在连接
+   Q_INVOKABLE bool isLaunching() const;                                                                                                                                                                         // 是否正在启动
+   void setIsLaunching(bool launching);                                                                                                                                                                          // 设置启动状态
+   bool isEveryoneReadyInGame() const;                                                                                                                                                                           // 检查局内玩家是否均已准备
+@@ -598,7 +597,6 @@ public:
+   quint16 getListenPort(bool needLog = true);                                                                                                                                                                   // 获取控制监听端口
+   quint32 ipToUint32(const QString &ipAddress);                                                                                                                                                                 // IP 转 uint32
+   quint32 ipToUint32(const QHostAddress &address);                                                                                                                                                              // IP 转 uint32
+-  Q_INVOKABLE bool disconnectPlayerByPid(quint8 pid);                                                                                                                                                           // 断开指定 PID 玩家
+   void writeIpToStreamWithLog(QDataStream &out, const QHostAddress &ip);                                                                                                                                        // IP 地址写入流
+   Q_INVOKABLE bool disconnectPlayerByUserName(const QString &userName);                                                                                                                                         // 断开指定用户名玩家
+   Q_INVOKABLE bool disconnectPlayerByClientId(const QString &clientId);                                                                                                                                         // 断开指定 ClientId 玩家
+@@ -640,7 +638,7 @@ public:
+   // 公共接口：房间与状态查询 (Room State & Queries)
+   // ==========================================================================
+   quint32 getMapCRC() const;                                                                                                                                                                                    // 获取地图 CRC
+-  quint32 currentRoomId() const { return (m_gameCreateInfo.botId < 65536u && m_gameCreateInfo.generation != 0) ? ((m_gameCreateInfo.botId << 16) | static_cast<quint32>(m_gameCreateInfo.generation)) : 0; }    // 阶段 2 当前房间 roomId
++  quint32 currentRoomId() const { return (m_gameCreateInfo.botId < 65536u && m_gameCreateInfo.generation != 0) ? ((m_gameCreateInfo.botId << 16) | static_cast<quint32>(m_gameCreateInfo.generation)) : 0; }    // 当前房间 roomId
+   QString getIniPath() const;                                                                                                                                                                                   // 获取配置文件路径
+   bool isSoloMode() const;                                                                                                                                                                                      // 是否为单挑模式
+   bool isHostJoined() const;                                                                                                                                                                                    // 房主是否已加入
+diff --git a/include/netmanager.h b/include/netmanager.h
+index 71fccef..8ff6847 100644
+--- a/include/netmanager.h
++++ b/include/netmanager.h
+@@ -129,7 +129,6 @@ public:
+ 
+     QByteArray getAppSecret() const;
+     QList<RegisterInfo> getOnlinePlayers() const;
+-    // quint32 broadcastGamePings(const QVariantMap &pings);
+     quint32 getUdpSessionCount() const { return m_sessionIndex.size(); }
+     quint32 getTcpConnectionCount() const { return m_tcpClients.size(); }
+     QString serverName() const { return m_settings ? m_settings->value("server/server_name").toString().trimmed() : QString(); }
+diff --git a/src/bot.cpp b/src/bot.cpp
+index 349f62b..5c90509 100644
+--- a/src/bot.cpp
++++ b/src/bot.cpp
+@@ -46,7 +46,6 @@ Bot::Bot(quint32 id, QString userName, QString passWord)
+     connect(BotManager::instance(), &BotManager::setupClient, this, &Bot::onBotSetupClient, Qt::QueuedConnection);
+     connect(BotManager::instance(), &BotManager::connectToHost, this, &Bot::onBotConnectToHost, Qt::QueuedConnection);
+     connect(BotManager::instance(), &BotManager::setAutoReconnectEnabled, this, &Bot::onBotSetAutoReconnectEnabled, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::resetPendingTask, this, &Bot::onBotResetPendingTask, Qt::QueuedConnection);
+     connect(BotManager::instance(), &BotManager::resetGameCreateInfo, this, &Bot::onBotResetGameCreateInfo, Qt::QueuedConnection);
+     connect(BotManager::instance(), &BotManager::updateBotRoomSettings, this, &Bot::onBotUpdateRoomSettings, Qt::QueuedConnection);
+ 
+@@ -776,21 +775,6 @@ void Bot::reconnectToHost()
+     });
+ }
+ 
+-SignalAudit Bot::getAudit(const char* signalSignature)
+-{
+-    SignalAudit signalAudit;
+-    signalAudit.physicalLinks = receivers(signalSignature);
+-
+-    QString sig = QString::fromUtf8(signalSignature);
+-    QString name = sig.section('(', 0, 0);
+-    int i = 0;
+-    while (i < name.length() && name.at(i).isDigit()) i++;
+-    name = name.mid(i);
+-
+-    signalAudit.triggerCount = m_triggerCounts.value(name, 0);
+-    return signalAudit;
+-}
+-
+ quint64 Bot::calculateRamUsage(bool needLog) const
+ {
+     // 1. 固定基准开销
+@@ -1600,15 +1584,6 @@ void Bot::onBotConnectToHost(QPointer<Bot> targetBot, const QString &server, qui
+     }
+ }
+ 
+-void Bot::onBotResetPendingTask(QPointer<Bot> targetBot)
+-{
+-    // 1. 过滤：判断是不是发给自己
+-    if (this != targetBot) {
+-        return;
+-    }
+-    pendingTask = PendingTask();
+-}
+-
+ void Bot::onBotSetupClient(QPointer<Bot> targetBot)
+ {
+     // 1. 过滤：判断是不是发给自己
+@@ -1629,90 +1604,6 @@ void Bot::onBotResetGameCreateInfo(QPointer<Bot> targetBot)
+     emitSnapshotNow();
+ }
+ 
+-void Bot::onBotRequestAudit(QPointer<Bot> targetBot, const quint32 index)
+-{
+-    // 1. 过滤：判断是不是发给自己
+-    if (this != targetBot) {
+-        return;
+-    }
+-
+-    // 2. 基本连接状态
+-    bool online = (client && client->isConnected());
+-    QString connectString = online ? "🌐 Online" : "🔌 Offline";
+-
+-    // 3. 打印核心快照行
+-    LOG_CMD_HOST(QString("│   │ [%1] %2 | %3 | 状态: %4 | 任务: %5")
+-                     .arg(index + 1, 2)
+-                     .arg(userName.leftJustified(12), connectString, botStateToString(state), pendingTask.hasTask ? "🔴 Busy" : "🟢 Free"));
+-
+-    // 4. 定义 28 路信号全量清单 (签名必须与 connect 时完全一致)
+-    struct SigDef { const char* signature; QString name; bool isCritical; };
+-    QList<SigDef> auditList = {
+-        {SIGNAL(gameCreateInfoChanged()), "状态变更", true},
+-        {SIGNAL(stateChanged(BotState,QString,QString,QString,quint16)), "状态变更", true},
+-        {SIGNAL(authenticated()), "认证成功", true},
+-        {SIGNAL(socketError(QString,QString,QString,QString,QString,BotState,bool,bool,QString)), "链路异常", true},
+-        {SIGNAL(connected(QString,QString,QString,bool)), "网络连接", true},
+-        {SIGNAL(disconnected(QString,QString,QString,bool)), "网络断开", true},
+-        {SIGNAL(addressAndPortChanged(BotState,QString,QString,QString,quint16)), "端口同步", true},
+-        {SIGNAL(enteredChat()), "进入大厅", false},
+-        {SIGNAL(mapLoadSuccess(QString,QString,quint32)), "地图加载", false},
+-        {SIGNAL(gameCreateSuccess(bool,quint16,quint32,QString,QString,QString,QString,CommandSource)), "建房成功", false},
+-        {SIGNAL(gameCreateFail(GameCreationStatus,ErrorCode,QString,QString,QString,QString,bool)), "建房失败", false},
+-        {SIGNAL(gameStarting()), "游戏启动中", false},
+-        {SIGNAL(gameStarted()), "游戏已开始", false},
+-        {SIGNAL(gameCancelled(QString,QString,QString)), "游戏取消", false},
+-        {SIGNAL(accountCreated()), "账号创建", false},
+-        {SIGNAL(visualHostLeft(QHash<quint8,PlayerData>,QString,QString,QString,QString,QString,quint8,bool)), "房主离开", false},
+-        {SIGNAL(playerCountChanged(int)), "人数变动", false},
+-        {SIGNAL(hostJoinedGame(QString,QString,quint64,bool)), "房主进场", false},
+-        {SIGNAL(roomHostChanged(QHash<quint8,PlayerData>,quint8,quint8,QString,QString,bool)), "权限交接", false},
+-        {SIGNAL(gamePingsUpdated(QHash<quint8,quint32>,QVariantMap,QSet<QString>,QString)), "对局延迟更新", false},
+-        {SIGNAL(gameStateChanged(GameState,GameState,QSet<QString>,QString)), "房间状态", false},
+-        {SIGNAL(readyStateChanged(QVariantMap,QVariantMap,QSet<QString>)), "准备状态", false},
+-        {SIGNAL(rejoinRejected(QString,quint32)), "重入拦截", false},
+-        {SIGNAL(playerTransitioned(quint8,QString,QString)), "玩家替换", false},
+-        {SIGNAL(protectionTimeout(QHash<quint8,PlayerData>,quint8)), "保护结束", false},
+-        {SIGNAL(gameLoadedSelf(quint8,QHash<quint8,PlayerData>,QString,bool)), "自加载完", false},
+-        {SIGNAL(startLagFinished(QHash<quint8,PlayerData>,QString,QString,QString)), "启动卡顿完", false},
+-        {SIGNAL(designatedActionReceived(quint8,quint8,QString,quint32,QString,QStringList)), "指定动作", false},
+-        {SIGNAL(protectionTick(quint8,QStringList)), "保护倒计时", false},
+-        {SIGNAL(launchSnapshotCaptured(QString,QHash<QString,QString>)), "白名单快照", false}
+-    };
+-
+-    // 5. 执行全量审计
+-    int totalLinks = 0;
+-    int brokenCriticals = 0;
+-    QStringList brokenNames;
+-
+-    for (const auto &item : auditList) {
+-        SignalAudit audit = getAudit(item.signature);
+-        totalLinks += audit.physicalLinks;
+-
+-        if (audit.physicalLinks == 0) {
+-            brokenNames << item.name;
+-            if (item.isCritical) brokenCriticals++;
+-        }
+-    }
+-
+-    // 6. 输出汇总审计报告
+-    QString auditSummary = QString("   📊 [全量审计] 信号通路: %1/%2 正常 | 总计: %3")
+-                               .arg(auditList.size() - brokenNames.size())
+-                               .arg(auditList.size()).arg(totalLinks);
+-
+-    if (brokenNames.isEmpty()) {
+-        LOG_BOT_INFO(auditSummary + " ✅ 物理链路完美");
+-    } else {
+-        if (brokenCriticals > 0) {
+-            LOG_ERROR(auditSummary + QString(" ❌ 发现 %1 处断路").arg(brokenNames.size()));
+-            LOG_ERROR(QString("│   └─ 🚫 断路列表: %1").arg(brokenNames.join(", ")));
+-        } else {
+-            LOG_WARNING(auditSummary + QString(" ⚠ 发现 %1 处非关键断路").arg(brokenNames.size()));
+-            LOG_DEBUG(QString("│   └─ ℹ 待观察列表: %1").arg(brokenNames.join(", ")));
+-        }
+-    }
+-}
+-
+ void Bot::onBotSetAutoReconnectEnabled(QPointer<Bot> targetBot, bool enabled)
+ {
+     if (this != targetBot) {
+diff --git a/src/botmanager.cpp b/src/botmanager.cpp
+index b6edd20..760938a 100644
+--- a/src/botmanager.cpp
++++ b/src/botmanager.cpp
+@@ -1203,11 +1203,6 @@ bool BotManager::selectBotAndCreateGame(const QString &clientId, const QString &
+                      .arg(m_idleBots.size())
+                      .arg(m_busyBots.size()));
+ 
+-    for (int i = 0; i < m_bots.size(); ++i) {
+-        QPointer<Bot> bot = m_bots[i];
+-        emit requestAudit(bot, i);
+-    }
+-
+     QPointer<Bot> targetBot = nullptr;
+ 
+     while (!m_idleBots.isEmpty()) {
+diff --git a/src/client.cpp b/src/client.cpp
+index e8ba8d8..d7efb2c 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -484,12 +484,6 @@ bool Client::isConnected() const
+     return m_tcpSocket->state() == QAbstractSocket::ConnectedState;
+ }
+ 
+-bool Client::isConnecting() const
+-{
+-    return m_tcpSocket->state() == QAbstractSocket::HostLookupState ||
+-            m_tcpSocket->state() == QAbstractSocket::ConnectingState;
+-}
+-
+ void Client::onDisconnected()
+ {
+     m_joinRandomChannelAfterEnterChat = false;
+@@ -2030,26 +2024,6 @@ void Client::handleChatCommand(quint8 senderPid, const QString &fullMsg)
+     }
+ }
+ 
+-bool Client::disconnectPlayerByPid(quint8 pid)
+-{
+-    if (m_players.contains(pid)) {
+-        QTcpSocket *socket = m_players[pid].socket;
+-        if (socket && socket->state() == QAbstractSocket::ConnectedState) {
+-            LOG_CMD_LEAVE(QString("🔌 [主动断开] 触发 PID: %1 (%2) 的连接断开")
+-                          .arg(pid).arg(m_players[pid].name));
+-            socket->disconnectFromHost();
+-            return true;
+-        } else {
+-            LOG_CMD_LEAVE(QString("⚠ [断开失败] 玩家 %1 (PID: %2) 的 Socket 已失效或不在线")
+-                          .arg(m_players[pid].name).arg(pid));
+-            handlePlayerLeave(pid, LEAVE_LOBBY);
+-        }
+-    } else {
+-        LOG_CMD_LEAVE(QString("⚠ [断开失败] 找不到 PID 为 [%1] 的玩家").arg(pid));
+-    }
+-    return false;
+-}
+-
+ bool Client::disconnectPlayerByClientId(const QString &clientId)
+ {
+     if (clientId.isEmpty()) {
+diff --git a/src/netmanager.cpp b/src/netmanager.cpp
+index 6e06337..4bc353b 100644
+--- a/src/netmanager.cpp
++++ b/src/netmanager.cpp
+@@ -3988,34 +3988,6 @@ QList<RegisterInfo> NetManager::getOnlinePlayers() const
+     return m_registerInfos.values();
+ }
+ 
+-/*
+-quint32 NetManager::broadcastGamePings(const QVariantMap &pings)
+-{
+-    if (m_tcpClients.isEmpty()) {
+-        return 0;
+-    }
+-
+-    QJsonDocument doc = QJsonDocument::fromVariant(pings);
+-    QByteArray payload = doc.toJson(QJsonDocument::Compact);
+-    if (payload.isEmpty()) payload = "{}";
+-
+-    int sentCount = 0;
+-    auto it = m_tcpClients.begin();
+-    while (it != m_tcpClients.end()) {
+-        QPointer<QTcpSocket> socket = it.value();
+-        if (socket && socket->state() == QAbstractSocket::ConnectedState) {
+-            if (sendTcpPacket(socket.data(), S_C_GAME_PING_LIST, payload.data(), payload.size())) {
+-                ++sentCount;
+-            }
+-            ++it;
+-        } else {
+-            it = m_tcpClients.erase(it);
+-        }
+-    }
+-    return sentCount;
+-}
+-*/
+-
+ void NetManager::kickUserIfOnline(const QString &userName)
+ {
+     QString targetClientId;
