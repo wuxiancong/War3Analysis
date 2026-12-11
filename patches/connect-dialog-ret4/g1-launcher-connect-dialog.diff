@@ -1,0 +1,127 @@
+diff --git a/hooker/war3hook_internal.h b/hooker/war3hook_internal.h
+index 84f987d..3887eb4 100644
+--- a/hooker/war3hook_internal.h
++++ b/hooker/war3hook_internal.h
+@@ -839,8 +839,9 @@ extern BYTE g_currentBytesForCallGameBnetLoginUIInitFocus[5];
+ extern BYTE g_originalBytesForCallGameBnetLoginUIInitFocus[5];
+ extern BYTE g_currentBytesForCallGameBnetLoginEmailPanel_[5];
+ extern BYTE g_originalBytesForCallGameBnetLoginEmailPanel_[5];
+-extern BYTE g_currentBytesForCallGameBnetBadPassDialog__[5];
+-extern BYTE g_originalBytesForCallGameBnetBadPassDialog__[5];
++extern BYTE g_currentBytesForCallGameBnetBadPassDialog__[6];
++extern BYTE g_originalBytesForCallGameBnetBadPassDialog__[6];
++extern size_t g_reviseSizeForGameBnetBadPassDialog__;
+ extern BYTE g_currentBytesForCallGameMainMenuFrameVtable_[6];
+ extern BYTE g_originalBytesForCallGameMainMenuFrameVtable_[6];
+ extern BYTE g_currentBytesForCallGameConnectDialogVtable_[6];
+diff --git a/hooker/war3hook_lobby.cpp b/hooker/war3hook_lobby.cpp
+index 2107fb7..3f4de9c 100644
+--- a/hooker/war3hook_lobby.cpp
++++ b/hooker/war3hook_lobby.cpp
+@@ -1028,13 +1028,18 @@ bool hookGameBnetBadPassDialog__()
+     }
+ 
+     DWORD gameBnetBadPassDialog__Address = g_gameDllBaseAddress + g_offsetForGameBnetBadPassDialog__;
+-    if (!isReadable((void *)gameBnetBadPassDialog__Address, 5)) {
++    if (!isReadable((void *)gameBnetBadPassDialog__Address, 6)) {
+         WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%08X 不可读取 基地址: 0x%08X 偏移: 0x%08X",
+                         gameBnetBadPassDialog__Address, g_gameDllBaseAddress, g_offsetForGameBnetBadPassDialog__);
+         g_originalGameBnetBadPassDialog__ = nullptr;
+         return false;
+     }
+ 
++    // 1.22~1.26 入口为 56 57 8B FA 85 FF（6 字节，5 字节会截断 test edi, edi 导致跳板崩溃）；
++    // 1.0.17~1.21 与 1.27 入口为 55 8B EC 56 57（5 字节）。
++    const size_t reviseSize = (*(const BYTE *)gameBnetBadPassDialog__Address == 0x56) ? 6 : 5;
++    g_reviseSizeForGameBnetBadPassDialog__ = reviseSize;
++
+     InlineHookResult inlineHookResult;
+     DWORD rva = g_offsetForGameBnetBadPassDialog__;
+     bool success = installInlineHook(
+@@ -1043,11 +1048,11 @@ bool hookGameBnetBadPassDialog__()
+                 "jumpWhenCallGameBnetBadPassDialog__",
+                 (void *)jumpWhenCallGameBnetBadPassDialog__,
+                 rva,
+-                rva + 5,
++                rva + static_cast<DWORD>(reviseSize),
+                 0,
+                 g_originalBytesForCallGameBnetBadPassDialog__,
+                 g_currentBytesForCallGameBnetBadPassDialog__,
+-                5,
++                reviseSize,
+                 HookType::Other,
+                 g_trampolinesForCallGameBnetBadPassDialog__,
+                 sizeof(g_trampolinesForCallGameBnetBadPassDialog__) / sizeof(g_trampolinesForCallGameBnetBadPassDialog__[0]),
+@@ -1079,7 +1084,9 @@ bool hookGameBnetBadPassDialog__()
+ bool unhookGameBnetBadPassDialog__()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameBnetBadPassDialog__ReturnAddress) - 5, g_originalBytesForCallGameBnetBadPassDialog__, 5);
++    const size_t reviseSize = (g_reviseSizeForGameBnetBadPassDialog__ == 6) ? 6 : 5;
++    return uninstallInlineHook(DWORD(g_gameBnetBadPassDialog__ReturnAddress) - static_cast<DWORD>(reviseSize),
++                               g_originalBytesForCallGameBnetBadPassDialog__, reviseSize);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -1147,6 +1154,18 @@ int __stdcall doSomeThingsBeforeCallGameBnetBadPassDialog__(void *returnAddress,
+     (void)messageText;
+ 
+     if (!isGameBnetBadPassDialog__Caller(returnAddress)) {
++        // 静默连接阶段弹出非 BadPassword 错误框（例如无法连接战网）：
++        // 还原被 ret4 隐藏的连接弹窗虚表，并立即上报连接失败（同步解除 15s 看门狗）
++        if (g_gameConnectDialogVtablePatched
++            && g_gameConnectDialogVtable_RenderAddress != nullptr
++            && g_gameConnectDialogOriginalRenderAddress != nullptr
++            && isReadable(g_gameConnectDialogVtable_RenderAddress, sizeof(DWORD))) {
++            modifyGameConnectDialogVtableRenderAddress(false);
++            WriteAsyncLogTo(g_wlogWar3HookPath,
++                            L"🚨 [ConnectDialog] 战网错误弹窗触发 (ret=0x%p)，已还原连接弹窗虚表并上报连接失败",
++                            returnAddress);
++            sendLaunchProgress(kLaunchWatchdogArmProgress, LSC_ERR_BATTLENET_CONNECT_FAILED, true);
++        }
+         return 0;
+     }
+ 
+diff --git a/hooker/war3hook_offsets.cpp b/hooker/war3hook_offsets.cpp
+index 874ef62..a4114a6 100644
+--- a/hooker/war3hook_offsets.cpp
++++ b/hooker/war3hook_offsets.cpp
+@@ -469,8 +469,9 @@ BYTE g_currentBytesForCallGameBnetLoginUIInitFocus[5] = { 0 };
+ BYTE g_originalBytesForCallGameBnetLoginUIInitFocus[5] = { 0 };
+ BYTE g_currentBytesForCallGameBnetLoginEmailPanel_[5] = { 0 };
+ BYTE g_originalBytesForCallGameBnetLoginEmailPanel_[5] = { 0 };
+-BYTE g_currentBytesForCallGameBnetBadPassDialog__[5] = { 0 };
+-BYTE g_originalBytesForCallGameBnetBadPassDialog__[5] = { 0 };
++BYTE g_currentBytesForCallGameBnetBadPassDialog__[6] = { 0 };
++BYTE g_originalBytesForCallGameBnetBadPassDialog__[6] = { 0 };
++size_t g_reviseSizeForGameBnetBadPassDialog__ = 5;
+ BYTE g_currentBytesForCallGameMainMenuFrameVtable_[6] = { 0 };
+ BYTE g_originalBytesForCallGameMainMenuFrameVtable_[6] = { 0 };
+ BYTE g_currentBytesForCallGameConnectDialogVtable_[6] = { 0 };
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index 916db17..2a45d38 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -9838,6 +9838,8 @@ QString NetworkManager::launchErroToString(uint16_t code) const {
+     return tr("无法写入自定义游戏列表缓冲区");
+   case LSC_NET_EVENT_SLOT_INFO_JOIN_ADDRESS_READABLE:
+     return tr("槽位加入事件 (SlotInfoJoin) 解析失败");
++  case LSC_ERR_BATTLENET_CONNECT_FAILED:
++    return tr("连接战网服务器失败");
+ 
+   default:
+     return tr("未知错误 (代码: %1)").arg(code);
+diff --git a/shared/SharedMemory.h b/shared/SharedMemory.h
+index 85c5cac..55ece70 100644
+--- a/shared/SharedMemory.h
++++ b/shared/SharedMemory.h
+@@ -491,7 +491,8 @@ enum LaunchStateCode2 {
+     LSC_ERR_CUSTOM_GAME_ROOM_COUNT_ADDRESS_READABLE = 435,
+     LSC_ERR_CUSTOM_GAME_ROOM_COUNT_IS_EMPTY = 436,
+     LSC_ERR_SET_CUSTOM_GAME_LIST_BOX_BUFFER = 437,
+-    LSC_NET_EVENT_SLOT_INFO_JOIN_ADDRESS_READABLE = 438
++    LSC_NET_EVENT_SLOT_INFO_JOIN_ADDRESS_READABLE = 438,
++    LSC_ERR_BATTLENET_CONNECT_FAILED = 439
+ };
+ 
+ // DLL 内部使用的魔兽争霸3原生物品栏代码

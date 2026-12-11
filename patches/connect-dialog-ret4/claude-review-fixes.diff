@@ -1,0 +1,52 @@
+diff --git a/hooker/war3hook_internal.h b/hooker/war3hook_internal.h
+index 3887eb4..e1d1a8e 100644
+--- a/hooker/war3hook_internal.h
++++ b/hooker/war3hook_internal.h
+@@ -4211,9 +4211,12 @@ constexpr uint64_t kLaunchWatchdogStageTimeoutMs = 15000ULL; // 单阶段停留
+ constexpr DWORD    kLaunchWatchdogPollMs         = 500U;     // 看门狗轮询间隔
+ constexpr uint8_t  kLaunchWatchdogArmProgress    = 120U;     // 上膛进度（Code:305 ConnectDialog ret4）
+ constexpr uint16_t kLaunchWatchdogArmStateCode   = 305U;     // 上膛状态码：只有静默自动登录才会上报，手动模式不上膛
++constexpr uint8_t  kLaunchWatchdogConnectedProgress = 130U;  // 连上战网后的第一步（IX86ver1 版本校验）；120~129 视为仍在连接
+ constexpr uint8_t  kLaunchWatchdogDoneProgress   = 250U;     // Hooker 自己上报的最后一步（玩家已进房、自动准备）；255 由 Launcher 发，Hooker 收不到
+ constexpr uint16_t kLaunchWatchdogTimeoutCode    = 124U;     // 对应 Protocol::LSC_ERR_TIMEOUT
+ 
+ void startLaunchWatchdog();
+ void stopLaunchWatchdog(bool waitThread);
+ void launchWatchdogOnProgress(uint8_t progress, uint16_t stateCode, bool isError);
++// 自动登录仍处在连接战网阶段（已上报 Code:305 / 进度 120，还没推进到 130）
++bool launchWatchdogInConnectStage();
+diff --git a/hooker/war3hook_lobby.cpp b/hooker/war3hook_lobby.cpp
+index 3f4de9c..32c07e3 100644
+--- a/hooker/war3hook_lobby.cpp
++++ b/hooker/war3hook_lobby.cpp
+@@ -1155,8 +1155,11 @@ int __stdcall doSomeThingsBeforeCallGameBnetBadPassDialog__(void *returnAddress,
+ 
+     if (!isGameBnetBadPassDialog__Caller(returnAddress)) {
+         // 静默连接阶段弹出非 BadPassword 错误框（例如无法连接战网）：
+-        // 还原被 ret4 隐藏的连接弹窗虚表，并立即上报连接失败（同步解除 15s 看门狗）
++        // 还原被 ret4 隐藏的连接弹窗虚表，并立即上报连接失败（同步解除 15s 看门狗）。
++        // g_gameConnectDialogVtablePatched 登录成功后仍为 true，所以只在连接阶段（进度 120~129）处理，
++        // 之后的战网错误框（加入、房间、对局后）照旧显示、不上报，免得 Launcher 误判启动失败。
+         if (g_gameConnectDialogVtablePatched
++            && launchWatchdogInConnectStage()
+             && g_gameConnectDialogVtable_RenderAddress != nullptr
+             && g_gameConnectDialogOriginalRenderAddress != nullptr
+             && isReadable(g_gameConnectDialogVtable_RenderAddress, sizeof(DWORD))) {
+diff --git a/hooker/war3hook_watchdog.cpp b/hooker/war3hook_watchdog.cpp
+index 3abd5e8..d3f58d9 100644
+--- a/hooker/war3hook_watchdog.cpp
++++ b/hooker/war3hook_watchdog.cpp
+@@ -113,6 +113,13 @@ void stopLaunchWatchdog(bool waitThread)
+     }
+ }
+ 
++bool launchWatchdogInConnectStage()
++{
++    return g_watchdogStarted.load(std::memory_order_acquire)
++        && !g_watchdogDone.load(std::memory_order_acquire)
++        && g_watchdogProgress.load(std::memory_order_acquire) < kLaunchWatchdogConnectedProgress;
++}
++
+ void launchWatchdogOnProgress(uint8_t progress, uint16_t stateCode, bool isError)
+ {
+     if (g_watchdogDone.load(std::memory_order_acquire)) {
