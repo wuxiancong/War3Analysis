@@ -367,8 +367,24 @@ class FakeControlClient:
             print(f"[RECV] {name} sid={sid} seq={seq} len={len(payload)}")
 
 
+# --w3gs-log：W3GS 事件（槽位表 / 玩家信息 / 玩家离开）另外追加写到这个文件，测试脚本运行中就能读
+W3GS_EVENT_LOG = ""
+
+
+def w3gs_event(line: str):
+    print(line, flush=True)
+    if W3GS_EVENT_LOG:
+        try:
+            with open(W3GS_EVENT_LOG, "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%H:%M:%S')} {line}\n")
+        except OSError:
+            pass
+
+
 class FakeW3GSClient:
-    """最小化 W3GS 客户端：发送 REQJOIN (0xF7 0x1E) 并可按需保持或断开连接（参考 War3Bot/test/tcp.py）"""
+    """最小化 W3GS 客户端：发送 REQJOIN (0xF7 0x1E)，之后后台线程持续读 Bot 发来的包并解码
+    SLOTINFOJOIN(0x04) / REJECTJOIN(0x05) / PLAYERINFO(0x06) / PLAYERLEFT(0x07) / SLOTINFO(0x09)，
+    让测试看到真实魔兽客户端会收到的槽位与玩家名（参考 War3Bot/test/tcp.py、client_w3gs.cpp）"""
 
     def __init__(self, host: str, port: int, player_name: str, host_counter: int = 1):
         self.host = host
@@ -376,10 +392,13 @@ class FakeW3GSClient:
         self.player_name = player_name
         self.host_counter = host_counter
         self.sock: socket.socket | None = None
+        self.reader: threading.Thread | None = None
+        self.names: dict[int, str] = {}
+        self.my_pid = 0
 
     def connect_and_join(self):
         self.sock = socket.create_connection((self.host, self.port), timeout=5.0)
-        self.sock.settimeout(2.0)
+        self.sock.settimeout(1.0)
 
         name_bytes = self.player_name.encode("utf-8") + b"\x00"
         # 与 War3Bot client.cpp W3GS_REQJOIN 解析一致：
@@ -394,22 +413,94 @@ class FakeW3GSClient:
         pkt = struct.pack("<BBH", 0xF7, 0x1E, total_len) + body
         self.sock.sendall(pkt)
         print(f"[W3GS] 已发送 REQJOIN -> {self.host}:{self.port} player={self.player_name!r} len={total_len}")
-        try:
-            resp = self.sock.recv(1024)
-            if resp and resp[0] == 0xF7:
-                print(f"[W3GS] 收到响应 opcode=0x{resp[1]:02X} len={len(resp)}")
-            else:
-                print(f"[W3GS] 收到响应 len={len(resp)}")
-        except socket.timeout:
-            print("[W3GS] 等待响应超时（连接仍保持）")
+        self.reader = threading.Thread(target=self._read_loop, args=(self.sock,), daemon=True)
+        self.reader.start()
+
+    @staticmethod
+    def _parse_slots(data: bytes, off: int):
+        """槽位块：数量(1) + 每槽 9 字节 pid,download,status,computer,team,color,race,ctype,handicap"""
+        n = data[off]
+        slots = []
+        for i in range(n):
+            b = data[off + 1 + i * 9: off + 10 + i * 9]
+            if len(b) < 9:
+                break
+            slots.append({"pid": b[0], "dl": b[1], "status": b[2], "computer": b[3], "team": b[4]})
+        return slots
+
+    def _slots_line(self, slots) -> str:
+        names = {0: "open", 1: "closed", 2: "occupied"}
+        parts = []
+        for i, sl in enumerate(slots, 1):
+            st = names.get(sl["status"], str(sl["status"]))
+            if sl["status"] == 2 and sl["computer"]:
+                st = "computer"
+            who = self.names.get(sl["pid"], "") if sl["pid"] else ""
+            parts.append(f"{i}={st}:{sl['pid']}" + (f":{who}" if who else ""))
+        return " ".join(parts)
+
+    def _handle(self, op: int, data: bytes):
+        if op == 0x04 and len(data) >= 3:
+            block = struct.unpack_from("<H", data, 0)[0]
+            slots = self._parse_slots(data, 2)
+            if len(data) > 2 + block:
+                self.my_pid = data[2 + block]
+                self.names[self.my_pid] = self.player_name
+            print(f"[W3GS] 收到响应 opcode=0x04 len={len(data) + 4}", flush=True)
+            w3gs_event(f"[W3GS] SLOTINFOJOIN mypid={self.my_pid}")
+            w3gs_event(f"[W3GS] SLOTS {self._slots_line(slots)}")
+        elif op == 0x05:
+            reason = struct.unpack_from("<I", data, 0)[0] if len(data) >= 4 else -1
+            print(f"[W3GS] 收到响应 opcode=0x05 len={len(data) + 4}", flush=True)
+            w3gs_event(f"[W3GS] REJECTJOIN reason={reason}")
+        elif op == 0x06 and len(data) >= 6:
+            pid = data[4]
+            end = data.index(b"\x00", 5) if b"\x00" in data[5:] else len(data)
+            name = data[5:end].decode("utf-8", "replace")
+            self.names[pid] = name
+            w3gs_event(f"[W3GS] PLAYERINFO pid={pid} name={name}")
+        elif op == 0x07 and len(data) >= 1:
+            pid = data[0]
+            reason = struct.unpack_from("<I", data, 1)[0] if len(data) >= 5 else -1
+            name = self.names.pop(pid, "")
+            w3gs_event(f"[W3GS] PLAYERLEFT pid={pid} name={name} reason=0x{reason:02X}")
+        elif op == 0x09 and len(data) >= 3:
+            w3gs_event(f"[W3GS] SLOTS {self._slots_line(self._parse_slots(data, 2))}")
+
+    def _read_loop(self, sock: socket.socket):
+        buf = b""
+        while self.sock is sock:
+            try:
+                chunk = sock.recv(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not chunk:
+                w3gs_event("[W3GS] 连接被对方关闭")
+                break
+            buf += chunk
+            while len(buf) >= 4:
+                if buf[0] != 0xF7:
+                    buf = buf[1:]
+                    continue
+                op, length = buf[1], struct.unpack_from("<H", buf, 2)[0]
+                if length < 4 or len(buf) < length:
+                    break
+                try:
+                    self._handle(op, buf[4:length])
+                except (struct.error, IndexError, ValueError) as e:
+                    print(f"[W3GS] 解析 0x{op:02X} 失败: {e}", flush=True)
+                buf = buf[length:]
 
     def disconnect(self):
         if self.sock:
+            sock = self.sock
+            self.sock = None
             try:
-                self.sock.close()
+                sock.close()
             except OSError:
                 pass
-            self.sock = None
             print("[W3GS] 已断开 W3GS 连接")
 
 
@@ -516,6 +607,7 @@ def main():
     parser.add_argument("--user", required=True, help="玩家用户名")
     parser.add_argument("--client-id", default="", help="客户端 ID（默认自动生成）")
     parser.add_argument("--allow-non-local", action="store_true", help="显式允许非回环地址（默认禁止）")
+    parser.add_argument("--w3gs-log", default="", help="W3GS 事件（槽位表 / 玩家信息 / 离开）另外追加写到这个文件")
 
     sub = parser.add_subparsers(dest="mode", required=True)
 
@@ -541,6 +633,8 @@ def main():
     p_jl.add_argument("--send-leave", action="store_true", help="断开前发送控制命令 /leave")
 
     args = parser.parse_args()
+    global W3GS_EVENT_LOG
+    W3GS_EVENT_LOG = args.w3gs_log
     check_local_host(args.host, args.allow_non_local)
     secret = resolve_secret(args.secret)
     cid = args.client_id or f"fake-{args.user}-{uuid.uuid4().hex[:8]}"
