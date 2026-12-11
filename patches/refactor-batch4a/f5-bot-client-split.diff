@@ -1,0 +1,2080 @@
+diff --git a/src/client.cpp b/src/client.cpp
+index ef2416a..7bb8519 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -731,534 +731,6 @@ void Client::onTcpReadyRead()
+     }
+ }
+ 
+-void Client::handleBNETTcpPacket(BNCSPacketID id, const QByteArray &data)
+-{
+-    // 忽略心跳包的日志，避免刷屏
+-    if (id != SID_PING) {
+-        // 1. 打印根节点 (包名 + ID)
+-        QString packetName = getBnetPacketName(id);
+-        LOG_INFO(QString("📥 [BNET] 收到数据包: %1 (0x%2)")
+-                 .arg(packetName, QString::number(id, 16).toUpper()));
+-    }
+-
+-    switch (id) {
+-    case SID_PING:
+-    {
+-        if (data.size() < 4) return;
+-        quint32 pingValue;
+-        QDataStream ds(data);
+-        ds.setByteOrder(QDataStream::LittleEndian);
+-        ds >> pingValue;
+-
+-        // Debug 级别，平时不可见
+-        LOG_INFO(QString("💓 [Ping] Value: %1 -> 回应 Pong").arg(pingValue));
+-        sendPacket(SID_PING, data);
+-    }
+-        break;
+-
+-    case SID_GETADVLISTEX: // 0x09
+-    {
+-        LOG_NET_LIST(QString("│   └─ [协议追踪] Bot-%1 收到房间列表响应 (0x09)").arg(m_botUserName));
+-
+-        if (data.size() < 4) {
+-            LOG_ERROR("│   └─ ❌ [异常] 房间列表数据包过短");
+-            return;
+-        }
+-
+-        QDataStream ds(data);
+-        ds.setByteOrder(QDataStream::LittleEndian);
+-
+-        // 根据 BNET 协议，0x09 响应的前 4 个字节通常是返回的房间数量
+-        quint32 gamesCount;
+-        ds >> gamesCount;
+-        const quint32 requestedLimit = m_pendingGameListRequestLimit;
+-        m_pendingGameListRequestLimit = 0;
+-
+-        LOG_NET_LIST(QString("│   ├─ 📋 房间列表: 共查询到 %1 个游戏").arg(gamesCount));
+-        const auto adjustGameListRequestLimit = [this, requestedLimit, gamesCount](const bool validResponse) {
+-            if (!validResponse || requestedLimit == 0) {
+-                return;
+-            }
+-
+-            if (gamesCount == requestedLimit) {
+-                if (m_gameListRequestLimit <= std::numeric_limits<quint32>::max() - 20) {
+-                    m_gameListRequestLimit += 20;
+-                    LOG_INFO(QString("📈 [房间列表] 返回数量 %1 达到本次请求上限 %2，下一次请求上限增加至 %3")
+-                                 .arg(gamesCount)
+-                                 .arg(requestedLimit)
+-                                 .arg(m_gameListRequestLimit));
+-                } else {
+-                    LOG_WARNING(QString("⚠ [房间列表] 请求上限 %1 已接近协议最大值，无法再增加 20")
+-                                    .arg(m_gameListRequestLimit));
+-                }
+-            } else if (gamesCount < requestedLimit && m_gameListRequestLimit > 20) {
+-                const quint32 previousLimit = m_gameListRequestLimit;
+-                m_gameListRequestLimit = qMax<quint32>(20, m_gameListRequestLimit - 20);
+-                LOG_INFO(QString("📉 [房间列表] 返回数量 %1 小于本次请求上限 %2，下一次请求上限从 %3 减少至 %4（最低 20）")
+-                             .arg(gamesCount)
+-                             .arg(requestedLimit)
+-                             .arg(previousLimit)
+-                             .arg(m_gameListRequestLimit));
+-            }
+-        };
+-
+-        if (gamesCount == 0) {
+-            LOG_NET_LIST("│   └─ ℹ 当前无可用房间或未找到匹配条件的游戏");
+-            quint32 responseStatus = 0;
+-            const bool hasResponseStatus = data.size() >= 8;
+-            if (hasResponseStatus) {
+-                responseStatus = qFromLittleEndian<quint32>(
+-                    reinterpret_cast<const uchar *>(data.constData() + 4));
+-            }
+-            const bool authoritativeEmptyList = requestedLimit > 0 &&
+-                                                hasResponseStatus &&
+-                                                responseStatus == 0;
+-            adjustGameListRequestLimit(authoritativeEmptyList);
+-            emit gameListResponse(QStringList(), 0, authoritativeEmptyList);
+-            if (!authoritativeEmptyList) {
+-                LOG_WARNING(QString("⚠ [房间列表] 空列表响应无效（请求上限=%1，状态码=0x%2），不调整上限或清理房间")
+-                                .arg(requestedLimit)
+-                                .arg(responseStatus, 8, 16, QChar('0')));
+-            }
+-            const QString roomName = m_gameCreateInfo.roomName.trimmed();
+-            if (roomName.isEmpty()) {
+-                LOG_WARNING("⚠ [空房核验] 战网返回 0 个房间，Client 当前也没有绑定本地房间名");
+-            } else {
+-                LOG_INFO(QString("ℹ [空房核验] 本次有效房间列表为空，未找到本地房间 [%1]，不会执行取消")
+-                             .arg(roomName));
+-            }
+-        } else {
+-            LOG_NET_LIST("│   └─ 🚀 动作: 准备解析房间详细数据...");
+-            QVector<GameListInfo> gameList = parseGameList(data.constData(), data.size());
+-
+-            if (gameList.empty()) {
+-                LOG_WARNING(QString("⚠ [空房核验] 收到非空列表但未解析出完整房间: 声明数量=%1，数据长度=%2")
+-                                .arg(gamesCount)
+-                                .arg(data.size()));
+-            } else {
+-                LOG_NET_LIST(QString("│   ├─ 📋 房间列表: 成功解析出 %1 个可用游戏房间").arg(gameList.size()));
+-                emit gameListUpdated(gameList);
+-                QStringList roomNames;
+-                roomNames.reserve(gameList.size());
+-                for (const GameListInfo &game : gameList) {
+-                    roomNames.append(QString::fromStdWString(game.gameName).trimmed());
+-                }
+-                const bool parseComplete = static_cast<quint32>(gameList.size()) == gamesCount;
+-                const bool authoritative = requestedLimit > 0 &&
+-                                           parseComplete &&
+-                                           gamesCount < requestedLimit;
+-                adjustGameListRequestLimit(parseComplete);
+-                emit gameListResponse(roomNames, gamesCount, authoritative);
+-                const QString roomName = m_gameCreateInfo.roomName.trimmed();
+-                int humanCount = 0;
+-                for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-                    if (it.key() != m_botPid) {
+-                        ++humanCount;
+-                    }
+-                }
+-
+-                LOG_INFO(QString("🔎 [空房核验] 收到游戏列表: 声明数量=%1，解析数量=%2 | 本地房间=[%3] | 真人=%4 | 房间状态=%5 | 房主已进房=%6 | 启动中=%7 | 游戏已开始=%8")
+-                             .arg(gamesCount)
+-                             .arg(gameList.size())
+-                             .arg(roomName.isEmpty() ? "<空>" : roomName)
+-                             .arg(humanCount)
+-                             .arg(static_cast<int>(m_gameState))
+-                             .arg(m_gameCreateInfo.hostJoined ? "是" : "否")
+-                             .arg(m_isLaunching ? "是" : "否")
+-                             .arg(m_gameStarted ? "是" : "否"));
+-
+-                if (static_cast<quint32>(gameList.size()) == gamesCount) {
+-                    if (roomName.isEmpty()) {
+-                        LOG_WARNING("⚠ [空房核验] 跳过：Client 当前房间名为空，无法匹配战网列表");
+-                    } else {
+-                        const auto listedGame = std::find_if(
+-                            gameList.cbegin(), gameList.cend(),
+-                            [&roomName](const GameListInfo &game) {
+-                                return QString::fromStdWString(game.gameName).trimmed()
+-                                    .compare(roomName, Qt::CaseInsensitive) == 0;
+-                            });
+-
+-                        if (listedGame == gameList.cend()) {
+-                            LOG_WARNING(QString("⚠ [空房核验] 完整战网列表中未找到本地房间 [%1]")
+-                                         .arg(roomName));
+-                        }
+-
+-                        const bool isKnownRoomStatus =
+-                            listedGame != gameList.cend() &&
+-                            (listedGame->status == 0x04 ||
+-                             listedGame->status == 0x06 ||
+-                             listedGame->status == 0x0E ||
+-                             listedGame->status == 0x0C ||
+-                             listedGame->status == 0x10 ||
+-                             listedGame->status == 0x11);
+-                        if (listedGame != gameList.cend() && !isKnownRoomStatus) {
+-                            LOG_WARNING(QString("⚠ [空房核验] 房间 [%1] 状态异常: 0x%2，不执行自动清理")
+-                                            .arg(roomName)
+-                                            .arg(listedGame->status, 2, 16, QChar('0')));
+-                        }
+-
+-                        const bool isStableRoomState =
+-                            m_gameState == GAME_STATE_INROOM ||
+-                            m_gameState == GAME_STATE_STARTED;
+-                        const bool isStarting =
+-                            m_isLaunching ||
+-                            m_gameState == GAME_STATE_STARTING ||
+-                            m_gameState == GAME_STATE_LOADING ||
+-                            (m_gameStarted && m_gameState != GAME_STATE_STARTED) ||
+-                            (m_gameStartCutdownTimer && m_gameStartCutdownTimer->isActive());
+-
+-                        if (listedGame != gameList.cend() &&
+-                            isKnownRoomStatus &&
+-                            humanCount == 0 &&
+-                            m_gameCreateInfo.hostJoined &&
+-                            isStableRoomState &&
+-                            !isStarting) {
+-                            const QString hostClientId = m_gameCreateInfo.clientId;
+-                            const quint32 listedStatus = listedGame->status;
+-                            QTimer::singleShot(0, this, [this, roomName, hostClientId, listedStatus]() {
+-                                int currentHumanCount = 0;
+-                                for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-                                    if (it.key() != m_botPid) {
+-                                        ++currentHumanCount;
+-                                    }
+-                                }
+-
+-                                const bool stillStableRoomState =
+-                                    m_gameState == GAME_STATE_INROOM ||
+-                                    m_gameState == GAME_STATE_STARTED;
+-                                const bool stillStarting =
+-                                    m_isLaunching ||
+-                                    m_gameState == GAME_STATE_STARTING ||
+-                                    m_gameState == GAME_STATE_LOADING ||
+-                                    (m_gameStarted && m_gameState != GAME_STATE_STARTED) ||
+-                                    (m_gameStartCutdownTimer && m_gameStartCutdownTimer->isActive());
+-                                if (m_gameCreateInfo.roomName.trimmed() != roomName ||
+-                                    m_gameCreateInfo.clientId != hostClientId ||
+-                                    !m_gameCreateInfo.hostJoined ||
+-                                    currentHumanCount != 0 ||
+-                                    !stillStableRoomState ||
+-                                    stillStarting) {
+-                                    return;
+-                                }
+-
+-                                LOG_WARNING(QString("🛑 [空房核验] 战网有效列表仍包含无人房间 [%1] (状态: 0x%2)，执行房间取消与停止广播")
+-                                                .arg(roomName)
+-                                                .arg(listedStatus, 2, 16, QChar('0')));
+-                                cancelGame("GameListEmptyRoom");
+-                            });
+-                        } else if (listedGame != gameList.cend() && isKnownRoomStatus) {
+-                            const bool isReserved = !m_gameCreateInfo.hostJoined;
+-                            LOG_INFO(QString("ℹ [空房核验] 匹配到房间 [%1] (战网状态=0x%2)，真人=%3，房主已进房=%4，Reserved阶段=%5，启动流程=%6，稳定房间状态=%7")
+-                                         .arg(roomName)
+-                                         .arg(listedGame->status, 2, 16, QChar('0'))
+-                                         .arg(humanCount)
+-                                         .arg(m_gameCreateInfo.hostJoined ? "是" : "否")
+-                                         .arg(isReserved ? "是" : "否")
+-                                         .arg(isStarting ? "是" : "否")
+-                                         .arg(isStableRoomState ? "是" : "否"));
+-                        }
+-                    }
+-                } else {
+-                    LOG_WARNING(QString("⚠ [空房核验] 跳过：战网列表解析不完整，声明数量=%1，成功解析数量=%2")
+-                                    .arg(gamesCount)
+-                                    .arg(gameList.size()));
+-                }
+-            }
+-        }
+-    }
+-        break;
+-
+-    case SID_ENTERCHAT: // 0x0A
+-    {
+-        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到进入聊天确认 (0x0A)").arg(m_botUserName));
+-        requestChannelList();
+-        setGameState(GAME_STATE_IDLE);
+-
+-        if (m_joinRandomChannelAfterEnterChat) {
+-            m_joinRandomChannelAfterEnterChat = false;
+-            LOG_CMD_CANCEL("│   └─ ✅ 已收到进入聊天确认，正在加入随机频道以释放服务器游戏关联");
+-            joinRandomChannel();
+-        }
+-
+-        emit enteredChat();
+-    }
+-        break;
+-
+-    case SID_GETCHANNELLIST: // 0x0B
+-    {
+-        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到获取频道列表(0x0B)").arg(m_botUserName));
+-        m_channelList.clear();
+-        int offset = 0;
+-        while (offset < data.size()) {
+-            int strEnd = data.indexOf('\0', offset);
+-            if (strEnd == -1) {
+-                if (offset < data.size()) {
+-                    QString lastStr = QString::fromUtf8(data.mid(offset));
+-                    if (!lastStr.isEmpty()) m_channelList.append(lastStr);
+-                }
+-                break;
+-            }
+-            QByteArray rawStr = data.mid(offset, strEnd - offset);
+-            QString channelName = QString::fromUtf8(rawStr);
+-            if (!channelName.isEmpty()) m_channelList.append(channelName);
+-            offset = strEnd + 1;
+-        }
+-
+-        LOG_INFO(QString("│   ├─ 📋 频道列表: 共 %1 个").arg(m_channelList.size()));
+-
+-        // 打印前几个频道作为示例，防止列表太长刷屏
+-        int printLimit = qMin(m_channelList.size(), 3);
+-        for(int i=0; i<printLimit; ++i) {
+-            LOG_INFO(QString("│   ├─ %1").arg(m_channelList[i]));
+-        }
+-        if (m_channelList.size() > printLimit) {
+-            LOG_INFO(QString("│   └─ ... (还有 %1 个)").arg(m_channelList.size() - printLimit));
+-        }
+-
+-        if (m_channelList.isEmpty()) {
+-            LOG_INFO("│   └─ ⚠ [异常] 列表为空 -> 加入默认频道 'The Void'");
+-            joinChannel("The Void");
+-        }
+-        else {
+-            QString target;
+-            if (m_isBot) {
+-                int index = QRandomGenerator::global()->bounded(m_channelList.size());
+-                target = m_channelList.at(index);
+-                LOG_INFO(QString("│   └─ 🎲 [Bot随机] 选中频道: %1").arg(target));
+-            }
+-            else {
+-                target = m_channelList.first();
+-                LOG_INFO(QString("│   └─ ➡ [默认] 加入首个频道: %1").arg(target));
+-            }
+-            joinChannel(target);
+-        }
+-    }
+-        break;
+-
+-    case SID_CHATCOMMAND: // 0x0E
+-    {
+-        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到聊天命令消息(0x0E)").arg(m_botUserName));
+-        QString cmdText = QString::fromUtf8(data).trimmed();
+-        QString hexData = data.toHex(' ').toUpper();
+-        LOG_INFO("💬 [BNET] 捕获到聊天/指令包 (SID_CHATCOMMAND - 0x0E)");
+-        LOG_INFO(QString("│   ├─ 📦 原始 Hex: %1").arg(hexData));
+-        LOG_INFO(QString("│   ├─ 📝 文本内容: %1").arg(cmdText.isEmpty() ? "<空>" : cmdText));
+-        LOG_INFO("│   └─ ℹ️ 状态: 仅记录日志，跳过逻辑处理");
+-    }
+-        break;
+-
+-    case SID_CHATEVENT:
+-    {
+-        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到聊天事件消息(0x0F)").arg(m_botUserName));
+-        if (data.size() < 24) return;
+-
+-        QDataStream in(data);
+-        in.setByteOrder(QDataStream::LittleEndian);
+-        quint32 eventId, flags, ping, ipAddress, accountNum, regAuthority;
+-        in >> eventId >> flags >> ping >> ipAddress >> accountNum >> regAuthority;
+-
+-        int currentOffset = 24;
+-        auto readString = [&](int &offset) -> QString {
+-            if (offset >= data.size()) return QString();
+-            int end = data.indexOf('\0', offset);
+-            if (end == -1) return QString();
+-            QString s = QString::fromUtf8(data.mid(offset, end - offset));
+-            offset = end + 1;
+-            return s;
+-        };
+-
+-        QString userName = readString(currentOffset);
+-        QString text = readString(currentOffset);
+-
+-        // 显示事件类型
+-        LOG_INFO(QString("│   ├─ 🎫 事件ID: 0x%1").arg(QString::number(eventId, 16).toUpper()));
+-        LOG_INFO(QString("│   ├─ 👤 用户名: %1").arg(userName));
+-
+-        // 指令捕获逻辑
+-        if (text.startsWith("/")) {
+-            LOG_INFO(QString("│   ├─ ⚡ [指令捕获] %1").arg(text));
+-        }
+-
+-        // 分类日志输出
+-        QString contentLog;
+-        switch (eventId) {
+-        case 0x01: contentLog = QString("用户展示 (Ping: %1)").arg(ping); break;
+-        case 0x02: contentLog = "加入频道"; break;
+-        case 0x03: contentLog = "离开频道"; break;
+-        case 0x04: contentLog = QString("来自私聊: %1").arg(text); break;
+-        case 0x05: contentLog = QString("频道发言: %1").arg(text); break;
+-        case 0x06: contentLog = QString("系统广播: %1").arg(text); break;
+-        case 0x07: contentLog = QString("进入频道: %1").arg(text); break;
+-        case 0x09: contentLog = QString("状态更新 (Flags: %1)").arg(QString::number(flags, 16)); break;
+-        case 0x0A: contentLog = QString("发送私聊 -> %1").arg(text); break;
+-        case 0x12: contentLog = QString("Info: %1").arg(text); break;
+-        case 0x13: contentLog = QString("Error: %1").arg(text); break; // 错误特殊处理
+-        case 0x17: contentLog = QString("表情: %1").arg(text); break;
+-        default:   contentLog = "未知事件"; break;
+-        }
+-
+-        if (eventId == 0x13) {
+-            LOG_INFO(QString("📧 [系统消息] %1").arg(text));
+-            LOG_INFO(QString("│   └─ 📝 内容: %1").arg(contentLog));
+-        } else {
+-            LOG_INFO(QString("│   └─ 📝 内容: %1").arg(contentLog));
+-        }
+-    }
+-        break;
+-
+-    case SID_STARTADVEX3:
+-    {
+-        LOG_CMD_HOST(QString("│   └─ [协议追踪] Bot-%1 收到房间创建结果 (0x1C)").arg(m_botUserName));
+-        if (data.size() < 4) return;
+-        GameCreationStatus status;
+-        QDataStream ds(data);
+-        ds.setByteOrder(QDataStream::LittleEndian);
+-        ds >> status;
+-
+-        if (status == GameCreate_Ok) {
+-            LOG_CMD_HOST("│   ✅ 结果: 房间创建成功");
+-            LOG_CMD_HOST("│   └─ 📢 状态: 广播已启动");
+-            emit gameCreateSuccess(From_Client, m_isRefreshingAdv);
+-        } else {
+-            QString errStr;
+-            switch (status) {
+-            case GameCreate_NameExists:      errStr = "房间名已存在"; break;
+-            case GameCreate_TypeUnavailable: errStr = "游戏类型不可用"; break;
+-            case GameCreate_Error:           errStr = "游戏创建错误"; break;
+-            default:                         errStr = QString("Code 0x%1").arg(QString::number(status, 16)); break;
+-            }
+-            LOG_ERROR(QString("│   ├─ ❌ 结果: 创建失败"));
+-            LOG_ERROR(QString("│   └─ 📝 原因: %1").arg(errStr));
+-
+-            // 触发失败信号，BotManager 会处理并通知客户端
+-            emit gameCreateFail(status);
+-        }
+-    }
+-        break;
+-
+-    case SID_LOGONRESPONSE: // 0x29
+-    case SID_LOGONRESPONSE2: // 0x3A
+-    {
+-        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到登录结果响应 (0x29/0x3A)").arg(m_botUserName));
+-        if (data.size() < 4) return;
+-        quint32 result;
+-        QDataStream ds(data);
+-        ds.setByteOrder(QDataStream::LittleEndian);
+-        ds >> result;
+-
+-        // 兼容两种协议的成功码 (0x29是1, 0x3A是0)
+-        bool isSuccess = (id == SID_LOGONRESPONSE && result == 1) || (id == SID_LOGONRESPONSE2 && result == 0);
+-
+-        if (isSuccess) {
+-            LOG_INFO("│   ├─ 🎉 结果: 验证成功");
+-
+-            // =========================================================================
+-            // ⚠ 极其关键的时序警告：
+-            //
+-            // 1. 此处的 enterChat() 必须紧跟在 emit authenticated() 下方直接调用！
+-            // 2. 严禁挪到外部槽函数/Lambda 表达式（如 onAuthenticated）中调用！
+-            //
+-            // 原因：外部槽函数若监听了 authenticated()，可能会同步触发此信号。
+-            // 若将 enterChat() 放在外部槽函数尾部，建主数据包会在进入聊天数据包之前执行
+-            // 被塞入 Socket 缓冲区，导致服务器建立主机后立刻进入聊天大厅而退出房间。
+-            // =========================================================================
+-
+-            emit authenticated();
+-
+-            LOG_INFO("│   └─ ⚠ 注意: 必须在此发送 SID_ENTERCHAT 数据包请求进入聊天室，否则后续将无法创建游戏！");
+-            enterChat();
+-        } else {
+-            LOG_ERROR(QString("│   └─ ❌ 结果: 失败 (Code: 0x%1)").arg(QString::number(result, 16)));
+-        }
+-    }
+-        break;
+-
+-        // 处理服务端下发的哈希公式
+-    case SID_AUTH_INFO: // 0x50
+-    {
+-        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到认证挑战 (0x50)").arg(m_botUserName));
+-        handleAuthInfo(data);
+-    }
+-        break;
+-
+-        // 处理服务端的成功/失败响应
+-    case SID_AUTH_CHECK: // 0x51
+-    {
+-        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到校验结果 (0x51)").arg(m_botUserName));
+-        handleAuthCheck(data);
+-    }
+-        break;
+-
+-    case SID_AUTH_ACCOUNTCREATE:
+-    {
+-        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到账号创建结果 (0x52)").arg(m_botUserName));
+-        if (data.size() < 4) return;
+-        quint32 status;
+-        QDataStream ds(data);
+-        ds.setByteOrder(QDataStream::LittleEndian);
+-        ds >> status;
+-
+-        if (status == 0) {
+-            LOG_INFO("│   ├─ 🎉 结果: 注册成功");
+-            LOG_INFO("│   └─ 🚀 动作: 自动尝试登录...");
+-            emit accountCreated();
+-            sendLoginRequest(Protocol_SRP_0x53);
+-        } else if (status == 0x04) {
+-            LOG_INFO("│   ├─ ⚠ 结果: 账号已存在");
+-            LOG_INFO("│   └─ 🚀 动作: 尝试直接登录...");
+-            sendLoginRequest(Protocol_SRP_0x53);
+-        } else {
+-            LOG_ERROR(QString("│   └─ ❌ 结果: 注册失败 (Code: 0x%1)").arg(QString::number(status, 16)));
+-        }
+-    }
+-        break;
+-
+-    case SID_AUTH_ACCOUNTLOGON:
+-    {
+-        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到登录挑战响应 (0x53)").arg(m_botUserName));
+-        if (m_loginProtocol == Protocol_SRP_0x53) {
+-            handleSRPLoginResponse(data);
+-        }
+-    }
+-        break;
+-
+-    case SID_AUTH_ACCOUNTLOGONPROOF:
+-    {
+-        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到登录最终证明 (0x54)").arg(m_botUserName));
+-        if (data.size() < 4) return;
+-        quint32 status;
+-        QDataStream ds(data);
+-        ds.setByteOrder(QDataStream::LittleEndian);
+-        ds >> status;
+-
+-        if (status == 0 || status == 0x0E) {
+-            LOG_INFO("│   ├─ 🎉 结果: SRP 验证通过");
+-            if (status == 0x0E) {
+-                // 0x0E：服务端要求绑定邮箱（未绑定时建房会被提示未绑定邮箱）。
+-                // 机器人/测试账号统一使用 <小写账号名>@ccdzpt.com，如 TestBot01 -> testbot01@ccdzpt.com
+-                const QString email = m_botUserName.toLower() + QStringLiteral("@ccdzpt.com");
+-                QByteArray payload = email.toUtf8();
+-                payload.append('\0');
+-                sendPacket(SID_SETEMAIL, payload);
+-                LOG_INFO(QString("│   ├─ 📧 账号未绑定邮箱 (0x0E)，已发送 SID_SETEMAIL: %1").arg(email));
+-            }
+-            LOG_INFO("│   └─ 🚀 动作: 进入聊天");
+-            emit authenticated();
+-        } else {
+-            QString reason = "未知错误";
+-            if (status == 0x02) reason = Bot::authFailWrongPassword();
+-            else if (status == 0x0D) reason = Bot::authFailAccountNotFound();
+-
+-            LOG_ERROR(QString("│   ├─ ❌ 结果: 验证失败 (0x%1)").arg(QString::number(status, 16)));
+-            LOG_ERROR(QString("│   └─ 📝 原因: %1").arg(reason));
+-            emit authenticationFailed(m_botUserName, m_botPassWord, reason);
+-        }
+-    }
+-        break;
+-
+-    default: break;
+-    }
+-}
+ 
+ void Client::onPlayerReadyRead()
+ {
+@@ -4923,457 +4395,6 @@ void Client::setMaxDownloadSpeed(quint32 kbps)
+ // 11. 游戏数据处理
+ // =========================================================
+ 
+-QByteArray Client::createW3GSPingFromHostPacket(quint32 *sentTick)
+-{
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // 1. Header (F7 01 08 00)
+-    // ID: 0x01 (W3GS_PING_FROM_HOST)
+-    // Length: 8 bytes
+-    out << (quint8)0xF7 << (quint8)0x01 << (quint16)8;
+-
+-    // 2. Payload (4 bytes)
+-    // 通常使用当前系统运行时间 (毫秒)
+-    // 客户端收到后会在 0x46 (Pong) 包里原样发回来，用于计算延迟
+-    quint32 currentTick = static_cast<quint32>(QDateTime::currentMSecsSinceEpoch() & 0xFFFFFFFF);
+-    if (sentTick) {
+-        *sentTick = currentTick;
+-    }
+-    out << currentTick;
+-
+-    return packet;
+-}
+-
+-QByteArray Client::createW3GSSlotInfoJoinPacket(quint8 playerID, const QHostAddress& externalIp, quint16 localPort)
+-{
+-    // 这个包很重要，保留详细日志
+-    LOG_CMD_JOIN("📦 [构建包] W3GS_SLOTINFOJOIN (0x04)");
+-
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    QByteArray slotData = serializeSlotData();
+-    quint16 slotBlockSize = (quint16)slotData.size() + 6;
+-
+-    out << (quint8)0xF7 << (quint8)0x04 << (quint16)0; // Header
+-    out << slotBlockSize;
+-    out.writeRawData(slotData.data(), slotData.size());
+-    out << (quint32)m_randomSeed << (quint8)m_layoutStyle << (quint8)m_gameSlots.size();
+-
+-    out << (quint8)playerID;
+-    out << (quint16)2 << (quint16)qToBigEndian(localPort);
+-    writeIpToStreamWithLog(out, externalIp);
+-    out << (quint32)0 << (quint32)0;
+-
+-    quint16 totalSize = (quint16)packet.size();
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << totalSize;
+-
+-    LOG_CMD_JOIN(QString("│   ├─ 📏 尺寸: 总长 %1 / 块长 %2").arg(totalSize).arg(slotBlockSize));
+-    LOG_CMD_JOIN(QString("│   └─ 👤 专属: PID %1 (IP: %2)").arg(playerID).arg(externalIp.toString()));
+-
+-    // 校验逻辑保持不变，但换成 tree log
+-    if (packet.size() > 6 + slotBlockSize) {
+-        int pidOffset = 6 + slotBlockSize;
+-        quint8 pidInPacket = (quint8)packet.at(pidOffset);
+-        if (pidInPacket != playerID) {
+-            LOG_CRITICAL(QString("│   └─ ❌ [严重警告] PID 偏移校验失败! (读到: %1)").arg(pidInPacket));
+-        }
+-    }
+-
+-    return packet;
+-}
+-
+-QByteArray Client::createW3GSRejectJoinPacket(RejectReason reason)
+-{
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // Header: F7 05 [Length]
+-    out << (quint8)0xF7 << (quint8)0x05 << (quint16)0;
+-
+-    out << (quint32)reason;
+-
+-    // 回填长度
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << (quint16)packet.size();
+-
+-    return packet;
+-}
+-
+-QByteArray Client::createPlayerInfoPacket(quint8 pid, const QString& name,
+-                                          const QHostAddress& externalIp, quint16 externalPort,
+-                                          const QHostAddress& internalIp, quint16 internalPort)
+-{
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // 1. 写入 Header (长度稍后回填)
+-    out << (quint8)0xF7 << (quint8)0x06 << (quint16)0;
+-
+-    // 2. 写入 Id
+-    out << (quint32)2;  // Internal ID / P2P Key
+-    out << (quint8)pid;
+-
+-    // 3. 写入玩家名字
+-    QByteArray nameBytes = name.toUtf8();
+-    out.writeRawData(nameBytes.data(), nameBytes.length());
+-    out << (quint8)0;   // Null terminator
+-
+-    out << (quint16)1;  // Unknown
+-
+-    // 4. 写入网络配置
+-    out << (quint16)2;
+-    out << (quint16)qToBigEndian(externalPort);
+-    writeIpToStreamWithLog(out, externalIp);
+-    out << (quint32)0 << (quint32)0;
+-
+-    out << (quint16)2;
+-    out << (quint16)qToBigEndian(internalPort);
+-    writeIpToStreamWithLog(out, internalIp);
+-    out << (quint32)0 << (quint32)0;
+-
+-    // 5. 回填包总长度
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << (quint16)packet.size();
+-
+-    return packet;
+-}
+-
+-QByteArray Client::createW3GSPlayerLeftPacket(quint8 pid, LeaveReason reason)
+-{
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // Header: F7 07 [Length]
+-    out << (quint8)0xF7 << (quint8)0x07 << (quint16)0;
+-
+-    // Player ID (1 byte)
+-    out << (quint8)pid;
+-
+-    // Reason (4 bytes)
+-    // 0x01 = Remote Connection Closed (掉线)
+-    // 0x08 = Left the game (主动离开)
+-    // 0x0C = Kicked (被踢)
+-    out << (quint32)reason;
+-
+-    // 回填长度
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << (quint16)packet.size();
+-
+-    return packet;
+-}
+-
+-QByteArray Client::createW3GSSlotInfoPacket()
+-{
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // 1. 写入 Header (长度稍后回填)
+-    out << (quint8)0xF7 << (quint8)0x09 << (quint16)0;
+-
+-    // 2. 获取槽位数据 (包含 numSlots 和所有 slot 的 9字节数据)
+-    // 注意：serializeSlotData 应该返回 [NumSlots(1)][Slot1(9)]...[SlotN(9)]
+-    QByteArray slotData = serializeSlotData();
+-
+-    // 长度 = slotData.size() + 4(Seed) + 1(Layout) + 1(NumPlayers)
+-    quint16 internalDataLen = (quint16)slotData.size() + 6;
+-
+-    // 3. 写入内部数据长度
+-    out << internalDataLen;
+-
+-    // 4. 写入槽位数据
+-    out.writeRawData(slotData.data(), slotData.size());
+-
+-    // 5. 写入随机种子、布局样式、槽位总数
+-    out << (quint32)m_randomSeed;                           // 随机种子
+-    out << (quint8)m_layoutStyle;                           // 布局样式
+-    out << (quint8)m_gameSlots.size();                      // 槽位总数
+-
+-    // 6. 回填包总长度
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << (quint16)packet.size();
+-
+-    return packet;
+-}
+-
+-QByteArray Client::createW3GSPlayerLoadedPacket(quint8 pid)
+-{
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-    // Header: F7 08 05 00
+-    out << (quint8)0xF7 << (quint8)0x08 << (quint16)5;
+-    // Payload: PID (1 byte)
+-    out << (quint8)pid;
+-    return packet;
+-}
+-
+-QByteArray Client::createW3GSCountdownStartPacket()
+-{
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-    // Header: F7 0A 04 00 (长度固定为4)
+-    out << (quint8)0xF7 << (quint8)0x0A << (quint16)4;
+-    return packet;
+-}
+-
+-QByteArray Client::createW3GSCountdownEndPacket()
+-{
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-    // Header: F7 0B 04 00
+-    out << (quint8)0xF7 << (quint8)0x0B << (quint16)4;
+-    return packet;
+-}
+-
+-QByteArray Client::createW3GSIncomingActionPacket(quint16 sendInterval)
+-{
+-    // 1. 处理空包 (严格 6 字节)
+-    if (m_actionQueue.isEmpty()) {
+-        QByteArray packet;
+-        QDataStream out(&packet, QIODevice::WriteOnly);
+-        out.setByteOrder(QDataStream::LittleEndian);
+-        out << (quint8)0xF7 << (quint8)0x0C << (quint16)6 << (quint16)sendInterval;
+-        return packet;
+-    }
+-
+-    // 2. 准备 Payload (动作块集合)
+-    // 所有的 PID, Length, Data 必须连续写入，且不能发生指针覆盖
+-    QByteArray payload;
+-    QDataStream ds(&payload, QIODevice::WriteOnly);
+-    ds.setByteOrder(QDataStream::LittleEndian);
+-
+-    // 备份并清空队列
+-    auto currentActions = m_actionQueue;
+-    m_actionQueue.clear();
+-
+-    for (const auto &act : currentActions) {
+-        ds << (quint8)act.pid;
+-        ds << (quint16)act.data.size();
+-        // 关键：必须使用流写入数据，确保 ds 的指针向后移动
+-        ds.writeRawData(act.data.constData(), act.data.size());
+-    }
+-
+-    // 3. 计算 CRC (范围：仅针对上面生成的全部 Payload)
+-    quint16 crcVal = calculateCRC32Lower16(payload);
+-
+-    // 4. 组装最终发出的 TCP 包
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    out << (quint8)0xF7 << (quint8)0x0C;                    // 2 bytes
+-    out << (quint16)(8 + payload.size());                   // 2 bytes (Total Length)
+-    out << (quint16)sendInterval;                           // 2 bytes
+-    out << (quint16)crcVal;                                 // 2 bytes
+-    out.writeRawData(payload.constData(), payload.size());  // N bytes (Actions)
+-
+-    return packet;
+-}
+-
+-QByteArray Client::createW3GSChatFromHostPacket(const QByteArray &rawBytes, quint8 senderPid, quint8 toPid, ChatFlag flag, quint32 extraData)
+-{
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // 1. Header
+-    out << (quint8)0xF7 << (quint8)0x0F << (quint16)0;
+-
+-    // 2. Body
+-    out << (quint8)1;
+-    out << (quint8)toPid;
+-    out << (quint8)senderPid;
+-    out << (quint8)flag;
+-
+-    switch (flag) {
+-    case TeamChange:
+-    case ColorChange:
+-    case RaceChange:
+-    case HandicapChange:
+-        out << (quint8)(extraData & 0xFF);
+-        break;
+-    case Scope:
+-        out << (quint32)extraData;
+-        break;
+-    default: break; // Message has no extra
+-    }
+-
+-    out.writeRawData(rawBytes.data(), rawBytes.length());
+-    out << (quint8)0;
+-
+-    // 3. Length
+-    quint16 totalSize = (quint16)packet.size();
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << totalSize;
+-
+-    // 格式化 Hex 用于日志
+-    QString hexPreview = QString(rawBytes.toHex().toUpper());
+-
+-    LOG_INFO(QString("📦 [构建包] 聊天/控制 (0x0F)"));
+-    LOG_INFO(QString("│   ├─ 🎯 目标: %1 -> %2").arg(senderPid).arg(toPid));
+-    LOG_INFO(QString("│   ├─ 🚩 类型: 0x%1 (Extra: %2)").arg(QString::number((int)flag, 16)).arg(extraData));
+-    LOG_INFO(QString("│   └─ 📝 数据: %1").arg(hexPreview));
+-
+-    return packet;
+-}
+-
+-QByteArray Client::createW3GSMapCheckPacket()
+-{
+-    LOG_INFO("📦 [构建包] W3GS_MAPCHECK (0x3D)");
+-
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    out << (quint8)0xF7 << (quint8)0x3D << (quint16)0;
+-    out << (quint32)1; // Unknown
+-
+-    QString mapPath = "Maps\\Download\\" + m_war3Map.getMapName();
+-    out.writeRawData(mapPath.toLocal8Bit().data(), mapPath.toLocal8Bit().length());
+-    out << (quint8)0;
+-
+-    quint32 fileSize = m_war3Map.getMapSize();
+-    quint32 fileInfo = m_war3Map.getMapInfo();
+-    quint32 fileCRC  = m_war3Map.getMapCRC();
+-    QByteArray sha1 = m_war3Map.getMapSHA1Bytes();
+-
+-    out << fileSize << fileInfo << fileCRC;
+-
+-    if (sha1.size() != 20) {
+-        LOG_INFO(QString("│   ├─ ⚠ SHA1 长度异常 (%1) -> 补零").arg(sha1.size()));
+-        sha1.resize(20);
+-    }
+-    out.writeRawData(sha1.data(), 20);
+-
+-    quint16 totalSize = (quint16)packet.size();
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << totalSize;
+-
+-    QString sha1Hex = sha1.toHex().toUpper();
+-    LOG_INFO(QString("│   ├─ 📊 参数: Size=%1 | CRC=0x%2").arg(fileSize).arg(QString::number(fileCRC, 16).toUpper()));
+-    LOG_INFO(QString("│   └─ 🔐 SHA1: %1...").arg(sha1Hex));
+-
+-    return packet;
+-}
+-
+-QByteArray Client::createW3GSStartDownloadPacket(quint8 fromPid)
+-{
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // Header: F7 3F [Len]
+-    out << (quint8)0xF7 << (quint8)0x3F << (quint16)0;
+-    // (UINT32) Unknown
+-    out << (quint32)1;
+-
+-    // (UINT8) Player number
+-    out << (quint8)fromPid;
+-
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << (quint16)packet.size();
+-
+-    return packet;
+-}
+-
+-QByteArray Client::createW3GSMapPartPacket(quint8 toPid, quint8 fromPid, quint32 offset, const QByteArray &chunkData)
+-{
+-    // 1. 使用工业标准 zlib 计算 CRC32
+-    uLong zCrc = crc32(0L, Z_NULL, 0);
+-    zCrc = crc32(zCrc, reinterpret_cast<const Bytef*>(chunkData.constData()), chunkData.size());
+-    quint32 finalCrc = static_cast<quint32>(zCrc);
+-
+-    // 2. 构建数据包
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // 包头 (Header)
+-    out << (quint8)0xF7 << (quint8)0x43 << (quint16)0;
+-
+-    // 协议字段 (Fields)
+-    out << (quint8)toPid;      // 目标 PID
+-    out << (quint8)fromPid;    // 来源 PID (主机)
+-    out << (quint32)1;         // Unknown (固定为 1)
+-    out << (quint32)offset;    // 当前分片的偏移量
+-    out << (quint32)finalCrc;  // 数据内容的 CRC32
+-
+-    if (chunkData.size() > 0) {
+-        out.writeRawData(chunkData.constData(), chunkData.size());
+-    }
+-
+-    // 3. 回填包长度
+-    out.device()->seek(2);
+-    out << (quint16)packet.size();
+-
+-    // 调试输出
+-    if (offset == 1442) {
+-        LOG_INFO(QString("Sending Chunk 1442. Size: %1 CRC: %2")
+-                 .arg(QString::number(chunkData.size()), QString::number(finalCrc, 16)));
+-    }
+-
+-    return packet;
+-}
+-
+-QByteArray Client::createChatCommandPacket(const QString &user, const QString &text)
+-{
+-    if (user.isEmpty() || text.isEmpty()) return QByteArray();
+-
+-    // 1. 构造标准私聊指令字符串: "/w 用户名 内容"
+-    QString fullCmd = QString("/w %1 %2").arg(user, text);
+-
+-    // 2. 转换为字节数组并包含 Null 终止符 (\0)
+-    QByteArray payload = fullCmd.toUtf8();
+-    payload.append('\0');
+-
+-    return payload;
+-}
+-
+-void Client::sendChatCommand(const QString &user, const QString &text)
+-{
+-    if (!isConnected()) {
+-        LOG_ERROR("❌ [发送指令失败] 战网未连接");
+-        return;
+-    }
+-
+-    // 1. 调用造包函数
+-    QByteArray payload = createChatCommandPacket(user, text);
+-
+-    if (!payload.isEmpty()) {
+-        // 2. 打印业务日志
+-        LOG_INFO(QString("💬 [战网指令] 发送私聊至 %1: %2").arg(user, text));
+-
+-        // 3. 执行最终发送 (SID_CHATCOMMAND = 0x0E)
+-        sendPacket(SID_CHATCOMMAND, payload);
+-    }
+-}
+ 
+ void Client::sendChatMessage(const MultiLangMsg &msg, quint8 targetPid, quint8 fromPid, quint32 scop)
+ {
+diff --git a/src/client_bncs.cpp b/src/client_bncs.cpp
+new file mode 100644
+index 0000000..fbfb284
+--- /dev/null
++++ b/src/client_bncs.cpp
+@@ -0,0 +1,574 @@
++#include "client.h"
++#include "war3bot.h"
++#include "bnethash.h"
++#include "bnetsrp3.h"
++#include "dbmanager.h"
++#include "calculate.h"
++#include "netmanager.h"
++#include "platformcodec.h"
++#include "botmanager.h"
++#include "memorymeasurer.h"
++#include "ladderscoreengine.h"
++#include "bncsutil/checkrevision.h"
++
++#include <QDir>
++#include <QUuid>
++#include <QThread>
++#include <QtEndian>
++#include <QProcess>
++#include <QFileInfo>
++#include <QHostInfo>
++#include <QDateTime>
++#include <QTextCodec>
++#include <QJsonArray>
++#include <QJsonObject>
++#include <QDataStream>
++#include <QtConcurrent>
++#include <QJsonDocument>
++#include <QNetworkProxy>
++#include <QNetworkReply>
++#include <QFutureWatcher>
++#include <QSharedPointer>
++#include <QNetworkRequest>
++#include <QRandomGenerator>
++#include <QCoreApplication>
++#include <QNetworkDatagram>
++#include <QNetworkInterface>
++#include <QCryptographicHash>
++#include <QRegularExpression>
++#include <QNetworkAccessManager>
++#include <QMessageAuthenticationCode>
++
++#include <zlib.h>
++#include <algorithm>
++#include <limits>
++#include <chrono>
++
++void Client::handleBNETTcpPacket(BNCSPacketID id, const QByteArray &data)
++{
++    // 忽略心跳包的日志，避免刷屏
++    if (id != SID_PING) {
++        // 1. 打印根节点 (包名 + ID)
++        QString packetName = getBnetPacketName(id);
++        LOG_INFO(QString("📥 [BNET] 收到数据包: %1 (0x%2)")
++                 .arg(packetName, QString::number(id, 16).toUpper()));
++    }
++
++    switch (id) {
++    case SID_PING:
++    {
++        if (data.size() < 4) return;
++        quint32 pingValue;
++        QDataStream ds(data);
++        ds.setByteOrder(QDataStream::LittleEndian);
++        ds >> pingValue;
++
++        // Debug 级别，平时不可见
++        LOG_INFO(QString("💓 [Ping] Value: %1 -> 回应 Pong").arg(pingValue));
++        sendPacket(SID_PING, data);
++    }
++        break;
++
++    case SID_GETADVLISTEX: // 0x09
++    {
++        LOG_NET_LIST(QString("│   └─ [协议追踪] Bot-%1 收到房间列表响应 (0x09)").arg(m_botUserName));
++
++        if (data.size() < 4) {
++            LOG_ERROR("│   └─ ❌ [异常] 房间列表数据包过短");
++            return;
++        }
++
++        QDataStream ds(data);
++        ds.setByteOrder(QDataStream::LittleEndian);
++
++        // 根据 BNET 协议，0x09 响应的前 4 个字节通常是返回的房间数量
++        quint32 gamesCount;
++        ds >> gamesCount;
++        const quint32 requestedLimit = m_pendingGameListRequestLimit;
++        m_pendingGameListRequestLimit = 0;
++
++        LOG_NET_LIST(QString("│   ├─ 📋 房间列表: 共查询到 %1 个游戏").arg(gamesCount));
++        const auto adjustGameListRequestLimit = [this, requestedLimit, gamesCount](const bool validResponse) {
++            if (!validResponse || requestedLimit == 0) {
++                return;
++            }
++
++            if (gamesCount == requestedLimit) {
++                if (m_gameListRequestLimit <= std::numeric_limits<quint32>::max() - 20) {
++                    m_gameListRequestLimit += 20;
++                    LOG_INFO(QString("📈 [房间列表] 返回数量 %1 达到本次请求上限 %2，下一次请求上限增加至 %3")
++                                 .arg(gamesCount)
++                                 .arg(requestedLimit)
++                                 .arg(m_gameListRequestLimit));
++                } else {
++                    LOG_WARNING(QString("⚠ [房间列表] 请求上限 %1 已接近协议最大值，无法再增加 20")
++                                    .arg(m_gameListRequestLimit));
++                }
++            } else if (gamesCount < requestedLimit && m_gameListRequestLimit > 20) {
++                const quint32 previousLimit = m_gameListRequestLimit;
++                m_gameListRequestLimit = qMax<quint32>(20, m_gameListRequestLimit - 20);
++                LOG_INFO(QString("📉 [房间列表] 返回数量 %1 小于本次请求上限 %2，下一次请求上限从 %3 减少至 %4（最低 20）")
++                             .arg(gamesCount)
++                             .arg(requestedLimit)
++                             .arg(previousLimit)
++                             .arg(m_gameListRequestLimit));
++            }
++        };
++
++        if (gamesCount == 0) {
++            LOG_NET_LIST("│   └─ ℹ 当前无可用房间或未找到匹配条件的游戏");
++            quint32 responseStatus = 0;
++            const bool hasResponseStatus = data.size() >= 8;
++            if (hasResponseStatus) {
++                responseStatus = qFromLittleEndian<quint32>(
++                    reinterpret_cast<const uchar *>(data.constData() + 4));
++            }
++            const bool authoritativeEmptyList = requestedLimit > 0 &&
++                                                hasResponseStatus &&
++                                                responseStatus == 0;
++            adjustGameListRequestLimit(authoritativeEmptyList);
++            emit gameListResponse(QStringList(), 0, authoritativeEmptyList);
++            if (!authoritativeEmptyList) {
++                LOG_WARNING(QString("⚠ [房间列表] 空列表响应无效（请求上限=%1，状态码=0x%2），不调整上限或清理房间")
++                                .arg(requestedLimit)
++                                .arg(responseStatus, 8, 16, QChar('0')));
++            }
++            const QString roomName = m_gameCreateInfo.roomName.trimmed();
++            if (roomName.isEmpty()) {
++                LOG_WARNING("⚠ [空房核验] 战网返回 0 个房间，Client 当前也没有绑定本地房间名");
++            } else {
++                LOG_INFO(QString("ℹ [空房核验] 本次有效房间列表为空，未找到本地房间 [%1]，不会执行取消")
++                             .arg(roomName));
++            }
++        } else {
++            LOG_NET_LIST("│   └─ 🚀 动作: 准备解析房间详细数据...");
++            QVector<GameListInfo> gameList = parseGameList(data.constData(), data.size());
++
++            if (gameList.empty()) {
++                LOG_WARNING(QString("⚠ [空房核验] 收到非空列表但未解析出完整房间: 声明数量=%1，数据长度=%2")
++                                .arg(gamesCount)
++                                .arg(data.size()));
++            } else {
++                LOG_NET_LIST(QString("│   ├─ 📋 房间列表: 成功解析出 %1 个可用游戏房间").arg(gameList.size()));
++                emit gameListUpdated(gameList);
++                QStringList roomNames;
++                roomNames.reserve(gameList.size());
++                for (const GameListInfo &game : gameList) {
++                    roomNames.append(QString::fromStdWString(game.gameName).trimmed());
++                }
++                const bool parseComplete = static_cast<quint32>(gameList.size()) == gamesCount;
++                const bool authoritative = requestedLimit > 0 &&
++                                           parseComplete &&
++                                           gamesCount < requestedLimit;
++                adjustGameListRequestLimit(parseComplete);
++                emit gameListResponse(roomNames, gamesCount, authoritative);
++                const QString roomName = m_gameCreateInfo.roomName.trimmed();
++                int humanCount = 0;
++                for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++                    if (it.key() != m_botPid) {
++                        ++humanCount;
++                    }
++                }
++
++                LOG_INFO(QString("🔎 [空房核验] 收到游戏列表: 声明数量=%1，解析数量=%2 | 本地房间=[%3] | 真人=%4 | 房间状态=%5 | 房主已进房=%6 | 启动中=%7 | 游戏已开始=%8")
++                             .arg(gamesCount)
++                             .arg(gameList.size())
++                             .arg(roomName.isEmpty() ? "<空>" : roomName)
++                             .arg(humanCount)
++                             .arg(static_cast<int>(m_gameState))
++                             .arg(m_gameCreateInfo.hostJoined ? "是" : "否")
++                             .arg(m_isLaunching ? "是" : "否")
++                             .arg(m_gameStarted ? "是" : "否"));
++
++                if (static_cast<quint32>(gameList.size()) == gamesCount) {
++                    if (roomName.isEmpty()) {
++                        LOG_WARNING("⚠ [空房核验] 跳过：Client 当前房间名为空，无法匹配战网列表");
++                    } else {
++                        const auto listedGame = std::find_if(
++                            gameList.cbegin(), gameList.cend(),
++                            [&roomName](const GameListInfo &game) {
++                                return QString::fromStdWString(game.gameName).trimmed()
++                                    .compare(roomName, Qt::CaseInsensitive) == 0;
++                            });
++
++                        if (listedGame == gameList.cend()) {
++                            LOG_WARNING(QString("⚠ [空房核验] 完整战网列表中未找到本地房间 [%1]")
++                                         .arg(roomName));
++                        }
++
++                        const bool isKnownRoomStatus =
++                            listedGame != gameList.cend() &&
++                            (listedGame->status == 0x04 ||
++                             listedGame->status == 0x06 ||
++                             listedGame->status == 0x0E ||
++                             listedGame->status == 0x0C ||
++                             listedGame->status == 0x10 ||
++                             listedGame->status == 0x11);
++                        if (listedGame != gameList.cend() && !isKnownRoomStatus) {
++                            LOG_WARNING(QString("⚠ [空房核验] 房间 [%1] 状态异常: 0x%2，不执行自动清理")
++                                            .arg(roomName)
++                                            .arg(listedGame->status, 2, 16, QChar('0')));
++                        }
++
++                        const bool isStableRoomState =
++                            m_gameState == GAME_STATE_INROOM ||
++                            m_gameState == GAME_STATE_STARTED;
++                        const bool isStarting =
++                            m_isLaunching ||
++                            m_gameState == GAME_STATE_STARTING ||
++                            m_gameState == GAME_STATE_LOADING ||
++                            (m_gameStarted && m_gameState != GAME_STATE_STARTED) ||
++                            (m_gameStartCutdownTimer && m_gameStartCutdownTimer->isActive());
++
++                        if (listedGame != gameList.cend() &&
++                            isKnownRoomStatus &&
++                            humanCount == 0 &&
++                            m_gameCreateInfo.hostJoined &&
++                            isStableRoomState &&
++                            !isStarting) {
++                            const QString hostClientId = m_gameCreateInfo.clientId;
++                            const quint32 listedStatus = listedGame->status;
++                            QTimer::singleShot(0, this, [this, roomName, hostClientId, listedStatus]() {
++                                int currentHumanCount = 0;
++                                for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++                                    if (it.key() != m_botPid) {
++                                        ++currentHumanCount;
++                                    }
++                                }
++
++                                const bool stillStableRoomState =
++                                    m_gameState == GAME_STATE_INROOM ||
++                                    m_gameState == GAME_STATE_STARTED;
++                                const bool stillStarting =
++                                    m_isLaunching ||
++                                    m_gameState == GAME_STATE_STARTING ||
++                                    m_gameState == GAME_STATE_LOADING ||
++                                    (m_gameStarted && m_gameState != GAME_STATE_STARTED) ||
++                                    (m_gameStartCutdownTimer && m_gameStartCutdownTimer->isActive());
++                                if (m_gameCreateInfo.roomName.trimmed() != roomName ||
++                                    m_gameCreateInfo.clientId != hostClientId ||
++                                    !m_gameCreateInfo.hostJoined ||
++                                    currentHumanCount != 0 ||
++                                    !stillStableRoomState ||
++                                    stillStarting) {
++                                    return;
++                                }
++
++                                LOG_WARNING(QString("🛑 [空房核验] 战网有效列表仍包含无人房间 [%1] (状态: 0x%2)，执行房间取消与停止广播")
++                                                .arg(roomName)
++                                                .arg(listedStatus, 2, 16, QChar('0')));
++                                cancelGame("GameListEmptyRoom");
++                            });
++                        } else if (listedGame != gameList.cend() && isKnownRoomStatus) {
++                            const bool isReserved = !m_gameCreateInfo.hostJoined;
++                            LOG_INFO(QString("ℹ [空房核验] 匹配到房间 [%1] (战网状态=0x%2)，真人=%3，房主已进房=%4，Reserved阶段=%5，启动流程=%6，稳定房间状态=%7")
++                                         .arg(roomName)
++                                         .arg(listedGame->status, 2, 16, QChar('0'))
++                                         .arg(humanCount)
++                                         .arg(m_gameCreateInfo.hostJoined ? "是" : "否")
++                                         .arg(isReserved ? "是" : "否")
++                                         .arg(isStarting ? "是" : "否")
++                                         .arg(isStableRoomState ? "是" : "否"));
++                        }
++                    }
++                } else {
++                    LOG_WARNING(QString("⚠ [空房核验] 跳过：战网列表解析不完整，声明数量=%1，成功解析数量=%2")
++                                    .arg(gamesCount)
++                                    .arg(gameList.size()));
++                }
++            }
++        }
++    }
++        break;
++
++    case SID_ENTERCHAT: // 0x0A
++    {
++        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到进入聊天确认 (0x0A)").arg(m_botUserName));
++        requestChannelList();
++        setGameState(GAME_STATE_IDLE);
++
++        if (m_joinRandomChannelAfterEnterChat) {
++            m_joinRandomChannelAfterEnterChat = false;
++            LOG_CMD_CANCEL("│   └─ ✅ 已收到进入聊天确认，正在加入随机频道以释放服务器游戏关联");
++            joinRandomChannel();
++        }
++
++        emit enteredChat();
++    }
++        break;
++
++    case SID_GETCHANNELLIST: // 0x0B
++    {
++        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到获取频道列表(0x0B)").arg(m_botUserName));
++        m_channelList.clear();
++        int offset = 0;
++        while (offset < data.size()) {
++            int strEnd = data.indexOf('\0', offset);
++            if (strEnd == -1) {
++                if (offset < data.size()) {
++                    QString lastStr = QString::fromUtf8(data.mid(offset));
++                    if (!lastStr.isEmpty()) m_channelList.append(lastStr);
++                }
++                break;
++            }
++            QByteArray rawStr = data.mid(offset, strEnd - offset);
++            QString channelName = QString::fromUtf8(rawStr);
++            if (!channelName.isEmpty()) m_channelList.append(channelName);
++            offset = strEnd + 1;
++        }
++
++        LOG_INFO(QString("│   ├─ 📋 频道列表: 共 %1 个").arg(m_channelList.size()));
++
++        // 打印前几个频道作为示例，防止列表太长刷屏
++        int printLimit = qMin(m_channelList.size(), 3);
++        for(int i=0; i<printLimit; ++i) {
++            LOG_INFO(QString("│   ├─ %1").arg(m_channelList[i]));
++        }
++        if (m_channelList.size() > printLimit) {
++            LOG_INFO(QString("│   └─ ... (还有 %1 个)").arg(m_channelList.size() - printLimit));
++        }
++
++        if (m_channelList.isEmpty()) {
++            LOG_INFO("│   └─ ⚠ [异常] 列表为空 -> 加入默认频道 'The Void'");
++            joinChannel("The Void");
++        }
++        else {
++            QString target;
++            if (m_isBot) {
++                int index = QRandomGenerator::global()->bounded(m_channelList.size());
++                target = m_channelList.at(index);
++                LOG_INFO(QString("│   └─ 🎲 [Bot随机] 选中频道: %1").arg(target));
++            }
++            else {
++                target = m_channelList.first();
++                LOG_INFO(QString("│   └─ ➡ [默认] 加入首个频道: %1").arg(target));
++            }
++            joinChannel(target);
++        }
++    }
++        break;
++
++    case SID_CHATCOMMAND: // 0x0E
++    {
++        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到聊天命令消息(0x0E)").arg(m_botUserName));
++        QString cmdText = QString::fromUtf8(data).trimmed();
++        QString hexData = data.toHex(' ').toUpper();
++        LOG_INFO("💬 [BNET] 捕获到聊天/指令包 (SID_CHATCOMMAND - 0x0E)");
++        LOG_INFO(QString("│   ├─ 📦 原始 Hex: %1").arg(hexData));
++        LOG_INFO(QString("│   ├─ 📝 文本内容: %1").arg(cmdText.isEmpty() ? "<空>" : cmdText));
++        LOG_INFO("│   └─ ℹ️ 状态: 仅记录日志，跳过逻辑处理");
++    }
++        break;
++
++    case SID_CHATEVENT:
++    {
++        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到聊天事件消息(0x0F)").arg(m_botUserName));
++        if (data.size() < 24) return;
++
++        QDataStream in(data);
++        in.setByteOrder(QDataStream::LittleEndian);
++        quint32 eventId, flags, ping, ipAddress, accountNum, regAuthority;
++        in >> eventId >> flags >> ping >> ipAddress >> accountNum >> regAuthority;
++
++        int currentOffset = 24;
++        auto readString = [&](int &offset) -> QString {
++            if (offset >= data.size()) return QString();
++            int end = data.indexOf('\0', offset);
++            if (end == -1) return QString();
++            QString s = QString::fromUtf8(data.mid(offset, end - offset));
++            offset = end + 1;
++            return s;
++        };
++
++        QString userName = readString(currentOffset);
++        QString text = readString(currentOffset);
++
++        // 显示事件类型
++        LOG_INFO(QString("│   ├─ 🎫 事件ID: 0x%1").arg(QString::number(eventId, 16).toUpper()));
++        LOG_INFO(QString("│   ├─ 👤 用户名: %1").arg(userName));
++
++        // 指令捕获逻辑
++        if (text.startsWith("/")) {
++            LOG_INFO(QString("│   ├─ ⚡ [指令捕获] %1").arg(text));
++        }
++
++        // 分类日志输出
++        QString contentLog;
++        switch (eventId) {
++        case 0x01: contentLog = QString("用户展示 (Ping: %1)").arg(ping); break;
++        case 0x02: contentLog = "加入频道"; break;
++        case 0x03: contentLog = "离开频道"; break;
++        case 0x04: contentLog = QString("来自私聊: %1").arg(text); break;
++        case 0x05: contentLog = QString("频道发言: %1").arg(text); break;
++        case 0x06: contentLog = QString("系统广播: %1").arg(text); break;
++        case 0x07: contentLog = QString("进入频道: %1").arg(text); break;
++        case 0x09: contentLog = QString("状态更新 (Flags: %1)").arg(QString::number(flags, 16)); break;
++        case 0x0A: contentLog = QString("发送私聊 -> %1").arg(text); break;
++        case 0x12: contentLog = QString("Info: %1").arg(text); break;
++        case 0x13: contentLog = QString("Error: %1").arg(text); break; // 错误特殊处理
++        case 0x17: contentLog = QString("表情: %1").arg(text); break;
++        default:   contentLog = "未知事件"; break;
++        }
++
++        if (eventId == 0x13) {
++            LOG_INFO(QString("📧 [系统消息] %1").arg(text));
++            LOG_INFO(QString("│   └─ 📝 内容: %1").arg(contentLog));
++        } else {
++            LOG_INFO(QString("│   └─ 📝 内容: %1").arg(contentLog));
++        }
++    }
++        break;
++
++    case SID_STARTADVEX3:
++    {
++        LOG_CMD_HOST(QString("│   └─ [协议追踪] Bot-%1 收到房间创建结果 (0x1C)").arg(m_botUserName));
++        if (data.size() < 4) return;
++        GameCreationStatus status;
++        QDataStream ds(data);
++        ds.setByteOrder(QDataStream::LittleEndian);
++        ds >> status;
++
++        if (status == GameCreate_Ok) {
++            LOG_CMD_HOST("│   ✅ 结果: 房间创建成功");
++            LOG_CMD_HOST("│   └─ 📢 状态: 广播已启动");
++            emit gameCreateSuccess(From_Client, m_isRefreshingAdv);
++        } else {
++            QString errStr;
++            switch (status) {
++            case GameCreate_NameExists:      errStr = "房间名已存在"; break;
++            case GameCreate_TypeUnavailable: errStr = "游戏类型不可用"; break;
++            case GameCreate_Error:           errStr = "游戏创建错误"; break;
++            default:                         errStr = QString("Code 0x%1").arg(QString::number(status, 16)); break;
++            }
++            LOG_ERROR(QString("│   ├─ ❌ 结果: 创建失败"));
++            LOG_ERROR(QString("│   └─ 📝 原因: %1").arg(errStr));
++
++            // 触发失败信号，BotManager 会处理并通知客户端
++            emit gameCreateFail(status);
++        }
++    }
++        break;
++
++    case SID_LOGONRESPONSE: // 0x29
++    case SID_LOGONRESPONSE2: // 0x3A
++    {
++        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到登录结果响应 (0x29/0x3A)").arg(m_botUserName));
++        if (data.size() < 4) return;
++        quint32 result;
++        QDataStream ds(data);
++        ds.setByteOrder(QDataStream::LittleEndian);
++        ds >> result;
++
++        // 兼容两种协议的成功码 (0x29是1, 0x3A是0)
++        bool isSuccess = (id == SID_LOGONRESPONSE && result == 1) || (id == SID_LOGONRESPONSE2 && result == 0);
++
++        if (isSuccess) {
++            LOG_INFO("│   ├─ 🎉 结果: 验证成功");
++
++            // =========================================================================
++            // ⚠ 极其关键的时序警告：
++            //
++            // 1. 此处的 enterChat() 必须紧跟在 emit authenticated() 下方直接调用！
++            // 2. 严禁挪到外部槽函数/Lambda 表达式（如 onAuthenticated）中调用！
++            //
++            // 原因：外部槽函数若监听了 authenticated()，可能会同步触发此信号。
++            // 若将 enterChat() 放在外部槽函数尾部，建主数据包会在进入聊天数据包之前执行
++            // 被塞入 Socket 缓冲区，导致服务器建立主机后立刻进入聊天大厅而退出房间。
++            // =========================================================================
++
++            emit authenticated();
++
++            LOG_INFO("│   └─ ⚠ 注意: 必须在此发送 SID_ENTERCHAT 数据包请求进入聊天室，否则后续将无法创建游戏！");
++            enterChat();
++        } else {
++            LOG_ERROR(QString("│   └─ ❌ 结果: 失败 (Code: 0x%1)").arg(QString::number(result, 16)));
++        }
++    }
++        break;
++
++        // 处理服务端下发的哈希公式
++    case SID_AUTH_INFO: // 0x50
++    {
++        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到认证挑战 (0x50)").arg(m_botUserName));
++        handleAuthInfo(data);
++    }
++        break;
++
++        // 处理服务端的成功/失败响应
++    case SID_AUTH_CHECK: // 0x51
++    {
++        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到校验结果 (0x51)").arg(m_botUserName));
++        handleAuthCheck(data);
++    }
++        break;
++
++    case SID_AUTH_ACCOUNTCREATE:
++    {
++        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到账号创建结果 (0x52)").arg(m_botUserName));
++        if (data.size() < 4) return;
++        quint32 status;
++        QDataStream ds(data);
++        ds.setByteOrder(QDataStream::LittleEndian);
++        ds >> status;
++
++        if (status == 0) {
++            LOG_INFO("│   ├─ 🎉 结果: 注册成功");
++            LOG_INFO("│   └─ 🚀 动作: 自动尝试登录...");
++            emit accountCreated();
++            sendLoginRequest(Protocol_SRP_0x53);
++        } else if (status == 0x04) {
++            LOG_INFO("│   ├─ ⚠ 结果: 账号已存在");
++            LOG_INFO("│   └─ 🚀 动作: 尝试直接登录...");
++            sendLoginRequest(Protocol_SRP_0x53);
++        } else {
++            LOG_ERROR(QString("│   └─ ❌ 结果: 注册失败 (Code: 0x%1)").arg(QString::number(status, 16)));
++        }
++    }
++        break;
++
++    case SID_AUTH_ACCOUNTLOGON:
++    {
++        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到登录挑战响应 (0x53)").arg(m_botUserName));
++        if (m_loginProtocol == Protocol_SRP_0x53) {
++            handleSRPLoginResponse(data);
++        }
++    }
++        break;
++
++    case SID_AUTH_ACCOUNTLOGONPROOF:
++    {
++        LOG_INFO(QString("│   └─ [协议追踪] Bot-%1 收到登录最终证明 (0x54)").arg(m_botUserName));
++        if (data.size() < 4) return;
++        quint32 status;
++        QDataStream ds(data);
++        ds.setByteOrder(QDataStream::LittleEndian);
++        ds >> status;
++
++        if (status == 0 || status == 0x0E) {
++            LOG_INFO("│   ├─ 🎉 结果: SRP 验证通过");
++            if (status == 0x0E) {
++                // 0x0E：服务端要求绑定邮箱（未绑定时建房会被提示未绑定邮箱）。
++                // 机器人/测试账号统一使用 <小写账号名>@ccdzpt.com，如 TestBot01 -> testbot01@ccdzpt.com
++                const QString email = m_botUserName.toLower() + QStringLiteral("@ccdzpt.com");
++                QByteArray payload = email.toUtf8();
++                payload.append('\0');
++                sendPacket(SID_SETEMAIL, payload);
++                LOG_INFO(QString("│   ├─ 📧 账号未绑定邮箱 (0x0E)，已发送 SID_SETEMAIL: %1").arg(email));
++            }
++            LOG_INFO("│   └─ 🚀 动作: 进入聊天");
++            emit authenticated();
++        } else {
++            QString reason = "未知错误";
++            if (status == 0x02) reason = Bot::authFailWrongPassword();
++            else if (status == 0x0D) reason = Bot::authFailAccountNotFound();
++
++            LOG_ERROR(QString("│   ├─ ❌ 结果: 验证失败 (0x%1)").arg(QString::number(status, 16)));
++            LOG_ERROR(QString("│   └─ 📝 原因: %1").arg(reason));
++            emit authenticationFailed(m_botUserName, m_botPassWord, reason);
++        }
++    }
++        break;
++
++    default: break;
++    }
++}
+diff --git a/src/client_w3gs_codec.cpp b/src/client_w3gs_codec.cpp
+new file mode 100644
+index 0000000..88c468f
+--- /dev/null
++++ b/src/client_w3gs_codec.cpp
+@@ -0,0 +1,497 @@
++#include "client.h"
++#include "war3bot.h"
++#include "bnethash.h"
++#include "bnetsrp3.h"
++#include "dbmanager.h"
++#include "calculate.h"
++#include "netmanager.h"
++#include "platformcodec.h"
++#include "botmanager.h"
++#include "memorymeasurer.h"
++#include "ladderscoreengine.h"
++#include "bncsutil/checkrevision.h"
++
++#include <QDir>
++#include <QUuid>
++#include <QThread>
++#include <QtEndian>
++#include <QProcess>
++#include <QFileInfo>
++#include <QHostInfo>
++#include <QDateTime>
++#include <QTextCodec>
++#include <QJsonArray>
++#include <QJsonObject>
++#include <QDataStream>
++#include <QtConcurrent>
++#include <QJsonDocument>
++#include <QNetworkProxy>
++#include <QNetworkReply>
++#include <QFutureWatcher>
++#include <QSharedPointer>
++#include <QNetworkRequest>
++#include <QRandomGenerator>
++#include <QCoreApplication>
++#include <QNetworkDatagram>
++#include <QNetworkInterface>
++#include <QCryptographicHash>
++#include <QRegularExpression>
++#include <QNetworkAccessManager>
++#include <QMessageAuthenticationCode>
++
++#include <zlib.h>
++#include <algorithm>
++#include <limits>
++#include <chrono>
++
++QByteArray Client::createW3GSPingFromHostPacket(quint32 *sentTick)
++{
++    QByteArray packet;
++    QDataStream out(&packet, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++
++    // 1. Header (F7 01 08 00)
++    // ID: 0x01 (W3GS_PING_FROM_HOST)
++    // Length: 8 bytes
++    out << (quint8)0xF7 << (quint8)0x01 << (quint16)8;
++
++    // 2. Payload (4 bytes)
++    // 通常使用当前系统运行时间 (毫秒)
++    // 客户端收到后会在 0x46 (Pong) 包里原样发回来，用于计算延迟
++    quint32 currentTick = static_cast<quint32>(QDateTime::currentMSecsSinceEpoch() & 0xFFFFFFFF);
++    if (sentTick) {
++        *sentTick = currentTick;
++    }
++    out << currentTick;
++
++    return packet;
++}
++
++QByteArray Client::createW3GSSlotInfoJoinPacket(quint8 playerID, const QHostAddress& externalIp, quint16 localPort)
++{
++    // 这个包很重要，保留详细日志
++    LOG_CMD_JOIN("📦 [构建包] W3GS_SLOTINFOJOIN (0x04)");
++
++    QByteArray packet;
++    QDataStream out(&packet, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++
++    QByteArray slotData = serializeSlotData();
++    quint16 slotBlockSize = (quint16)slotData.size() + 6;
++
++    out << (quint8)0xF7 << (quint8)0x04 << (quint16)0; // Header
++    out << slotBlockSize;
++    out.writeRawData(slotData.data(), slotData.size());
++    out << (quint32)m_randomSeed << (quint8)m_layoutStyle << (quint8)m_gameSlots.size();
++
++    out << (quint8)playerID;
++    out << (quint16)2 << (quint16)qToBigEndian(localPort);
++    writeIpToStreamWithLog(out, externalIp);
++    out << (quint32)0 << (quint32)0;
++
++    quint16 totalSize = (quint16)packet.size();
++    QDataStream lenStream(&packet, QIODevice::ReadWrite);
++    lenStream.setByteOrder(QDataStream::LittleEndian);
++    lenStream.skipRawData(2);
++    lenStream << totalSize;
++
++    LOG_CMD_JOIN(QString("│   ├─ 📏 尺寸: 总长 %1 / 块长 %2").arg(totalSize).arg(slotBlockSize));
++    LOG_CMD_JOIN(QString("│   └─ 👤 专属: PID %1 (IP: %2)").arg(playerID).arg(externalIp.toString()));
++
++    // 校验逻辑保持不变，但换成 tree log
++    if (packet.size() > 6 + slotBlockSize) {
++        int pidOffset = 6 + slotBlockSize;
++        quint8 pidInPacket = (quint8)packet.at(pidOffset);
++        if (pidInPacket != playerID) {
++            LOG_CRITICAL(QString("│   └─ ❌ [严重警告] PID 偏移校验失败! (读到: %1)").arg(pidInPacket));
++        }
++    }
++
++    return packet;
++}
++
++QByteArray Client::createW3GSRejectJoinPacket(RejectReason reason)
++{
++    QByteArray packet;
++    QDataStream out(&packet, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++
++    // Header: F7 05 [Length]
++    out << (quint8)0xF7 << (quint8)0x05 << (quint16)0;
++
++    out << (quint32)reason;
++
++    // 回填长度
++    QDataStream lenStream(&packet, QIODevice::ReadWrite);
++    lenStream.setByteOrder(QDataStream::LittleEndian);
++    lenStream.skipRawData(2);
++    lenStream << (quint16)packet.size();
++
++    return packet;
++}
++
++QByteArray Client::createPlayerInfoPacket(quint8 pid, const QString& name,
++                                          const QHostAddress& externalIp, quint16 externalPort,
++                                          const QHostAddress& internalIp, quint16 internalPort)
++{
++    QByteArray packet;
++    QDataStream out(&packet, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++
++    // 1. 写入 Header (长度稍后回填)
++    out << (quint8)0xF7 << (quint8)0x06 << (quint16)0;
++
++    // 2. 写入 Id
++    out << (quint32)2;  // Internal ID / P2P Key
++    out << (quint8)pid;
++
++    // 3. 写入玩家名字
++    QByteArray nameBytes = name.toUtf8();
++    out.writeRawData(nameBytes.data(), nameBytes.length());
++    out << (quint8)0;   // Null terminator
++
++    out << (quint16)1;  // Unknown
++
++    // 4. 写入网络配置
++    out << (quint16)2;
++    out << (quint16)qToBigEndian(externalPort);
++    writeIpToStreamWithLog(out, externalIp);
++    out << (quint32)0 << (quint32)0;
++
++    out << (quint16)2;
++    out << (quint16)qToBigEndian(internalPort);
++    writeIpToStreamWithLog(out, internalIp);
++    out << (quint32)0 << (quint32)0;
++
++    // 5. 回填包总长度
++    QDataStream lenStream(&packet, QIODevice::ReadWrite);
++    lenStream.setByteOrder(QDataStream::LittleEndian);
++    lenStream.skipRawData(2);
++    lenStream << (quint16)packet.size();
++
++    return packet;
++}
++
++QByteArray Client::createW3GSPlayerLeftPacket(quint8 pid, LeaveReason reason)
++{
++    QByteArray packet;
++    QDataStream out(&packet, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++
++    // Header: F7 07 [Length]
++    out << (quint8)0xF7 << (quint8)0x07 << (quint16)0;
++
++    // Player ID (1 byte)
++    out << (quint8)pid;
++
++    // Reason (4 bytes)
++    // 0x01 = Remote Connection Closed (掉线)
++    // 0x08 = Left the game (主动离开)
++    // 0x0C = Kicked (被踢)
++    out << (quint32)reason;
++
++    // 回填长度
++    QDataStream lenStream(&packet, QIODevice::ReadWrite);
++    lenStream.setByteOrder(QDataStream::LittleEndian);
++    lenStream.skipRawData(2);
++    lenStream << (quint16)packet.size();
++
++    return packet;
++}
++
++QByteArray Client::createW3GSSlotInfoPacket()
++{
++    QByteArray packet;
++    QDataStream out(&packet, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++
++    // 1. 写入 Header (长度稍后回填)
++    out << (quint8)0xF7 << (quint8)0x09 << (quint16)0;
++
++    // 2. 获取槽位数据 (包含 numSlots 和所有 slot 的 9字节数据)
++    // 注意：serializeSlotData 应该返回 [NumSlots(1)][Slot1(9)]...[SlotN(9)]
++    QByteArray slotData = serializeSlotData();
++
++    // 长度 = slotData.size() + 4(Seed) + 1(Layout) + 1(NumPlayers)
++    quint16 internalDataLen = (quint16)slotData.size() + 6;
++
++    // 3. 写入内部数据长度
++    out << internalDataLen;
++
++    // 4. 写入槽位数据
++    out.writeRawData(slotData.data(), slotData.size());
++
++    // 5. 写入随机种子、布局样式、槽位总数
++    out << (quint32)m_randomSeed;                           // 随机种子
++    out << (quint8)m_layoutStyle;                           // 布局样式
++    out << (quint8)m_gameSlots.size();                      // 槽位总数
++
++    // 6. 回填包总长度
++    QDataStream lenStream(&packet, QIODevice::ReadWrite);
++    lenStream.setByteOrder(QDataStream::LittleEndian);
++    lenStream.skipRawData(2);
++    lenStream << (quint16)packet.size();
++
++    return packet;
++}
++
++QByteArray Client::createW3GSPlayerLoadedPacket(quint8 pid)
++{
++    QByteArray packet;
++    QDataStream out(&packet, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++    // Header: F7 08 05 00
++    out << (quint8)0xF7 << (quint8)0x08 << (quint16)5;
++    // Payload: PID (1 byte)
++    out << (quint8)pid;
++    return packet;
++}
++
++QByteArray Client::createW3GSCountdownStartPacket()
++{
++    QByteArray packet;
++    QDataStream out(&packet, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++    // Header: F7 0A 04 00 (长度固定为4)
++    out << (quint8)0xF7 << (quint8)0x0A << (quint16)4;
++    return packet;
++}
++
++QByteArray Client::createW3GSCountdownEndPacket()
++{
++    QByteArray packet;
++    QDataStream out(&packet, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++    // Header: F7 0B 04 00
++    out << (quint8)0xF7 << (quint8)0x0B << (quint16)4;
++    return packet;
++}
++
++QByteArray Client::createW3GSIncomingActionPacket(quint16 sendInterval)
++{
++    // 1. 处理空包 (严格 6 字节)
++    if (m_actionQueue.isEmpty()) {
++        QByteArray packet;
++        QDataStream out(&packet, QIODevice::WriteOnly);
++        out.setByteOrder(QDataStream::LittleEndian);
++        out << (quint8)0xF7 << (quint8)0x0C << (quint16)6 << (quint16)sendInterval;
++        return packet;
++    }
++
++    // 2. 准备 Payload (动作块集合)
++    // 所有的 PID, Length, Data 必须连续写入，且不能发生指针覆盖
++    QByteArray payload;
++    QDataStream ds(&payload, QIODevice::WriteOnly);
++    ds.setByteOrder(QDataStream::LittleEndian);
++
++    // 备份并清空队列
++    auto currentActions = m_actionQueue;
++    m_actionQueue.clear();
++
++    for (const auto &act : currentActions) {
++        ds << (quint8)act.pid;
++        ds << (quint16)act.data.size();
++        // 关键：必须使用流写入数据，确保 ds 的指针向后移动
++        ds.writeRawData(act.data.constData(), act.data.size());
++    }
++
++    // 3. 计算 CRC (范围：仅针对上面生成的全部 Payload)
++    quint16 crcVal = calculateCRC32Lower16(payload);
++
++    // 4. 组装最终发出的 TCP 包
++    QByteArray packet;
++    QDataStream out(&packet, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++
++    out << (quint8)0xF7 << (quint8)0x0C;                    // 2 bytes
++    out << (quint16)(8 + payload.size());                   // 2 bytes (Total Length)
++    out << (quint16)sendInterval;                           // 2 bytes
++    out << (quint16)crcVal;                                 // 2 bytes
++    out.writeRawData(payload.constData(), payload.size());  // N bytes (Actions)
++
++    return packet;
++}
++
++QByteArray Client::createW3GSChatFromHostPacket(const QByteArray &rawBytes, quint8 senderPid, quint8 toPid, ChatFlag flag, quint32 extraData)
++{
++    QByteArray packet;
++    QDataStream out(&packet, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++
++    // 1. Header
++    out << (quint8)0xF7 << (quint8)0x0F << (quint16)0;
++
++    // 2. Body
++    out << (quint8)1;
++    out << (quint8)toPid;
++    out << (quint8)senderPid;
++    out << (quint8)flag;
++
++    switch (flag) {
++    case TeamChange:
++    case ColorChange:
++    case RaceChange:
++    case HandicapChange:
++        out << (quint8)(extraData & 0xFF);
++        break;
++    case Scope:
++        out << (quint32)extraData;
++        break;
++    default: break; // Message has no extra
++    }
++
++    out.writeRawData(rawBytes.data(), rawBytes.length());
++    out << (quint8)0;
++
++    // 3. Length
++    quint16 totalSize = (quint16)packet.size();
++    QDataStream lenStream(&packet, QIODevice::ReadWrite);
++    lenStream.setByteOrder(QDataStream::LittleEndian);
++    lenStream.skipRawData(2);
++    lenStream << totalSize;
++
++    // 格式化 Hex 用于日志
++    QString hexPreview = QString(rawBytes.toHex().toUpper());
++
++    LOG_INFO(QString("📦 [构建包] 聊天/控制 (0x0F)"));
++    LOG_INFO(QString("│   ├─ 🎯 目标: %1 -> %2").arg(senderPid).arg(toPid));
++    LOG_INFO(QString("│   ├─ 🚩 类型: 0x%1 (Extra: %2)").arg(QString::number((int)flag, 16)).arg(extraData));
++    LOG_INFO(QString("│   └─ 📝 数据: %1").arg(hexPreview));
++
++    return packet;
++}
++
++QByteArray Client::createW3GSMapCheckPacket()
++{
++    LOG_INFO("📦 [构建包] W3GS_MAPCHECK (0x3D)");
++
++    QByteArray packet;
++    QDataStream out(&packet, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++
++    out << (quint8)0xF7 << (quint8)0x3D << (quint16)0;
++    out << (quint32)1; // Unknown
++
++    QString mapPath = "Maps\\Download\\" + m_war3Map.getMapName();
++    out.writeRawData(mapPath.toLocal8Bit().data(), mapPath.toLocal8Bit().length());
++    out << (quint8)0;
++
++    quint32 fileSize = m_war3Map.getMapSize();
++    quint32 fileInfo = m_war3Map.getMapInfo();
++    quint32 fileCRC  = m_war3Map.getMapCRC();
++    QByteArray sha1 = m_war3Map.getMapSHA1Bytes();
++
++    out << fileSize << fileInfo << fileCRC;
++
++    if (sha1.size() != 20) {
++        LOG_INFO(QString("│   ├─ ⚠ SHA1 长度异常 (%1) -> 补零").arg(sha1.size()));
++        sha1.resize(20);
++    }
++    out.writeRawData(sha1.data(), 20);
++
++    quint16 totalSize = (quint16)packet.size();
++    QDataStream lenStream(&packet, QIODevice::ReadWrite);
++    lenStream.setByteOrder(QDataStream::LittleEndian);
++    lenStream.skipRawData(2);
++    lenStream << totalSize;
++
++    QString sha1Hex = sha1.toHex().toUpper();
++    LOG_INFO(QString("│   ├─ 📊 参数: Size=%1 | CRC=0x%2").arg(fileSize).arg(QString::number(fileCRC, 16).toUpper()));
++    LOG_INFO(QString("│   └─ 🔐 SHA1: %1...").arg(sha1Hex));
++
++    return packet;
++}
++
++QByteArray Client::createW3GSStartDownloadPacket(quint8 fromPid)
++{
++    QByteArray packet;
++    QDataStream out(&packet, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++
++    // Header: F7 3F [Len]
++    out << (quint8)0xF7 << (quint8)0x3F << (quint16)0;
++    // (UINT32) Unknown
++    out << (quint32)1;
++
++    // (UINT8) Player number
++    out << (quint8)fromPid;
++
++    QDataStream lenStream(&packet, QIODevice::ReadWrite);
++    lenStream.setByteOrder(QDataStream::LittleEndian);
++    lenStream.skipRawData(2);
++    lenStream << (quint16)packet.size();
++
++    return packet;
++}
++
++QByteArray Client::createW3GSMapPartPacket(quint8 toPid, quint8 fromPid, quint32 offset, const QByteArray &chunkData)
++{
++    // 1. 使用工业标准 zlib 计算 CRC32
++    uLong zCrc = crc32(0L, Z_NULL, 0);
++    zCrc = crc32(zCrc, reinterpret_cast<const Bytef*>(chunkData.constData()), chunkData.size());
++    quint32 finalCrc = static_cast<quint32>(zCrc);
++
++    // 2. 构建数据包
++    QByteArray packet;
++    QDataStream out(&packet, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++
++    // 包头 (Header)
++    out << (quint8)0xF7 << (quint8)0x43 << (quint16)0;
++
++    // 协议字段 (Fields)
++    out << (quint8)toPid;      // 目标 PID
++    out << (quint8)fromPid;    // 来源 PID (主机)
++    out << (quint32)1;         // Unknown (固定为 1)
++    out << (quint32)offset;    // 当前分片的偏移量
++    out << (quint32)finalCrc;  // 数据内容的 CRC32
++
++    if (chunkData.size() > 0) {
++        out.writeRawData(chunkData.constData(), chunkData.size());
++    }
++
++    // 3. 回填包长度
++    out.device()->seek(2);
++    out << (quint16)packet.size();
++
++    // 调试输出
++    if (offset == 1442) {
++        LOG_INFO(QString("Sending Chunk 1442. Size: %1 CRC: %2")
++                 .arg(QString::number(chunkData.size()), QString::number(finalCrc, 16)));
++    }
++
++    return packet;
++}
++
++QByteArray Client::createChatCommandPacket(const QString &user, const QString &text)
++{
++    if (user.isEmpty() || text.isEmpty()) return QByteArray();
++
++    // 1. 构造标准私聊指令字符串: "/w 用户名 内容"
++    QString fullCmd = QString("/w %1 %2").arg(user, text);
++
++    // 2. 转换为字节数组并包含 Null 终止符 (\0)
++    QByteArray payload = fullCmd.toUtf8();
++    payload.append('\0');
++
++    return payload;
++}
++
++void Client::sendChatCommand(const QString &user, const QString &text)
++{
++    if (!isConnected()) {
++        LOG_ERROR("❌ [发送指令失败] 战网未连接");
++        return;
++    }
++
++    // 1. 调用造包函数
++    QByteArray payload = createChatCommandPacket(user, text);
++
++    if (!payload.isEmpty()) {
++        // 2. 打印业务日志
++        LOG_INFO(QString("💬 [战网指令] 发送私聊至 %1: %2").arg(user, text));
++
++        // 3. 执行最终发送 (SID_CHATCOMMAND = 0x0E)
++        sendPacket(SID_CHATCOMMAND, payload);
++    }
++}

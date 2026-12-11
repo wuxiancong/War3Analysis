@@ -1,0 +1,2160 @@
+diff --git a/components/RoomComponent.qml b/components/RoomComponent.qml
+index d747067..ab703ec 100644
+--- a/components/RoomComponent.qml
++++ b/components/RoomComponent.qml
+@@ -1,3 +1,4 @@
++import "room"
+ import "."
+ import "../animations"
+ import QtQuick 2.15
+@@ -807,7 +808,7 @@ Item {
+     function createRoomAction() {
+         if (!RoomManager.isCreating)
+             return;
+-        if (!confirmCreateBtn.enabled)
++        if (!createRoomView.confirmCreateBtn.enabled)
+             return;
+         setButtonStatus(true);
+ 
+@@ -864,11 +865,11 @@ Item {
+ 
+         var roomPass = "";
+         if (roomComponent.createPasswordEnabled) {
+-            roomPass = (createRoomPasswordInput ? createRoomPasswordInput.text : roomComponent.createPasswordDraft).trim();
++            roomPass = (createRoomView.createRoomPasswordInput ? createRoomView.createRoomPasswordInput.text : roomComponent.createPasswordDraft).trim();
+             if (roomPass === "") {
+                 MessagePopupComponent.show(qsTr("已启用房间密码，请输入密码"), MessageType.Warning, true);
+-                if (createRoomPasswordInput)
+-                    createRoomPasswordInput.forceActiveFocus();
++                if (createRoomView.createRoomPasswordInput)
++                    createRoomView.createRoomPasswordInput.forceActiveFocus();
+                 return;
+             }
+             if (roomPass.indexOf("|") !== -1) {
+@@ -1366,14 +1367,14 @@ Item {
+             return;
+ 
+         // 如果没有在处理创建/加入，且超时定时器也没在跑，说明早已进入房间大厅，直接返回
+-        if (!RoomManager.isCreateProcessing && !safetyTimeoutTimer.running)
++        if (!RoomManager.isCreateProcessing && !createRoomView.safetyTimeoutTimer.running)
+             return;
+ 
+         // 设置状态
+         RoomManager.completeCreateFlow("QML::finishEnteringRoom");
+         RoomManager.confirmEnteredRoom();
+         // 停止超时保护
+-        safetyTimeoutTimer.stop();
++        createRoomView.safetyTimeoutTimer.stop();
+         roomComponent.resetChatCooldown();
+         console.log("🚀 [UI] 视觉与逻辑同步完成，正式展示房间大厅");
+     }
+@@ -1412,7 +1413,7 @@ Item {
+         }
+         roomComponent.refreshRoomTitle();
+         lobbyView.myReadyStatus = false;
+-        safetyTimeoutTimer.stop();
++        createRoomView.safetyTimeoutTimer.stop();
+         launchFinishTimer.stop();
+         launchGameTimer.stop();
+         GameManager.cleanup();
+@@ -2061,14 +2062,14 @@ Item {
+         function onIsNetworkConnectedChanged(isConnected) {
+             if (!isConnected) {
+                 if (RoomManager.isWar3Exiting && RoomManager.isCreating) {
+-                    safetyTimeoutTimer.stop();
++                    createRoomView.safetyTimeoutTimer.stop();
+                     roomComponent.resetChatCooldown();
+                     RoomManager.abortCreateFlow("QML::networkDisconnectKeepModal");
+                     console.log("🚩 [War3Exit] 战网重登中，保留创建游戏模态框");
+                     return;
+                 }
+                 if (RoomManager.isCreateProcessing) {
+-                    safetyTimeoutTimer.stop();
++                    createRoomView.safetyTimeoutTimer.stop();
+                     RoomManager.abortCreateFlow("QML::networkDisconnect");
+                     // 明确打上网络断开回滚标记！
+                     roomComponent.exitRoomAction(NetworkManager.Flag_QmlNetworkDisconnect);
+@@ -2103,7 +2104,7 @@ Item {
+         function onRoomCreatedSuccessfully(isMigration) {
+             console.log(isMigration ? "👑 [UI] 房主权限交接完成" : "✅ [UI] 房间创建成功");
+             RoomManager.completeCreateFlow("QML::onRoomCreatedSuccessfully");
+-            safetyTimeoutTimer.stop();
++            createRoomView.safetyTimeoutTimer.stop();
+             if (!isMigration && RoomManager.joinSource === RoomManager.Launcher) {
+                 if (RoomManager.roomName === "") {
+                     var modeStr = RoomManager.selectedMode.toUpperCase() + getMapAlias(RoomManager.selectedMap);
+@@ -2158,7 +2159,7 @@ Item {
+             console.log("❌ 创建失败:", errorMessage, "错误码:", errorCode);
+             RoomManager.abortCreateFlow("QML::onRoomCreatedFailed");
+             roomComponent.resetChatCooldown();
+-            safetyTimeoutTimer.stop();
++            createRoomView.safetyTimeoutTimer.stop();
+ 
+             // 使用枚举常量比对，语义明确！
+             if (errorCode === ErrorCode.ERR_NAME_TOO_LONG || errorCode === ErrorCode.ERR_GAME_NAME_EXISTS) {
+@@ -2167,7 +2168,7 @@ Item {
+                     console.log("🛠 [UI] 保留创建窗口供用户修改");
+                     RoomManager.beginCreateRoom();
+                     AnimationManager.startRoomNameError();
+-                    createRoomNameInput.forceActiveFocus();
++                    createRoomView.createRoomNameInput.forceActiveFocus();
+                 } else {
+                     console.log("ℹ [UI] 用户已关闭界面，忽略状态恢复");
+                 }
+@@ -2305,9 +2306,9 @@ Item {
+             }
+ 
+             if (type === MessageType.Error || type === MessageType.Warning) {
+-                if (RoomManager.isCreateProcessing || safetyTimeoutTimer.running) {
++                if (RoomManager.isCreateProcessing || createRoomView.safetyTimeoutTimer.running) {
+                     console.log("🛑 [UI] 收到错误/警告反馈，立即停止 10s 建房超时保护定时器，防止二次弹窗");
+-                    safetyTimeoutTimer.stop();
++                    createRoomView.safetyTimeoutTimer.stop();
+                     roomComponent.resetChatCooldown();
+                     RoomManager.abortCreateFlow("QML::onShowMessageError");
+                 }
+@@ -5281,50 +5282,12 @@ Item {
+                     }
+ 
+                     // --- 左下: 计分面板按钮 ---
+-                    Rectangle {
++                    FloatingPulseButton {
+                         id: roomScorePopupBtn
+-                        width: 40
+-                        height: 40
+-                        anchors {
+-                            left: parent.left
+-                            bottom: parent.bottom
+-                            margins: 20
+-                        }
+-                        radius: 6
++                        anchors { left: parent.left; bottom: parent.bottom; margins: 20 }
+                         visible: true
+-                        color: roomScorePopupBtnMouse.containsMouse ? ThemeManager.backgroundHoverColor : ThemeManager.extraSecondaryColor
+-                        border.color: ThemeManager.accentSecondaryColor
+-                        border.width: 1
+-
+-                        Text {
+-                            anchors.centerIn: parent
+-                            text: "📊"
+-                            font.pixelSize: ThemeManager.fontSizeH2
+-                        }
+-
+-                        MouseArea {
+-                            id: roomScorePopupBtnMouse
+-                            anchors.fill: parent
+-                            hoverEnabled: true
+-                            cursorShape: Qt.PointingHandCursor
+-                            onClicked: RoomManager.isScorePopupVisible = !RoomManager.isScorePopupVisible
+-                        }
+-
+-                        SequentialAnimation on opacity {
+-                            loops: Animation.Infinite
+-                            NumberAnimation {
+-                                from: 0.7
+-                                to: 1.0
+-                                duration: 1500
+-                                easing.type: Easing.InOutQuad
+-                            }
+-                            NumberAnimation {
+-                                from: 1.0
+-                                to: 0.7
+-                                duration: 1500
+-                                easing.type: Easing.InOutQuad
+-                            }
+-                        }
++                        iconText: "📊"
++                        onClicked: RoomManager.isScorePopupVisible = !RoomManager.isScorePopupVisible
+                     }
+ 
+                     // --- 左下：系统消息展示条 ---
+@@ -5992,50 +5955,12 @@ Item {
+                     }
+ 
+                     // --- 右下: 聊天按钮 ---
+-                    Rectangle {
++                    FloatingPulseButton {
+                         id: roomChatBtn
+-                        width: 40
+-                        height: 40
+-                        anchors {
+-                            right: parent.right
+-                            bottom: parent.bottom
+-                            margins: 20
+-                        }
+-                        radius: 6
++                        anchors { right: parent.right; bottom: parent.bottom; margins: 20 }
+                         visible: true
+-                        color: roomChatBtnMouse.containsMouse ? ThemeManager.backgroundHoverColor : ThemeManager.extraSecondaryColor
+-                        border.color: ThemeManager.accentSecondaryColor
+-                        border.width: 1
+-
+-                        Text {
+-                            anchors.centerIn: parent
+-                            text: "💬"
+-                            font.pixelSize: ThemeManager.fontSizeH2
+-                        }
+-
+-                        MouseArea {
+-                            id: roomChatBtnMouse
+-                            anchors.fill: parent
+-                            hoverEnabled: true
+-                            cursorShape: Qt.PointingHandCursor
+-                            onClicked: RoomManager.isChatPopupVisible = !RoomManager.isChatPopupVisible
+-                        }
+-
+-                        SequentialAnimation on opacity {
+-                            loops: Animation.Infinite
+-                            NumberAnimation {
+-                                from: 0.7
+-                                to: 1.0
+-                                duration: 1500
+-                                easing.type: Easing.InOutQuad
+-                            }
+-                            NumberAnimation {
+-                                from: 1.0
+-                                to: 0.7
+-                                duration: 1500
+-                                easing.type: Easing.InOutQuad
+-                            }
+-                        }
++                        iconText: "💬"
++                        onClicked: RoomManager.isChatPopupVisible = !RoomManager.isChatPopupVisible
+                     }
+                 }
+ 
+@@ -6526,96 +6451,20 @@ Item {
+                 }
+ 
+                 // 计分板按钮
+-                Rectangle {
+-                    id: gameScorePopupBtn
+-                    width: 40
+-                    height: 40
+-                    anchors {
+-                        left: parent.left
+-                        bottom: parent.bottom
+-                        margins: 20
+-                    }
+-                    radius: 6
+-                    color: gameScorePopupBtnMouse.containsMouse ? ThemeManager.backgroundHoverColor : ThemeManager.extraSecondaryColor
+-                    border.color: ThemeManager.accentSecondaryColor
+-                    border.width: 1
+-
+-                    Text {
+-                        anchors.centerIn: parent
+-                        text: "📊"
+-                        font.pixelSize: ThemeManager.fontSizeH2
+-                    }
+-
+-                    MouseArea {
+-                        id: gameScorePopupBtnMouse
+-                        anchors.fill: parent
+-                        hoverEnabled: true
+-                        cursorShape: Qt.PointingHandCursor
++                    FloatingPulseButton {
++                        id: gameScorePopupBtn
++                        anchors { left: parent.left; bottom: parent.bottom; margins: 20 }
++                        iconText: "📊"
+                         onClicked: RoomManager.isScorePopupVisible = !RoomManager.isScorePopupVisible
+                     }
+ 
+-                    SequentialAnimation on opacity {
+-                        loops: Animation.Infinite
+-                        NumberAnimation {
+-                            from: 0.7
+-                            to: 1.0
+-                            duration: 1500
+-                            easing.type: Easing.InOutQuad
+-                        }
+-                        NumberAnimation {
+-                            from: 1.0
+-                            to: 0.7
+-                            duration: 1500
+-                            easing.type: Easing.InOutQuad
+-                        }
+-                    }
+-                }
+-
+                 // 聊天按钮
+-                Rectangle {
+-                    id: gameChatBtn
+-                    width: 40
+-                    height: 40
+-                    anchors {
+-                        right: parent.right
+-                        bottom: parent.bottom
+-                        margins: 20
+-                    }
+-                    radius: 6
+-                    color: gameChatBtnMouse.containsMouse ? ThemeManager.backgroundHoverColor : ThemeManager.extraSecondaryColor
+-                    border.color: ThemeManager.accentSecondaryColor
+-                    border.width: 1
+-
+-                    Text {
+-                        anchors.centerIn: parent
+-                        text: "💬"
+-                        font.pixelSize: ThemeManager.fontSizeH2
+-                    }
+-
+-                    MouseArea {
+-                        id: gameChatBtnMouse
+-                        anchors.fill: parent
+-                        hoverEnabled: true
+-                        cursorShape: Qt.PointingHandCursor
++                    FloatingPulseButton {
++                        id: gameChatBtn
++                        anchors { right: parent.right; bottom: parent.bottom; margins: 20 }
++                        iconText: "💬"
+                         onClicked: RoomManager.isChatPopupVisible = !RoomManager.isChatPopupVisible
+                     }
+-
+-                    SequentialAnimation on opacity {
+-                        loops: Animation.Infinite
+-                        NumberAnimation {
+-                            from: 0.7
+-                            to: 1.0
+-                            duration: 1500
+-                            easing.type: Easing.InOutQuad
+-                        }
+-                        NumberAnimation {
+-                            from: 1.0
+-                            to: 0.7
+-                            duration: 1500
+-                            easing.type: Easing.InOutQuad
+-                        }
+-                    }
+-                }
+             }
+ 
+             // --- D. 英雄选择视图 (Hero Pick View) ---
+@@ -7624,878 +7473,60 @@ Item {
+                     }
+                 }
+ 
+-                Rectangle {
+-                    id: pickScorePopupBtn
+-                    width: 40
+-                    height: 40
+-                    anchors {
+-                        left: parent.left
+-                        leftMargin: 20
+-                        bottom: parent.bottom
+-                        bottomMargin: 20
+-                    }
+-                    radius: 6
+-                    enabled: true
+-                    color: pickScorePopupBtnMouse.containsMouse ? ThemeManager.backgroundHoverColor : ThemeManager.extraSecondaryColor
+-                    border.color: ThemeManager.accentSecondaryColor
+-                    border.width: 1
+-
+-                    Text {
+-                        anchors.centerIn: parent
+-                        text: "📊"
+-                        font.pixelSize: ThemeManager.fontSizeH2
+-                    }
+-
+-                    MouseArea {
+-                        id: pickScorePopupBtnMouse
+-                        anchors.fill: parent
+-                        hoverEnabled: true
+-                        cursorShape: Qt.PointingHandCursor
++                    FloatingPulseButton {
++                        id: pickScorePopupBtn
++                        anchors { left: parent.left; leftMargin: 20; bottom: parent.bottom; bottomMargin: 20 }
++                        enabled: true
++                        iconText: "📊"
+                         onClicked: RoomManager.isScorePopupVisible = !RoomManager.isScorePopupVisible
+                     }
+ 
+-                    SequentialAnimation on opacity {
+-                        loops: Animation.Infinite
+-                        NumberAnimation {
+-                            from: 0.7
+-                            to: 1.0
+-                            duration: 1500
+-                            easing.type: Easing.InOutQuad
+-                        }
+-                        NumberAnimation {
+-                            from: 1.0
+-                            to: 0.7
+-                            duration: 1500
+-                            easing.type: Easing.InOutQuad
+-                        }
+-                    }
+-                }
+-
+-                Rectangle {
+-                    id: pickChatBtn
+-                    width: 40
+-                    height: 40
+-                    anchors {
+-                        right: parent.right
+-                        rightMargin: 20
+-                        bottom: parent.bottom
+-                        bottomMargin: 20
+-                    }
+-                    radius: 6
+-                    enabled: true
+-                    color: pickChatBtnMouse.containsMouse ? ThemeManager.backgroundHoverColor : ThemeManager.extraSecondaryColor
+-                    border.color: ThemeManager.accentSecondaryColor
+-                    border.width: 1
+-
+-                    Text {
+-                        anchors.centerIn: parent
+-                        text: "💬"
+-                        font.pixelSize: ThemeManager.fontSizeH2
+-                    }
+-
+-                    MouseArea {
+-                        id: pickChatBtnMouse
+-                        anchors.fill: parent
+-                        hoverEnabled: true
+-                        cursorShape: Qt.PointingHandCursor
++                    FloatingPulseButton {
++                        id: pickChatBtn
++                        anchors { right: parent.right; rightMargin: 20; bottom: parent.bottom; bottomMargin: 20 }
++                        enabled: true
++                        iconText: "💬"
+                         onClicked: RoomManager.isChatPopupVisible = !RoomManager.isChatPopupVisible
+                     }
+-
+-                    SequentialAnimation on opacity {
+-                        loops: Animation.Infinite
+-                        NumberAnimation {
+-                            from: 0.7
+-                            to: 1.0
+-                            duration: 1500
+-                            easing.type: Easing.InOutQuad
+-                        }
+-                        NumberAnimation {
+-                            from: 1.0
+-                            to: 0.7
+-                            duration: 1500
+-                            easing.type: Easing.InOutQuad
+-                        }
+-                    }
+-                }
+             }
+         }
+ 
+         // 3. 创建房间
+-        Item {
++        CreateRoomDialog {
+             id: createRoomView
+-            anchors.fill: parent
+-            visible: opacity > 0
+-            opacity: RoomManager.isCreating ? 1 : 0
+-            scale: RoomManager.isCreating ? 1 : 1.05
+-            Behavior on opacity {
+-                NumberAnimation {
+-                    duration: 300
+-                }
+-            }
+-            Behavior on scale {
+-                NumberAnimation {
+-                    duration: 300
+-                }
+-            }
+-            z: 200
+-
+-            function close(fromEsc) {
+-                if (RoomManager.isCreateProcessing) {
+-                    var flag = fromEsc ? NetworkManager.Flag_QmlCreateCancelEsc : NetworkManager.Flag_QmlCreateCancelBtn;
+-                    exitRoomAction(flag);
+-                }
+-                RoomManager.cancelCreateRoom();
+-                AnimationManager.stopRoomNameError();
+-                roomComponent.popAndRestoreFocus();
+-            }
+-
+-            onVisibleChanged: {
+-                if (visible) {
+-                    roomComponent.pushFocus();
+-                    Qt.callLater(function () {
+-                        if (createRoomNameInput.enabled) {
+-                            createRoomNameInput.cursorPosition = createRoomNameInput.text.length;
+-                            createRoomNameInput.forceActiveFocus();
+-                            debugFocus();
+-                        }
+-                    });
+-                }
+-            }
+-
+-            // --- 遮罩层背景 ---
+-            Rectangle {
+-                anchors.fill: parent
+-                color: ThemeManager.overlayColor
+-            }
+-
+-            Shortcut {
+-                sequence: "Escape"
+-                context: Qt.WindowShortcut
+-                enabled: SettingsManager.currentMainTabIndex == 1 && RoomManager.isCreating
+-                onActivated: {
+-                    debugFocus();
+-                    if (SettingsManager.currentMainTabIndex != 1)
+-                        return;
+-                    createRoomView.close(true);
+-                }
+-            }
+-
+-            Shortcut {
+-                sequences: ["Return", "Enter"]
+-                enabled: SettingsManager.currentMainTabIndex == 1 && confirmCreateBtn.enabled && RoomManager.isCreating
+-                onActivated: {
+-                    if (SettingsManager.currentMainTabIndex !== 1)
+-                        return;
+-                    createRoomAction();
+-                    popAndRestoreFocus();
+-                }
+-            }
+-
+-            MouseArea {
+-                anchors.fill: parent
+-                enabled: !RoomManager.isCreateProcessing
+-                onClicked: createRoomView.close()
+-            }
+-
+-            // --- 弹窗主体 ---
+-            Rectangle {
+-                id: createGameDialogBody
+-                width: Math.min(Math.max(parent.width * 0.6, 700), 900)
+-                height: Math.min(Math.max(parent.height * 0.8, 500), 600)
+-
+-                anchors.centerIn: parent
+-                color: ThemeManager.cardBackgroundColor
+-                radius: 16
+-                border.color: ThemeManager.glassBorderHighlight
+-                border.width: 1
+-                clip: true
+-
+-                layer.enabled: true
+-                layer.effect: DropShadow {
+-                    transparentBorder: true
+-                    horizontalOffset: 0
+-                    verticalOffset: 8
+-                    radius: 24
+-                    samples: 17
+-                    color: ThemeManager.shadowColor
+-                }
+-
+-                MouseArea {
+-                    anchors.fill: parent
+-                }
+-
+-                ScrollingLabelComponent {
+-                    id: createGameDialogTitle
+-                    width: parent.width
+-                    text: qsTr("创建游戏房间")
+-                    anchors {
+-                        top: parent.top
+-                        topMargin: 30
+-                        horizontalCenter: parent.horizontalCenter
+-                    }
+-                    color: ThemeManager.textColor
+-                    font.pixelSize: ThemeManager.fontSizeH3
+-                    font.family: ThemeManager.fontFamilyMain
+-                    font.bold: true
+-                }
+-
+-                // 主内容区域 RowLayout
+-                RowLayout {
+-                    anchors {
+-                        top: createGameDialogTitle.bottom
+-                        topMargin: 30
+-                        left: parent.left
+-                        right: parent.right
+-                        bottom: bottomBtnRow.top
+-                        bottomMargin: 20
+-                    }
+-                    anchors.margins: 20
+-                    spacing: 20
+-
+-                    // --- 左侧配置 ---
+-                    ColumnLayout {
+-                        Layout.fillHeight: true
+-                        Layout.fillWidth: true
+-                        Layout.preferredWidth: 1
+-                        spacing: 20
+-
+-                        ScrollingLabelComponent {
+-                            text: qsTr("基础设置")
+-                            Layout.fillWidth: true
+-                            color: ThemeManager.accentColor
+-                            horizontalAlignment: Text.AlignLeft
+-                            font.pixelSize: ThemeManager.fontSizeH4
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.bold: true
+-                        }
+-
+-                        Repeater {
+-                            model: [
+-                                {
+-                                    "label": qsTr("服务器区域"),
+-                                    "options": ["CN1", "CN2", "US1", qsTr("自定义")]
+-                                },
+-                                {
+-                                    "label": qsTr("游戏模式"),
+-                                    "options": GlobalConfig.gameModes
+-                                },
+-                                {
+-                                    "label": qsTr("游戏地图"),
+-                                    "options": ["Dota 6.83d"]
+-                                },
+-                                {
+-                                    "label": qsTr("禁言模式"),
+-                                    "options": ["-", qsTr("全部禁言"), qsTr("队友禁言"), qsTr("敌方禁言"), qsTr("低玩禁言")]
+-                                }
+-                            ]
+-
+-                            RowLayout {
+-                                Layout.fillWidth: true
+-                                spacing: 15
+-
+-                                property string customIpDisplay: ""
+-
+-                                ScrollingLabelComponent {
+-                                    text: modelData.label
+-                                    color: ThemeManager.textMutedColor
+-                                    Layout.preferredWidth: 80
+-                                    Layout.fillWidth: false
+-                                    horizontalAlignment: Text.AlignRight
+-                                    Layout.alignment: Qt.AlignVCenter
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                }
+-
+-                                CustomComboBoxComponent {
+-                                    id: configCombo
+-                                    Layout.fillWidth: true
+-                                    Layout.preferredHeight: 36
+-                                    model: modelData.label === qsTr("服务器区域") ? roomComponent.serverRegionOptions : modelData.options
+-                                    textRole: modelData.label === qsTr("服务器区域") ? "label" : ""
+-                                    enabled: modelData.label !== qsTr("服务器区域") || !roomComponent.serverRegionSwitching
+-                                    displayText: {
+-                                        if (modelData.label === qsTr("服务器区域") && roomComponent.serverRegionSwitching) {
+-                                            return qsTr("服务器切换中...");
+-                                        }
+-                                        if (modelData.label === qsTr("服务器区域") && currentText === qsTr("自定义")) {
+-                                            return customIpDisplay !== "" ? (qsTr("自定义 (") + customIpDisplay + ")") : qsTr("自定义");
+-                                        }
+-                                        return currentText;
+-                                    }
+-
+-                                    onVisibleChanged: {
+-                                        if (visible && modelData.label === qsTr("服务器区域") && RoomManager.selectedServer === qsTr("自定义")) {
+-                                            customIpDisplay = NetworkManager.handleCustomServer();
+-                                        }
+-
+-                                        if (visible && modelData.label === qsTr("服务器区域")) {
+-                                            NetworkDetector.probeBotServers();
+-                                        }
+-                                    }
+-
+-                                    currentIndex: {
+-                                        // --- 1. 服务器区域匹配 ---
+-                                        if (modelData.label === qsTr("服务器区域")) {
+-                                            for (var serverIndex = 0; serverIndex < model.length; serverIndex++) {
+-                                                if (model[serverIndex].value === RoomManager.selectedServer)
+-                                                    return serverIndex;
+-                                            }
+-                                            return 0;
+-                                        }
+-
+-                                        // --- 2. 游戏模式匹配 ---
+-                                        if (modelData.label === qsTr("游戏模式")) {
+-                                            var idx = model.indexOf(RoomManager.selectedMode);
+-                                            return idx !== -1 ? idx : 0;
+-                                        }
+-
+-                                        // --- 3. 游戏地图匹配 ---
+-                                        if (modelData.label === qsTr("游戏地图")) {
+-                                            var currentMap = RoomManager.selectedMap.toLowerCase();
+-                                            for (var i = 0; i < model.length; i++) {
+-                                                if (model[i].toLowerCase() === currentMap)
+-                                                    return i;
+-                                            }
+-                                            return 0;
+-                                        }
+-
+-                                        // --- 4. 禁言模式绑定 ---
+-                                        if (modelData.label === qsTr("禁言模式")) {
+-                                            return roomComponent.muteModeIndex;
+-                                        }
+-
+-                                        return 0;
+-                                    }
+-
+-                                    onActivated: {
+-                                        // --- 处理服务器区域变更 ---
+-                                        if (modelData.label === qsTr("服务器区域")) {
+-                                            var selectedRegion = roomComponent.serverRegionOptions[currentIndex].value;
+-                                            if (selectedRegion === RoomManager.selectedServer) {
+-                                                return;
+-                                            }
+-                                            roomComponent.serverRegionSwitching = true;
+-                                            serverRegionSwitchTimeout.restart();
+-                                            if (selectedRegion === qsTr("自定义")) {
+-                                                var ipString = NetworkManager.handleCustomServer();
+-                                                customIpDisplay = ipString;
+-                                                RoomManager.selectedServer = selectedRegion;
+-                                                console.log("ℹ 已切换至自定义模式: " + ipString);
+-                                            } else {
+-                                                RoomManager.selectedServer = selectedRegion;
+-                                                // 拼接指令: /bots CN1 或 /bots US1
+-                                                var botCommand = "/bots " + selectedRegion;
+-                                                console.log("🌐 切换服务器节点，发送指令:", botCommand);
+-
+-                                                // 调用 C++ NetworkManager 发送指令（来源：下拉框选择服务器区域）
+-                                                NetworkManager.handleChatCommand(botCommand, GlobalConfig.userName, "Server Region Dropdown Selection");
+-                                            }
+-                                        } else
+-                                        // --- 处理游戏模式 ---
+-                                        if (modelData.label === qsTr("游戏模式")) {
+-                                            RoomManager.selectedMode = currentText;
+-                                        } else
+-                                        // --- 处理游戏地图 ---
+-                                        if (modelData.label === qsTr("游戏地图")) {
+-                                            RoomManager.selectedMap = currentText;
+-                                        }
+-
+-                                        console.log(modelData.label + " 已同步为: " + currentText);
+-                                    }
+-
+-                                    Timer {
+-                                        interval: 10000
+-                                        repeat: true
+-                                        running: configCombo.visible && modelData.label === qsTr("服务器区域")
+-                                        onTriggered: NetworkDetector.probeBotServers()
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        RowLayout {
+-                            Layout.fillWidth: true
+-                            spacing: 15
+-
+-                            ScrollingLabelComponent {
+-                                text: qsTr("房间名称")
+-                                color: ThemeManager.textMutedColor
+-                                Layout.preferredWidth: 80
+-                                Layout.fillWidth: false
+-                                horizontalAlignment: Text.AlignRight
+-                                Layout.alignment: Qt.AlignVCenter
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                            }
+-
+-                            TextField {
+-                                id: createRoomNameInput
+-                                Layout.fillWidth: true
+-                                Layout.preferredHeight: 36
+-                                text: RoomManager.sendName
+-                                placeholderText: qsTr("请输入房间名称")
+-                                verticalAlignment: TextInput.AlignVCenter
+-
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                color: ThemeManager.textColor
+-
+-                                selectByMouse: true
+-                                selectedTextColor: ThemeManager.textHoverColor
+-                                mouseSelectionMode: TextInput.SelectCharacters
+-                                selectionColor: ThemeManager.accentSecondaryColor
+-
+-                                background: Rectangle {
+-                                    id: roomNameBg
+-                                    color: ThemeManager.alpha(ThemeManager.tertiaryColor, 0.3)
+-                                    radius: 4
+-                                    border.width: 1
+-                                    border.color: createRoomNameInput.activeFocus ? ThemeManager.accentColor : ThemeManager.borderColor
+-
+-                                    // --- 1. 无限闪烁动画 ---
+-                                    SequentialAnimation {
+-                                        id: roomErrorInfiniteAnim
+-                                        loops: Animation.Infinite
+-                                        running: false
+-
+-                                        ColorAnimation {
+-                                            target: roomNameBg
+-                                            property: "border.color"
+-                                            from: ThemeManager.borderColor
+-                                            to: ThemeManager.errorColor
+-                                            duration: 400
+-                                        }
+-                                        ColorAnimation {
+-                                            target: roomNameBg
+-                                            property: "border.color"
+-                                            from: ThemeManager.errorColor
+-                                            to: ThemeManager.borderColor
+-                                            duration: 400
+-                                        }
+-
+-                                        onStopped: {
+-                                            roomNameBg.border.color = createRoomNameInput.activeFocus ? ThemeManager.accentColor : ThemeManager.borderColor;
+-                                        }
+-                                    }
+-
+-                                    // --- 2. 信号监听 ---
+-                                    Connections {
+-                                        target: AnimationManager
+-                                        function onStartRoomNameErrorAnimation() {
+-                                            roomErrorInfiniteAnim.restart();
+-                                            createRoomNameInput.forceActiveFocus();
+-                                        }
+-                                        function onStopRoomNameErrorAnimation() {
+-                                            roomErrorInfiniteAnim.stop();
+-                                        }
+-                                    }
+-                                }
+-
+-                                onTextChanged: {
+-                                    if (roomErrorInfiniteAnim.running) {
+-                                        AnimationManager.stopRoomNameError();
+-                                    }
+-
+-                                    RoomManager.sendName = text;
+-                                    // 已在房间内时 roomName 是服务端确认的当前房名（/roomset 路由依赖它），
+-                                    // 不能被建房弹窗的预览覆盖（房间设置弹窗改 sendName 会经绑定触发到这里）
+-                                    if (!RoomManager.isInRoom) {
+-                                        var modeStr = RoomManager.selectedMode.toUpperCase() + getMapAlias(RoomManager.selectedMap);
+-                                        var previewName = "[" + modeStr + "] " + text;
+-                                        RoomManager.roomName = previewName;
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        RowLayout {
+-                            Layout.fillWidth: true
+-                            spacing: 15
+-
+-                            ScrollingLabelComponent {
+-                                text: qsTr("房间密码")
+-                                color: ThemeManager.textMutedColor
+-                                Layout.preferredWidth: 80
+-                                Layout.fillWidth: false
+-                                horizontalAlignment: Text.AlignRight
+-                                Layout.alignment: Qt.AlignVCenter
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                            }
+-
+-                            CustomSwitchComponent {
+-                                id: createPasswordSwitch
+-                                Layout.alignment: Qt.AlignVCenter
+-                                Binding on checked {
+-                                    value: roomComponent.createPasswordEnabled
+-                                }
+-                                onToggled: function (newValue) {
+-                                    roomComponent.createPasswordEnabled = newValue;
+-                                    if (newValue) {
+-                                        RoomManager.sendPassword = roomComponent.createPasswordDraft;
+-                                        Qt.callLater(function () {
+-                                            if (createRoomPasswordInput)
+-                                                createRoomPasswordInput.forceActiveFocus();
+-                                        });
+-                                    } else {
+-                                        roomComponent.createPasswordDraft = createRoomPasswordInput ? createRoomPasswordInput.text : roomComponent.createPasswordDraft;
+-                                        RoomManager.sendPassword = "";
+-                                    }
+-                                }
+-                            }
+-
+-                            ScrollingLabelComponent {
+-                                text: roomComponent.createPasswordEnabled ? qsTr("已启用") : qsTr("未启用")
+-                                color: ThemeManager.textMutedColor
+-                                Layout.preferredWidth: 56
+-                                Layout.alignment: Qt.AlignVCenter
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                            }
+-
+-                            TextField {
+-                                id: createRoomPasswordInput
+-                                Layout.fillWidth: true
+-                                Layout.preferredHeight: 36
+-                                visible: roomComponent.createPasswordEnabled
+-                                enabled: roomComponent.createPasswordEnabled
+-                                text: roomComponent.createPasswordDraft
+-                                placeholderText: qsTr("请输入房间密码")
+-                                echoMode: TextInput.Password
+-                                verticalAlignment: TextInput.AlignVCenter
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                color: ThemeManager.textColor
+-                                selectByMouse: true
+-                                selectedTextColor: ThemeManager.textHoverColor
+-                                mouseSelectionMode: TextInput.SelectCharacters
+-                                selectionColor: ThemeManager.accentSecondaryColor
+-
+-                                background: Rectangle {
+-                                    color: ThemeManager.alpha(ThemeManager.tertiaryColor, 0.3)
+-                                    radius: 4
+-                                    border.width: 1
+-                                    border.color: createRoomPasswordInput.activeFocus ? ThemeManager.accentColor : ThemeManager.borderColor
+-                                }
+-
+-                                onTextChanged: {
+-                                    roomComponent.createPasswordDraft = text;
+-                                    if (roomComponent.createPasswordEnabled)
+-                                        RoomManager.sendPassword = text;
+-                                }
+-                            }
+-
+-                            Item {
+-                                Layout.fillWidth: true
+-                                Layout.preferredHeight: 36
+-                                visible: !roomComponent.createPasswordEnabled
+-                            }
+-                        }
+-
+-                        Item {
+-                            Layout.fillHeight: true
+-                        }
+-                    }
+-
+-                    Rectangle {
+-                        Layout.fillHeight: true
+-                        Layout.topMargin: 10
+-                        Layout.bottomMargin: 10
+-                        width: 1
+-                        color: ThemeManager.borderMutedColor
+-                        opacity: 0.6
+-                    }
+-
+-                    // --- 右侧限制 Flickable 区域 ---
+-                    Flickable {
+-                        id: rightFlickable
+-                        Layout.fillHeight: true
+-                        Layout.fillWidth: true
+-                        Layout.preferredWidth: 1
+-                        clip: true
+-
+-                        contentHeight: rightColumnLayout.implicitHeight
+-                        contentWidth: width
+-                        boundsBehavior: Flickable.StopAtBounds
+-                        ScrollBar.vertical: CustomScrollBarComponent {}
+-
+-                        ColumnLayout {
+-                            id: rightColumnLayout
+-                            width: parent.width
+-                            spacing: 15
+-
+-                            RowLayout {
+-                                Layout.fillWidth: true
+-                                spacing: 12
+-
+-                                ScrollingLabelComponent {
+-                                    text: qsTr("条件限制")
+-                                    Layout.fillWidth: true
+-                                    color: ThemeManager.accentColor
+-                                    horizontalAlignment: Text.AlignLeft
+-                                    font.pixelSize: ThemeManager.fontSizeH4
+-                                    font.bold: true
+-                                }
+-
+-                                VipLogoComponent {
+-                                    isVip: roomComponent.isVip
+-                                    detailTip: qsTr("修改此类限制条件需要房主拥有 VIP 权限")
+-                                }
+-                            }
+-
+-                            Item {
+-                                Layout.fillWidth: true
+-                                Layout.preferredWidth: 0
+-                                Layout.preferredHeight: 36
+-                                VipLimitedSwitchComponent {
+-                                    id: authSwitch
+-                                    anchors.fill: parent
+-                                    labelText: qsTr("仅允许已认证玩家加入")
+-                                    isVip: roomComponent.isVip
+-                                    checked: roomComponent.onlyAuthenticated
+-                                    detailTip: roomComponent.authConditionsDesc
+-                                    enabled: roomComponent.isVip
+-
+-                                    onToggled: val => {
+-                                        if (enabled) {
+-                                            roomComponent.onlyAuthenticated = val;
+-                                        }
+-                                    }
+-                                }
+-
+-                                VipMaskComponent {
+-                                    anchors.fill: parent
+-                                    isVip: roomComponent.isVip
+-                                    visible: !roomComponent.isVip
+-                                }
+-                            }
+-
+-                            Repeater {
+-                                model: roomComponent.limitConfig
+-                                delegate: RowLayout {
+-                                    Layout.fillWidth: true
+-                                    spacing: 12
+-
+-                                    // 左侧 Label
+-                                    ScrollingLabelComponent {
+-                                        text: modelData.label
+-                                        color: roomComponent.isVip ? ThemeManager.textMutedColor : ThemeManager.textDisabledColor
+-                                        Layout.preferredWidth: 100
+-                                        Layout.fillWidth: false
+-                                        horizontalAlignment: Text.AlignRight
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeBody
+-                                        Layout.alignment: Qt.AlignRight
+-                                    }
+-
+-                                    // 动态加载组件
+-                                    Loader {
+-                                        Layout.fillWidth: true
+-                                        Layout.preferredHeight: 36
+-                                        sourceComponent: modelData.options ? comboxComponent : numberComponent
+-
+-                                        // --- 1. 数字输入组件逻辑修复 ---
+-                                        Component {
+-                                            id: numberComponent
+-                                            Item {
+-                                                implicitWidth: scoreNumberComponent.implicitWidth
+-                                                implicitHeight: scoreNumberComponent.implicitHeight
+-
+-                                                    NumberInputComponent {
+-                                                    id: scoreNumberComponent
+-                                                    anchors.fill: parent
+-                                                    enabled: roomComponent.isVip
+-                                                    placeholderText: modelData.ph || ""
+-                                                    minValue: modelData.min || 0
+-                                                    maxValue: modelData.max || 9999
+-                                                    decimals: modelData.decimals || 0
+-
+-                                                    Component.onCompleted: {
+-                                                        scoreNumberComponent.value = roomComponent.readLimit(modelData.label);
+-                                                    }
+-
+-                                                    Connections {
+-                                                        target: roomComponent
+-                                                        function onCurrentMinScoreChanged() {
+-                                                            roomComponent.syncLimitInput(scoreNumberComponent, modelData.label);
+-                                                        }
+-                                                        function onMinGameTimeChanged() {
+-                                                            roomComponent.syncLimitInput(scoreNumberComponent, modelData.label);
+-                                                        }
+-                                                        function onMinKdaChanged() {
+-                                                            roomComponent.syncLimitInput(scoreNumberComponent, modelData.label);
+-                                                        }
+-                                                        function onMinGpmChanged() {
+-                                                            roomComponent.syncLimitInput(scoreNumberComponent, modelData.label);
+-                                                        }
+-                                                        function onMinWinRateChanged() {
+-                                                            roomComponent.syncLimitInput(scoreNumberComponent, modelData.label);
+-                                                        }
+-                                                        function onMaxEscapeRateChanged() {
+-                                                            roomComponent.syncLimitInput(scoreNumberComponent, modelData.label);
+-                                                        }
+-                                                        function onMinParticipationChanged() {
+-                                                            roomComponent.syncLimitInput(scoreNumberComponent, modelData.label);
+-                                                        }
+-                                                        function onMinSocialScoreChanged() {
+-                                                            roomComponent.syncLimitInput(scoreNumberComponent, modelData.label);
+-                                                        }
+-                                                    }
+-
+-                                                    onValueChanged: roomComponent.writeLimit(modelData.label, value)
+-                                                }
+-
+-                                                VipMaskComponent {
+-                                                    anchors.fill: parent
+-                                                    isVip: roomComponent.isVip
+-                                                    visible: !roomComponent.isVip
+-                                                }
+-                                            }
+-                                        }
+-
+-                                        // --- 2. 下拉框组件逻辑修复 ---
+-                                        Component {
+-                                            id: comboxComponent
+-                                            Item {
+-                                                implicitWidth: rankComboxComponent.implicitWidth
+-                                                implicitHeight: rankComboxComponent.implicitHeight
+-
+-                                                CustomComboBoxComponent {
+-                                                    id: rankComboxComponent
+-                                                    anchors.fill: parent
+-                                                    enabled: roomComponent.isVip
+-                                                    // 下拉展示组合称号，索引仍对应 options 权威代码
+-                                                    model: (modelData.label === qsTr("平台等级限制") && modelData.fullTitles) ? modelData.fullTitles : modelData.options
+-                                                    displayText: (modelData.label === qsTr("平台等级限制") && modelData.fullTitles && currentIndex >= 0 && currentIndex < modelData.fullTitles.length) ? modelData.fullTitles[currentIndex] : currentText
+-
+-                                                    // 初始同步
+-                                                    Component.onCompleted: {
+-                                                        if (modelData.label === qsTr("平台等级限制")) {
+-                                                            rankComboxComponent.currentIndex = roomComponent.currentRankIndex;
+-                                                        }
+-                                                    }
+-
+-                                                    // 实时监听由积分计算出的等级索引并同步到 UI
+-                                                    Connections {
+-                                                        target: roomComponent
+-                                                        function onCurrentRankIndexChanged() {
+-                                                            if (modelData.label === qsTr("平台等级限制")) {
+-                                                                if (rankComboxComponent.currentIndex !== roomComponent.currentRankIndex) {
+-                                                                    rankComboxComponent.currentIndex = roomComponent.currentRankIndex;
+-                                                                }
+-                                                            }
+-                                                        }
+-                                                    }
+-
+-                                                    // UI 操作 -> 同步到外部变量
+-                                                    onActivated: {
+-                                                        if (modelData.label === qsTr("平台等级限制")) {
+-                                                            roomComponent.currentRankIndex = index;
+-                                                            roomComponent.currentMinScore = roomComponent.rankScoreMap[index];
+-                                                        }
+-                                                    }
+-                                                }
+-
+-                                                VipMaskComponent {
+-                                                    anchors.fill: parent
+-                                                    isVip: roomComponent.isVip
+-                                                    visible: !roomComponent.isVip
+-                                                }
+-                                            }
+-                                        }
+-                                    }
+-
+-                                    // 右侧单位
+-                                    ScrollingLabelComponent {
+-                                        text: modelData.unit
+-                                        color: ThemeManager.textDisabledColor
+-                                        horizontalAlignment: Text.AlignLeft
+-                                        Layout.preferredWidth: 36
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeBody
+-                                        Layout.alignment: Qt.AlignLeft
+-                                    }
+-                                }
+-                            }
+-
+-                            Item {
+-                                Layout.preferredHeight: 20
+-                            }
+-                        }
+-                    }
+-                }
+-
+-                Row {
+-                    id: bottomBtnRow
+-                    anchors {
+-                        bottom: parent.bottom
+-                        bottomMargin: 30
+-                        horizontalCenter: parent.horizontalCenter
+-                    }
+-                    spacing: 30
+-
+-                    RippleButtonComponent {
+-                        width: 300
+-                        height: 50
+-                        text: qsTr("取消")
+-                        btnColor: "transparent"
+-                        fontSize: ThemeManager.fontSizeBody
+-                        borderColor: ThemeManager.borderMutedColor
+-                        textColor: ThemeManager.textMutedColor
+-                        onClicked: createRoomView.close(false)
+-                    }
+-
+-                    RippleButtonComponent {
+-                        id: confirmCreateBtn
+-                        width: 300
+-                        height: 50
+-                        text: RoomManager.isVersionSwitching ? qsTr("版本转换中...") : (RoomManager.isCreateProcessing ? qsTr("正在创建...") : qsTr("创建"))
+-                        btnColor: RoomManager.isVersionSwitching ? ThemeManager.accentSecondaryColor : ThemeManager.accentColor
+-                        fontSize: ThemeManager.fontSizeBody
+-                        borderColor: ThemeManager.accentColor
+-                        textColor: ThemeManager.textColor
+-                        enabled: !RoomManager.isCreateProcessing && !RoomManager.isVersionSwitching
+-                        needDelayEnableClick: true
+-
+-                        Timer {
+-                            id: safetyTimeoutTimer
+-                            interval: 10000
+-                            running: false
+-                            repeat: false
+-                            onTriggered: {
+-                                if (RoomManager.isCreateProcessing) {
+-                                    console.log("⚠ 房间操作响应超时（10s），启动自动回滚程序");
+-                                    RoomManager.abortCreateFlow("QML::safetyTimeout");
+-                                    // AI/静默建房时可能没有打开创建弹窗（isCreating=false）且尚未进房，
+-                                    // 以前会跳过弹窗；这里始终提示，避免“无机器人/超时”时界面无反馈
+-                                    MessagePopupComponent.show(qsTr("服务器繁忙或暂无可用机器人，请稍后再试 / 切换服务器。"), MessageType.Error, true);
+-                                    if (RoomManager.isCreating || RoomManager.isInRoom || RoomManager.isOnHost) {
+-                                        console.log("🛑 正在清理残留的房间状态...");
+-                                        // 明确打上超时回滚标记！
+-                                        roomComponent.exitRoomAction(NetworkManager.Flag_QmlTimeoutRollback);
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        Connections {
+-                            target: RoomManager
+-
+-                            function onIsCreateProcessingChanged() {
+-                                if (RoomManager.isCreateProcessing) {
+-                                    console.log("⏱ [UI] 检测到开始创建，启动安全计时器");
+-                                    safetyTimeoutTimer.restart();
+-                                } else {
+-                                    console.log("✅ [UI] 创建处理结束，停止安全计时器");
+-                                    safetyTimeoutTimer.stop();
+-                                }
+-                            }
+-                        }
+-
+-                        onClicked: createRoomAction()
+-                    }
+-                }
+-            }
++            serverRegionOptions: roomComponent.serverRegionOptions
++            serverRegionSwitching: roomComponent.serverRegionSwitching
++            muteModeIndex: roomComponent.muteModeIndex
++            createPasswordEnabled: roomComponent.createPasswordEnabled
++            createPasswordDraft: roomComponent.createPasswordDraft
++            isVip: roomComponent.isVip
++            onlyAuthenticated: roomComponent.onlyAuthenticated
++            authConditionsDesc: roomComponent.authConditionsDesc
++            limitConfig: roomComponent.limitConfig
++            currentMinScore: roomComponent.currentMinScore
++            minGameTime: roomComponent.minGameTime
++            minKda: roomComponent.minKda
++            minGpm: roomComponent.minGpm
++            minWinRate: roomComponent.minWinRate
++            maxEscapeRate: roomComponent.maxEscapeRate
++            minParticipation: roomComponent.minParticipation
++            minSocialScore: roomComponent.minSocialScore
++            currentRankIndex: roomComponent.currentRankIndex
++            rankScoreMap: roomComponent.rankScoreMap
++            mapAliasResolver: roomComponent.getMapAlias
++            readLimitFn: roomComponent.readLimit
++            syncLimitInputFn: roomComponent.syncLimitInput
++            writeLimitFn: roomComponent.writeLimit
++            onPushFocusRequested: roomComponent.pushFocus()
++            onPopAndRestoreFocusRequested: roomComponent.popAndRestoreFocus()
++            onDebugFocusRequested: roomComponent.debugFocus()
++            onExitRoomRequested: function(flag) { roomComponent.exitRoomAction(flag); }
++            onCreateRoomRequested: roomComponent.createRoomAction()
++            onServerRegionSwitchStarted: { roomComponent.serverRegionSwitching = true; serverRegionSwitchTimeout.restart(); }
++            onCreatePasswordEnabledChangedByUser: function(val) { roomComponent.createPasswordEnabled = val; }
++            onCreatePasswordDraftChangedByUser: function(val) { roomComponent.createPasswordDraft = val; }
++            onOnlyAuthenticatedChangedByUser: function(val) { roomComponent.onlyAuthenticated = val; }
++            onRankIndexChangedByUser: function(idx) { roomComponent.currentRankIndex = idx; roomComponent.currentMinScore = roomComponent.rankScoreMap[idx]; }
+         }
+ 
+         // 4. 修改房间
+diff --git a/components/room/CreateRoomDialog.qml b/components/room/CreateRoomDialog.qml
+new file mode 100644
+index 0000000..68781f6
+--- /dev/null
++++ b/components/room/CreateRoomDialog.qml
+@@ -0,0 +1,828 @@
++import ".."
++import QtQuick 2.15
++import QtQuick.Layouts 1.15
++import QtQuick.Controls 2.15
++import QtGraphicalEffects 1.15
++import War3Launcher.MessageType 1.0
++import War3Launcher.RoomManager 1.0
++import War3Launcher.ThemeManager 1.0
++import War3Launcher.GlobalConfig 1.0
++import War3Launcher.NetworkManager 1.0
++import War3Launcher.SettingsManager 1.0
++import War3Launcher.NetworkDetector 1.0
++import War3Launcher.AnimationManager 1.0
++import War3Launcher.MessagePopupComponent 1.0
++
++Item {
++    id: createRoomView
++    property var serverRegionOptions: []
++    property bool serverRegionSwitching: false
++    property int muteModeIndex: 0
++    property bool createPasswordEnabled: false
++    property string createPasswordDraft: ""
++    property bool isVip: false
++    property bool onlyAuthenticated: false
++    property string authConditionsDesc: ""
++    property var limitConfig: []
++    property int currentMinScore: 0
++    property int minGameTime: 0
++    property real minKda: 0
++    property int minGpm: 0
++    property int minWinRate: 0
++    property int maxEscapeRate: 0
++    property int minParticipation: 0
++    property int minSocialScore: 0
++    property int currentRankIndex: 0
++    property var rankScoreMap: []
++    property var mapAliasResolver: null
++    property var readLimitFn: null
++    property var syncLimitInputFn: null
++    property var writeLimitFn: null
++
++    property alias confirmCreateBtn: confirmCreateBtn
++    property alias createRoomPasswordInput: createRoomPasswordInput
++    property alias createRoomNameInput: createRoomNameInput
++    property alias safetyTimeoutTimer: safetyTimeoutTimer
++
++    signal pushFocusRequested()
++    signal popAndRestoreFocusRequested()
++    signal debugFocusRequested()
++    signal exitRoomRequested(int flag)
++    signal createRoomRequested()
++    signal serverRegionSwitchStarted()
++    signal createPasswordEnabledChangedByUser(bool enabled)
++    signal createPasswordDraftChangedByUser(string draft)
++    signal onlyAuthenticatedChangedByUser(bool checked)
++    signal rankIndexChangedByUser(int index)
++    anchors.fill: parent
++    visible: opacity > 0
++    opacity: RoomManager.isCreating ? 1 : 0
++    scale: RoomManager.isCreating ? 1 : 1.05
++    Behavior on opacity {
++        NumberAnimation {
++            duration: 300
++        }
++    }
++    Behavior on scale {
++        NumberAnimation {
++            duration: 300
++        }
++    }
++    z: 200
++
++    function close(fromEsc) {
++        if (RoomManager.isCreateProcessing) {
++            var flag = fromEsc ? NetworkManager.Flag_QmlCreateCancelEsc : NetworkManager.Flag_QmlCreateCancelBtn;
++            createRoomView.exitRoomRequested(flag);
++        }
++        RoomManager.cancelCreateRoom();
++        AnimationManager.stopRoomNameError();
++        createRoomView.popAndRestoreFocusRequested();
++    }
++
++    onVisibleChanged: {
++        if (visible) {
++            createRoomView.pushFocusRequested();
++            Qt.callLater(function () {
++                if (createRoomNameInput.enabled) {
++                    createRoomNameInput.cursorPosition = createRoomNameInput.text.length;
++                    createRoomNameInput.forceActiveFocus();
++                    createRoomView.debugFocusRequested();
++                }
++            });
++        }
++    }
++
++    // --- 遮罩层背景 ---
++    Rectangle {
++        anchors.fill: parent
++        color: ThemeManager.overlayColor
++    }
++
++    Shortcut {
++        sequence: "Escape"
++        context: Qt.WindowShortcut
++        enabled: SettingsManager.currentMainTabIndex == 1 && RoomManager.isCreating
++        onActivated: {
++            createRoomView.debugFocusRequested();
++            if (SettingsManager.currentMainTabIndex != 1)
++                return;
++            createRoomView.close(true);
++        }
++    }
++
++    Shortcut {
++        sequences: ["Return", "Enter"]
++        enabled: SettingsManager.currentMainTabIndex == 1 && confirmCreateBtn.enabled && RoomManager.isCreating
++        onActivated: {
++            if (SettingsManager.currentMainTabIndex !== 1)
++                return;
++            createRoomView.createRoomRequested();
++            createRoomView.popAndRestoreFocusRequested();
++        }
++    }
++
++    MouseArea {
++        anchors.fill: parent
++        enabled: !RoomManager.isCreateProcessing
++        onClicked: createRoomView.close()
++    }
++
++    // --- 弹窗主体 ---
++    Rectangle {
++        id: createGameDialogBody
++        width: Math.min(Math.max(parent.width * 0.6, 700), 900)
++        height: Math.min(Math.max(parent.height * 0.8, 500), 600)
++
++        anchors.centerIn: parent
++        color: ThemeManager.cardBackgroundColor
++        radius: 16
++        border.color: ThemeManager.glassBorderHighlight
++        border.width: 1
++        clip: true
++
++        layer.enabled: true
++        layer.effect: DropShadow {
++            transparentBorder: true
++            horizontalOffset: 0
++            verticalOffset: 8
++            radius: 24
++            samples: 17
++            color: ThemeManager.shadowColor
++        }
++
++        MouseArea {
++            anchors.fill: parent
++        }
++
++        ScrollingLabelComponent {
++            id: createGameDialogTitle
++            width: parent.width
++            text: qsTr("创建游戏房间")
++            anchors {
++                top: parent.top
++                topMargin: 30
++                horizontalCenter: parent.horizontalCenter
++            }
++            color: ThemeManager.textColor
++            font.pixelSize: ThemeManager.fontSizeH3
++            font.family: ThemeManager.fontFamilyMain
++            font.bold: true
++        }
++
++        // 主内容区域 RowLayout
++        RowLayout {
++            anchors {
++                top: createGameDialogTitle.bottom
++                topMargin: 30
++                left: parent.left
++                right: parent.right
++                bottom: bottomBtnRow.top
++                bottomMargin: 20
++            }
++            anchors.margins: 20
++            spacing: 20
++
++            // --- 左侧配置 ---
++            ColumnLayout {
++                Layout.fillHeight: true
++                Layout.fillWidth: true
++                Layout.preferredWidth: 1
++                spacing: 20
++
++                ScrollingLabelComponent {
++                    text: qsTr("基础设置")
++                    Layout.fillWidth: true
++                    color: ThemeManager.accentColor
++                    horizontalAlignment: Text.AlignLeft
++                    font.pixelSize: ThemeManager.fontSizeH4
++                    font.family: ThemeManager.fontFamilyMain
++                    font.bold: true
++                }
++
++                Repeater {
++                    model: [
++                        {
++                            "label": qsTr("服务器区域"),
++                            "options": ["CN1", "CN2", "US1", qsTr("自定义")]
++                        },
++                        {
++                            "label": qsTr("游戏模式"),
++                            "options": GlobalConfig.gameModes
++                        },
++                        {
++                            "label": qsTr("游戏地图"),
++                            "options": ["Dota 6.83d"]
++                        },
++                        {
++                            "label": qsTr("禁言模式"),
++                            "options": ["-", qsTr("全部禁言"), qsTr("队友禁言"), qsTr("敌方禁言"), qsTr("低玩禁言")]
++                        }
++                    ]
++
++                    RowLayout {
++                        Layout.fillWidth: true
++                        spacing: 15
++
++                        property string customIpDisplay: ""
++
++                        ScrollingLabelComponent {
++                            text: modelData.label
++                            color: ThemeManager.textMutedColor
++                            Layout.preferredWidth: 80
++                            Layout.fillWidth: false
++                            horizontalAlignment: Text.AlignRight
++                            Layout.alignment: Qt.AlignVCenter
++                            font.family: ThemeManager.fontFamilyMain
++                            font.pixelSize: ThemeManager.fontSizeBody
++                        }
++
++                        CustomComboBoxComponent {
++                            id: configCombo
++                            Layout.fillWidth: true
++                            Layout.preferredHeight: 36
++                            model: modelData.label === qsTr("服务器区域") ? createRoomView.serverRegionOptions : modelData.options
++                            textRole: modelData.label === qsTr("服务器区域") ? "label" : ""
++                            enabled: modelData.label !== qsTr("服务器区域") || !createRoomView.serverRegionSwitching
++                            displayText: {
++                                if (modelData.label === qsTr("服务器区域") && createRoomView.serverRegionSwitching) {
++                                    return qsTr("服务器切换中...");
++                                }
++                                if (modelData.label === qsTr("服务器区域") && currentText === qsTr("自定义")) {
++                                    return customIpDisplay !== "" ? (qsTr("自定义 (") + customIpDisplay + ")") : qsTr("自定义");
++                                }
++                                return currentText;
++                            }
++
++                            onVisibleChanged: {
++                                if (visible && modelData.label === qsTr("服务器区域") && RoomManager.selectedServer === qsTr("自定义")) {
++                                    customIpDisplay = NetworkManager.handleCustomServer();
++                                }
++
++                                if (visible && modelData.label === qsTr("服务器区域")) {
++                                    NetworkDetector.probeBotServers();
++                                }
++                            }
++
++                            currentIndex: {
++                                // --- 1. 服务器区域匹配 ---
++                                if (modelData.label === qsTr("服务器区域")) {
++                                    for (var serverIndex = 0; serverIndex < model.length; serverIndex++) {
++                                        if (model[serverIndex].value === RoomManager.selectedServer)
++                                            return serverIndex;
++                                    }
++                                    return 0;
++                                }
++
++                                // --- 2. 游戏模式匹配 ---
++                                if (modelData.label === qsTr("游戏模式")) {
++                                    var idx = model.indexOf(RoomManager.selectedMode);
++                                    return idx !== -1 ? idx : 0;
++                                }
++
++                                // --- 3. 游戏地图匹配 ---
++                                if (modelData.label === qsTr("游戏地图")) {
++                                    var currentMap = RoomManager.selectedMap.toLowerCase();
++                                    for (var i = 0; i < model.length; i++) {
++                                        if (model[i].toLowerCase() === currentMap)
++                                            return i;
++                                    }
++                                    return 0;
++                                }
++
++                                // --- 4. 禁言模式绑定 ---
++                                if (modelData.label === qsTr("禁言模式")) {
++                                    return createRoomView.muteModeIndex;
++                                }
++
++                                return 0;
++                            }
++
++                            onActivated: {
++                                // --- 处理服务器区域变更 ---
++                                if (modelData.label === qsTr("服务器区域")) {
++                                    var selectedRegion = createRoomView.serverRegionOptions[currentIndex].value;
++                                    if (selectedRegion === RoomManager.selectedServer) {
++                                        return;
++                                    }
++                                    createRoomView.serverRegionSwitchStarted();
++                                    if (selectedRegion === qsTr("自定义")) {
++                                        var ipString = NetworkManager.handleCustomServer();
++                                        customIpDisplay = ipString;
++                                        RoomManager.selectedServer = selectedRegion;
++                                        console.log("ℹ 已切换至自定义模式: " + ipString);
++                                    } else {
++                                        RoomManager.selectedServer = selectedRegion;
++                                        // 拼接指令: /bots CN1 或 /bots US1
++                                        var botCommand = "/bots " + selectedRegion;
++                                        console.log("🌐 切换服务器节点，发送指令:", botCommand);
++
++                                        // 调用 C++ NetworkManager 发送指令（来源：下拉框选择服务器区域）
++                                        NetworkManager.handleChatCommand(botCommand, GlobalConfig.userName, "Server Region Dropdown Selection");
++                                    }
++                                } else
++                                // --- 处理游戏模式 ---
++                                if (modelData.label === qsTr("游戏模式")) {
++                                    RoomManager.selectedMode = currentText;
++                                } else
++                                // --- 处理游戏地图 ---
++                                if (modelData.label === qsTr("游戏地图")) {
++                                    RoomManager.selectedMap = currentText;
++                                }
++
++                                console.log(modelData.label + " 已同步为: " + currentText);
++                            }
++
++                            Timer {
++                                interval: 10000
++                                repeat: true
++                                running: configCombo.visible && modelData.label === qsTr("服务器区域")
++                                onTriggered: NetworkDetector.probeBotServers()
++                            }
++                        }
++                    }
++                }
++
++                RowLayout {
++                    Layout.fillWidth: true
++                    spacing: 15
++
++                    ScrollingLabelComponent {
++                        text: qsTr("房间名称")
++                        color: ThemeManager.textMutedColor
++                        Layout.preferredWidth: 80
++                        Layout.fillWidth: false
++                        horizontalAlignment: Text.AlignRight
++                        Layout.alignment: Qt.AlignVCenter
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                    }
++
++                    TextField {
++                        id: createRoomNameInput
++                        Layout.fillWidth: true
++                        Layout.preferredHeight: 36
++                        text: RoomManager.sendName
++                        placeholderText: qsTr("请输入房间名称")
++                        verticalAlignment: TextInput.AlignVCenter
++
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                        color: ThemeManager.textColor
++
++                        selectByMouse: true
++                        selectedTextColor: ThemeManager.textHoverColor
++                        mouseSelectionMode: TextInput.SelectCharacters
++                        selectionColor: ThemeManager.accentSecondaryColor
++
++                        background: Rectangle {
++                            id: roomNameBg
++                            color: ThemeManager.alpha(ThemeManager.tertiaryColor, 0.3)
++                            radius: 4
++                            border.width: 1
++                            border.color: createRoomNameInput.activeFocus ? ThemeManager.accentColor : ThemeManager.borderColor
++
++                            // --- 1. 无限闪烁动画 ---
++                            SequentialAnimation {
++                                id: roomErrorInfiniteAnim
++                                loops: Animation.Infinite
++                                running: false
++
++                                ColorAnimation {
++                                    target: roomNameBg
++                                    property: "border.color"
++                                    from: ThemeManager.borderColor
++                                    to: ThemeManager.errorColor
++                                    duration: 400
++                                }
++                                ColorAnimation {
++                                    target: roomNameBg
++                                    property: "border.color"
++                                    from: ThemeManager.errorColor
++                                    to: ThemeManager.borderColor
++                                    duration: 400
++                                }
++
++                                onStopped: {
++                                    roomNameBg.border.color = createRoomNameInput.activeFocus ? ThemeManager.accentColor : ThemeManager.borderColor;
++                                }
++                            }
++
++                            // --- 2. 信号监听 ---
++                            Connections {
++                                target: AnimationManager
++                                function onStartRoomNameErrorAnimation() {
++                                    roomErrorInfiniteAnim.restart();
++                                    createRoomNameInput.forceActiveFocus();
++                                }
++                                function onStopRoomNameErrorAnimation() {
++                                    roomErrorInfiniteAnim.stop();
++                                }
++                            }
++                        }
++
++                        onTextChanged: {
++                            if (roomErrorInfiniteAnim.running) {
++                                AnimationManager.stopRoomNameError();
++                            }
++
++                            RoomManager.sendName = text;
++                            // 已在房间内时 roomName 是服务端确认的当前房名（/roomset 路由依赖它），
++                            // 不能被建房弹窗的预览覆盖（房间设置弹窗改 sendName 会经绑定触发到这里）
++                            if (!RoomManager.isInRoom) {
++                                var modeStr = RoomManager.selectedMode.toUpperCase() + (createRoomView.mapAliasResolver ? createRoomView.mapAliasResolver(RoomManager.selectedMap) : "");
++                                var previewName = "[" + modeStr + "] " + text;
++                                RoomManager.roomName = previewName;
++                            }
++                        }
++                    }
++                }
++
++                RowLayout {
++                    Layout.fillWidth: true
++                    spacing: 15
++
++                    ScrollingLabelComponent {
++                        text: qsTr("房间密码")
++                        color: ThemeManager.textMutedColor
++                        Layout.preferredWidth: 80
++                        Layout.fillWidth: false
++                        horizontalAlignment: Text.AlignRight
++                        Layout.alignment: Qt.AlignVCenter
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                    }
++
++                    CustomSwitchComponent {
++                        id: createPasswordSwitch
++                        Layout.alignment: Qt.AlignVCenter
++                        Binding on checked {
++                            value: createRoomView.createPasswordEnabled
++                        }
++                        onToggled: function (newValue) {
++                            createRoomView.createPasswordEnabledChangedByUser(newValue);
++                            if (newValue) {
++                                RoomManager.sendPassword = createRoomView.createPasswordDraft;
++                                Qt.callLater(function () {
++                                    if (createRoomPasswordInput)
++                                        createRoomPasswordInput.forceActiveFocus();
++                                });
++                            } else {
++                                createRoomView.createPasswordDraftChangedByUser(createRoomPasswordInput ? createRoomPasswordInput.text : createRoomView.createPasswordDraft);
++                                RoomManager.sendPassword = "";
++                            }
++                        }
++                    }
++
++                    ScrollingLabelComponent {
++                        text: createRoomView.createPasswordEnabled ? qsTr("已启用") : qsTr("未启用")
++                        color: ThemeManager.textMutedColor
++                        Layout.preferredWidth: 56
++                        Layout.alignment: Qt.AlignVCenter
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                    }
++
++                    TextField {
++                        id: createRoomPasswordInput
++                        Layout.fillWidth: true
++                        Layout.preferredHeight: 36
++                        visible: createRoomView.createPasswordEnabled
++                        enabled: createRoomView.createPasswordEnabled
++                        text: createRoomView.createPasswordDraft
++                        placeholderText: qsTr("请输入房间密码")
++                        echoMode: TextInput.Password
++                        verticalAlignment: TextInput.AlignVCenter
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                        color: ThemeManager.textColor
++                        selectByMouse: true
++                        selectedTextColor: ThemeManager.textHoverColor
++                        mouseSelectionMode: TextInput.SelectCharacters
++                        selectionColor: ThemeManager.accentSecondaryColor
++
++                        background: Rectangle {
++                            color: ThemeManager.alpha(ThemeManager.tertiaryColor, 0.3)
++                            radius: 4
++                            border.width: 1
++                            border.color: createRoomPasswordInput.activeFocus ? ThemeManager.accentColor : ThemeManager.borderColor
++                        }
++
++                        onTextChanged: {
++                            createRoomView.createPasswordDraftChangedByUser(text);
++                            if (createRoomView.createPasswordEnabled)
++                                RoomManager.sendPassword = text;
++                        }
++                    }
++
++                    Item {
++                        Layout.fillWidth: true
++                        Layout.preferredHeight: 36
++                        visible: !createRoomView.createPasswordEnabled
++                    }
++                }
++
++                Item {
++                    Layout.fillHeight: true
++                }
++            }
++
++            Rectangle {
++                Layout.fillHeight: true
++                Layout.topMargin: 10
++                Layout.bottomMargin: 10
++                width: 1
++                color: ThemeManager.borderMutedColor
++                opacity: 0.6
++            }
++
++            // --- 右侧限制 Flickable 区域 ---
++            Flickable {
++                id: rightFlickable
++                Layout.fillHeight: true
++                Layout.fillWidth: true
++                Layout.preferredWidth: 1
++                clip: true
++
++                contentHeight: rightColumnLayout.implicitHeight
++                contentWidth: width
++                boundsBehavior: Flickable.StopAtBounds
++                ScrollBar.vertical: CustomScrollBarComponent {}
++
++                ColumnLayout {
++                    id: rightColumnLayout
++                    width: parent.width
++                    spacing: 15
++
++                    RowLayout {
++                        Layout.fillWidth: true
++                        spacing: 12
++
++                        ScrollingLabelComponent {
++                            text: qsTr("条件限制")
++                            Layout.fillWidth: true
++                            color: ThemeManager.accentColor
++                            horizontalAlignment: Text.AlignLeft
++                            font.pixelSize: ThemeManager.fontSizeH4
++                            font.bold: true
++                        }
++
++                        VipLogoComponent {
++                            isVip: createRoomView.isVip
++                            detailTip: qsTr("修改此类限制条件需要房主拥有 VIP 权限")
++                        }
++                    }
++
++                    Item {
++                        Layout.fillWidth: true
++                        Layout.preferredWidth: 0
++                        Layout.preferredHeight: 36
++                        VipLimitedSwitchComponent {
++                            id: authSwitch
++                            anchors.fill: parent
++                            labelText: qsTr("仅允许已认证玩家加入")
++                            isVip: createRoomView.isVip
++                            checked: createRoomView.onlyAuthenticated
++                            detailTip: createRoomView.authConditionsDesc
++                            enabled: createRoomView.isVip
++
++                            onToggled: val => {
++                                if (enabled) {
++                                    createRoomView.onlyAuthenticatedChangedByUser(val);
++                                }
++                            }
++                        }
++
++                        VipMaskComponent {
++                            anchors.fill: parent
++                            isVip: createRoomView.isVip
++                            visible: !createRoomView.isVip
++                        }
++                    }
++
++                    Repeater {
++                        model: createRoomView.limitConfig
++                        delegate: RowLayout {
++                            Layout.fillWidth: true
++                            spacing: 12
++
++                            // 左侧 Label
++                            ScrollingLabelComponent {
++                                text: modelData.label
++                                color: createRoomView.isVip ? ThemeManager.textMutedColor : ThemeManager.textDisabledColor
++                                Layout.preferredWidth: 100
++                                Layout.fillWidth: false
++                                horizontalAlignment: Text.AlignRight
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeBody
++                                Layout.alignment: Qt.AlignRight
++                            }
++
++                            // 动态加载组件
++                            Loader {
++                                Layout.fillWidth: true
++                                Layout.preferredHeight: 36
++                                sourceComponent: modelData.options ? comboxComponent : numberComponent
++
++                                // --- 1. 数字输入组件逻辑修复 ---
++                                Component {
++                                    id: numberComponent
++                                    Item {
++                                        implicitWidth: scoreNumberComponent.implicitWidth
++                                        implicitHeight: scoreNumberComponent.implicitHeight
++
++                                            NumberInputComponent {
++                                            id: scoreNumberComponent
++                                            anchors.fill: parent
++                                            enabled: createRoomView.isVip
++                                            placeholderText: modelData.ph || ""
++                                            minValue: modelData.min || 0
++                                            maxValue: modelData.max || 9999
++                                            decimals: modelData.decimals || 0
++
++                                            Component.onCompleted: {
++                                                scoreNumberComponent.value = (createRoomView.readLimitFn ? createRoomView.readLimitFn(modelData.label) : 0);
++                                            }
++
++                                            Connections {
++                                                target: createRoomView
++                                                function onCurrentMinScoreChanged() {
++                                                    if (createRoomView.syncLimitInputFn) createRoomView.syncLimitInputFn(scoreNumberComponent, modelData.label);
++                                                }
++                                                function onMinGameTimeChanged() {
++                                                    if (createRoomView.syncLimitInputFn) createRoomView.syncLimitInputFn(scoreNumberComponent, modelData.label);
++                                                }
++                                                function onMinKdaChanged() {
++                                                    if (createRoomView.syncLimitInputFn) createRoomView.syncLimitInputFn(scoreNumberComponent, modelData.label);
++                                                }
++                                                function onMinGpmChanged() {
++                                                    if (createRoomView.syncLimitInputFn) createRoomView.syncLimitInputFn(scoreNumberComponent, modelData.label);
++                                                }
++                                                function onMinWinRateChanged() {
++                                                    if (createRoomView.syncLimitInputFn) createRoomView.syncLimitInputFn(scoreNumberComponent, modelData.label);
++                                                }
++                                                function onMaxEscapeRateChanged() {
++                                                    if (createRoomView.syncLimitInputFn) createRoomView.syncLimitInputFn(scoreNumberComponent, modelData.label);
++                                                }
++                                                function onMinParticipationChanged() {
++                                                    if (createRoomView.syncLimitInputFn) createRoomView.syncLimitInputFn(scoreNumberComponent, modelData.label);
++                                                }
++                                                function onMinSocialScoreChanged() {
++                                                    if (createRoomView.syncLimitInputFn) createRoomView.syncLimitInputFn(scoreNumberComponent, modelData.label);
++                                                }
++                                            }
++
++                                            onValueChanged: if (createRoomView.writeLimitFn) createRoomView.writeLimitFn(modelData.label, value)
++                                        }
++
++                                        VipMaskComponent {
++                                            anchors.fill: parent
++                                            isVip: createRoomView.isVip
++                                            visible: !createRoomView.isVip
++                                        }
++                                    }
++                                }
++
++                                // --- 2. 下拉框组件逻辑修复 ---
++                                Component {
++                                    id: comboxComponent
++                                    Item {
++                                        implicitWidth: rankComboxComponent.implicitWidth
++                                        implicitHeight: rankComboxComponent.implicitHeight
++
++                                        CustomComboBoxComponent {
++                                            id: rankComboxComponent
++                                            anchors.fill: parent
++                                            enabled: createRoomView.isVip
++                                            // 下拉展示组合称号，索引仍对应 options 权威代码
++                                            model: (modelData.label === qsTr("平台等级限制") && modelData.fullTitles) ? modelData.fullTitles : modelData.options
++                                            displayText: (modelData.label === qsTr("平台等级限制") && modelData.fullTitles && currentIndex >= 0 && currentIndex < modelData.fullTitles.length) ? modelData.fullTitles[currentIndex] : currentText
++
++                                            // 初始同步
++                                            Component.onCompleted: {
++                                                if (modelData.label === qsTr("平台等级限制")) {
++                                                    rankComboxComponent.currentIndex = createRoomView.currentRankIndex;
++                                                }
++                                            }
++
++                                            // 实时监听由积分计算出的等级索引并同步到 UI
++                                            Connections {
++                                                target: createRoomView
++                                                function onCurrentRankIndexChanged() {
++                                                    if (modelData.label === qsTr("平台等级限制")) {
++                                                        if (rankComboxComponent.currentIndex !== createRoomView.currentRankIndex) {
++                                                            rankComboxComponent.currentIndex = createRoomView.currentRankIndex;
++                                                        }
++                                                    }
++                                                }
++                                            }
++
++                                            // UI 操作 -> 同步到外部变量
++                                            onActivated: {
++                                                if (modelData.label === qsTr("平台等级限制")) {
++                                                    createRoomView.rankIndexChangedByUser(index);
++                                                }
++                                            }
++                                        }
++
++                                        VipMaskComponent {
++                                            anchors.fill: parent
++                                            isVip: createRoomView.isVip
++                                            visible: !createRoomView.isVip
++                                        }
++                                    }
++                                }
++                            }
++
++                            // 右侧单位
++                            ScrollingLabelComponent {
++                                text: modelData.unit
++                                color: ThemeManager.textDisabledColor
++                                horizontalAlignment: Text.AlignLeft
++                                Layout.preferredWidth: 36
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeBody
++                                Layout.alignment: Qt.AlignLeft
++                            }
++                        }
++                    }
++
++                    Item {
++                        Layout.preferredHeight: 20
++                    }
++                }
++            }
++        }
++
++        Row {
++            id: bottomBtnRow
++            anchors {
++                bottom: parent.bottom
++                bottomMargin: 30
++                horizontalCenter: parent.horizontalCenter
++            }
++            spacing: 30
++
++            RippleButtonComponent {
++                width: 300
++                height: 50
++                text: qsTr("取消")
++                btnColor: "transparent"
++                fontSize: ThemeManager.fontSizeBody
++                borderColor: ThemeManager.borderMutedColor
++                textColor: ThemeManager.textMutedColor
++                onClicked: createRoomView.close(false)
++            }
++
++            RippleButtonComponent {
++                id: confirmCreateBtn
++                width: 300
++                height: 50
++                text: RoomManager.isVersionSwitching ? qsTr("版本转换中...") : (RoomManager.isCreateProcessing ? qsTr("正在创建...") : qsTr("创建"))
++                btnColor: RoomManager.isVersionSwitching ? ThemeManager.accentSecondaryColor : ThemeManager.accentColor
++                fontSize: ThemeManager.fontSizeBody
++                borderColor: ThemeManager.accentColor
++                textColor: ThemeManager.textColor
++                enabled: !RoomManager.isCreateProcessing && !RoomManager.isVersionSwitching
++                needDelayEnableClick: true
++
++                Timer {
++                    id: safetyTimeoutTimer
++                    interval: 10000
++                    running: false
++                    repeat: false
++                    onTriggered: {
++                        if (RoomManager.isCreateProcessing) {
++                            console.log("⚠ 房间操作响应超时（10s），启动自动回滚程序");
++                            RoomManager.abortCreateFlow("QML::safetyTimeout");
++                            // AI/静默建房时可能没有打开创建弹窗（isCreating=false）且尚未进房，
++                            // 以前会跳过弹窗；这里始终提示，避免“无机器人/超时”时界面无反馈
++                            MessagePopupComponent.show(qsTr("服务器繁忙或暂无可用机器人，请稍后再试 / 切换服务器。"), MessageType.Error, true);
++                            if (RoomManager.isCreating || RoomManager.isInRoom || RoomManager.isOnHost) {
++                                console.log("🛑 正在清理残留的房间状态...");
++                                // 明确打上超时回滚标记！
++                                createRoomView.exitRoomRequested(NetworkManager.Flag_QmlTimeoutRollback);
++                            }
++                        }
++                    }
++                }
++
++                Connections {
++                    target: RoomManager
++
++                    function onIsCreateProcessingChanged() {
++                        if (RoomManager.isCreateProcessing) {
++                            console.log("⏱ [UI] 检测到开始创建，启动安全计时器");
++                            safetyTimeoutTimer.restart();
++                        } else {
++                            console.log("✅ [UI] 创建处理结束，停止安全计时器");
++                            safetyTimeoutTimer.stop();
++                        }
++                    }
++                }
++
++                onClicked: createRoomView.createRoomRequested()
++            }
++        }
++    }
++}
+diff --git a/components/room/FloatingPulseButton.qml b/components/room/FloatingPulseButton.qml
+new file mode 100644
+index 0000000..894d4bd
+--- /dev/null
++++ b/components/room/FloatingPulseButton.qml
+@@ -0,0 +1,54 @@
++import QtQuick 2.15
++import War3Launcher.ThemeManager 1.0
++
++Rectangle {
++    id: root
++
++    property string iconText: ""
++    property int iconPixelSize: ThemeManager.fontSizeH2
++    property color normalColor: ThemeManager.extraSecondaryColor
++    property color hoverColor: ThemeManager.backgroundHoverColor
++    property color borderNormalColor: ThemeManager.accentSecondaryColor
++    property real minOpacity: 0.7
++    property real maxOpacity: 1.0
++    property int pulseDuration: 1500
++
++    signal clicked()
++
++    width: 40
++    height: 40
++    radius: 6
++    color: pulseBtnMouse.containsMouse ? root.hoverColor : root.normalColor
++    border.color: root.borderNormalColor
++    border.width: 1
++
++    Text {
++        anchors.centerIn: parent
++        text: root.iconText
++        font.pixelSize: root.iconPixelSize
++    }
++
++    MouseArea {
++        id: pulseBtnMouse
++        anchors.fill: parent
++        hoverEnabled: true
++        cursorShape: Qt.PointingHandCursor
++        onClicked: root.clicked()
++    }
++
++    SequentialAnimation on opacity {
++        loops: Animation.Infinite
++        NumberAnimation {
++            from: root.minOpacity
++            to: root.maxOpacity
++            duration: root.pulseDuration
++            easing.type: Easing.InOutQuad
++        }
++        NumberAnimation {
++            from: root.maxOpacity
++            to: root.minOpacity
++            duration: root.pulseDuration
++            easing.type: Easing.InOutQuad
++        }
++    }
++}
+diff --git a/qml.qrc b/qml.qrc
+index 5fa8c78..955b745 100644
+--- a/qml.qrc
++++ b/qml.qrc
+@@ -12,6 +12,8 @@
+         <file>components/TopBarComponent.qml</file>
+         <file>components/MatchComponent.qml</file>
+         <file>components/RoomComponent.qml</file>
++        <file>components/room/FloatingPulseButton.qml</file>
++        <file>components/room/CreateRoomDialog.qml</file>
+         <file>components/SDRandomHeroComponent.qml</file>
+         <file>components/SettingsComponent.qml</file>
+         <file>components/settings/SettingsPathTab.qml</file>

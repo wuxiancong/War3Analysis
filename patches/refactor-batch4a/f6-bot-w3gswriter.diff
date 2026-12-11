@@ -1,0 +1,464 @@
+diff --git a/include/w3gswriter.h b/include/w3gswriter.h
+new file mode 100644
+index 0000000..c5b1a49
+--- /dev/null
++++ b/include/w3gswriter.h
+@@ -0,0 +1,93 @@
++#ifndef W3GSWRITER_H
++#define W3GSWRITER_H
++
++#include <QByteArray>
++#include <QDataStream>
++#include <QIODevice>
++#include <QString>
++#include <QtEndian>
++
++/**
++ * @brief Lightweight header-only W3GS packet builder (0xF7 + packetId + LE uint16 length).
++ *
++ * Writes the 4-byte W3GS header on construction with a 0 length placeholder and
++ * backfills the total packet size in little-endian order on finish().
++ */
++class W3GSWriter
++{
++public:
++    explicit W3GSWriter(quint8 packetId)
++        : m_out(&m_packet, QIODevice::WriteOnly)
++    {
++        m_out.setByteOrder(QDataStream::LittleEndian);
++        m_out << static_cast<quint8>(0xF7) << packetId << static_cast<quint16>(0);
++    }
++
++    W3GSWriter &writeU8(quint8 v)
++    {
++        m_out << v;
++        return *this;
++    }
++
++    W3GSWriter &writeU16(quint16 v)
++    {
++        m_out << v;
++        return *this;
++    }
++
++    W3GSWriter &writeU16BE(quint16 v)
++    {
++        m_out << static_cast<quint16>(qToBigEndian(v));
++        return *this;
++    }
++
++    W3GSWriter &writeU32(quint32 v)
++    {
++        m_out << v;
++        return *this;
++    }
++
++    W3GSWriter &writeRaw(const char *data, int len)
++    {
++        if (len > 0) {
++            m_out.writeRawData(data, len);
++        }
++        return *this;
++    }
++
++    W3GSWriter &writeRaw(const QByteArray &bytes)
++    {
++        return writeRaw(bytes.constData(), bytes.size());
++    }
++
++    W3GSWriter &writeCStringUtf8(const QString &s)
++    {
++        const QByteArray bytes = s.toUtf8();
++        writeRaw(bytes);
++        return writeU8(0);
++    }
++
++    W3GSWriter &writeCStringLocal8Bit(const QString &s)
++    {
++        const QByteArray bytes = s.toLocal8Bit();
++        writeRaw(bytes);
++        return writeU8(0);
++    }
++
++    QDataStream &stream() { return m_out; }
++    int size() const { return m_packet.size(); }
++
++    QByteArray finish()
++    {
++        const quint16 totalSize = static_cast<quint16>(m_packet.size());
++        m_packet[2] = static_cast<char>(totalSize & 0xFF);
++        m_packet[3] = static_cast<char>((totalSize >> 8) & 0xFF);
++        return m_packet;
++    }
++
++private:
++    QByteArray m_packet;
++    QDataStream m_out;
++};
++
++#endif // W3GSWRITER_H
+diff --git a/src/client_w3gs_codec.cpp b/src/client_w3gs_codec.cpp
+index 88c468f..5a01fcd 100644
+--- a/src/client_w3gs_codec.cpp
++++ b/src/client_w3gs_codec.cpp
+@@ -1,4 +1,5 @@
+ #include "client.h"
++#include "w3gswriter.h"
+ #include "war3bot.h"
+ #include "bnethash.h"
+ #include "bnetsrp3.h"
+@@ -72,28 +73,23 @@ QByteArray Client::createW3GSSlotInfoJoinPacket(quint8 playerID, const QHostAddr
+     // 这个包很重要，保留详细日志
+     LOG_CMD_JOIN("📦 [构建包] W3GS_SLOTINFOJOIN (0x04)");
+ 
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+     QByteArray slotData = serializeSlotData();
+     quint16 slotBlockSize = (quint16)slotData.size() + 6;
+ 
+-    out << (quint8)0xF7 << (quint8)0x04 << (quint16)0; // Header
+-    out << slotBlockSize;
+-    out.writeRawData(slotData.data(), slotData.size());
+-    out << (quint32)m_randomSeed << (quint8)m_layoutStyle << (quint8)m_gameSlots.size();
+-
+-    out << (quint8)playerID;
+-    out << (quint16)2 << (quint16)qToBigEndian(localPort);
+-    writeIpToStreamWithLog(out, externalIp);
+-    out << (quint32)0 << (quint32)0;
+-
++    W3GSWriter w(0x04);
++    w.writeU16(slotBlockSize)
++     .writeRaw(slotData)
++     .writeU32((quint32)m_randomSeed)
++     .writeU8((quint8)m_layoutStyle)
++     .writeU8((quint8)m_gameSlots.size())
++     .writeU8((quint8)playerID)
++     .writeU16(2)
++     .writeU16BE(localPort);
++    writeIpToStreamWithLog(w.stream(), externalIp);
++    w.writeU32(0).writeU32(0);
++
++    QByteArray packet = w.finish();
+     quint16 totalSize = (quint16)packet.size();
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << totalSize;
+ 
+     LOG_CMD_JOIN(QString("│   ├─ 📏 尺寸: 总长 %1 / 块长 %2").arg(totalSize).arg(slotBlockSize));
+     LOG_CMD_JOIN(QString("│   └─ 👤 专属: PID %1 (IP: %2)").arg(playerID).arg(externalIp.toString()));
+@@ -112,102 +108,48 @@ QByteArray Client::createW3GSSlotInfoJoinPacket(quint8 playerID, const QHostAddr
+ 
+ QByteArray Client::createW3GSRejectJoinPacket(RejectReason reason)
+ {
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // Header: F7 05 [Length]
+-    out << (quint8)0xF7 << (quint8)0x05 << (quint16)0;
+-
+-    out << (quint32)reason;
+-
+-    // 回填长度
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << (quint16)packet.size();
+-
+-    return packet;
++    W3GSWriter w(0x05);
++    w.writeU32((quint32)reason);
++    return w.finish();
+ }
+ 
+ QByteArray Client::createPlayerInfoPacket(quint8 pid, const QString& name,
+                                           const QHostAddress& externalIp, quint16 externalPort,
+                                           const QHostAddress& internalIp, quint16 internalPort)
+ {
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // 1. 写入 Header (长度稍后回填)
+-    out << (quint8)0xF7 << (quint8)0x06 << (quint16)0;
++    W3GSWriter w(0x06);
+ 
+     // 2. 写入 Id
+-    out << (quint32)2;  // Internal ID / P2P Key
+-    out << (quint8)pid;
++    w.writeU32(2)       // Internal ID / P2P Key
++     .writeU8(pid);
+ 
+     // 3. 写入玩家名字
+-    QByteArray nameBytes = name.toUtf8();
+-    out.writeRawData(nameBytes.data(), nameBytes.length());
+-    out << (quint8)0;   // Null terminator
++    w.writeCStringUtf8(name);
+ 
+-    out << (quint16)1;  // Unknown
++    w.writeU16(1);      // Unknown
+ 
+     // 4. 写入网络配置
+-    out << (quint16)2;
+-    out << (quint16)qToBigEndian(externalPort);
+-    writeIpToStreamWithLog(out, externalIp);
+-    out << (quint32)0 << (quint32)0;
+-
+-    out << (quint16)2;
+-    out << (quint16)qToBigEndian(internalPort);
+-    writeIpToStreamWithLog(out, internalIp);
+-    out << (quint32)0 << (quint32)0;
+-
+-    // 5. 回填包总长度
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << (quint16)packet.size();
++    w.writeU16(2).writeU16BE(externalPort);
++    writeIpToStreamWithLog(w.stream(), externalIp);
++    w.writeU32(0).writeU32(0);
+ 
+-    return packet;
++    w.writeU16(2).writeU16BE(internalPort);
++    writeIpToStreamWithLog(w.stream(), internalIp);
++    w.writeU32(0).writeU32(0);
++
++    return w.finish();
+ }
+ 
+ QByteArray Client::createW3GSPlayerLeftPacket(quint8 pid, LeaveReason reason)
+ {
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // Header: F7 07 [Length]
+-    out << (quint8)0xF7 << (quint8)0x07 << (quint16)0;
+-
+-    // Player ID (1 byte)
+-    out << (quint8)pid;
+-
+-    // Reason (4 bytes)
+-    // 0x01 = Remote Connection Closed (掉线)
+-    // 0x08 = Left the game (主动离开)
+-    // 0x0C = Kicked (被踢)
+-    out << (quint32)reason;
+-
+-    // 回填长度
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << (quint16)packet.size();
+-
+-    return packet;
++    W3GSWriter w(0x07);
++    // Player ID (1 byte), Reason (4 bytes): 0x01=掉线, 0x08=主动离开, 0x0C=被踢
++    w.writeU8(pid).writeU32((quint32)reason);
++    return w.finish();
+ }
+ 
+ QByteArray Client::createW3GSSlotInfoPacket()
+ {
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // 1. 写入 Header (长度稍后回填)
+-    out << (quint8)0xF7 << (quint8)0x09 << (quint16)0;
+-
+     // 2. 获取槽位数据 (包含 numSlots 和所有 slot 的 9字节数据)
+     // 注意：serializeSlotData 应该返回 [NumSlots(1)][Slot1(9)]...[SlotN(9)]
+     QByteArray slotData = serializeSlotData();
+@@ -215,24 +157,14 @@ QByteArray Client::createW3GSSlotInfoPacket()
+     // 长度 = slotData.size() + 4(Seed) + 1(Layout) + 1(NumPlayers)
+     quint16 internalDataLen = (quint16)slotData.size() + 6;
+ 
+-    // 3. 写入内部数据长度
+-    out << internalDataLen;
+-
+-    // 4. 写入槽位数据
+-    out.writeRawData(slotData.data(), slotData.size());
++    W3GSWriter w(0x09);
++    w.writeU16(internalDataLen)
++     .writeRaw(slotData)
++     .writeU32((quint32)m_randomSeed)       // 随机种子
++     .writeU8((quint8)m_layoutStyle)        // 布局样式
++     .writeU8((quint8)m_gameSlots.size());  // 槽位总数
+ 
+-    // 5. 写入随机种子、布局样式、槽位总数
+-    out << (quint32)m_randomSeed;                           // 随机种子
+-    out << (quint8)m_layoutStyle;                           // 布局样式
+-    out << (quint8)m_gameSlots.size();                      // 槽位总数
+-
+-    // 6. 回填包总长度
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << (quint16)packet.size();
+-
+-    return packet;
++    return w.finish();
+ }
+ 
+ QByteArray Client::createW3GSPlayerLoadedPacket(quint8 pid)
+@@ -314,41 +246,31 @@ QByteArray Client::createW3GSIncomingActionPacket(quint16 sendInterval)
+ 
+ QByteArray Client::createW3GSChatFromHostPacket(const QByteArray &rawBytes, quint8 senderPid, quint8 toPid, ChatFlag flag, quint32 extraData)
+ {
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // 1. Header
+-    out << (quint8)0xF7 << (quint8)0x0F << (quint16)0;
++    W3GSWriter w(0x0F);
+ 
+     // 2. Body
+-    out << (quint8)1;
+-    out << (quint8)toPid;
+-    out << (quint8)senderPid;
+-    out << (quint8)flag;
++    w.writeU8(1)
++     .writeU8(toPid)
++     .writeU8(senderPid)
++     .writeU8((quint8)flag);
+ 
+     switch (flag) {
+     case TeamChange:
+     case ColorChange:
+     case RaceChange:
+     case HandicapChange:
+-        out << (quint8)(extraData & 0xFF);
++        w.writeU8((quint8)(extraData & 0xFF));
+         break;
+     case Scope:
+-        out << (quint32)extraData;
++        w.writeU32(extraData);
+         break;
+     default: break; // Message has no extra
+     }
+ 
+-    out.writeRawData(rawBytes.data(), rawBytes.length());
+-    out << (quint8)0;
++    w.writeRaw(rawBytes).writeU8(0);
+ 
+     // 3. Length
+-    quint16 totalSize = (quint16)packet.size();
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << totalSize;
++    QByteArray packet = w.finish();
+ 
+     // 格式化 Hex 用于日志
+     QString hexPreview = QString(rawBytes.toHex().toUpper());
+@@ -365,35 +287,26 @@ QByteArray Client::createW3GSMapCheckPacket()
+ {
+     LOG_INFO("📦 [构建包] W3GS_MAPCHECK (0x3D)");
+ 
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    out << (quint8)0xF7 << (quint8)0x3D << (quint16)0;
+-    out << (quint32)1; // Unknown
++    W3GSWriter w(0x3D);
++    w.writeU32(1); // Unknown
+ 
+     QString mapPath = "Maps\\Download\\" + m_war3Map.getMapName();
+-    out.writeRawData(mapPath.toLocal8Bit().data(), mapPath.toLocal8Bit().length());
+-    out << (quint8)0;
++    w.writeCStringLocal8Bit(mapPath);
+ 
+     quint32 fileSize = m_war3Map.getMapSize();
+     quint32 fileInfo = m_war3Map.getMapInfo();
+     quint32 fileCRC  = m_war3Map.getMapCRC();
+     QByteArray sha1 = m_war3Map.getMapSHA1Bytes();
+ 
+-    out << fileSize << fileInfo << fileCRC;
++    w.writeU32(fileSize).writeU32(fileInfo).writeU32(fileCRC);
+ 
+     if (sha1.size() != 20) {
+         LOG_INFO(QString("│   ├─ ⚠ SHA1 长度异常 (%1) -> 补零").arg(sha1.size()));
+         sha1.resize(20);
+     }
+-    out.writeRawData(sha1.data(), 20);
++    w.writeRaw(sha1.constData(), 20);
+ 
+-    quint16 totalSize = (quint16)packet.size();
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << totalSize;
++    QByteArray packet = w.finish();
+ 
+     QString sha1Hex = sha1.toHex().toUpper();
+     LOG_INFO(QString("│   ├─ 📊 参数: Size=%1 | CRC=0x%2").arg(fileSize).arg(QString::number(fileCRC, 16).toUpper()));
+@@ -404,24 +317,10 @@ QByteArray Client::createW3GSMapCheckPacket()
+ 
+ QByteArray Client::createW3GSStartDownloadPacket(quint8 fromPid)
+ {
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // Header: F7 3F [Len]
+-    out << (quint8)0xF7 << (quint8)0x3F << (quint16)0;
+-    // (UINT32) Unknown
+-    out << (quint32)1;
+-
+-    // (UINT8) Player number
+-    out << (quint8)fromPid;
+-
+-    QDataStream lenStream(&packet, QIODevice::ReadWrite);
+-    lenStream.setByteOrder(QDataStream::LittleEndian);
+-    lenStream.skipRawData(2);
+-    lenStream << (quint16)packet.size();
+-
+-    return packet;
++    W3GSWriter w(0x3F);
++    w.writeU32(1)       // (UINT32) Unknown
++     .writeU8(fromPid); // (UINT8) Player number
++    return w.finish();
+ }
+ 
+ QByteArray Client::createW3GSMapPartPacket(quint8 toPid, quint8 fromPid, quint32 offset, const QByteArray &chunkData)
+@@ -432,27 +331,16 @@ QByteArray Client::createW3GSMapPartPacket(quint8 toPid, quint8 fromPid, quint32
+     quint32 finalCrc = static_cast<quint32>(zCrc);
+ 
+     // 2. 构建数据包
+-    QByteArray packet;
+-    QDataStream out(&packet, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // 包头 (Header)
+-    out << (quint8)0xF7 << (quint8)0x43 << (quint16)0;
+-
+-    // 协议字段 (Fields)
+-    out << (quint8)toPid;      // 目标 PID
+-    out << (quint8)fromPid;    // 来源 PID (主机)
+-    out << (quint32)1;         // Unknown (固定为 1)
+-    out << (quint32)offset;    // 当前分片的偏移量
+-    out << (quint32)finalCrc;  // 数据内容的 CRC32
+-
+-    if (chunkData.size() > 0) {
+-        out.writeRawData(chunkData.constData(), chunkData.size());
+-    }
++    W3GSWriter w(0x43);
++    w.writeU8(toPid)        // 目标 PID
++     .writeU8(fromPid)      // 来源 PID (主机)
++     .writeU32(1)           // Unknown (固定为 1)
++     .writeU32(offset)      // 当前分片的偏移量
++     .writeU32(finalCrc)    // 数据内容的 CRC32
++     .writeRaw(chunkData);
+ 
+     // 3. 回填包长度
+-    out.device()->seek(2);
+-    out << (quint16)packet.size();
++    QByteArray packet = w.finish();
+ 
+     // 调试输出
+     if (offset == 1442) {

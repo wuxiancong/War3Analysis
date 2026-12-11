@@ -1,0 +1,5277 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 84f6758..273cba3 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -537,6 +537,8 @@ set(PROJECT_SOURCES
+     managers/CaptchaManager.cpp
+     managers/NetworkManager.h
+     managers/NetworkManager.cpp
++    managers/NetworkManager_Turn.cpp
++    managers/NetworkManager_Ipc.cpp
+     managers/UpdatesManager.h
+     managers/UpdatesManager.cpp
+     managers/VersionManager.h
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index c57fc8b..3fc42c2 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -8588,2554 +8588,144 @@ void NetworkManager::onGlobalConstStringDumpTimeout() {
+ 
+ // ==================== IPC 复杂逻辑  ====================
+ 
+-void NetworkManager::dispatchIpcBufferMessage(const MessageSlot &messageSlot,
+-                                              const QString &userName,
+-                                              const QString &clientId) {
+-  PERF_FUNCTION();
+-  PERF_PARAMETER("IpcMessageType", ipcMessageTypeToString(messageSlot.type));
+-  PERF_PARAMETER("payloadSizeBytes", QString::number(messageSlot.size));
+-  PERF_PARAMETER("hasUserName", userName.isEmpty() ? QStringLiteral("false")
+-                                                   : QStringLiteral("true"));
+-  PERF_PARAMETER("hasClientId", clientId.isEmpty() ? QStringLiteral("false")
+-                                                   : QStringLiteral("true"));
+-  if (messageSlot.type == MSG_TYPE_EMPTY) {
+-    return;
+-  }
+-
+-  // 基础长度校验
+-  if (messageSlot.size > MAX_IPC_PACKET_SIZE) {
+-    DebugHelper::recordTreeLog(
+-        "ipc_message",
+-        QString("❌ [IPC 错误] 非法包大小: %1 字节 | 类型: %2 (已丢弃)")
+-            .arg(messageSlot.size)
+-            .arg(ipcMessageTypeToString(messageSlot.type)),
+-        0, true);
+-    return;
+-  }
+-
+-  // 处理消息
+-  switch (messageSlot.type) {
+-  case MSG_TYPE_CONNECT_REQUEST: {
+-    DebugHelper::recordTreeLog(
+-        "ipc_message",
+-        QString("┌─ 🔌 [IPC] 收到 DLL 连接握手请求 | Socket: %1")
+-            .arg(messageSlot.socket),
+-        0);
+-    DebugHelper::recordTreeLog(
+-        "ipc_message",
+-        QString("├─ ℹ 地址结构体长度: %1 字节").arg(messageSlot.size), 1);
+-
+-    if (messageSlot.size >= sizeof(sockaddr_in)) {
+-      const sockaddr_in &address = messageSlot.payload.addr;
+-      QHostAddress targetAddress(ntohl(address.sin_addr.s_addr));
+-      DebugHelper::recordTreeLog("ipc_message",
+-                                 QString("└─ 📍 目标解析端点: %1:%2")
+-                                     .arg(targetAddress.toString())
+-                                     .arg(ntohs(address.sin_port)),
+-                                 0, true);
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          "ipc_message", "└─ ⚠ 目标地址结构体长度不足，无法解析 IPv4 端点", 0,
+-          true);
+-    }
+-    break;
+-  }
+-
+-  case MSG_TYPE_PACKET_TO_LAUNCHER: {
+-    QByteArray gameData(messageSlot.payload.data, messageSlot.size);
+-
+-    DebugHelper::recordTreeLog(
+-        "ipc_message",
+-        QString("┌─ 🎮 [IPC] 收到游戏数据包 (MSG_TYPE_PACKET_TO_LAUNCHER) | "
+-                "Socket: %1 | 长度: %2 字节")
+-            .arg(messageSlot.socket)
+-            .arg(gameData.size()),
+-        0);
+-
+-    // 确保包头是 0xFF，且长度至少包含 Header(4) + Fixed(24) = 28字节
+-    if (gameData.size() >= 28 &&
+-        static_cast<unsigned char>(gameData[0]) == 0xFF) {
+-      unsigned char packetId = static_cast<unsigned char>(gameData[1]);
+-
+-      if (packetId == 0x0F) { // SID_CHATEVENT
+-        QDataStream stream(gameData);
+-        stream.setByteOrder(QDataStream::LittleEndian);
+-        stream.skipRawData(4);
+-
+-        quint32 eventId, flags, ping, ipInt, accNum, authority;
+-        stream >> eventId >> flags >> ping >> ipInt >> accNum >> authority;
+-        QHostAddress ipAddr(ipInt);
+-
+-        int offset = 28;
+-        auto extractString = [&](int &startOffset) -> QString {
+-          if (startOffset >= gameData.size())
+-            return QString();
+-          int end = gameData.indexOf('\0', startOffset);
+-          if (end == -1)
+-            return QString();
+-          QByteArray strBytes = gameData.mid(startOffset, end - startOffset);
+-          startOffset = end + 1;
+-          return QString::fromUtf8(strBytes);
+-        };
+-
+-        QString user = extractString(offset);
+-        QString text = extractString(offset);
+-
+-        DebugHelper::recordTreeLog(
+-            "ipc_message", "├─ 🔍 [SID_CHATEVENT] 检测到聊天事件报文", 1);
+-        DebugHelper::recordTreeLog(
+-            "ipc_message",
+-            QString("├─ EventID: 0x%1 | Flags: 0x%2 | Ping: %3 ms | IP: %4")
+-                .arg(eventId, 2, 16, QLatin1Char('0'))
+-                .arg(flags, 8, 16, QLatin1Char('0'))
+-                .arg(ping)
+-                .arg(ipAddr.toString()),
+-            1);
+-        DebugHelper::recordTreeLog(
+-            "ipc_message",
+-            QString("└─ 👤 发言玩家: %1 | 💬 文本: \"%2\"").arg(user, text), 0,
+-            true);
+-
+-        if (text.startsWith("/")) {
+-          // 不处理，由游戏内部处理
+-          // handleChatCommand(text, user);
+-        }
+-      } else {
+-        DebugHelper::recordTreeLog("ipc_message",
+-                                   QString("└─ ℹ 其他类型数据包 ID: 0x%1")
+-                                       .arg(packetId, 2, 16, QLatin1Char('0'))
+-                                       .toUpper(),
+-                                   0, true);
+-      }
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          "ipc_message",
+-          QString("└─ 📒 数据 Hex: %1")
+-              .arg(QString(gameData.left(32).toHex(' ').toUpper())),
+-          0, true);
+-    }
+-    break;
+-  }
+-
+-  case MSG_TYPE_CMD_CREATE_GAME: {
+-    if (messageSlot.size > 0) {
+-      QString text =
+-          QString::fromUtf8(messageSlot.payload.data, messageSlot.size)
+-              .trimmed();
+-      DebugHelper::recordTreeLog(
+-          "room_command",
+-          QString("🎮 [IPC Buffer] 收到建房指令: %1 (操作者: %2)")
+-              .arg(text, userName),
+-          0, true);
+-
+-      // 来源：IPC 消息触发建房
+-      handleChatCommand(text, userName, "IPC Message Create Game");
+-      m_lastHostUserName = userName;
+-      m_lastHostCommand = text;
+-    }
+-    break;
+-  }
+-
+-  case MSG_TYPE_CMD_UNHOST: {
+-    DebugHelper::recordTreeLog(
+-        "room_command",
+-        QString("🔍 [IPC Buffer] 收到取消房间指令 (操作者: %1)").arg(userName),
+-        0, true);
+-    // 来源：IPC 消息触发解散
+-    handleChatCommand("/unhost", userName, "IPC Message Unhost Game",
+-                      Flag_IpcUnhost);
+-    m_lastHostCommand.clear();
+-    break;
+-  }
+-
+-  case MSG_TYPE_CMD_SWAP: {
+-    if (messageSlot.size >= 2) {
+-      int s1 = static_cast<int>(messageSlot.payload.data[0]);
+-      int s2 = static_cast<int>(messageSlot.payload.data[1]);
+-      QString swapCmd = QString("/swap %1 %2").arg(s1).arg(s2);
+-      DebugHelper::recordTreeLog(
+-          "room_command",
+-          QString("🔄 [IPC Buffer] 收到交换位置指令: %1 (操作者: %2)")
+-              .arg(swapCmd, userName),
+-          0, true);
+-      // 来源：IPC 消息触发换位
+-      handleChatCommand(swapCmd, userName, "IPC Message Swap Slots");
+-    }
+-    break;
+-  }
+-
+-  case MSG_TYPE_CMD_SWAPSELF: {
+-    DebugHelper::recordTreeLog(
+-        "room_command",
+-        QString("🔄 [IPC Buffer] 收到刷新个人状态指令 (操作者: %1)")
+-            .arg(userName),
+-        0, true);
+-    // 来源：IPC 消息触发刷新自身状态
+-    handleChatCommand("/swapself", userName, "IPC Message Swap Self");
+-    break;
+-  }
+-
+-  case MSG_TYPE_CMD_READY: {
+-    DebugHelper::recordTreeLog(
+-        "room_command",
+-        QString("✅ [IPC Buffer] 收到准备指令 (操作者: %1)").arg(userName), 0,
+-        true);
+-    // 来源：IPC 消息触发准备
+-    handleChatCommand("/ready", userName, "IPC Message Ready");
+-    break;
+-  }
+-
+-  case MSG_TYPE_CMD_UNREADY: {
+-    DebugHelper::recordTreeLog(
+-        "room_command",
+-        QString("🛑 [IPC Buffer] 收到取消准备指令 (操作者: %1)").arg(userName),
+-        0, true);
+-    // 来源：IPC 消息触发取消准备
+-    handleChatCommand("/unready", userName, "IPC Message Unready");
+-    break;
+-  }
+-
+-  case MSG_TYPE_CMD_KICK: {
+-    QString target =
+-        QString::fromUtf8(messageSlot.payload.data, messageSlot.size).trimmed();
+-    if (!target.isEmpty()) {
+-      DebugHelper::recordTreeLog(
+-          "room_command",
+-          QString("👢 [IPC Buffer] 收到踢人指令 | 目标: %1 (操作者: %2)")
+-              .arg(target, userName),
+-          0, true);
+-      // 来源：IPC 消息触发踢人
+-      handleChatCommand("/kick " + target, userName, "IPC Message Kick Player");
+-    }
+-    break;
+-  }
+-
+-  case MSG_TYPE_CMD_BAN: {
+-    QString target =
+-        QString::fromUtf8(messageSlot.payload.data, messageSlot.size).trimmed();
+-    if (!target.isEmpty()) {
+-      DebugHelper::recordTreeLog(
+-          "room_command",
+-          QString("🚫 [IPC Buffer] 收到封禁指令 | 目标: %1 (操作者: %2)")
+-              .arg(target, userName),
+-          0, true);
+-      // 来源：IPC 消息触发封禁
+-      handleChatCommand("/ban " + target, userName, "IPC Message Ban Player");
+-    }
+-    break;
+-  }
+-
+-  case MSG_TYPE_CMD_LEAVE: {
+-    DebugHelper::recordTreeLog(
+-        "room_command",
+-        QString("🚪 [IPC Buffer] 收到离开房间指令 (操作者: %1)").arg(userName),
+-        0, true);
+-
+-    handleChatCommand("/leave", userName, "User Clicked Leave", Flag_IpcLeave);
+-
+-    RoomManager::instance().cleanup();
+-    GameManager::instance().cleanup();
+-    resetLaunchingState();
+-    break;
+-  }
+-
+-  case MSG_TYPE_CMD_LATENCY: {
+-    QString valueText =
+-        QString::fromUtf8(messageSlot.payload.data, messageSlot.size).trimmed();
+-    QString latencyCmd = valueText.isEmpty()
+-                             ? QStringLiteral("/latency")
+-                             : QStringLiteral("/latency %1").arg(valueText);
+-    DebugHelper::recordTreeLog(
+-        "room_command",
+-        QString("⏱ [IPC Buffer] 收到游戏内延迟指令: %1 (操作者: %2)")
+-            .arg(latencyCmd, userName),
+-        0, true);
+-    handleChatCommand(latencyCmd, userName, "IPC Message Game Latency");
+-    break;
+-  }
+-
+-  case MSG_TYPE_CMD_BOT: {
+-    DebugHelper::recordTreeLog(
+-        "room_command",
+-        QString("🤖 [IPC Buffer] 收到单独 /bot 查询 (操作者: %1)").arg(userName),
+-        0, true);
+-    replyBotStatusQuery(QStringLiteral("IPC Message Game Bot Query"), false);
+-    break;
+-  }
+-
+-  case MSG_TYPE_CMD_BOTS: {
+-    DebugHelper::recordTreeLog(
+-        "room_command",
+-        QString("🤖 [IPC Buffer] 收到单独 /bots 查询 (操作者: %1)").arg(userName),
+-        0, true);
+-    replyBotStatusQuery(QStringLiteral("IPC Message Game Bots Query"), true);
+-    break;
+-  }
+-
+-  case MSG_TYPE_CMD_START: {
+-    DebugHelper::recordTreeLog(
+-        "room_command",
+-        QString("⚔ [IPC Buffer] 收到开始游戏指令 (操作者: %1)").arg(userName),
+-        0, true);
+-    // 来源：IPC 消息触发开始游戏
+-    handleChatCommand("/start", userName, "IPC Message Start Game");
+-    break;
+-  }
+-
+-  case MSG_TYPE_PRE_JOIN_ROOM: {
+-    if (messageSlot.size >= 128) {
+-      QString joinUserName =
+-          QString::fromUtf8(messageSlot.payload.data, 32).trimmed();
+-      QString joinRoomName =
+-          QString::fromUtf8(messageSlot.payload.data + 32, 32).trimmed();
+-      QString joinClientId =
+-          QString::fromUtf8(messageSlot.payload.data + 64, 64).trimmed();
+-
+-      // war3 游戏内自行进房 = 玩家发起的新进房，解除离房守卫（玩家操作优先）
+-      RoomManager::instance().clearLeftRoomGuard(
+-          QStringLiteral("Ipc Msg Pre Join Room"));
+-      RoomManager::instance().setUserName(joinUserName,
+-                                          "Ipc Msg Pre Join Room");
+-      RoomManager::instance().setRoomName(joinRoomName,
+-                                          "Ipc Msg Pre Join Room");
+-      RoomManager::instance().setJoinSource(RoomManager::War3Client,
+-                                            "Ipc Msg Pre Join Room");
+-
+-      const QString logFile = "room_pre_join";
+-      DebugHelper::recordTreeLog(
+-          logFile, "┌─ 🛡 [IPC Buffer] 触发预加入报备 (PreJoin)", 0);
+-      DebugHelper::recordTreeLog(logFile,
+-                                 QString("├─ 👤 玩家: %1 | 🏠 房间: %2")
+-                                     .arg(joinUserName, joinRoomName),
+-                                 1);
+-      DebugHelper::recordTreeLog(
+-          logFile, QString("└─ 🆔 客户端: %1").arg(joinClientId), 0, true);
+-
+-      sendPreJoinRoom(joinUserName, joinRoomName, "", joinClientId,
+-                      RoomManager::War3Client,
+-                      "NetworkManager::dispatchIpcBufferMessage");
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          "room_pre_join",
+-          QString("❌ [IPC Buffer] 预加入报备包长度不足: %1 字节 (需 >= 128)")
+-              .arg(messageSlot.size),
+-          0, true);
+-    }
+-    break;
+-  }
+-
+-  case MSG_TYPE_ROOM_NAME_CHANGED: {
+-    if (messageSlot.size > 0) {
+-      QString newName =
+-          QString::fromUtf8(messageSlot.payload.data, messageSlot.size)
+-              .trimmed();
+-
+-      if (!newName.isEmpty()) {
+-        RoomManager::instance().setRoomName(newName,
+-                                            "Ipc Msg Room Name Changed");
+-        DebugHelper::recordTreeLog(
+-            "room_name",
+-            QString("🏠 [IPC Buffer] 房名已完成校准更新: [%1]").arg(newName), 0,
+-            true);
+-      } else {
+-        DebugHelper::recordTreeLog(
+-            "room_name", "⚠ [IPC Buffer] 收到空的房名更新通知，已忽略", 0,
+-            true);
+-      }
+-    }
+-    break;
+-  }
+-
+-  case MSG_TYPE_GAME_MODE_CHANGED: {
+-    if (messageSlot.size >= sizeof(GameMode)) {
+-      GameMode newMode = GameMode::NM;
+-      memcpy(&newMode, messageSlot.payload.data, sizeof(GameMode));
+-      QString modeShortString = gameModeToShortString(newMode);
+-      // 以 DLL 检测结果为准，写入 runtimeMode；ComboBox 的 selectedMode 保持建房选择
+-      RoomManager::instance().setGameMode(modeShortString,
+-                                          "Ipc Msg Game Mode Changed");
+-      QString modeString = gameModeToString(newMode);
+-      const QString normalizedMode = modeShortString.trimmed().toUpper();
+-      DebugHelper::recordTreeLog(
+-          "game_mode",
+-          QString("🎮 [IPC Buffer] DLL模式校准: [%1] → runtime=%2 (已排队同步至 RoomManager)")
+-              .arg(modeString, normalizedMode),
+-          0, true);
+-      // 非 NM 时清掉阵营英雄池，避免 AP 误闪 NM 后残留池干扰
+-      if (newMode != GameMode::NM) {
+-        QMetaObject::invokeMethod(&GameManager::instance(), "clearNmTeamHeroPool",
+-                                  Qt::QueuedConnection);
+-      }
+-      if (newMode == GameMode::SD) {
+-        QMetaObject::invokeMethod(&GameManager::instance(),
+-                                  "notifySdHeroPickStarted",
+-                                  Qt::QueuedConnection);
+-      } else if (newMode == GameMode::AR) {
+-        QMetaObject::invokeMethod(&GameManager::instance(),
+-                                  "notifyArHeroDisplayStarted",
+-                                  Qt::QueuedConnection);
+-      }
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          "game_mode",
+-          QString("❌ [IPC 错误] 收到游戏模式更新包，但数据大小不足: %1 字节")
+-              .arg(messageSlot.size),
+-          0, true);
+-    }
+-    break;
+-  }
+-
+-  case MSG_TYPE_REPLACE_SLOT: {
+-    DebugHelper::recordTreeLog(
+-        "replace_slot",
+-        QString("🔄 [IPC Buffer] 捕获到替换槽位信号 (用户: %1 | ClientId: %2)")
+-            .arg(userName, clientId),
+-        0, true);
+-    sendReplaceSlot(userName, clientId);
+-    break;
+-  }
+-
+-  case MSG_TYPE_FIRST_PICK_TEAM_SYNC: {
+-    int firstPickTeam = 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (sharedData) {
+-      firstPickTeam = static_cast<int>(sharedData->firstPickTeam);
+-    }
+-
+-    QString teamName =
+-        (firstPickTeam == 1 ? "近卫"
+-                            : (firstPickTeam == 2 ? "天灾" : "未确定"));
+-
+-    DebugHelper::recordTreeLog("hero_pick_first_team_sync",
+-                               QString("🛡 [IPC] 先手阵营同步 | 阵营: %1 (%2)")
+-                                   .arg(firstPickTeam)
+-                                   .arg(teamName),
+-                               0, true);
+-
+-    QMetaObject::invokeMethod(&GameManager::instance(),
+-                              "notifyFirstPickTeamChanged",
+-                              Qt::QueuedConnection, Q_ARG(int, firstPickTeam));
+-    break;
+-  }
+-
+-  case MSG_TYPE_PICK_TIMER_SYNC: {
+-    int seconds = 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (sharedData) {
+-      seconds = static_cast<int>(sharedData->pickHeroRemaining1);
+-    }
+-
+-    DebugHelper::recordTreeLog(
+-        "hero_wait_sync", QString("⏱ [IPC] 选择剩余秒数同步: %1s").arg(seconds),
+-        0, true);
+-
+-    QMetaObject::invokeMethod(&GameManager::instance(),
+-                              "notifyPickHeroRemaining1Changed",
+-                              Qt::QueuedConnection, Q_ARG(int, seconds));
+-    break;
+-  }
+-
+-  case MSG_TYPE_TURN_TIMER_SYNC: {
+-    int seconds = 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (sharedData) {
+-      seconds = static_cast<int>(sharedData->pickHeroRemaining2);
+-    }
+-
+-    DebugHelper::recordTreeLog(
+-        "hero_wait_sync", QString("⏱ [IPC] 轮选剩余秒数同步: %1s").arg(seconds),
+-        0, true);
+-
+-    QMetaObject::invokeMethod(&GameManager::instance(),
+-                              "notifyPickHeroRemaining2Changed",
+-                              Qt::QueuedConnection, Q_ARG(int, seconds));
+-    break;
+-  }
+-
+-  case MSG_TYPE_SYNC_CM_DRAFT_TIMER: {
+-    if (messageSlot.size < sizeof(CmDraftTimerSyncPayload)) {
+-      DebugHelper::recordTreeLog("cm_draft_timer",
+-                                 "❌ [IPC] CM计时同步包长度不足", 0, true);
+-      break;
+-    }
+-
+-    const auto *payload = reinterpret_cast<const CmDraftTimerSyncPayload *>(
+-        messageSlot.payload.data);
+-    if (payload->timerKind != CM_DRAFT_TIMER_PY0 &&
+-        payload->timerKind != CM_DRAFT_TIMER_PX0) {
+-      DebugHelper::recordTreeLog(
+-          "cm_draft_timer",
+-          QString("❌ [IPC] CM计时类型无效: %1").arg(payload->timerKind), 0,
+-          true);
+-      break;
+-    }
+-    if ((payload->timerKind == CM_DRAFT_TIMER_PY0 && payload->teamIndex != 0) ||
+-        (payload->timerKind == CM_DRAFT_TIMER_PX0 &&
+-         (payload->teamIndex == 0 || payload->teamIndex >= MAX_TEAM))) {
+-      DebugHelper::recordTreeLog(
+-          "cm_draft_timer",
+-          QString("❌ [IPC] CM计时队伍索引无效: %1").arg(payload->teamIndex), 0,
+-          true);
+-      break;
+-    }
+-
+-    if (payload->remainingSeconds >
+-        static_cast<uint32_t>(std::numeric_limits<int>::max())) {
+-      DebugHelper::recordTreeLog("cm_draft_timer",
+-                                 QString("❌ [IPC] CM计时值超出可显示范围: %1")
+-                                     .arg(payload->remainingSeconds),
+-                                 0, true);
+-      break;
+-    }
+-
+-    QMetaObject::invokeMethod(
+-        &GameManager::instance(), "notifyCmDraftTimerChanged",
+-        Qt::QueuedConnection, Q_ARG(int, static_cast<int>(payload->timerKind)),
+-        Q_ARG(int, static_cast<int>(payload->teamIndex)),
+-        Q_ARG(int, static_cast<int>(payload->remainingSeconds)));
+-    break;
+-  }
+-
+-  case MSG_TYPE_SYNC_CM_DRAFT_PHASE: {
+-    if (messageSlot.size < sizeof(CmDraftPhaseSyncPayload)) {
+-      DebugHelper::recordTreeLog("cm_draft_phase",
+-                                 "❌ [IPC] CM阶段同步包长度不足", 0, true);
+-      break;
+-    }
+-
+-    const auto *payload = reinterpret_cast<const CmDraftPhaseSyncPayload *>(
+-        messageSlot.payload.data);
+-    const bool isReset =
+-        payload->round == 0 && payload->phase == CM_DRAFT_PHASE_UNKNOWN;
+-    const bool isValidPhase = payload->phase == CM_DRAFT_PHASE_BAN ||
+-                              payload->phase == CM_DRAFT_PHASE_PICK;
+-    if (!isReset &&
+-        (payload->round < 1 || payload->round > 3 || !isValidPhase)) {
+-      DebugHelper::recordTreeLog(
+-          "cm_draft_phase",
+-          QString("❌ [IPC] CM轮次/阶段无效: round=%1, phase=%2")
+-              .arg(payload->round)
+-              .arg(payload->phase),
+-          0, true);
+-      break;
+-    }
+-
+-    QMetaObject::invokeMethod(&GameManager::instance(),
+-                              "notifyCmDraftPhaseChanged", Qt::QueuedConnection,
+-                              Q_ARG(int, static_cast<int>(payload->round)),
+-                              Q_ARG(int, static_cast<int>(payload->phase)));
+-    break;
+-  }
+-
+-  case MSG_TYPE_SYNC_CM_DRAFT_TURN_STATE: {
+-    if (messageSlot.size != sizeof(CmDraftTurnStateSyncPayload)) {
+-      DebugHelper::recordTreeLog(
+-          "cm_draft_phase",
+-          QString("❌ [IPC] CM行动队伍通知长度无效: %1").arg(messageSlot.size),
+-          0, true);
+-      break;
+-    }
+-
+-    const auto *payload = reinterpret_cast<const CmDraftTurnStateSyncPayload *>(
+-        messageSlot.payload.data);
+-    if (payload->turnState > 3) {
+-      DebugHelper::recordTreeLog(
+-          "cm_draft_phase",
+-          QString("❌ [IPC] CM行动队伍状态无效: %1").arg(payload->turnState), 0,
+-          true);
+-      break;
+-    }
+-
+-    QMetaObject::invokeMethod(&GameManager::instance(),
+-                              "notifyCmDraftTurnStateChanged",
+-                              Qt::QueuedConnection);
+-    break;
+-  }
+-
+-  case MSG_TYPE_SYNC_CM_DRAFT_HERO_LIST: {
+-    if (messageSlot.size != 0) {
+-      DebugHelper::recordTreeLog(
+-          "cm_draft_hero_lists",
+-          QString("❌ [IPC] CM英雄列表通知载荷长度无效: %1")
+-              .arg(messageSlot.size),
+-          0, true);
+-      break;
+-    }
+-
+-    DebugHelper::recordTreeLog(
+-        "cm_draft_hero_lists",
+-        "📋 [IPC] CM英雄禁用/选择列表已更新，通知界面刷新", 0, true);
+-    QMetaObject::invokeMethod(&GameManager::instance(),
+-                              "notifyCmDraftHeroListsChanged",
+-                              Qt::QueuedConnection);
+-    break;
+-  }
+-
+-  case MSG_TYPE_TURN_ROUND_SYNC: {
+-    int round = 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (sharedData) {
+-      round = static_cast<int>(sharedData->currentRound);
+-    }
+-
+-    DebugHelper::recordTreeLog(
+-        "hero_pick_turn_round_sync",
+-        QString("🔄 [IPC] 选人环境轮次同步 | 轮次: %1").arg(round), 0, true);
+-
+-    QMetaObject::invokeMethod(&GameManager::instance(), "notifTurnRoundChanged",
+-                              Qt::QueuedConnection, Q_ARG(int, round));
+-    break;
+-  }
+-
+-  case MSG_TYPE_HERO_POOL_RANDOM_SYNC: {
+-    if (messageSlot.size < sizeof(IndexOrValuePayload)) {
+-      DebugHelper::recordTreeLog("hero_pool_random_sync",
+-                                 "❌ [IPC] RD池随机英雄同步包长度不足", 0,
+-                                 true);
+-      break;
+-    }
+-
+-    const auto *payload =
+-        reinterpret_cast<const IndexOrValuePayload *>(messageSlot.payload.data);
+-    int slotIndex = payload->index;
+-    int heroIndex = payload->value;
+-
+-    DebugHelper::recordTreeLog(
+-        "hero_pool_random_sync",
+-        QString("📋 [IPC] RD 随机槽位映射更新 | 槽位: %1 -> 英雄序号: %2")
+-            .arg(slotIndex)
+-            .arg(heroIndex),
+-        0, true);
+-
+-    QMetaObject::invokeMethod(
+-        &GameManager::instance(), "notifyHeroPoolRandomUpdated",
+-        Qt::QueuedConnection, Q_ARG(int, slotIndex), Q_ARG(int, heroIndex));
+-    break;
+-  }
+-
+-  case MSG_TYPE_NM_TEAM_HERO_POOL_SYNC: {
+-    if (messageSlot.size < sizeof(IndexOrValuePayload)) {
+-      DebugHelper::recordTreeLog("nm_team_hero_pool_sync",
+-                                 "❌ [IPC] NM 阵营英雄池同步包长度不足", 0,
+-                                 true);
+-      break;
+-    }
+-
+-    const auto *payload =
+-        reinterpret_cast<const IndexOrValuePayload *>(messageSlot.payload.data);
+-    const int team = payload->index;
+-    const int heroIndex = payload->value;
+-
+-    DebugHelper::recordTreeLog(
+-        "nm_team_hero_pool_sync",
+-        QString("📋 [IPC] NM 阵营英雄池更新 | 阵营: %1 -> 英雄序号: %2")
+-            .arg(team == 1 ? QStringLiteral("近卫")
+-                           : (team == 2 ? QStringLiteral("天灾")
+-                                        : QString::number(team)))
+-            .arg(heroIndex),
+-        0, true);
+-
+-    QMetaObject::invokeMethod(
+-        &GameManager::instance(), "notifyNmTeamHeroPoolUpdated",
+-        Qt::QueuedConnection, Q_ARG(int, team), Q_ARG(int, heroIndex));
+-    break;
+-  }
+-
+-  case MSG_TYPE_RANDOM_HERO_STATE_CHANGED: {
+-    if (messageSlot.size != sizeof(RandomHeroStateChangedPayload)) {
+-      DebugHelper::recordTreeLog(
+-          "random_hero_state",
+-          QString("❌ [IPC] 随机英雄状态载荷长度无效: %1")
+-              .arg(messageSlot.size),
+-          0, true);
+-      break;
+-    }
+-
+-    const auto *payload =
+-        reinterpret_cast<const RandomHeroStateChangedPayload *>(
+-            messageSlot.payload.data);
+-    if ((payload->kind == RANDOM_HERO_STATE_R_ARRAY &&
+-         payload->index >= MAX_HERO) ||
+-        (payload->kind == RANDOM_HERO_STATE_SD_CANDIDATE &&
+-         (payload->playerIndex >= MAX_SLOT ||
+-          payload->index >= MAX_SD_RANDOM_HEROES)) ||
+-        (payload->kind != RANDOM_HERO_STATE_R_ARRAY &&
+-         payload->kind != RANDOM_HERO_STATE_SD_CANDIDATE &&
+-         payload->kind != RANDOM_HERO_STATE_RESET)) {
+-      DebugHelper::recordTreeLog("random_hero_state",
+-                                 "❌ [IPC] 随机英雄状态载荷字段越界或类型未知",
+-                                 0, true);
+-      break;
+-    }
+-
+-    if (payload->kind == RANDOM_HERO_STATE_RESET) {
+-      DebugHelper::recordTreeLog("random_hero_state",
+-                                 "♻️ [IPC] R数组镜像与SD候选已重置", 0, true);
+-    } else if (payload->kind == RANDOM_HERO_STATE_R_ARRAY) {
+-      DebugHelper::recordTreeLog(
+-          "random_hero_state",
+-          QString("🎲 [IPC] R[%1] 状态更新为 %2")
+-              .arg(payload->index)
+-              .arg(payload->value != 0 ? "true" : "false"),
+-          0, true);
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          "random_hero_state",
+-          QString("🎲 [IPC] 玩家索引 %1 的 SD 候选 %2 更新 | unitId: 0x%3")
+-              .arg(payload->playerIndex)
+-              .arg(payload->index + 1)
+-              .arg(payload->value, 8, 16, QLatin1Char('0'))
+-              .toUpper(),
+-          0, true);
+-    }
+-
+-    QMetaObject::invokeMethod(&GameManager::instance(),
+-                              "notifyRandomHeroStateChanged",
+-                              Qt::QueuedConnection);
+-    break;
+-  }
+-
+-  case MSG_TYPE_SYNC_XL_BAN:
+-    QMetaObject::invokeMethod(&GameManager::instance(), "notifyXlDraftChanged",
+-                              Qt::QueuedConnection);
+-    break;
+-
+-  case MSG_TYPE_HERO_WAIT_TIMER_START: {
+-    int remainingSec = 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (sharedData) {
+-      remainingSec = static_cast<int>(sharedData->pickHeroRemaining0);
+-    }
+-
+-    DebugHelper::recordTreeLog(
+-        "hero_wait_sync",
+-        QString("⏱ [IPC] 选人准备倒计时启动 | 初始时长: %1s").arg(remainingSec),
+-        0, true);
+-
+-    QMetaObject::invokeMethod(&GameManager::instance(),
+-                              "notifyHeroWaitTimerStart", Qt::QueuedConnection);
+-    break;
+-  }
+-
+-  case MSG_TYPE_HERO_WAIT_TIMER_END: {
+-    DebugHelper::recordTreeLog("hero_wait_sync",
+-                               "🏁 [IPC] 选人准备阶段结束，切入正式选人环节", 0,
+-                               true);
+-
+-    QMetaObject::invokeMethod(&GameManager::instance(),
+-                              "notifyHeroWaitTimerEnd", Qt::QueuedConnection);
+-    break;
+-  }
+-
+-  case MSG_TYPE_HERO_ICONS_READY: {
+-    DebugHelper::recordTreeLog(
+-        "hero_icons", "🔔 [IPC] 收到 DLL 通知：英雄图标路径已就绪", 0, true);
+-    DotaHeroHelper::instance().syncFromSharedData();
+-    break;
+-  }
+-
+-  case MSG_TYPE_HERO_ICON_CONVERTED: {
+-    if (messageSlot.size < sizeof(int)) {
+-      DebugHelper::recordTreeLog(
+-          "hero_icons", "❌ [IPC] 图标转换包大小异常 (size < sizeof(int))", 0,
+-          true);
+-      break;
+-    }
+-
+-    int heroIndex = *reinterpret_cast<const int *>(messageSlot.payload.data);
+-    QString heroPath = QString::fromUtf8(messageSlot.payload.data + sizeof(int),
+-                                         messageSlot.size - sizeof(int))
+-                           .trimmed();
+-
+-    bool isValid = false;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (sharedData && heroIndex >= 1 && heroIndex <= MAX_DOTA83_HERO) {
+-      if (sharedData->allHeroIconSource[heroIndex].path1[0] != '\0') {
+-        isValid = true;
+-      }
+-    }
+-
+-    if (isValid) {
+-      DebugHelper::recordTreeLog(
+-          "hero_icons",
+-          QString("✅ [图标转换] 英雄 #%1 渲染完成并存盘: %2")
+-              .arg(heroIndex)
+-              .arg(heroPath),
+-          0, true);
+-
+-      QMetaObject::invokeMethod(&GameManager::instance(),
+-                                "notifyHeroIconConverted", Qt::QueuedConnection,
+-                                Q_ARG(int, heroIndex),
+-                                Q_ARG(QString, heroPath));
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          "hero_icons",
+-          QString(
+-              "⚠ [IPC] 收到转换信号，但索引校验失败 (Idx: %1, MaxLimit: %2)")
+-              .arg(heroIndex)
+-              .arg(MAX_DOTA83_HERO),
+-          0, true);
+-    }
+-    break;
+-  }
+-
+-  case MSG_TYPE_NOT_YOUR_TURN_PICK: {
+-    DebugHelper::recordTreeLog(
+-        "hero_pick_sync", "🚫 [IPC Buffer] 收到 DLL 拦截信号：没有轮到你选择",
+-        0, true);
+-    QMetaObject::invokeMethod(&GameManager::instance(),
+-                              "notifyNotYourTurnToPick", Qt::QueuedConnection);
+-    break;
+-  }
+-
+-  case MSG_TYPE_PLAYER_PICK_COMPLETED: {
+-    if (messageSlot.size < sizeof(PlayerPickCompletedPayload)) {
+-      DebugHelper::recordTreeLog("hero_pick_sync",
+-                                 "❌ [IPC] 玩家选人完成包长度不足", 0, true);
+-      break;
+-    }
+-    const auto *payload = reinterpret_cast<const PlayerPickCompletedPayload *>(
+-        messageSlot.payload.data);
+-    if (payload) {
+-      DebugHelper::recordTreeLog(
+-          "hero_pick_sync",
+-          QString(
+-              "🎯 [IPC] 玩家选人完成通知 | 序号: %1 | 槽位: %2 | 锁定状态: %3")
+-              .arg(payload->index)
+-              .arg(payload->slotIndex)
+-              .arg(payload->isCompleted ? "已锁定" : "未锁定"),
+-          0, true);
+-
+-      QMetaObject::invokeMethod(
+-          &GameManager::instance(), "notifyPlayerPickCompleted",
+-          Qt::QueuedConnection, Q_ARG(int, payload->index),
+-          Q_ARG(int, payload->slotIndex), Q_ARG(bool, payload->isCompleted));
+-    }
+-    break;
+-  }
+-
+-  case MSG_TYPE_DESIGNATED_ACTION_RECEIVED: {
+-    if (messageSlot.size < sizeof(DesignatedActionPayload)) {
+-      DebugHelper::recordTreeLog("action_report",
+-                                 "❌ [IPC] 玩家指定动作包长度不足", 0, true);
+-      break;
+-    }
+-
+-    const auto *payload = reinterpret_cast<const DesignatedActionPayload *>(
+-        messageSlot.payload.data);
+-
+-    QString actionName =
+-        (payload->actionType == 0x60) ? "CHAT(0x60)" : "SYNC(0x6B)";
+-    QString data = QString::fromUtf8(
+-        payload->data, strnlen(payload->data, sizeof(payload->data)));
+-    QString actionUserName = QString::fromUtf8(
+-        payload->userName,
+-        strnlen(payload->userName, sizeof(payload->userName)));
+-
+-    DebugHelper::recordTreeLog(
+-        "action_report",
+-        QString("🎯 [DLL动作反馈] 玩家: %1 | 动作: %2 | 载荷: %3")
+-            .arg(actionUserName, actionName, data),
+-        0, true);
+-
+-    sendDesignatedAction(payload->actionType, actionUserName, data,
+-                         payload->dataSize);
+-    break;
+-  }
+-
+-  case MSG_TYPE_HERO_PICK_SYNCED: {
+-    PERF_FUNCTION();
+-    PERF_PARAMETER("IpcMessageType", ipcMessageTypeToString(messageSlot.type));
+-    PERF_PARAMETER("payloadSizeBytes", QString::number(messageSlot.size));
+-
+-    if (messageSlot.size < sizeof(HeroIconSource)) {
+-      DebugHelper::recordTreeLog("hero_pick_sync",
+-                                 "❌ [IPC] 英雄图标资源包长度不足", 0, true);
+-      break;
+-    }
+-
+-    const auto *syncHero =
+-        reinterpret_cast<const HeroIconSource *>(messageSlot.payload.data);
+-
+-    QString heroName = QString::fromLocal8Bit(syncHero->name);
+-    QString heroId = QString::fromLatin1(syncHero->unitId);
+-    QString tavernId = QString::fromLatin1(syncHero->belongTavernId);
+-    QString displayId = QString::fromLatin1(syncHero->tavernId);
+-    QString teamStr = (syncHero->team == 1)
+-                          ? "🌳 近卫"
+-                          : (syncHero->team == 2 ? "💀 天灾" : "❓ 未知");
+-
+-    DotaHeroHelper::instance().rememberUnitId(heroId, heroName);
+-    DotaHeroHelper::instance().rememberUnitId(displayId, heroName);
+-    // 同步记录会话英雄
+-    if (!heroName.isEmpty() && heroName != tr("未知单位")) {
+-      ReplayManager::instance().rememberSessionLocalHero(heroName);
+-    }
+-
+-    int foundIndex = -1;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (sharedData) {
+-      for (int i = 0; i < MAX_HERO; ++i) {
+-        if (strncmp(sharedData->allHeroIconSource[i].unitId, syncHero->unitId,
+-                    4) == 0) {
+-          foundIndex = i;
+-          break;
+-        }
+-      }
+-    }
+-
+-    const QString logTag = "hero_pick_sync";
+-    DebugHelper::recordTreeLog(logTag, "┌─ 🎯 [权威同步: 选人确认]", 0);
+-    DebugHelper::recordTreeLog(logTag,
+-                               QString("├─ 🏷 英雄名称: %1").arg(heroName), 1);
+-    DebugHelper::recordTreeLog(logTag,
+-                               QString("├─ 🆔 英雄 ID : %1").arg(heroId), 1);
+-    DebugHelper::recordTreeLog(logTag,
+-                               QString("├─ 🚩 归属阵营: %1").arg(teamStr), 1);
+-    DebugHelper::recordTreeLog(logTag,
+-                               QString("├─ 🏛 来源酒馆: %1")
+-                                   .arg(tavernId.isEmpty() ? "未知" : tavernId),
+-                               1);
+-
+-    if (foundIndex != -1) {
+-      DebugHelper::recordTreeLog(
+-          logTag, QString("├─ 🔢 全局序号: #%1").arg(foundIndex), 1);
+-      DebugHelper::recordTreeLog(
+-          logTag, "└─ ✅ 成功命中本地资源，正在触发 UI 刷新", 0, true);
+-
+-      QMetaObject::invokeMethod(&GameManager::instance(), "notifyHeroPicked",
+-                                Qt::QueuedConnection, Q_ARG(int, foundIndex));
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          logTag,
+-          QString("└─ ❌ 警告: ID [%1] 未在本地英雄库中备案").arg(heroId), 0,
+-          true);
+-    }
+-    break;
+-  }
+-
+-  case MSG_TYPE_HERO_PICK_COMPLETED: {
+-    PERF_FUNCTION();
+-    PERF_PARAMETER("IpcMessageType", ipcMessageTypeToString(messageSlot.type));
+-    PERF_PARAMETER("payloadSizeBytes", QString::number(messageSlot.size));
+-
+-    if (messageSlot.size < sizeof(PlayerPickCompletedPayload)) {
+-      DebugHelper::recordTreeLog(
+-          "hero_pick_sync",
+-          QString("❌ [IPC] 选人完成数据包长度不足: %1 字节")
+-              .arg(messageSlot.size),
+-          0, true);
+-      break;
+-    }
+-
+-    const QString logTag = "hero_pick_sync";
+-    DebugHelper::recordTreeLog(logTag, "┌─ 🏆 [交易确认: 本地选人结束]", 0);
+-
+-    if (messageSlot.size >= sizeof(HeroIconSource)) {
+-      const auto *syncHero =
+-          reinterpret_cast<const HeroIconSource *>(messageSlot.payload.data);
+-      QString heroName = QString::fromLocal8Bit(syncHero->name);
+-      DebugHelper::recordTreeLog(
+-          logTag, QStringLiteral("final pick: %1").arg(heroName), 1);
+-      ReplayManager::instance().rememberSessionLocalHero(heroName);
+-      DotaHeroHelper::instance().rememberUnitId(
+-          QString::fromLatin1(syncHero->unitId), heroName);
+-      DotaHeroHelper::instance().rememberUnitId(
+-          QString::fromLatin1(syncHero->tavernId), heroName);
+-    } else {
+-      const auto *payload =
+-          reinterpret_cast<const PlayerPickCompletedPayload *>(
+-              messageSlot.payload.data);
+-      DebugHelper::recordTreeLog(logTag,
+-                                 QString("├─ 🏷 本地槽位: %1 (Index: %2)")
+-                                     .arg(payload->slotIndex)
+-                                     .arg(payload->index),
+-                                 1);
+-    }
+-
+-      // 通用选人完成同步记录会话英雄
+-      const int localHeroIndex = GameManager::instance().getXlLocalHeroIndex();
+-      const QString localHero = GameManager::instance().getHeroName(localHeroIndex);
+-      if (!localHero.isEmpty() && localHero != tr("未知单位")) {
+-        ReplayManager::instance().rememberSessionLocalHero(localHero);
+-      }
+-      DebugHelper::recordTreeLog(logTag, "└─ 🔒 动作: 已锁定本地操作面板", 0,
+-                               true);
+-
+-    QMetaObject::invokeMethod(&GameManager::instance(),
+-                              "notifyHeroPickCompleted", Qt::QueuedConnection);
+-    break;
+-  }
+-
+-  case MSG_TYPE_GLOBAL_CONST_STRING: {
+-    if (messageSlot.size < sizeof(GlobalConstStringPayload)) {
+-      DebugHelper::recordTreeLog(
+-          "global_const_string",
+-          QString("❌ [IPC] 全局常量字符串包长度不足: %1 字节")
+-              .arg(messageSlot.size),
+-          0, true);
+-      break;
+-    }
+-
+-    const auto *payload = reinterpret_cast<const GlobalConstStringPayload *>(
+-        messageSlot.payload.data);
+-
+-    QString keyStr = QString::fromUtf8(payload->key).trimmed();
+-    QString valStr = QString::fromUtf8(payload->value).trimmed();
+-    quint32 maxSize = payload->maxSize;
+-
+-    if (keyStr.isEmpty())
+-      break;
+-
+-    bool isNewString = !m_globalConstStringMap.contains(keyStr);
+-    GlobalConstString &globalConstString = m_globalConstStringMap[keyStr];
+-
+-    globalConstString.key = keyStr;
+-    globalConstString.originalValue = valStr;
+-    globalConstString.bufferMaxSize = maxSize;
+-    globalConstString.hitCount++;
+-    globalConstString.lastSeenTime = QDateTime::currentDateTime();
+-
+-    int utf8ByteLen = valStr.toUtf8().size();
+-    bool isOverflowRisk =
+-        (maxSize > 0 && utf8ByteLen >= static_cast<int>(maxSize));
+-
+-    const QString logFile = "global_const_string";
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("┌─ 🔤 [常量字符串捕获] Key: \"%1\" %2")
+-            .arg(keyStr, isNewString ? "🆕 (新发现)"
+-                                     : QString("🔁 (第%1次查询)")
+-                                           .arg(globalConstString.hitCount)),
+-        0);
+-
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("├─ 📝 原始内容: \"%1\"").arg(valStr), 1);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ 📦 缓冲区上限: %1 字节 (当前占用: %2 字节)")
+-            .arg(maxSize)
+-            .arg(utf8ByteLen),
+-        1);
+-
+-    if (isOverflowRisk) {
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString(
+-              "├─ 🚨 [溢出警告] "
+-              "文本字节数(%1)接近/超过缓冲区容量(%2)，国际化替换时严禁超长！")
+-              .arg(utf8ByteLen)
+-              .arg(maxSize),
+-          1);
+-    }
+-
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("└─ 📊 当前字典总词条数: %1")
+-                                   .arg(m_globalConstStringMap.size()),
+-                               0, true);
+-
+-    emit globalConstStringReceived(keyStr, valStr, maxSize);
+-    break;
+-  }
+-
+-  case MSG_TYPE_TRANSLATE_REQUEST: {
+-    if (messageSlot.size < sizeof(NotifyTranslatePayload)) {
+-      DebugHelper::recordTreeLog("chat_translate",
+-                                 "❌ [IPC] 聊天翻译请求包长度不足", 0, true);
+-      break;
+-    }
+-
+-    // 1. 基础数据解析
+-    const auto *payload = reinterpret_cast<const NotifyTranslatePayload *>(
+-        messageSlot.payload.data);
+-
+-    const quint32 msgId = static_cast<quint32>(payload->msgId);
+-    const quint32 pid = payload->pid;
+-    const quint32 flag = payload->flag;
+-    const quint32 extraScope = payload->extraScope;
+-    const quint32 direction = payload->direction; // 0: 接收, 1: 发送
+-
+-    // 2. 文本清洗
+-    QString rawText =
+-        QString::fromUtf8(payload->message,
+-                          strnlen(payload->message, sizeof(payload->message)))
+-            .trimmed();
+-
+-    // 3. 开启日志树
+-    QString dirStr = (direction == 1) ? "Outgoing (发送)" : "Incoming (接收)";
+-    DebugHelper::recordTreeLog(
+-        "chat_translate",
+-        QString("┌─ 📥 [翻译请求] %1 | ID: %2").arg(dirStr).arg(msgId), 0);
+-    DebugHelper::recordTreeLog(
+-        "chat_translate", QString("├─ 📝 原始文本: \"%1\"").arg(rawText), 1);
+-
+-    // 4. 噪音拦截
+-    static QRegularExpression noiseRegex("[\\p{L}\\p{N}]");
+-    if (!rawText.contains(noiseRegex)) {
+-      DebugHelper::recordTreeLog("chat_translate",
+-                                 "└─ ⏩ [跳过] 文本为纯符号/噪音，不触发翻译",
+-                                 0, true);
+-      break;
+-    }
+-
+-    // 5. 记录消息属性
+-    DebugHelper::recordTreeLog(
+-        "chat_translate",
+-        QString("├─ 🛠 属性: PID=%1 | Flag=0x%2 | Scope=0x%3")
+-            .arg(pid)
+-            .arg(QString::number(flag, 16).toUpper(),
+-                 QString::number(extraScope, 16).toUpper()),
+-        1);
+-
+-    // 6. 确定发送者名称，并写入 Launcher 聊天记录（不依赖是否开启翻译）
+-    QString senderName;
+-    if (direction == 1) {
+-      senderName = tr("我");
+-    } else {
+-      senderName = QString("Player(%1)").arg(pid);
+-      if (IpcManager::instance().m_pSharedData && pid < MAX_SLOT) {
+-        QString nameFromMem = QString::fromLocal8Bit(
+-            IpcManager::instance().m_pSharedData->pid_to_name[pid]);
+-        if (!nameFromMem.isEmpty())
+-          senderName = nameFromMem;
+-      }
+-    }
+-    if (!rawText.isEmpty()) {
+-      QMetaObject::invokeMethod(&ChatManager::instance(), "sendMessage",
+-                                Qt::QueuedConnection,
+-                                Q_ARG(QString, rawText),
+-                                Q_ARG(QString, senderName));
+-    }
+-    DebugHelper::recordTreeLog(
+-        "chat_translate", QString("├─ 👤 发送者识别: %1").arg(senderName), 1);
+-
+-    // 7. 更新 UI 拦截列表
+-    QMetaObject::invokeMethod(
+-        this, "incomingMessageIntercepted", Qt::QueuedConnection,
+-        Q_ARG(quint32, pid), Q_ARG(QString, senderName),
+-        Q_ARG(QString, rawText), Q_ARG(quint32, direction));
+-
+-    // 8. 翻译任务分发中心
+-    if (direction == 0) {
+-      // --- 模式 A: 接收模式 (单语种翻译) ---
+-      QString targetLang = SettingsManager::instance().translateLanguage();
+-      if (targetLang.isEmpty()) {
+-        DebugHelper::recordTreeLog("chat_translate",
+-                                   "└─ ❌ 中止: 目标语言未配置", 0, true);
+-        break;
+-      }
+-
+-      DebugHelper::recordTreeLog(
+-          "chat_translate",
+-          QString("├─ 🎯 接收模式: 翻译至 [%1]").arg(targetLang), 1);
+-
+-      QMetaObject::invokeMethod(
+-          &TranslateManager::instance(), "requestTranslationWithMetadata",
+-          Qt::QueuedConnection, Q_ARG(quint32, msgId), Q_ARG(quint32, pid),
+-          Q_ARG(quint32, flag), Q_ARG(quint32, extraScope),
+-          Q_ARG(quint32, direction), Q_ARG(QString, rawText),
+-          Q_ARG(QString, targetLang));
+-    } else {
+-      // --- 模式 B: 发送模式 (多语种广播) ---
+-      QStringList targetLangs =
+-          SettingsManager::instance().translateLanguages();
+-      if (targetLangs.isEmpty()) {
+-        DebugHelper::recordTreeLog("chat_translate",
+-                                   "└─ ❌ 中止: 待广播语种列表为空", 0, true);
+-        break;
+-      }
+-
+-      DebugHelper::recordTreeLog(
+-          "chat_translate",
+-          QString("├─ 🎯 发送模式: 广播总数 %1").arg(targetLangs.size()), 1);
+-
+-      for (const QString &lang : qAsConst(targetLangs)) {
+-        DebugHelper::recordTreeLog(
+-            "chat_translate", QString("│  ├─ 🚀 分派语种: [%1]").arg(lang), 1);
+-
+-        QMetaObject::invokeMethod(
+-            &TranslateManager::instance(), "requestTranslationWithMetadata",
+-            Qt::QueuedConnection, Q_ARG(quint32, msgId), Q_ARG(quint32, pid),
+-            Q_ARG(quint32, flag), Q_ARG(quint32, extraScope),
+-            Q_ARG(quint32, direction), Q_ARG(QString, rawText),
+-            Q_ARG(QString, lang));
+-      }
+-    }
+-
+-    // 9. 任务结束
+-    DebugHelper::recordTreeLog("chat_translate", "└─ ✅ 翻译流水线已成功启动",
+-                               0, true);
+-    break;
+-  }
+-
+-  case MSG_TYPE_TRANSLATE_MAPPED: {
+-    if (messageSlot.size < sizeof(TranslatedResultPayload)) {
+-      DebugHelper::recordTreeLog("ipc_mapped",
+-                                 "❌ [IPC] 聊天翻译结果包长度不足", 0, true);
+-      break;
+-    }
+-
+-    const auto *payload = reinterpret_cast<const TranslatedResultPayload *>(
+-        messageSlot.payload.data);
+-    quint32 direction = payload->direction;
+-    quint32 msgId = static_cast<quint32>(payload->msgId);
+-
+-    if (direction == 0) {
+-      QString taggedMessage =
+-          QString::fromUtf8(payload->taggedMessage).trimmed();
+-      QString cleanMessage =
+-          QString::fromUtf8(payload->translatedMessage).trimmed();
+-
+-      DebugHelper::recordTreeLog(
+-          "ipc_mapped",
+-          QString("┌─ ✅ [Mapped] 接收到 DLL 确认 | ID: %1").arg(msgId), 0);
+-      DebugHelper::recordTreeLog(
+-          "ipc_mapped",
+-          QString("├─ 来源: 接收 (Incoming) | 目标 PID: %1").arg(payload->pid),
+-          1);
+-      DebugHelper::recordTreeLog(
+-          "ipc_mapped", QString("├─ 译文: \"%1\"").arg(cleanMessage), 1);
+-      DebugHelper::recordTreeLog(
+-          "ipc_mapped", QString("├─ 标签: \"%1\"").arg(taggedMessage), 1);
+-
+-      NetworkManager::instance().sendTranslatedMessage(
+-          payload->pid, payload->flag, payload->extraScope, taggedMessage);
+-
+-      DebugHelper::recordTreeLog(
+-          "ipc_mapped", "└─ 🌐 译文(带标签)已同步推送至服务端", 0, true);
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          "ipc_mapped",
+-          QString("ℹ [IPC Mapped] 忽略发送端自身的映射确认 | ID: %1")
+-              .arg(msgId),
+-          0, true);
+-    }
+-    break;
+-  }
+-
+-  case MSG_TYPE_SYNC_SWITCH_TO_LAUNCHER: {
+-    if (messageSlot.size < sizeof(SwitchSyncPayload)) {
+-      DebugHelper::recordTreeLog("keys_sync", "❌ [IPC] 开关同步包长度不足", 0,
+-                                 true);
+-      break;
+-    }
+-
+-    const auto *payload =
+-        reinterpret_cast<const SwitchSyncPayload *>(messageSlot.payload.data);
+-
+-    bool enabled = payload->enabled;
+-    QString category = QString::fromLatin1(payload->category);
+-    QString key = QString::fromLatin1(payload->key);
+-    QString enableString = enabled ? "开启" : "关闭";
+-
+-    DebugHelper::recordTreeLog("keys_sync",
+-                               "┌─ 🔘 [IPC Buffer] 开关状态变更同步", 0);
+-    DebugHelper::recordTreeLog("keys_sync",
+-                               QString("└─ 路径: %1 -> %2 | 结果: %3")
+-                                   .arg(category, key, enableString),
+-                               0, true);
+-
+-    QMetaObject::invokeMethod(
+-        &SettingsManager::instance(),
+-        [category, key, enabled]() {
+-          SettingsManager::instance().notifyEnabledChanged(category, key, enabled);
+-        },
+-        Qt::QueuedConnection);
+-    break;
+-  }
+-  case MSG_TYPE_SYNC_MAP_LOAD_PROGRESS: {
+-    if (messageSlot.size >= sizeof(ProgressSyncPayload) ||
+-        messageSlot.size >= 68) {
+-      const auto *payload = reinterpret_cast<const ProgressSyncPayload *>(
+-          messageSlot.payload.data);
+-      int progress = static_cast<int>(payload->progress);
+-      quint16 stateCode = static_cast<quint16>(payload->stateCode);
+-      bool isError = payload->isError;
+-
+-      QString pUserName = QString::fromUtf8(payload->userName,
+-                                            strnlen(payload->userName,
+-                                                    sizeof(payload->userName)))
+-                              .trimmed();
+-      QString pRoomName = QString::fromUtf8(payload->roomName,
+-                                            strnlen(payload->roomName,
+-                                                    sizeof(payload->roomName)))
+-                              .trimmed();
+-
+-      sendMapLoadProgress(progress, stateCode, isError, pUserName, pRoomName);
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          "ipc_message",
+-          QString("❌ [IPC] 地图进度包长度不足: %1 字节 (期望至少 68 字节)")
+-              .arg(messageSlot.size),
+-          0, true);
+-    }
+-    break;
+-  }
+-  case MSG_TYPE_SYNC_KEY_TO_LAUNCHER: {
+-    if (messageSlot.size < sizeof(KeySyncPayload)) {
+-      DebugHelper::recordTreeLog("keys_sync", "❌ [IPC] 改键同步包长度不足", 0,
+-                                 true);
+-      break;
+-    }
+-
+-    const auto *payload =
+-        reinterpret_cast<const KeySyncPayload *>(messageSlot.payload.data);
+-
+-    QString category = QString::fromLatin1(payload->category);
+-    int index = payload->index;
+-    quint32 code = payload->war3KeyCode;
+-
+-    QString keyName = KeyboardHelper::instance().vkCodeToKeyText(code);
+-    if (keyName.isEmpty())
+-      keyName = "空";
+-
+-    DebugHelper::recordTreeLog("keys_sync", "┌─ ⌨ [IPC Buffer] 快捷键变更同步",
+-                               0);
+-    DebugHelper::recordTreeLog(
+-        "keys_sync",
+-        QString("└─ 分类: %1 | 索引: %2 | 新按键: %3 (0x%4)")
+-            .arg(category)
+-            .arg(index)
+-            .arg(keyName)
+-            .arg(code, 0, 16),
+-        0, true);
+-
+-    SettingsManager::instance().notifyKeyChanged(category, index, code);
+-    break;
+-  }
+-
+-  case MSG_TYPE_SYNC_CAMERA_DISTANCE: {
+-    if (messageSlot.size < sizeof(float)) {
+-      DebugHelper::recordTreeLog("display_sync", "❌ [IPC] 视距数据包长度不足",
+-                                 0, true);
+-      break;
+-    }
+-
+-    float incomingDist =
+-        *reinterpret_cast<const float *>(messageSlot.payload.data);
+-
+-    DebugHelper::recordTreeLog(
+-        "display_sync",
+-        QString("📸 [IPC Buffer] 视距同步信号来自游戏 | 数值: %1")
+-            .arg(incomingDist),
+-        0, true);
+-
+-    // 游戏→Launcher 单向同步，禁止再 setCameraDistance 回推（会与游戏内滑条形成 IPC 风暴并踩 hook 堆）
+-    QMetaObject::invokeMethod(&SettingsManager::instance(), "applyCameraDistanceFromGame",
+-                              Qt::QueuedConnection, Q_ARG(float, incomingDist));
+-    break;
+-  }
+-
+-  case MSG_TYPE_SYNC_KEY_SCHEME_TO_LAUNCHER: {
+-    if (messageSlot.size < sizeof(int32_t)) {
+-      DebugHelper::recordTreeLog("keys_sync",
+-                                 QStringLiteral("❌ [IPC] 改键方案同步包长度不足"),
+-                                 0, true);
+-      break;
+-    }
+-
+-    int32_t schemeIndex =
+-        *reinterpret_cast<const int32_t *>(messageSlot.payload.data);
+-
+-    DebugHelper::recordTreeLog(
+-        "keys_sync",
+-        QStringLiteral("🔀 [IPC Buffer] 改键方案同步自游戏 | 索引: %1")
+-            .arg(schemeIndex),
+-        0, true);
+-
+-    QMetaObject::invokeMethod(&SettingsManager::instance(), "applyKeySchemeFromGame",
+-                              Qt::QueuedConnection, Q_ARG(int, static_cast<int>(schemeIndex)));
+-    break;
+-  }
+-
+-  case MSG_TYPE_SYNC_RENDER_INFO: {
+-    if (messageSlot.size < sizeof(RenderInfoPayload)) {
+-      DebugHelper::recordTreeLog("display_sync",
+-                                 "❌ [IPC] 渲染信息数据包长度不足", 0, true);
+-      break;
+-    }
+-    RenderInfoPayload p{};
+-    memcpy(&p, messageSlot.payload.data, sizeof(p));
+-
+-    QVariantMap info;
+-    info["apiCode"] = static_cast<int>(p.apiCode);
+-    info["apiName"] = p.apiCode == 1   ? QStringLiteral("DirectX (Direct3D)")
+-                      : p.apiCode == 0 ? QStringLiteral("OpenGL")
+-                                       : QStringLiteral("未知");
+-    info["hwTnl"] = p.hwTnl == 1;
+-    info["adapterIndex"] = p.adapterIndex;
+-    {
+-      QStringList monitors, descList;
+-      int primaryIdx = 0;
+-      int attachedIdx = 0;
+-      for (DWORD i = 0;; ++i) {
+-        DISPLAY_DEVICEW dd{};
+-        dd.cb = sizeof(dd);
+-        if (!EnumDisplayDevicesW(nullptr, i, &dd, 0))
+-          break;
+-        if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP))
+-          continue;
+-
+-        DISPLAY_DEVICEW mon{};
+-        mon.cb = sizeof(mon);
+-        QString monName = EnumDisplayDevicesW(dd.DeviceName, 0, &mon, 0)
+-                              ? QString::fromWCharArray(mon.DeviceString)
+-                              : QStringLiteral("未知显示器");
+-        DEVMODEW dm{};
+-        dm.dmSize = sizeof(dm);
+-        QString res = QStringLiteral("未知分辨率");
+-        if (EnumDisplaySettingsW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &dm)) {
+-          res = QStringLiteral("%1x%2 @%3Hz")
+-                    .arg(dm.dmPelsWidth)
+-                    .arg(dm.dmPelsHeight)
+-                    .arg(dm.dmDisplayFrequency);
+-        }
+-        // 枚举所有显示模式，取最大分辨率作为显示器主要描述
+-        DWORD maxW = 0, maxH = 0;
+-        for (DWORD m = 0;; ++m) {
+-          DEVMODEW mode{};
+-          mode.dmSize = sizeof(mode);
+-          if (!EnumDisplaySettingsW(dd.DeviceName, m, &mode))
+-            break;
+-          if (mode.dmPelsWidth * mode.dmPelsHeight > maxW * maxH) {
+-            maxW = mode.dmPelsWidth;
+-            maxH = mode.dmPelsHeight;
+-          }
+-        }
+-        const QString desc = QStringLiteral("%1 (最大分辨率: %2x%3)")
+-                                 .arg(monName)
+-                                 .arg(maxW)
+-                                 .arg(maxH);
+-        QString line =
+-            QStringLiteral("[%1] %2 | %3 | %4")
+-                .arg(attachedIdx)
+-                .arg(QString::fromWCharArray(dd.DeviceName), desc, res);
+-        monitors << line;
+-        descList << desc;
+-        if (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE)
+-          primaryIdx = attachedIdx;
+-        ++attachedIdx;
+-      }
+-      // 游戏传入的索引超出范围时（如只有一个显示器却传入 1），回退到主显示器
+-      const int pick = (p.adapterIndex >= 0 && p.adapterIndex < descList.size())
+-                           ? p.adapterIndex
+-                           : primaryIdx;
+-      if (pick >= 0 && pick < descList.size())
+-        info["adapterName"] = descList.at(pick);
+-      info["monitors"] = monitors;
+-      DebugHelper::recordTreeLog(
+-          "display_sync",
+-          QString("🖥 [IPC] 显示器列表 (%1 个), 游戏适配器索引 %2:\n%3")
+-              .arg(monitors.size())
+-              .arg(p.adapterIndex)
+-              .arg(monitors.join("\n")),
+-          0, true);
+-    }
+-    info["windowProc"] = QStringLiteral("0x%1")
+-                             .arg(p.windowProc, 8, 16, QLatin1Char('0'))
+-                             .toUpper();
+-    info["profileIndex"] = p.profileIndex;
+-    info["cmdOpenGL"] = (p.cmdFlags & RENDER_CMD_OPENGL) != 0;
+-    info["cmdD3D"] = (p.cmdFlags & RENDER_CMD_D3D) != 0;
+-    info["cmdSwTnl"] = (p.cmdFlags & RENDER_CMD_SWTNL) != 0;
+-    info["windowed"] = (p.cmdFlags & RENDER_CMD_WINDOW) != 0;
+-    info["nativeFull"] = (p.cmdFlags & RENDER_CMD_NATIVE_FULL) != 0;
+-    info["width"] = p.cmdWidth;
+-    info["height"] = p.cmdHeight;
+-    info["pid"] = static_cast<uint>(p.processId);
+-
+-    DebugHelper::recordTreeLog(
+-        "display_sync",
+-        QString("🎮 [IPC] 渲染信息 | API: %1 | T&L: %2 | PID: %3")
+-            .arg(info["apiName"].toString())
+-            .arg(p.hwTnl)
+-            .arg(p.processId),
+-        0, true);
+-
+-    QMetaObject::invokeMethod(&SettingsManager::instance(), "setRenderInfo",
+-                              Qt::QueuedConnection, Q_ARG(QVariantMap, info));
+-    break;
+-  }
+-
+-  case MSG_TYPE_SYNC_PACKET_TO_LAUNCHER: {
+-    if (messageSlot.size >= 4) {
+-      const char *data = messageSlot.payload.data;
+-      unsigned char header = static_cast<unsigned char>(data[0]);
+-
+-      if (header == 0xF7 || header == 0xFF) {
+-        quint16 totalLen = static_cast<unsigned char>(data[2]) |
+-                           (static_cast<unsigned char>(data[3]) << 8);
+-        int safeLen = qMin(static_cast<int>(totalLen),
+-                           static_cast<int>(messageSlot.size));
+-
+-        if (safeLen >= 4) {
+-          QByteArray rawPacket(data, safeLen);
+-          unsigned char packetId = static_cast<unsigned char>(data[1]);
+-          QByteArray payload = rawPacket.mid(4);
+-
+-          if (header == 0xF7) {
+-            W3GSPacketID w3gsId = static_cast<W3GSPacketID>(packetId);
+-            QMetaObject::invokeMethod(
+-                &RoomManager::instance(), "processForwardedW3GSPacket",
+-                Qt::QueuedConnection, Q_ARG(W3GSPacketID, w3gsId),
+-                Q_ARG(QByteArray, payload));
+-          } else if (header == 0xFF) {
+-            BNCSPacketID bncsId = static_cast<BNCSPacketID>(packetId);
+-            QMetaObject::invokeMethod(
+-                &ClientManager::instance(), "processForwardedBNCSPacket",
+-                Qt::QueuedConnection, Q_ARG(BNCSPacketID, bncsId),
+-                Q_ARG(QByteArray, payload));
+-          }
+-
+-          DebugHelper::recordTreeLog(
+-              "network_sync",
+-              QString("📦 [IPC Buffer] 物理链路数据包转发 | 协议: %1 | ID: "
+-                      "0x%2 | 长度: %3 字节")
+-                  .arg(header == 0xF7 ? "W3GS" : "BNCS",
+-                       QString::number(packetId, 16).toUpper())
+-                  .arg(safeLen),
+-              0, true);
+-        }
+-      }
+-    }
+-    break;
+-  }
+-
+-  case MSG_TYPE_GAME_CLOSED:
+-  case MSG_TYPE_SOCKET_CLOSED: {
+-    SceneState closedScene = SceneState::MainMenu;
+-    if (messageSlot.type == MSG_TYPE_SOCKET_CLOSED &&
+-        messageSlot.size >= sizeof(SocketClosedPayload)) {
+-      SocketClosedPayload payload{};
+-      memcpy(&payload, messageSlot.payload.data, sizeof(payload));
+-      closedScene = payload.sceneState;
+-      DebugHelper::recordTreeLog("launch_progress",
+-                                 QString("🔌 [SocketClosed IPC] Socket: %1 | "
+-                                         "PID: %2 | 场景: %3，清理房间状态")
+-                                     .arg(static_cast<quintptr>(payload.socket))
+-                                     .arg(payload.processId)
+-                                     .arg(static_cast<int>(payload.sceneState)),
+-                                 0, true);
+-      // 对局中/局后关掉游戏主 Socket：触发局末自动保存（LastReplay 可能稍后才写出，内部有重试）
+-      if (payload.sceneState >= SceneState::GameLoaded) {
+-        QMetaObject::invokeMethod(
+-            &ReplayManager::instance(),
+-            [closedScene]() {
+-              ReplayManager::instance().requestAutoSaveAfterMatch(
+-                  QStringLiteral("CloseSocket/scene=%1")
+-                      .arg(static_cast<int>(closedScene)));
+-            },
+-            Qt::QueuedConnection);
+-      }
+-    } else if (messageSlot.type == MSG_TYPE_SOCKET_CLOSED) {
+-      DebugHelper::recordTreeLog(
+-          "launch_progress",
+-          "🔌 [SocketClosed IPC] 收到无效载荷，仍执行房间兜底清理", 0, true);
+-    }
+-
+-    if (messageSlot.type == MSG_TYPE_GAME_CLOSED) {
+-      QMetaObject::invokeMethod(&SettingsManager::instance(), "clearRenderInfo",
+-                                Qt::QueuedConnection);
+-      // 窗口关闭兜底再请求一次（与 CloseSocket / 进程退出去重）
+-      QMetaObject::invokeMethod(
+-          &ReplayManager::instance(),
+-          []() {
+-            ReplayManager::instance().requestAutoSaveAfterMatch(
+-                QStringLiteral("GameClosed"));
+-          },
+-          Qt::QueuedConnection);
+-    }
+-    cleanupAfterGameExitOnce(
+-        messageSlot.type == MSG_TYPE_GAME_CLOSED
+-            ? QStringLiteral("Game Window Closed IPC")
+-            : QStringLiteral("Game Main Socket Closed IPC"));
+-    break;
+-  }
+-
+-  default:
+-    DebugHelper::recordTreeLog(
+-        "ipc_message",
+-        QString("⚠ [IPC Buffer] 收到未处理或未知的指令类型: 0x%1 (%2)")
+-            .arg(static_cast<int>(messageSlot.type), 2, 16, QLatin1Char('0'))
+-            .toUpper()
+-            .arg(static_cast<int>(messageSlot.type)),
+-        0, true);
+-    break;
+-  }
+-}
+-
+-void NetworkManager::onIpcMessageReceived() {
+-  PERF_FUNCTION();
+-  auto *sharedData = IpcManager::instance().m_pSharedData;
+-  if (!sharedData) {
+-    // IpcManager 属于 ipcThread：initIpcManager 会 new QWinEventNotifier(this)，
+-    // 不能在 networkThread 上直接调。排队到它自己的线程初始化，本次消息跳过。
+-    QMetaObject::invokeMethod(&IpcManager::instance(), "initIpcManager",
+-                              Qt::QueuedConnection);
+-    return;
+-  }
+-
+-  const auto pendingIpcCount = [](LONG readIndex, LONG writeIndex) -> quint64 {
+-    const LONG capacity = MAX_IPC_PACKET_SIZE;
+-    return static_cast<quint64>((writeIndex - readIndex + capacity) % capacity);
+-  };
+-  const quint64 initialQueueDepth =
+-      pendingIpcCount(sharedData->fast_read_index_d2l,
+-                      sharedData->fast_write_index_d2l) +
+-      pendingIpcCount(sharedData->slow_read_index_d2l,
+-                      sharedData->slow_write_index_d2l) +
+-      pendingIpcCount(sharedData->string_read_index_d2l,
+-                      sharedData->string_write_index_d2l);
+-  PERF_PARAMETER("initialQueueDepth", QString::number(initialQueueDepth));
+-
+-  int fastCount = 0;
+-  int slowCount = 0;
+-  int stringCount = 0;
+-  IpcMessageType lastType = MSG_TYPE_EMPTY;
+-
+-  QString userName, clientId;
+-  getUserNameAndClientId(userName, clientId);
+-
+-  // 1. 处理 Direct 紧急指令
+-  handleIpcDirectMessage(sharedData, userName, clientId);
+-
+-  // 2. 处理快速通道 (FAST)
+-  while (sharedData->fast_read_index_d2l != sharedData->fast_write_index_d2l) {
+-    LONG currentIdx = sharedData->fast_read_index_d2l;
+-    const MessageSlot &messageSlot = sharedData->fast_buffer_d2l[currentIdx];
+-
+-    lastType = messageSlot.type;
+-    dispatchIpcBufferMessage(messageSlot, userName, clientId);
+-
+-    InterlockedExchange(&sharedData->fast_read_index_d2l,
+-                        (currentIdx + 1) % MAX_IPC_PACKET_SIZE);
+-    fastCount++;
+-  }
+-
+-  // 3. 处理慢速通道 (SLOW)
+-  while (sharedData->slow_read_index_d2l != sharedData->slow_write_index_d2l) {
+-    LONG currentIdx = sharedData->slow_read_index_d2l;
+-    const MessageSlot &messageSlot = sharedData->slow_buffer_d2l[currentIdx];
+-
+-    lastType = messageSlot.type;
+-    dispatchIpcBufferMessage(messageSlot, userName, clientId);
+-
+-    InterlockedExchange(&sharedData->slow_read_index_d2l,
+-                        (currentIdx + 1) % MAX_IPC_PACKET_SIZE);
+-    slowCount++;
+-  }
+-
+-  // 4. 处理字符串专属通道 (STRING)
+-  while (sharedData->string_read_index_d2l !=
+-         sharedData->string_write_index_d2l) {
+-    LONG currentIdx = sharedData->string_read_index_d2l;
+-    const MessageSlot &messageSlot = sharedData->string_buffer_d2l[currentIdx];
+-
+-    lastType = messageSlot.type;
+-    dispatchIpcBufferMessage(messageSlot, userName, clientId);
+-
+-    InterlockedExchange(&sharedData->string_read_index_d2l,
+-                        (currentIdx + 1) % MAX_IPC_PACKET_SIZE);
+-    stringCount++;
+-  }
+-
+-  // --- 5. 记录批次总结日志 ---
+-  if (fastCount > 0 || slowCount > 0 || stringCount > 0) {
+-    DebugHelper::recordTreeLog("ipc_event",
+-                               QString("🏁 批次处理完成 | 数量: Fast(%1) "
+-                                       "Slow(%2) String(%3) | 最后类型: %4")
+-                                   .arg(fastCount)
+-                                   .arg(slowCount)
+-                                   .arg(stringCount)
+-                                   .arg(ipcMessageTypeToString(lastType)),
+-                               0, true);
+-  }
+-
+-  const quint64 remainingQueueDepth =
+-      pendingIpcCount(sharedData->fast_read_index_d2l,
+-                      sharedData->fast_write_index_d2l) +
+-      pendingIpcCount(sharedData->slow_read_index_d2l,
+-                      sharedData->slow_write_index_d2l) +
+-      pendingIpcCount(sharedData->string_read_index_d2l,
+-                      sharedData->string_write_index_d2l);
+-  PERF_IPC_QUEUE_STATE(initialQueueDepth, remainingQueueDepth);
+-  PERF_PARAMETER("fastProcessed", QString::number(fastCount));
+-  PERF_PARAMETER("slowProcessed", QString::number(slowCount));
+-  PERF_PARAMETER("stringProcessed", QString::number(stringCount));
+-  PERF_PARAMETER("remainingQueueDepth", QString::number(remainingQueueDepth));
+-
+-  // --- 6. 自动补发信号逻辑 ---
+-  if (sharedData->fast_read_index_d2l != sharedData->fast_write_index_d2l ||
+-      sharedData->slow_read_index_d2l != sharedData->slow_write_index_d2l ||
+-      sharedData->string_read_index_d2l != sharedData->string_write_index_d2l) {
+-    DebugHelper::recordTreeLog("ipc_event",
+-                               "🔄 检测到新积压，已申请下一次迭代处理", 1);
+-    QMetaObject::invokeMethod(this, "onIpcMessageReceived",
+-                              Qt::QueuedConnection);
+-  }
+-}
+-
+-// ==================== 文件上传 ====================
+-
+-void NetworkManager::uploadDebugScripts(const QString &crcHex) {
+-  QString baseDir =
+-      QCoreApplication::applicationDirPath() + "/war3files/crc/" + crcHex;
+-  QDir dir(baseDir);
+-  if (!dir.exists())
+-    return;
+-
+-  QString serverIp = m_serverAddress.toString();
+-  quint16 serverPort = m_serverPort;
+-
+-  QtConcurrent::run([=]() {
+-    QStringList files = {"common.j", "blizzard.j", "war3map.j"};
+-    for (const QString &fname : files) {
+-      QString filePath = dir.filePath(fname);
+-      if (QFile::exists(filePath)) {
+-        FileHelper::instance().uploadFile(filePath, serverIp, serverPort,
+-                                          crcHex, 30000);
+-      }
+-    }
+-  });
+-}
+-
+-// ==================== NAT 检测 ====================
+-
+-bool NetworkManager::isSTUNResponse(const QByteArray &data) const {
+-  // 1. 基础长度检查
+-  if (data.size() < 20)
+-    return false;
+-
+-  const QString logFile = "nat_stun";
+-
+-  // 2. 解析头部
+-  quint16 messageType =
+-      (static_cast<quint8>(data[0]) << 8) | static_cast<quint8>(data[1]);
+-  quint32 magicCookie = (static_cast<quint8>(data[4]) << 24) |
+-                        (static_cast<quint8>(data[5]) << 16) |
+-                        (static_cast<quint8>(data[6]) << 8) |
+-                        static_cast<quint8>(data[7]);
+-
+-  bool hasMagicCookie = (magicCookie == 0x2112A442);
+-  QString typeHex =
+-      QString("0x%1").arg(messageType, 4, 16, QChar('0')).toUpper();
+-
+-  // 3. Cookie 校验失败处理
+-  if (!hasMagicCookie) {
+-    // 仅当首字节看起来像 STUN 时记录警告，避免随机 UDP 噪音干扰
+-    if (data[0] == 0 || data[0] == 1) {
+-      QString cookieHex =
+-          QString("0x%1").arg(magicCookie, 8, 16, QChar('0')).toUpper();
+-      DebugHelper::recordTreeLog(logFile, "┌─ ⚠ [STUN 协议校验失败]", 0);
+-      DebugHelper::recordTreeLog(logFile,
+-                                 QString("├─ 🏷 MsgType: %1").arg(typeHex), 1);
+-      DebugHelper::recordTreeLog(
+-          logFile, QString("├─ ❌ 收到 Cookie: %1").arg(cookieHex), 1);
+-      DebugHelper::recordTreeLog(logFile, "└─ 💡 标准预期值: 0x2112A442", 0,
+-                                 true);
+-    }
+-    return false;
+-  }
+-
+-  // 4. 判断响应类型
+-  bool isStunTurnResponse = (messageType >= 0x0100 && messageType <= 0x0117);
+-  QString resultStr = isStunTurnResponse ? "有效 STUN 响应" : "类型未知/不支持";
+-  QString icon = isStunTurnResponse ? "✅" : "❓";
+-
+-  // 5. 树状日志闭环
+-  DebugHelper::recordTreeLog(logFile, "┌─ 🔍 [STUN 协议检查]", 0);
+-  DebugHelper::recordTreeLog(logFile, "├─ 🎫 Cookie : ✅ 有效", 1);
+-  DebugHelper::recordTreeLog(logFile, QString("├─ 🏷 MsgType: %1").arg(typeHex),
+-                             1);
+-  DebugHelper::recordTreeLog(
+-      logFile, QString("└─ %1 判定结果: %2").arg(icon, resultStr), 0, true);
+-
+-  return isStunTurnResponse;
+-}
+-
+-bool NetworkManager::isTURNResponse(const QByteArray &data) const {
+-  if (data.size() < 20)
+-    return false;
+-
+-  quint16 messageType =
+-      (static_cast<quint8>(data[0]) << 8) | static_cast<quint8>(data[1]);
+-  quint32 magicCookie = (static_cast<quint8>(data[4]) << 24) |
+-                        (static_cast<quint8>(data[5]) << 16) |
+-                        (static_cast<quint8>(data[6]) << 8) |
+-                        static_cast<quint8>(data[7]);
+-
+-  bool hasMagicCookie = (magicCookie == 0x2112A442);
+-  // TURN 响应范围 (0x0103 ~ 0x0117)
+-  bool isTurnResponse = (messageType >= 0x0103 && messageType <= 0x0117);
+-
+-  // 仅在 Cookie 有效时记录日志
+-  if (hasMagicCookie) {
+-    const QString logFile = "turn_relay";
+-    QString typeHex =
+-        QString("0x%1").arg(messageType, 4, 16, QChar('0')).toUpper();
+-
+-    DebugHelper::recordTreeLog(logFile, "┌─ 🔍 [TURN 协议检查]", 0);
+-    DebugHelper::recordTreeLog(logFile, "├─ 🎫 Cookie : ✅ 有效", 1);
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("├─ 🏷 MsgType: %1").arg(typeHex), 1);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("└─ 🚥 判定结果: %1")
+-            .arg(isTurnResponse ? "是 TURN 流量 (YES)" : "非 TURN 流量 (NO)"),
+-        0, true);
+-  }
+-
+-  return isTurnResponse && hasMagicCookie;
+-}
+-
+-bool NetworkManager::createTurnAllocation() {
+-  // 线程安全重定向（带返回值）
+-  if (thread() != QThread::currentThread()) {
+-    bool res = false;
+-    QMetaObject::invokeMethod(this, "createTurnAllocation",
+-                              Qt::BlockingQueuedConnection,
+-                              Q_RETURN_ARG(bool, res));
+-    return res;
+-  }
+-
+-  const QString logFile = "turn_relay";
+-
+-  if (!ensurePublicSocketCreated()) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "❌ 创建 Socket 失败，无法发送 TURN 分配请求", 0, true);
+-    return false;
+-  }
+-
+-  QByteArray request;
+-  QDataStream stream(&request, QIODevice::WriteOnly);
+-  stream.setByteOrder(QDataStream::BigEndian);
+-
+-  // 1. STUN/TURN 头部
+-  stream << quint16(TURN_ALLOCATE_REQUEST);
+-  stream << quint16(0);          // 长度占位符
+-  stream << quint32(0x2112A442); // Magic Cookie
+-  m_transactionId = generateTransactionId();
+-  stream.writeRawData(m_transactionId.constData(), 12);
+-
+-  // USERNAME 属性
+-  QByteArray usernameBytes = m_turnUsername.toUtf8();
+-  stream << quint16(STUN_ATTR_USERNAME);
+-  stream << quint16(usernameBytes.size());
+-  stream.writeRawData(usernameBytes.constData(), usernameBytes.size());
+-  if (usernameBytes.size() % 4 != 0) {
+-    stream.writeRawData(
+-        QByteArray(4 - (usernameBytes.size() % 4), '\0').constData(),
+-        4 - (usernameBytes.size() % 4));
+-  }
+-
+-  // REALM 属性
+-  QByteArray realmBytes = m_turnRealm.toUtf8();
+-  stream << quint16(STUN_ATTR_REALM);
+-  stream << quint16(realmBytes.size());
+-  stream.writeRawData(realmBytes.constData(), realmBytes.size());
+-  if (realmBytes.size() % 4 != 0) {
+-    stream.writeRawData(
+-        QByteArray(4 - (realmBytes.size() % 4), '\0').constData(),
+-        4 - (realmBytes.size() % 4));
+-  }
+-
+-  // NONCE 属性
+-  if (!m_turnNonce.isEmpty()) {
+-    stream << quint16(STUN_ATTR_NONCE);
+-    stream << quint16(m_turnNonce.size());
+-    stream.writeRawData(m_turnNonce.constData(), m_turnNonce.size());
+-    if (m_turnNonce.size() % 4 != 0) {
+-      stream.writeRawData(
+-          QByteArray(4 - (m_turnNonce.size() % 4), '\0').constData(),
+-          4 - (m_turnNonce.size() % 4));
+-    }
+-  }
+-
+-  // REQUESTED-TRANSPORT 属性
+-  stream << quint16(TURN_ATTR_REQUESTED_TRANSPORT);
+-  stream << quint16(4);
+-  stream << quint32(17); // UDP
+-
+-  // MESSAGE-INTEGRITY 计算
+-  QByteArray requestForHmac = request;
+-  quint16 lengthWithIntegrity = (request.size() - 20) + 24;
+-  memcpy(requestForHmac.data() + 2, &lengthWithIntegrity, 2);
+-
+-  QByteArray key = QCryptographicHash::hash(
+-      (m_turnUsername + ":" + m_turnRealm + ":" + m_turnPassword).toUtf8(),
+-      QCryptographicHash::Md5);
+-  QByteArray hmac = hmacSha1(key, requestForHmac);
+-
+-  stream << quint16(STUN_ATTR_MESSAGE_INTEGRITY);
+-  stream << quint16(20);
+-  stream.writeRawData(hmac.constData(), 20);
+-
+-  // 回填头部总长度
+-  stream.device()->seek(2);
+-  stream << quint16(request.size() - 20);
+-
+-  // 发送请求
+-  DebugHelper::recordTreeLog(logFile,
+-                             QString("┌─ 📤 [TURN 分配] 发送认证请求至: %1:%2")
+-                                 .arg(m_relayAddress.toString())
+-                                 .arg(m_relayPort),
+-                             0);
+-  DebugHelper::recordTreeLog(
+-      logFile, QString("├─ 📊 请求体大小: %1 字节").arg(request.size()), 1);
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("├─ 🔑 事务 ID: %1")
+-          .arg(QString(m_transactionId.toHex().toUpper())),
+-      1);
+-
+-  quint64 bytesSent = sendUdpRaw(request, m_serverAddress, m_serverPort);
+-
+-  if (bytesSent > 0) {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "└─ ✅ ALLOCATE_REQUEST 已发出，启动 10s 超时定时器等待响应...", 0,
+-        true);
+-    if (m_turnRefreshTimer) {
+-      m_turnRefreshTimer->start(10000);
+-    }
+-    return true;
+-  } else {
+-    QString err =
+-        m_publicSocket ? m_publicSocket->errorString() : "Socket 无效";
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("└─ ❌ 发送 ALLOCATE_REQUEST 失败: %1").arg(err), 0,
+-        true);
+-    return false;
+-  }
+-}
+-
+-QByteArray NetworkManager::generateTransactionId() {
+-  QByteArray id(12, 0);
+-  QRandomGenerator *gen = QRandomGenerator::global();
+-
+-  for (int i = 0; i < 12; i += 4) {
+-    quint32 randomValue = gen->generate();
+-    id[i] = static_cast<char>((randomValue >> 24) & 0xFF);
+-    id[i + 1] = static_cast<char>((randomValue >> 16) & 0xFF);
+-    id[i + 2] = static_cast<char>((randomValue >> 8) & 0xFF);
+-    id[i + 3] = static_cast<char>(randomValue & 0xFF);
+-  }
+-
+-  return id;
+-}
+-
+-void NetworkManager::parseRelayedAddress(const QByteArray &response) {
+-  const QString logFile = "turn_relay";
+-  DebugHelper::recordTreeLog(
+-      logFile, "┌─ 🔍 尝试从响应属性中解析中继端点 (XOR-RELAYED-ADDRESS)", 0);
+-
+-  int pos = 20;
+-  while (pos + 4 <= response.size()) {
+-    quint16 attrType = (static_cast<quint8>(response[pos]) << 8) |
+-                       static_cast<quint8>(response[pos + 1]);
+-    quint16 attrLength = (static_cast<quint8>(response[pos + 2]) << 8) |
+-                         static_cast<quint8>(response[pos + 3]);
+-
+-    if (pos + 4 + attrLength > response.size())
+-      break;
+-
+-    if (attrType == 0x0016) { // XOR-RELAYED-ADDRESS
+-      if (attrLength >= 8) {
+-        quint16 xoredPort = (static_cast<quint8>(response[pos + 6]) << 8) |
+-                            static_cast<quint8>(response[pos + 7]);
+-        m_relayedPort = xoredPort ^ (0x2112A442 >> 16);
+-
+-        quint32 xoredIP = (static_cast<quint8>(response[pos + 8]) << 24) |
+-                          (static_cast<quint8>(response[pos + 9]) << 16) |
+-                          (static_cast<quint8>(response[pos + 10]) << 8) |
+-                          static_cast<quint8>(response[pos + 11]);
+-        m_relayedAddress = QHostAddress(xoredIP ^ 0x2112A442);
+-
+-        DebugHelper::recordTreeLog(logFile,
+-                                   QString("└─ ✅ 解析中继端点成功: %1:%2")
+-                                       .arg(m_relayedAddress.toString())
+-                                       .arg(m_relayedPort),
+-                                   0, true);
+-        emit turnAllocationCreated(m_relayedAddress, m_relayedPort);
+-        return;
+-      }
+-    }
+-
+-    pos += 4 + attrLength;
+-    if (attrLength % 4 != 0) {
+-      pos += 4 - (attrLength % 4);
+-    }
+-  }
+-
+-  DebugHelper::recordTreeLog(logFile, "└─ ❌ 无法从响应中检索到有效的中继地址",
+-                             0, true);
+-}
+-
+-QByteArray NetworkManager::hmacSha1(const QByteArray &key,
+-                                    const QByteArray &message) {
+-  int blockSize = 64;
+-  QByteArray normalizedKey = key;
+-
+-  if (normalizedKey.length() > blockSize) {
+-    normalizedKey =
+-        QCryptographicHash::hash(normalizedKey, QCryptographicHash::Sha1);
+-  }
+-  normalizedKey.append(QByteArray(blockSize - normalizedKey.length(), 0));
+-
+-  QByteArray innerPadding(blockSize, static_cast<char>(0x36));
+-  QByteArray outerPadding(blockSize, static_cast<char>(0x5C));
+-
+-  for (int i = 0; i < blockSize; ++i) {
+-    innerPadding[i] =
+-        static_cast<char>(static_cast<unsigned char>(innerPadding[i]) ^
+-                          static_cast<unsigned char>(normalizedKey[i]));
+-    outerPadding[i] =
+-        static_cast<char>(static_cast<unsigned char>(outerPadding[i]) ^
+-                          static_cast<unsigned char>(normalizedKey[i]));
+-  }
+-
+-  QByteArray innerHash = QCryptographicHash::hash(innerPadding + message,
+-                                                  QCryptographicHash::Sha1);
+-  return QCryptographicHash::hash(outerPadding + innerHash,
+-                                  QCryptographicHash::Sha1);
+-}
+-
+-void NetworkManager::handleTURNResponse(const QByteArray &response,
+-                                        const QHostAddress &sender,
+-                                        quint16 senderPort) {
+-  const QString logFile = "turn_relay";
+-
+-  if (response.size() < 20) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "❌ [TURN 响应错误] 报文长度过小 (< 20 字节)，已丢弃", 0,
+-        true);
+-    return;
+-  }
+-
+-  quint16 messageType = (static_cast<quint8>(response[0]) << 8) |
+-                        static_cast<quint8>(response[1]);
+-  QByteArray transactionId = response.mid(8, 12);
+-  QString typeHex =
+-      QString("0x%1").arg(messageType, 4, 16, QLatin1Char('0')).toUpper();
+-
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("┌─ 🔄 [TURN 响应分流] 来源: %1:%2 | 类型: %3 | TID: %4")
+-          .arg(sender.toString())
+-          .arg(senderPort)
+-          .arg(typeHex, QString(transactionId.toHex().toUpper())),
+-      0);
+-
+-  // 检查是否是分配错误响应 (0x0111)
+-  if (messageType == 0x0111) {
+-    DebugHelper::recordTreeLog(logFile,
+-                               "└─ ❌ 检测到 TURN 分配错误响应 (0x0111)，转交 "
+-                               "handleAllocateErrorResponse 处理",
+-                               0, true);
+-    handleAllocateErrorResponse(response, transactionId);
+-    return;
+-  }
+-
+-  switch (messageType) {
+-  case 0x0103:
+-    DebugHelper::recordTreeLog(logFile, "└─ 🚀 匹配 Allocate 成功响应 (0x0103)",
+-                               0, true);
+-    handleAllocateResponse(response, transactionId);
+-    break;
+-  case 0x0104:
+-    DebugHelper::recordTreeLog(logFile, "└─ 🚀 匹配 Refresh 刷新响应 (0x0104)",
+-                               0, true);
+-    handleRefreshResponse(response, transactionId);
+-    break;
+-  case 0x0108:
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ 🚀 匹配 Create Permission 权限响应 (0x0108)", 0, true);
+-    handleCreatePermissionResponse(response, transactionId);
+-    break;
+-  case 0x0109:
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ 🚀 匹配 Channel Bind 通道绑定响应 (0x0109)", 0, true);
+-    handleChannelBindResponse(response, transactionId);
+-    break;
+-  case 0x0117:
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ 🚀 匹配 Data Indication 数据指示 (0x0117)", 0, true);
+-    handleDataIndication(response);
+-    break;
+-  default:
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("└─ ❓ 未知 TURN 响应类型 (%1)，尝试提取中继地址").arg(typeHex),
+-        0, true);
+-    parseRelayedAddress(response);
+-    break;
+-  }
+-}
+-
+-void NetworkManager::handleAllocateErrorResponse(
+-    const QByteArray &response, const QByteArray &transactionId) {
+-  const QString logFile = "turn_relay";
+-  DebugHelper::recordTreeLog(
+-      logFile, "┌─ 💥 开始处理 TURN 分配错误响应 (Allocate Error)", 0);
+-
+-  if (transactionId != m_transactionId) {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("└─ ❌ 事务 ID 不匹配 (预期: %1, 收到: %2)，忽略错误响应")
+-            .arg(QString(m_transactionId.toHex().toUpper()),
+-                 QString(transactionId.toHex().toUpper())),
+-        0, true);
+-    return;
+-  }
+-
+-  quint16 errorCode = 0;
+-  QString errorReasonText;
+-  bool needsReAuthentication = false;
+-
+-  int pos = 20;
+-  while (pos + 4 <= response.size()) {
+-    quint16 attrType = (static_cast<quint8>(response[pos]) << 8) |
+-                       static_cast<quint8>(response[pos + 1]);
+-    quint16 attrLength = (static_cast<quint8>(response[pos + 2]) << 8) |
+-                         static_cast<quint8>(response[pos + 3]);
+-
+-    if (pos + 4 + attrLength > response.size())
+-      break;
+-
+-    QByteArray attrValue = response.mid(pos + 4, attrLength);
+-
+-    if (attrType == STUN_ATTR_ERROR_CODE && attrLength >= 4) {
+-      quint16 errorClass = (static_cast<quint8>(attrValue[2]) & 0x07);
+-      quint16 errorNumber = static_cast<quint8>(attrValue[3]);
+-      errorCode = errorClass * 100 + errorNumber;
+-      if (attrLength > 4) {
+-        errorReasonText = QString::fromUtf8(attrValue.mid(4));
+-      }
+-      if (errorCode == 401) {
+-        needsReAuthentication = true;
+-      }
+-    } else if (attrType == STUN_ATTR_REALM) {
+-      m_turnRealm = QString::fromUtf8(attrValue);
+-      DebugHelper::recordTreeLog(
+-          logFile, QString("├─ ℹ 提取到 REALM: %1").arg(m_turnRealm), 1);
+-    } else if (attrType == STUN_ATTR_NONCE) {
+-      m_turnNonce = attrValue;
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("├─ ℹ 提取到 NONCE: %1").arg(QString(m_turnNonce.toHex())),
+-          1);
+-    }
+-
+-    pos += 4 + attrLength;
+-    if (attrLength % 4 != 0) {
+-      pos += 4 - (attrLength % 4);
+-    }
+-  }
+-
+-  if (needsReAuthentication) {
+-    DebugHelper::recordTreeLog(logFile,
+-                               "└─ 🔄 收到 401 Unauthorized，获取到新 REALM 与 "
+-                               "NONCE，重新发起认证分配...",
+-                               0, true);
+-    createTurnAllocation();
+-    return;
+-  }
+-
+-  QString errorMessage;
+-  switch (errorCode) {
+-  case 400:
+-    errorMessage = "错误请求";
+-    break;
+-  case 401:
+-    errorMessage = "未授权";
+-    break;
+-  case 403:
+-    errorMessage = "禁止访问";
+-    break;
+-  case 437:
+-    errorMessage = "分配配额超出";
+-    break;
+-  case 486:
+-    errorMessage = "分配已存在";
+-    break;
+-  default:
+-    errorMessage = QString("未知错误代码: %1").arg(errorCode);
+-    break;
+-  }
+-
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("├─ ❌ 错误代码: %1 (%2)").arg(errorCode).arg(errorMessage), 1);
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("└─ 🛑 失败详细描述: %1")
+-          .arg(errorReasonText.isEmpty() ? "(无)" : errorReasonText),
+-      0, true);
+-
+-  emit turnAllocationFailed(
+-      QString("TURN分配失败: %1 - %2").arg(errorMessage, errorReasonText));
+-}
+-
+-void NetworkManager::handleAllocateResponse(const QByteArray &response,
+-                                            const QByteArray &transactionId) {
+-  const QString logFile = "turn_relay";
+-  DebugHelper::recordTreeLog(
+-      logFile, "┌─ 🔄 [TURN] 开始处理分配成功响应 (Allocate Response)", 0);
+ 
+-  // 1. 事务 ID 验证
+-  if (transactionId != m_transactionId) {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("└─ ❌ [TURN] 事务 ID 不匹配 (预期: %1, 收到: %2)，忽略")
+-            .arg(QString(m_transactionId.toHex().toUpper()),
+-                 QString(transactionId.toHex().toUpper())),
+-        0, true);
++void NetworkManager::onIpcMessageReceived() {
++  PERF_FUNCTION();
++  auto *sharedData = IpcManager::instance().m_pSharedData;
++  if (!sharedData) {
++    // IpcManager 属于 ipcThread：initIpcManager 会 new QWinEventNotifier(this)，
++    // 不能在 networkThread 上直接调。排队到它自己的线程初始化，本次消息跳过。
++    QMetaObject::invokeMethod(&IpcManager::instance(), "initIpcManager",
++                              Qt::QueuedConnection);
+     return;
+   }
+ 
+-  bool relayedAddressFound = false;
+-  int pos = 20;
+-
+-  // 2. 循环遍历所有属性
+-  while (pos + 4 <= response.size()) {
+-    quint16 attrType = (static_cast<quint8>(response[pos]) << 8) |
+-                       static_cast<quint8>(response[pos + 1]);
+-    quint16 attrLength = (static_cast<quint8>(response[pos + 2]) << 8) |
+-                         static_cast<quint8>(response[pos + 3]);
+-
+-    if (pos + 4 + attrLength > response.size()) {
+-      DebugHelper::recordTreeLog(logFile,
+-                                 "├─ ⚠ [TURN] 属性长度异常，中止解析循环", 1);
+-      break;
+-    }
++  const auto pendingIpcCount = [](LONG readIndex, LONG writeIndex) -> quint64 {
++    const LONG capacity = MAX_IPC_PACKET_SIZE;
++    return static_cast<quint64>((writeIndex - readIndex + capacity) % capacity);
++  };
++  const quint64 initialQueueDepth =
++      pendingIpcCount(sharedData->fast_read_index_d2l,
++                      sharedData->fast_write_index_d2l) +
++      pendingIpcCount(sharedData->slow_read_index_d2l,
++                      sharedData->slow_write_index_d2l) +
++      pendingIpcCount(sharedData->string_read_index_d2l,
++                      sharedData->string_write_index_d2l);
++  PERF_PARAMETER("initialQueueDepth", QString::number(initialQueueDepth));
+ 
+-    // XOR-MAPPED-ADDRESS
+-    if (attrType == 0x0020 && attrLength >= 8) {
+-      quint16 xoredPort = (static_cast<quint8>(response[pos + 6]) << 8) |
+-                          static_cast<quint8>(response[pos + 7]);
+-      quint32 xoredIP = (static_cast<quint8>(response[pos + 8]) << 24) |
+-                        (static_cast<quint8>(response[pos + 9]) << 16) |
+-                        (static_cast<quint8>(response[pos + 10]) << 8) |
+-                        static_cast<quint8>(response[pos + 11]);
+-      QString ip = QHostAddress(xoredIP ^ 0x2112A442).toString();
+-      quint16 port = xoredPort ^ (0x2112A442 >> 16);
++  int fastCount = 0;
++  int slowCount = 0;
++  int stringCount = 0;
++  IpcMessageType lastType = MSG_TYPE_EMPTY;
+ 
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("├─ 📍 反射地址 (XOR-MAPPED): %1:%2").arg(ip).arg(port), 1);
+-      handlePublicAddressDetected(ip, port);
+-    }
+-    // XOR-RELAYED-ADDRESS
+-    else if (attrType == 0x0016 && attrLength >= 8) {
+-      quint16 xoredPort = (static_cast<quint8>(response[pos + 6]) << 8) |
+-                          static_cast<quint8>(response[pos + 7]);
+-      m_relayedPort = xoredPort ^ (0x2112A442 >> 16);
+-
+-      quint32 xoredIP = (static_cast<quint8>(response[pos + 8]) << 24) |
+-                        (static_cast<quint8>(response[pos + 9]) << 16) |
+-                        (static_cast<quint8>(response[pos + 10]) << 8) |
+-                        static_cast<quint8>(response[pos + 11]);
+-      m_relayedAddress = QHostAddress(xoredIP ^ 0x2112A442);
+-      relayedAddressFound = true;
++  QString userName, clientId;
++  getUserNameAndClientId(userName, clientId);
+ 
+-      DebugHelper::recordTreeLog(logFile,
+-                                 QString("├─ 🌐 中继地址 (XOR-RELAYED): %1:%2")
+-                                     .arg(m_relayedAddress.toString())
+-                                     .arg(m_relayedPort),
+-                                 1);
+-      emit turnAllocationCreated(m_relayedAddress, m_relayedPort);
+-    }
+-    // LIFETIME
+-    else if (attrType == 0x000D && attrLength >= 4) {
+-      m_turnLifetime = (static_cast<quint8>(response[pos + 4]) << 24) |
+-                       (static_cast<quint8>(response[pos + 5]) << 16) |
+-                       (static_cast<quint8>(response[pos + 6]) << 8) |
+-                       static_cast<quint8>(response[pos + 7]);
++  // 1. 处理 Direct 紧急指令
++  handleIpcDirectMessage(sharedData, userName, clientId);
+ 
+-      quint32 refreshDelaySec =
+-          (m_turnLifetime > 60) ? (m_turnLifetime - 60) : (m_turnLifetime / 2);
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("├─ ⏰ 会话时长 (LIFETIME): %1 秒 (将在 %2 秒后刷新)")
+-              .arg(m_turnLifetime)
+-              .arg(refreshDelaySec),
+-          1);
++  // 2. 处理快速通道 (FAST)
++  while (sharedData->fast_read_index_d2l != sharedData->fast_write_index_d2l) {
++    LONG currentIdx = sharedData->fast_read_index_d2l;
++    const MessageSlot &messageSlot = sharedData->fast_buffer_d2l[currentIdx];
+ 
+-      if (m_turnRefreshTimer) {
+-        m_turnRefreshTimer->start(refreshDelaySec * 1000);
+-      }
+-    }
++    lastType = messageSlot.type;
++    dispatchIpcBufferMessage(messageSlot, userName, clientId);
+ 
+-    pos += 4 + attrLength;
+-    if (attrLength % 4 != 0) {
+-      pos += 4 - (attrLength % 4);
+-    }
++    InterlockedExchange(&sharedData->fast_read_index_d2l,
++                        (currentIdx + 1) % MAX_IPC_PACKET_SIZE);
++    fastCount++;
+   }
+ 
+-  // 3. 结果闭环
+-  if (relayedAddressFound) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ ✅ [TURN] 资源分配完成，安排 1 秒后向主服务器注册", 0,
+-        true);
+-    QTimer::singleShot(1000, this, &NetworkManager::registerToServer);
+-  } else {
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ ❌ [TURN] 响应中未包含有效的中继地址属性 (0x0016)", 0,
+-        true);
+-    emit turnAllocationFailed("响应中缺少中继地址属性");
+-  }
+-}
++  // 3. 处理慢速通道 (SLOW)
++  while (sharedData->slow_read_index_d2l != sharedData->slow_write_index_d2l) {
++    LONG currentIdx = sharedData->slow_read_index_d2l;
++    const MessageSlot &messageSlot = sharedData->slow_buffer_d2l[currentIdx];
+ 
+-void NetworkManager::handleRefreshResponse(const QByteArray &response,
+-                                           const QByteArray &transactionId) {
+-  const QString logFile = "turn_relay";
+-  DebugHelper::recordTreeLog(
+-      logFile, "┌─ 🔄 处理 TURN 会话刷新响应 (Refresh Response)", 0);
++    lastType = messageSlot.type;
++    dispatchIpcBufferMessage(messageSlot, userName, clientId);
+ 
+-  if (transactionId != m_transactionId) {
+-    DebugHelper::recordTreeLog(logFile, "└─ ❌ 事务 ID 不匹配，忽略刷新响应", 0,
+-                               true);
+-    return;
++    InterlockedExchange(&sharedData->slow_read_index_d2l,
++                        (currentIdx + 1) % MAX_IPC_PACKET_SIZE);
++    slowCount++;
+   }
+ 
+-  int pos = 20;
+-  while (pos + 4 <= response.size()) {
+-    quint16 attrType = (static_cast<quint8>(response[pos]) << 8) |
+-                       static_cast<quint8>(response[pos + 1]);
+-    quint16 attrLength = (static_cast<quint8>(response[pos + 2]) << 8) |
+-                         static_cast<quint8>(response[pos + 3]);
+-
+-    if (pos + 4 + attrLength > response.size())
+-      break;
+-
+-    if (attrType == TURN_ATTR_LIFETIME && attrLength >= 4) {
+-      m_turnLifetime = (static_cast<quint8>(response[pos + 4]) << 24) |
+-                       (static_cast<quint8>(response[pos + 5]) << 16) |
+-                       (static_cast<quint8>(response[pos + 6]) << 8) |
+-                       static_cast<quint8>(response[pos + 7]);
+-
+-      quint32 refreshTime = qMax(120000u, (m_turnLifetime - 60) * 1000u);
+-      if (m_turnRefreshTimer) {
+-        m_turnRefreshTimer->start(refreshTime);
+-      }
++  // 4. 处理字符串专属通道 (STRING)
++  while (sharedData->string_read_index_d2l !=
++         sharedData->string_write_index_d2l) {
++    LONG currentIdx = sharedData->string_read_index_d2l;
++    const MessageSlot &messageSlot = sharedData->string_buffer_d2l[currentIdx];
+ 
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString(
+-              "└─ ✅ TURN 会话刷新成功，新生命周期: %1 秒 (刷新间隔: %2 秒)")
+-              .arg(m_turnLifetime)
+-              .arg(refreshTime / 1000),
+-          0, true);
+-      return;
+-    }
++    lastType = messageSlot.type;
++    dispatchIpcBufferMessage(messageSlot, userName, clientId);
+ 
+-    pos += 4 + attrLength;
+-    if (attrLength % 4 != 0) {
+-      pos += 4 - (attrLength % 4);
+-    }
++    InterlockedExchange(&sharedData->string_read_index_d2l,
++                        (currentIdx + 1) % MAX_IPC_PACKET_SIZE);
++    stringCount++;
+   }
+ 
+-  DebugHelper::recordTreeLog(logFile, "└─ ❌ 未找到 LIFETIME 属性，刷新失败", 0,
+-                             true);
+-}
+-
+-void NetworkManager::handleCreatePermissionResponse(
+-    const QByteArray &response, const QByteArray &transactionId) {
+-  const QString logFile = "turn_relay";
+-
+-  if (transactionId != m_transactionId) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "⚠ [TURN] 权限创建响应事务 ID 不匹配，已忽略", 0, true);
+-    return;
++  // --- 5. 记录批次总结日志 ---
++  if (fastCount > 0 || slowCount > 0 || stringCount > 0) {
++    DebugHelper::recordTreeLog("ipc_event",
++                               QString("🏁 批次处理完成 | 数量: Fast(%1) "
++                                       "Slow(%2) String(%3) | 最后类型: %4")
++                                   .arg(fastCount)
++                                   .arg(slowCount)
++                                   .arg(stringCount)
++                                   .arg(ipcMessageTypeToString(lastType)),
++                               0, true);
+   }
+ 
+-  DebugHelper::recordTreeLog(
+-      logFile, "✅ [TURN] 对等端访问权限创建成功 (Create Permission ACK)", 0,
+-      true);
+-}
+-
+-void NetworkManager::handleChannelBindResponse(
+-    const QByteArray &response, const QByteArray &transactionId) {
+-  const QString logFile = "turn_relay";
++  const quint64 remainingQueueDepth =
++      pendingIpcCount(sharedData->fast_read_index_d2l,
++                      sharedData->fast_write_index_d2l) +
++      pendingIpcCount(sharedData->slow_read_index_d2l,
++                      sharedData->slow_write_index_d2l) +
++      pendingIpcCount(sharedData->string_read_index_d2l,
++                      sharedData->string_write_index_d2l);
++  PERF_IPC_QUEUE_STATE(initialQueueDepth, remainingQueueDepth);
++  PERF_PARAMETER("fastProcessed", QString::number(fastCount));
++  PERF_PARAMETER("slowProcessed", QString::number(slowCount));
++  PERF_PARAMETER("stringProcessed", QString::number(stringCount));
++  PERF_PARAMETER("remainingQueueDepth", QString::number(remainingQueueDepth));
+ 
+-  if (transactionId != m_transactionId) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "⚠ [TURN] 通道绑定响应事务 ID 不匹配，已忽略", 0, true);
+-    return;
++  // --- 6. 自动补发信号逻辑 ---
++  if (sharedData->fast_read_index_d2l != sharedData->fast_write_index_d2l ||
++      sharedData->slow_read_index_d2l != sharedData->slow_write_index_d2l ||
++      sharedData->string_read_index_d2l != sharedData->string_write_index_d2l) {
++    DebugHelper::recordTreeLog("ipc_event",
++                               "🔄 检测到新积压，已申请下一次迭代处理", 1);
++    QMetaObject::invokeMethod(this, "onIpcMessageReceived",
++                              Qt::QueuedConnection);
+   }
+-
+-  DebugHelper::recordTreeLog(
+-      logFile, "✅ [TURN] 通道绑定成功 (Channel Bind ACK)", 0, true);
+ }
+ 
+-void NetworkManager::handleDataIndication(const QByteArray &response) {
+-  const QString logFile = "turn_relay";
+-
+-  QHostAddress peerAddress;
+-  quint16 peerPort = 0;
+-  QByteArray data;
+-
+-  int pos = 20;
+-  while (pos + 4 <= response.size()) {
+-    quint16 attrType = (static_cast<quint8>(response[pos]) << 8) |
+-                       static_cast<quint8>(response[pos + 1]);
+-    quint16 attrLength = (static_cast<quint8>(response[pos + 2]) << 8) |
+-                         static_cast<quint8>(response[pos + 3]);
+-
+-    if (pos + 4 + attrLength > response.size())
+-      break;
+-
+-    if (attrType == TURN_ATTR_XOR_PEER_ADDRESS && attrLength >= 8) {
+-      quint16 xoredPort = (static_cast<quint8>(response[pos + 6]) << 8) |
+-                          static_cast<quint8>(response[pos + 7]);
+-      peerPort = xoredPort ^ (0x2112A442 >> 16);
+-
+-      quint32 xoredIP = (static_cast<quint8>(response[pos + 8]) << 24) |
+-                        (static_cast<quint8>(response[pos + 9]) << 16) |
+-                        (static_cast<quint8>(response[pos + 10]) << 8) |
+-                        static_cast<quint8>(response[pos + 11]);
+-      peerAddress = QHostAddress(xoredIP ^ 0x2112A442);
+-    } else if (attrType == TURN_ATTR_DATA && attrLength > 0) {
+-      data = response.mid(pos + 4, attrLength);
+-    }
++// ==================== 文件上传 ====================
+ 
+-    pos += 4 + attrLength;
+-    if (attrLength % 4 != 0) {
+-      pos += 4 - (attrLength % 4);
+-    }
+-  }
++void NetworkManager::uploadDebugScripts(const QString &crcHex) {
++  QString baseDir =
++      QCoreApplication::applicationDirPath() + "/war3files/crc/" + crcHex;
++  QDir dir(baseDir);
++  if (!dir.exists())
++    return;
+ 
+-  if (!data.isEmpty() && !peerAddress.isNull() && peerPort > 0) {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("┌─ 📦 [TURN 数据中继] 来自: %1:%2 | 大小: %3 字节")
+-            .arg(peerAddress.toString())
+-            .arg(peerPort)
+-            .arg(data.size()),
+-        0);
++  QString serverIp = m_serverAddress.toString();
++  quint16 serverPort = m_serverPort;
+ 
+-    if (m_gameSocket) {
+-      m_gameSocket->writeDatagram(data, QHostAddress::LocalHost, 6112);
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          "└─ 🚀 [RELAY FWD] 数据已成功转发至本地游戏 (127.0.0.1:6112)", 0,
+-          true);
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          "└─ ⚠ [RELAY FWD] 本地游戏代理 GameSocket 未就绪，丢弃中继包", 0,
+-          true);
++  QtConcurrent::run([=]() {
++    QStringList files = {"common.j", "blizzard.j", "war3map.j"};
++    for (const QString &fname : files) {
++      QString filePath = dir.filePath(fname);
++      if (QFile::exists(filePath)) {
++        FileHelper::instance().uploadFile(filePath, serverIp, serverPort,
++                                          crcHex, 30000);
++      }
+     }
+-
+-    emit dataReceived(data, peerAddress, peerPort);
+-  }
+-}
+-
+-void NetworkManager::handleSTUNRequestReady(const QByteArray &request,
+-                                            const QHostAddress &address,
+-                                            quint16 port,
+-                                            const QByteArray &transactionId) {
+-  const QString logFile = "nat_stun";
+-
+-  QString tidDisplay = transactionId.toHex().toUpper();
+-  QString targetDisplay = QString("%1:%2").arg(address.toString()).arg(port);
+-
+-  QString headerHex;
+-  int headerLen = qMin(20, request.size());
+-  QByteArray header = request.left(headerLen);
+-  QString rawHex = header.toHex().toUpper();
+-  for (int i = 0; i < rawHex.length(); i += 8) {
+-    headerHex += rawHex.mid(i, 8) + " ";
+-  }
+-  headerHex = headerHex.trimmed();
+-
+-  quint64 bytesSent =
+-      m_publicSocket ? m_publicSocket->writeDatagram(request, address, port)
+-                     : 0;
+-  bool success = (bytesSent > 0);
+-
+-  DebugHelper::recordTreeLog(logFile, "┌─ 📤 [STUN 请求分发] 发送探测数据报",
+-                             0);
+-  DebugHelper::recordTreeLog(
+-      logFile, QString("├─ 🎯 目标地址: %1").arg(targetDisplay), 1);
+-  DebugHelper::recordTreeLog(logFile,
+-                             QString("├─ 🔑 事务标识: %1").arg(tidDisplay), 1);
+-  DebugHelper::recordTreeLog(logFile,
+-                             QString("├─ 📦 载荷大小: %1 字节 (Head: %2)")
+-                                 .arg(request.size())
+-                                 .arg(headerHex),
+-                             1);
+-
+-  if (success) {
+-    DebugHelper::recordTreeLog(logFile, "└─ ✅ 发送状态: 成功送出", 0, true);
+-  } else {
+-    QString err =
+-        m_publicSocket ? m_publicSocket->errorString() : "Socket 无效";
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("└─ ❌ 发送状态: 失败 (%1)").arg(err), 0, true);
+-  }
++  });
+ }
+ 
+-void NetworkManager::handleNATTestCompleted(NATType natType) {
+-  const QString logFile = "nat_test";
+-
+-  // 1. 同步探测结果到成员变量
+-  auto &detector = NetworkDetector::instance();
+-  m_natType = natType;
+-  m_detectedPublicIp = detector.getPublicAddress();
+-  m_detectedPublicPort = detector.getPublicPort();
+-
+-  // 2. 准备格式化数据
+-  QString typeDesc = detector.getNATTypeDescription(natType);
+-  QString analysis =
+-      detector.getNatAnalyzeResult().trimmed().section('\n', 0, 0);
+-
+-  QString suggestion;
+-  if (natType == NAT_UNKNOWN) {
+-    suggestion = "无法判定 (探测数据不足，请检查网络或重试)";
+-  } else if (natType <= NAT_FULL_CONE) {
+-    suggestion = "极佳 (全开放，非常适合联机)";
+-  } else if (natType <= NAT_PORT_RESTRICTED_CONE) {
+-    suggestion = "良好 (大部分情况可直连)";
+-  } else {
+-    suggestion = "受限 (P2P 穿透困难，可能需要中继)";
+-  }
+-
+-  // 3. 打印整齐的树状日志
+-  DebugHelper::recordTreeLog(logFile, "┌─ 🎯 [NAT 探测任务完成]", 0);
+-  DebugHelper::recordTreeLog(logFile,
+-                             QString("├─ 🏷 判定类型: %1").arg(typeDesc), 1);
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("├─ 🌐 映射端点: %1:%2")
+-          .arg(m_detectedPublicIp.isEmpty() ? "未知" : m_detectedPublicIp)
+-          .arg(m_detectedPublicPort),
+-      1);
+-
+-  if (!analysis.isEmpty()) {
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("├─ 🔬 核心结论: %1").arg(analysis), 1);
+-  }
+-
+-  DebugHelper::recordTreeLog(logFile,
+-                             QString("├─ 💡 联机建议: %1").arg(suggestion), 1);
+-  DebugHelper::recordTreeLog(
+-      logFile, "└─ 🚀 执行动作: 探测数据已同步，正式发起服务器注册流程", 0,
+-      true);
+-
+-  // 同步向注册日志报备
+-  DebugHelper::recordTreeLog("server_register",
+-                             QString("🌐 NAT 探测就绪: [%1] %2:%3，启动注册")
+-                                 .arg(typeDesc, m_detectedPublicIp)
+-                                 .arg(m_detectedPublicPort),
+-                             0, true);
+-
+-  // 4. 辅助详细日志打印
+-  detector.logNATCharacteristics();
++// ==================== NAT 检测 ====================
+ 
+-  // 5. 正式发起注册
+-  registerToServer();
+-}
+ 
+ // ==================== 辅助函数 ====================
+ 
+@@ -12542,45 +10132,6 @@ void NetworkManager::onUdpConnectionStatusChanged(
+   }
+ }
+ 
+-void NetworkManager::handlePublicAddressDetected(const QString &ip,
+-                                                 quint16 port) {
+-  const QString logFile = "nat_stun";
+-  bool isChanged = (m_detectedPublicPort != port || m_detectedPublicIp != ip);
+-
+-  // 1. 树状根节点与端点有效性
+-  DebugHelper::recordTreeLog(
+-      logFile, "┌─ 📡 [公网端点映射] 接收到 NetworkDetector 更新信号", 0);
+-
+-  if (port > 0) {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("✅ 探测结果: 有效公网映射端点 %1:%2").arg(ip).arg(port), 1);
+-  } else {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ ⚠ 探测警告: 接收到初始/无效端口 (Port=0) | IP: %1").arg(ip),
+-        1);
+-  }
+-
+-  // 2. 状态变更判定与终态闭环
+-  if (isChanged) {
+-    QString oldIp =
+-        m_detectedPublicIp.isEmpty() ? "0.0.0.0" : m_detectedPublicIp;
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("└─ 🔄 端点变更: [%1:%2] -> [%3:%4]")
+-                                   .arg(oldIp)
+-                                   .arg(m_detectedPublicPort)
+-                                   .arg(ip)
+-                                   .arg(port),
+-                               0, true);
+-  } else {
+-    DebugHelper::recordTreeLog(logFile, "└─ ℹ 端点状态未变 (忽略重复信号)", 0,
+-                               true);
+-  }
+-
+-  m_detectedPublicPort = port;
+-  m_detectedPublicIp = ip;
+-}
+ 
+ void NetworkManager::onUnregisteredStateDetected() {
+   const QString logFile = "server_register";
+diff --git a/managers/NetworkManager_Ipc.cpp b/managers/NetworkManager_Ipc.cpp
+new file mode 100644
+index 0000000..c420454
+--- /dev/null
++++ b/managers/NetworkManager_Ipc.cpp
+@@ -0,0 +1,1621 @@
++#include "../managers/NetworkManager.h"
++#include "../PerformanceProbe.h"
++#include "../helpers/DebugHelper.h"
++#include "../helpers/FileHelper.h"
++#include "../helpers/KeyboardHelper.h"
++#include "../helpers/ProcessHelper.h"
++#include "../managers/ChatManager.h"
++#include "../managers/ClientManager.h"
++#include "../managers/GameManager.h"
++#include "../managers/IpcManager.h"
++#include "../managers/ReplayManager.h"
++#include "../managers/SettingsManager.h"
++#include "../managers/ThreadManager.h"
++#include "../managers/TranslateManager.h"
++#include "../shared/SharedMemory.h"
++#include "../shared/DotaActiveItemAbbrev.h"
++#include "../shared/DotaHeroAbbrev.h"
++#include "../shared/DotaTavernAbbrev.h"
++#include "../monitors/DataMonitor.h"
++#include "../helpers/DotaHeroHelper.h"
++#include <QCoreApplication>
++#include <functional>
++#include <QCryptographicHash>
++#include <QDataStream>
++#include <QDateTime>
++#include <QDir>
++#include <QFileInfo>
++#include <QImage>
++#include <QUrl>
++#include <QElapsedTimer>
++#include <QHostInfo>
++#include <QNetworkDatagram>
++#include <QNetworkInterface>
++#include <QNetworkProxy>
++#include <QPointer>
++#include <QRandomGenerator>
++#include <QRegularExpression>
++#include <QSettings>
++#include <QStandardPaths>
++#include <QThread>
++#include <QtConcurrentRun>
++#include <QtEndian>
++#include <cstddef>
++#include <limits>
++#include <vector>
++
++void NetworkManager::dispatchIpcBufferMessage(const MessageSlot &messageSlot,
++                                              const QString &userName,
++                                              const QString &clientId) {
++  PERF_FUNCTION();
++  PERF_PARAMETER("IpcMessageType", ipcMessageTypeToString(messageSlot.type));
++  PERF_PARAMETER("payloadSizeBytes", QString::number(messageSlot.size));
++  PERF_PARAMETER("hasUserName", userName.isEmpty() ? QStringLiteral("false")
++                                                   : QStringLiteral("true"));
++  PERF_PARAMETER("hasClientId", clientId.isEmpty() ? QStringLiteral("false")
++                                                   : QStringLiteral("true"));
++  if (messageSlot.type == MSG_TYPE_EMPTY) {
++    return;
++  }
++
++  // 基础长度校验
++  if (messageSlot.size > MAX_IPC_PACKET_SIZE) {
++    DebugHelper::recordTreeLog(
++        "ipc_message",
++        QString("❌ [IPC 错误] 非法包大小: %1 字节 | 类型: %2 (已丢弃)")
++            .arg(messageSlot.size)
++            .arg(ipcMessageTypeToString(messageSlot.type)),
++        0, true);
++    return;
++  }
++
++  // 处理消息
++  switch (messageSlot.type) {
++  case MSG_TYPE_CONNECT_REQUEST: {
++    DebugHelper::recordTreeLog(
++        "ipc_message",
++        QString("┌─ 🔌 [IPC] 收到 DLL 连接握手请求 | Socket: %1")
++            .arg(messageSlot.socket),
++        0);
++    DebugHelper::recordTreeLog(
++        "ipc_message",
++        QString("├─ ℹ 地址结构体长度: %1 字节").arg(messageSlot.size), 1);
++
++    if (messageSlot.size >= sizeof(sockaddr_in)) {
++      const sockaddr_in &address = messageSlot.payload.addr;
++      QHostAddress targetAddress(ntohl(address.sin_addr.s_addr));
++      DebugHelper::recordTreeLog("ipc_message",
++                                 QString("└─ 📍 目标解析端点: %1:%2")
++                                     .arg(targetAddress.toString())
++                                     .arg(ntohs(address.sin_port)),
++                                 0, true);
++    } else {
++      DebugHelper::recordTreeLog(
++          "ipc_message", "└─ ⚠ 目标地址结构体长度不足，无法解析 IPv4 端点", 0,
++          true);
++    }
++    break;
++  }
++
++  case MSG_TYPE_PACKET_TO_LAUNCHER: {
++    QByteArray gameData(messageSlot.payload.data, messageSlot.size);
++
++    DebugHelper::recordTreeLog(
++        "ipc_message",
++        QString("┌─ 🎮 [IPC] 收到游戏数据包 (MSG_TYPE_PACKET_TO_LAUNCHER) | "
++                "Socket: %1 | 长度: %2 字节")
++            .arg(messageSlot.socket)
++            .arg(gameData.size()),
++        0);
++
++    // 确保包头是 0xFF，且长度至少包含 Header(4) + Fixed(24) = 28字节
++    if (gameData.size() >= 28 &&
++        static_cast<unsigned char>(gameData[0]) == 0xFF) {
++      unsigned char packetId = static_cast<unsigned char>(gameData[1]);
++
++      if (packetId == 0x0F) { // SID_CHATEVENT
++        QDataStream stream(gameData);
++        stream.setByteOrder(QDataStream::LittleEndian);
++        stream.skipRawData(4);
++
++        quint32 eventId, flags, ping, ipInt, accNum, authority;
++        stream >> eventId >> flags >> ping >> ipInt >> accNum >> authority;
++        QHostAddress ipAddr(ipInt);
++
++        int offset = 28;
++        auto extractString = [&](int &startOffset) -> QString {
++          if (startOffset >= gameData.size())
++            return QString();
++          int end = gameData.indexOf('\0', startOffset);
++          if (end == -1)
++            return QString();
++          QByteArray strBytes = gameData.mid(startOffset, end - startOffset);
++          startOffset = end + 1;
++          return QString::fromUtf8(strBytes);
++        };
++
++        QString user = extractString(offset);
++        QString text = extractString(offset);
++
++        DebugHelper::recordTreeLog(
++            "ipc_message", "├─ 🔍 [SID_CHATEVENT] 检测到聊天事件报文", 1);
++        DebugHelper::recordTreeLog(
++            "ipc_message",
++            QString("├─ EventID: 0x%1 | Flags: 0x%2 | Ping: %3 ms | IP: %4")
++                .arg(eventId, 2, 16, QLatin1Char('0'))
++                .arg(flags, 8, 16, QLatin1Char('0'))
++                .arg(ping)
++                .arg(ipAddr.toString()),
++            1);
++        DebugHelper::recordTreeLog(
++            "ipc_message",
++            QString("└─ 👤 发言玩家: %1 | 💬 文本: \"%2\"").arg(user, text), 0,
++            true);
++
++        if (text.startsWith("/")) {
++          // 不处理，由游戏内部处理
++          // handleChatCommand(text, user);
++        }
++      } else {
++        DebugHelper::recordTreeLog("ipc_message",
++                                   QString("└─ ℹ 其他类型数据包 ID: 0x%1")
++                                       .arg(packetId, 2, 16, QLatin1Char('0'))
++                                       .toUpper(),
++                                   0, true);
++      }
++    } else {
++      DebugHelper::recordTreeLog(
++          "ipc_message",
++          QString("└─ 📒 数据 Hex: %1")
++              .arg(QString(gameData.left(32).toHex(' ').toUpper())),
++          0, true);
++    }
++    break;
++  }
++
++  case MSG_TYPE_CMD_CREATE_GAME: {
++    if (messageSlot.size > 0) {
++      QString text =
++          QString::fromUtf8(messageSlot.payload.data, messageSlot.size)
++              .trimmed();
++      DebugHelper::recordTreeLog(
++          "room_command",
++          QString("🎮 [IPC Buffer] 收到建房指令: %1 (操作者: %2)")
++              .arg(text, userName),
++          0, true);
++
++      // 来源：IPC 消息触发建房
++      handleChatCommand(text, userName, "IPC Message Create Game");
++      m_lastHostUserName = userName;
++      m_lastHostCommand = text;
++    }
++    break;
++  }
++
++  case MSG_TYPE_CMD_UNHOST: {
++    DebugHelper::recordTreeLog(
++        "room_command",
++        QString("🔍 [IPC Buffer] 收到取消房间指令 (操作者: %1)").arg(userName),
++        0, true);
++    // 来源：IPC 消息触发解散
++    handleChatCommand("/unhost", userName, "IPC Message Unhost Game",
++                      Flag_IpcUnhost);
++    m_lastHostCommand.clear();
++    break;
++  }
++
++  case MSG_TYPE_CMD_SWAP: {
++    if (messageSlot.size >= 2) {
++      int s1 = static_cast<int>(messageSlot.payload.data[0]);
++      int s2 = static_cast<int>(messageSlot.payload.data[1]);
++      QString swapCmd = QString("/swap %1 %2").arg(s1).arg(s2);
++      DebugHelper::recordTreeLog(
++          "room_command",
++          QString("🔄 [IPC Buffer] 收到交换位置指令: %1 (操作者: %2)")
++              .arg(swapCmd, userName),
++          0, true);
++      // 来源：IPC 消息触发换位
++      handleChatCommand(swapCmd, userName, "IPC Message Swap Slots");
++    }
++    break;
++  }
++
++  case MSG_TYPE_CMD_SWAPSELF: {
++    DebugHelper::recordTreeLog(
++        "room_command",
++        QString("🔄 [IPC Buffer] 收到刷新个人状态指令 (操作者: %1)")
++            .arg(userName),
++        0, true);
++    // 来源：IPC 消息触发刷新自身状态
++    handleChatCommand("/swapself", userName, "IPC Message Swap Self");
++    break;
++  }
++
++  case MSG_TYPE_CMD_READY: {
++    DebugHelper::recordTreeLog(
++        "room_command",
++        QString("✅ [IPC Buffer] 收到准备指令 (操作者: %1)").arg(userName), 0,
++        true);
++    // 来源：IPC 消息触发准备
++    handleChatCommand("/ready", userName, "IPC Message Ready");
++    break;
++  }
++
++  case MSG_TYPE_CMD_UNREADY: {
++    DebugHelper::recordTreeLog(
++        "room_command",
++        QString("🛑 [IPC Buffer] 收到取消准备指令 (操作者: %1)").arg(userName),
++        0, true);
++    // 来源：IPC 消息触发取消准备
++    handleChatCommand("/unready", userName, "IPC Message Unready");
++    break;
++  }
++
++  case MSG_TYPE_CMD_KICK: {
++    QString target =
++        QString::fromUtf8(messageSlot.payload.data, messageSlot.size).trimmed();
++    if (!target.isEmpty()) {
++      DebugHelper::recordTreeLog(
++          "room_command",
++          QString("👢 [IPC Buffer] 收到踢人指令 | 目标: %1 (操作者: %2)")
++              .arg(target, userName),
++          0, true);
++      // 来源：IPC 消息触发踢人
++      handleChatCommand("/kick " + target, userName, "IPC Message Kick Player");
++    }
++    break;
++  }
++
++  case MSG_TYPE_CMD_BAN: {
++    QString target =
++        QString::fromUtf8(messageSlot.payload.data, messageSlot.size).trimmed();
++    if (!target.isEmpty()) {
++      DebugHelper::recordTreeLog(
++          "room_command",
++          QString("🚫 [IPC Buffer] 收到封禁指令 | 目标: %1 (操作者: %2)")
++              .arg(target, userName),
++          0, true);
++      // 来源：IPC 消息触发封禁
++      handleChatCommand("/ban " + target, userName, "IPC Message Ban Player");
++    }
++    break;
++  }
++
++  case MSG_TYPE_CMD_LEAVE: {
++    DebugHelper::recordTreeLog(
++        "room_command",
++        QString("🚪 [IPC Buffer] 收到离开房间指令 (操作者: %1)").arg(userName),
++        0, true);
++
++    handleChatCommand("/leave", userName, "User Clicked Leave", Flag_IpcLeave);
++
++    RoomManager::instance().cleanup();
++    GameManager::instance().cleanup();
++    resetLaunchingState();
++    break;
++  }
++
++  case MSG_TYPE_CMD_LATENCY: {
++    QString valueText =
++        QString::fromUtf8(messageSlot.payload.data, messageSlot.size).trimmed();
++    QString latencyCmd = valueText.isEmpty()
++                             ? QStringLiteral("/latency")
++                             : QStringLiteral("/latency %1").arg(valueText);
++    DebugHelper::recordTreeLog(
++        "room_command",
++        QString("⏱ [IPC Buffer] 收到游戏内延迟指令: %1 (操作者: %2)")
++            .arg(latencyCmd, userName),
++        0, true);
++    handleChatCommand(latencyCmd, userName, "IPC Message Game Latency");
++    break;
++  }
++
++  case MSG_TYPE_CMD_BOT: {
++    DebugHelper::recordTreeLog(
++        "room_command",
++        QString("🤖 [IPC Buffer] 收到单独 /bot 查询 (操作者: %1)").arg(userName),
++        0, true);
++    replyBotStatusQuery(QStringLiteral("IPC Message Game Bot Query"), false);
++    break;
++  }
++
++  case MSG_TYPE_CMD_BOTS: {
++    DebugHelper::recordTreeLog(
++        "room_command",
++        QString("🤖 [IPC Buffer] 收到单独 /bots 查询 (操作者: %1)").arg(userName),
++        0, true);
++    replyBotStatusQuery(QStringLiteral("IPC Message Game Bots Query"), true);
++    break;
++  }
++
++  case MSG_TYPE_CMD_START: {
++    DebugHelper::recordTreeLog(
++        "room_command",
++        QString("⚔ [IPC Buffer] 收到开始游戏指令 (操作者: %1)").arg(userName),
++        0, true);
++    // 来源：IPC 消息触发开始游戏
++    handleChatCommand("/start", userName, "IPC Message Start Game");
++    break;
++  }
++
++  case MSG_TYPE_PRE_JOIN_ROOM: {
++    if (messageSlot.size >= 128) {
++      QString joinUserName =
++          QString::fromUtf8(messageSlot.payload.data, 32).trimmed();
++      QString joinRoomName =
++          QString::fromUtf8(messageSlot.payload.data + 32, 32).trimmed();
++      QString joinClientId =
++          QString::fromUtf8(messageSlot.payload.data + 64, 64).trimmed();
++
++      // war3 游戏内自行进房 = 玩家发起的新进房，解除离房守卫（玩家操作优先）
++      RoomManager::instance().clearLeftRoomGuard(
++          QStringLiteral("Ipc Msg Pre Join Room"));
++      RoomManager::instance().setUserName(joinUserName,
++                                          "Ipc Msg Pre Join Room");
++      RoomManager::instance().setRoomName(joinRoomName,
++                                          "Ipc Msg Pre Join Room");
++      RoomManager::instance().setJoinSource(RoomManager::War3Client,
++                                            "Ipc Msg Pre Join Room");
++
++      const QString logFile = "room_pre_join";
++      DebugHelper::recordTreeLog(
++          logFile, "┌─ 🛡 [IPC Buffer] 触发预加入报备 (PreJoin)", 0);
++      DebugHelper::recordTreeLog(logFile,
++                                 QString("├─ 👤 玩家: %1 | 🏠 房间: %2")
++                                     .arg(joinUserName, joinRoomName),
++                                 1);
++      DebugHelper::recordTreeLog(
++          logFile, QString("└─ 🆔 客户端: %1").arg(joinClientId), 0, true);
++
++      sendPreJoinRoom(joinUserName, joinRoomName, "", joinClientId,
++                      RoomManager::War3Client,
++                      "NetworkManager::dispatchIpcBufferMessage");
++    } else {
++      DebugHelper::recordTreeLog(
++          "room_pre_join",
++          QString("❌ [IPC Buffer] 预加入报备包长度不足: %1 字节 (需 >= 128)")
++              .arg(messageSlot.size),
++          0, true);
++    }
++    break;
++  }
++
++  case MSG_TYPE_ROOM_NAME_CHANGED: {
++    if (messageSlot.size > 0) {
++      QString newName =
++          QString::fromUtf8(messageSlot.payload.data, messageSlot.size)
++              .trimmed();
++
++      if (!newName.isEmpty()) {
++        RoomManager::instance().setRoomName(newName,
++                                            "Ipc Msg Room Name Changed");
++        DebugHelper::recordTreeLog(
++            "room_name",
++            QString("🏠 [IPC Buffer] 房名已完成校准更新: [%1]").arg(newName), 0,
++            true);
++      } else {
++        DebugHelper::recordTreeLog(
++            "room_name", "⚠ [IPC Buffer] 收到空的房名更新通知，已忽略", 0,
++            true);
++      }
++    }
++    break;
++  }
++
++  case MSG_TYPE_GAME_MODE_CHANGED: {
++    if (messageSlot.size >= sizeof(GameMode)) {
++      GameMode newMode = GameMode::NM;
++      memcpy(&newMode, messageSlot.payload.data, sizeof(GameMode));
++      QString modeShortString = gameModeToShortString(newMode);
++      // 以 DLL 检测结果为准，写入 runtimeMode；ComboBox 的 selectedMode 保持建房选择
++      RoomManager::instance().setGameMode(modeShortString,
++                                          "Ipc Msg Game Mode Changed");
++      QString modeString = gameModeToString(newMode);
++      const QString normalizedMode = modeShortString.trimmed().toUpper();
++      DebugHelper::recordTreeLog(
++          "game_mode",
++          QString("🎮 [IPC Buffer] DLL模式校准: [%1] → runtime=%2 (已排队同步至 RoomManager)")
++              .arg(modeString, normalizedMode),
++          0, true);
++      // 非 NM 时清掉阵营英雄池，避免 AP 误闪 NM 后残留池干扰
++      if (newMode != GameMode::NM) {
++        QMetaObject::invokeMethod(&GameManager::instance(), "clearNmTeamHeroPool",
++                                  Qt::QueuedConnection);
++      }
++      if (newMode == GameMode::SD) {
++        QMetaObject::invokeMethod(&GameManager::instance(),
++                                  "notifySdHeroPickStarted",
++                                  Qt::QueuedConnection);
++      } else if (newMode == GameMode::AR) {
++        QMetaObject::invokeMethod(&GameManager::instance(),
++                                  "notifyArHeroDisplayStarted",
++                                  Qt::QueuedConnection);
++      }
++    } else {
++      DebugHelper::recordTreeLog(
++          "game_mode",
++          QString("❌ [IPC 错误] 收到游戏模式更新包，但数据大小不足: %1 字节")
++              .arg(messageSlot.size),
++          0, true);
++    }
++    break;
++  }
++
++  case MSG_TYPE_REPLACE_SLOT: {
++    DebugHelper::recordTreeLog(
++        "replace_slot",
++        QString("🔄 [IPC Buffer] 捕获到替换槽位信号 (用户: %1 | ClientId: %2)")
++            .arg(userName, clientId),
++        0, true);
++    sendReplaceSlot(userName, clientId);
++    break;
++  }
++
++  case MSG_TYPE_FIRST_PICK_TEAM_SYNC: {
++    int firstPickTeam = 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (sharedData) {
++      firstPickTeam = static_cast<int>(sharedData->firstPickTeam);
++    }
++
++    QString teamName =
++        (firstPickTeam == 1 ? "近卫"
++                            : (firstPickTeam == 2 ? "天灾" : "未确定"));
++
++    DebugHelper::recordTreeLog("hero_pick_first_team_sync",
++                               QString("🛡 [IPC] 先手阵营同步 | 阵营: %1 (%2)")
++                                   .arg(firstPickTeam)
++                                   .arg(teamName),
++                               0, true);
++
++    QMetaObject::invokeMethod(&GameManager::instance(),
++                              "notifyFirstPickTeamChanged",
++                              Qt::QueuedConnection, Q_ARG(int, firstPickTeam));
++    break;
++  }
++
++  case MSG_TYPE_PICK_TIMER_SYNC: {
++    int seconds = 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (sharedData) {
++      seconds = static_cast<int>(sharedData->pickHeroRemaining1);
++    }
++
++    DebugHelper::recordTreeLog(
++        "hero_wait_sync", QString("⏱ [IPC] 选择剩余秒数同步: %1s").arg(seconds),
++        0, true);
++
++    QMetaObject::invokeMethod(&GameManager::instance(),
++                              "notifyPickHeroRemaining1Changed",
++                              Qt::QueuedConnection, Q_ARG(int, seconds));
++    break;
++  }
++
++  case MSG_TYPE_TURN_TIMER_SYNC: {
++    int seconds = 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (sharedData) {
++      seconds = static_cast<int>(sharedData->pickHeroRemaining2);
++    }
++
++    DebugHelper::recordTreeLog(
++        "hero_wait_sync", QString("⏱ [IPC] 轮选剩余秒数同步: %1s").arg(seconds),
++        0, true);
++
++    QMetaObject::invokeMethod(&GameManager::instance(),
++                              "notifyPickHeroRemaining2Changed",
++                              Qt::QueuedConnection, Q_ARG(int, seconds));
++    break;
++  }
++
++  case MSG_TYPE_SYNC_CM_DRAFT_TIMER: {
++    if (messageSlot.size < sizeof(CmDraftTimerSyncPayload)) {
++      DebugHelper::recordTreeLog("cm_draft_timer",
++                                 "❌ [IPC] CM计时同步包长度不足", 0, true);
++      break;
++    }
++
++    const auto *payload = reinterpret_cast<const CmDraftTimerSyncPayload *>(
++        messageSlot.payload.data);
++    if (payload->timerKind != CM_DRAFT_TIMER_PY0 &&
++        payload->timerKind != CM_DRAFT_TIMER_PX0) {
++      DebugHelper::recordTreeLog(
++          "cm_draft_timer",
++          QString("❌ [IPC] CM计时类型无效: %1").arg(payload->timerKind), 0,
++          true);
++      break;
++    }
++    if ((payload->timerKind == CM_DRAFT_TIMER_PY0 && payload->teamIndex != 0) ||
++        (payload->timerKind == CM_DRAFT_TIMER_PX0 &&
++         (payload->teamIndex == 0 || payload->teamIndex >= MAX_TEAM))) {
++      DebugHelper::recordTreeLog(
++          "cm_draft_timer",
++          QString("❌ [IPC] CM计时队伍索引无效: %1").arg(payload->teamIndex), 0,
++          true);
++      break;
++    }
++
++    if (payload->remainingSeconds >
++        static_cast<uint32_t>(std::numeric_limits<int>::max())) {
++      DebugHelper::recordTreeLog("cm_draft_timer",
++                                 QString("❌ [IPC] CM计时值超出可显示范围: %1")
++                                     .arg(payload->remainingSeconds),
++                                 0, true);
++      break;
++    }
++
++    QMetaObject::invokeMethod(
++        &GameManager::instance(), "notifyCmDraftTimerChanged",
++        Qt::QueuedConnection, Q_ARG(int, static_cast<int>(payload->timerKind)),
++        Q_ARG(int, static_cast<int>(payload->teamIndex)),
++        Q_ARG(int, static_cast<int>(payload->remainingSeconds)));
++    break;
++  }
++
++  case MSG_TYPE_SYNC_CM_DRAFT_PHASE: {
++    if (messageSlot.size < sizeof(CmDraftPhaseSyncPayload)) {
++      DebugHelper::recordTreeLog("cm_draft_phase",
++                                 "❌ [IPC] CM阶段同步包长度不足", 0, true);
++      break;
++    }
++
++    const auto *payload = reinterpret_cast<const CmDraftPhaseSyncPayload *>(
++        messageSlot.payload.data);
++    const bool isReset =
++        payload->round == 0 && payload->phase == CM_DRAFT_PHASE_UNKNOWN;
++    const bool isValidPhase = payload->phase == CM_DRAFT_PHASE_BAN ||
++                              payload->phase == CM_DRAFT_PHASE_PICK;
++    if (!isReset &&
++        (payload->round < 1 || payload->round > 3 || !isValidPhase)) {
++      DebugHelper::recordTreeLog(
++          "cm_draft_phase",
++          QString("❌ [IPC] CM轮次/阶段无效: round=%1, phase=%2")
++              .arg(payload->round)
++              .arg(payload->phase),
++          0, true);
++      break;
++    }
++
++    QMetaObject::invokeMethod(&GameManager::instance(),
++                              "notifyCmDraftPhaseChanged", Qt::QueuedConnection,
++                              Q_ARG(int, static_cast<int>(payload->round)),
++                              Q_ARG(int, static_cast<int>(payload->phase)));
++    break;
++  }
++
++  case MSG_TYPE_SYNC_CM_DRAFT_TURN_STATE: {
++    if (messageSlot.size != sizeof(CmDraftTurnStateSyncPayload)) {
++      DebugHelper::recordTreeLog(
++          "cm_draft_phase",
++          QString("❌ [IPC] CM行动队伍通知长度无效: %1").arg(messageSlot.size),
++          0, true);
++      break;
++    }
++
++    const auto *payload = reinterpret_cast<const CmDraftTurnStateSyncPayload *>(
++        messageSlot.payload.data);
++    if (payload->turnState > 3) {
++      DebugHelper::recordTreeLog(
++          "cm_draft_phase",
++          QString("❌ [IPC] CM行动队伍状态无效: %1").arg(payload->turnState), 0,
++          true);
++      break;
++    }
++
++    QMetaObject::invokeMethod(&GameManager::instance(),
++                              "notifyCmDraftTurnStateChanged",
++                              Qt::QueuedConnection);
++    break;
++  }
++
++  case MSG_TYPE_SYNC_CM_DRAFT_HERO_LIST: {
++    if (messageSlot.size != 0) {
++      DebugHelper::recordTreeLog(
++          "cm_draft_hero_lists",
++          QString("❌ [IPC] CM英雄列表通知载荷长度无效: %1")
++              .arg(messageSlot.size),
++          0, true);
++      break;
++    }
++
++    DebugHelper::recordTreeLog(
++        "cm_draft_hero_lists",
++        "📋 [IPC] CM英雄禁用/选择列表已更新，通知界面刷新", 0, true);
++    QMetaObject::invokeMethod(&GameManager::instance(),
++                              "notifyCmDraftHeroListsChanged",
++                              Qt::QueuedConnection);
++    break;
++  }
++
++  case MSG_TYPE_TURN_ROUND_SYNC: {
++    int round = 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (sharedData) {
++      round = static_cast<int>(sharedData->currentRound);
++    }
++
++    DebugHelper::recordTreeLog(
++        "hero_pick_turn_round_sync",
++        QString("🔄 [IPC] 选人环境轮次同步 | 轮次: %1").arg(round), 0, true);
++
++    QMetaObject::invokeMethod(&GameManager::instance(), "notifTurnRoundChanged",
++                              Qt::QueuedConnection, Q_ARG(int, round));
++    break;
++  }
++
++  case MSG_TYPE_HERO_POOL_RANDOM_SYNC: {
++    if (messageSlot.size < sizeof(IndexOrValuePayload)) {
++      DebugHelper::recordTreeLog("hero_pool_random_sync",
++                                 "❌ [IPC] RD池随机英雄同步包长度不足", 0,
++                                 true);
++      break;
++    }
++
++    const auto *payload =
++        reinterpret_cast<const IndexOrValuePayload *>(messageSlot.payload.data);
++    int slotIndex = payload->index;
++    int heroIndex = payload->value;
++
++    DebugHelper::recordTreeLog(
++        "hero_pool_random_sync",
++        QString("📋 [IPC] RD 随机槽位映射更新 | 槽位: %1 -> 英雄序号: %2")
++            .arg(slotIndex)
++            .arg(heroIndex),
++        0, true);
++
++    QMetaObject::invokeMethod(
++        &GameManager::instance(), "notifyHeroPoolRandomUpdated",
++        Qt::QueuedConnection, Q_ARG(int, slotIndex), Q_ARG(int, heroIndex));
++    break;
++  }
++
++  case MSG_TYPE_NM_TEAM_HERO_POOL_SYNC: {
++    if (messageSlot.size < sizeof(IndexOrValuePayload)) {
++      DebugHelper::recordTreeLog("nm_team_hero_pool_sync",
++                                 "❌ [IPC] NM 阵营英雄池同步包长度不足", 0,
++                                 true);
++      break;
++    }
++
++    const auto *payload =
++        reinterpret_cast<const IndexOrValuePayload *>(messageSlot.payload.data);
++    const int team = payload->index;
++    const int heroIndex = payload->value;
++
++    DebugHelper::recordTreeLog(
++        "nm_team_hero_pool_sync",
++        QString("📋 [IPC] NM 阵营英雄池更新 | 阵营: %1 -> 英雄序号: %2")
++            .arg(team == 1 ? QStringLiteral("近卫")
++                           : (team == 2 ? QStringLiteral("天灾")
++                                        : QString::number(team)))
++            .arg(heroIndex),
++        0, true);
++
++    QMetaObject::invokeMethod(
++        &GameManager::instance(), "notifyNmTeamHeroPoolUpdated",
++        Qt::QueuedConnection, Q_ARG(int, team), Q_ARG(int, heroIndex));
++    break;
++  }
++
++  case MSG_TYPE_RANDOM_HERO_STATE_CHANGED: {
++    if (messageSlot.size != sizeof(RandomHeroStateChangedPayload)) {
++      DebugHelper::recordTreeLog(
++          "random_hero_state",
++          QString("❌ [IPC] 随机英雄状态载荷长度无效: %1")
++              .arg(messageSlot.size),
++          0, true);
++      break;
++    }
++
++    const auto *payload =
++        reinterpret_cast<const RandomHeroStateChangedPayload *>(
++            messageSlot.payload.data);
++    if ((payload->kind == RANDOM_HERO_STATE_R_ARRAY &&
++         payload->index >= MAX_HERO) ||
++        (payload->kind == RANDOM_HERO_STATE_SD_CANDIDATE &&
++         (payload->playerIndex >= MAX_SLOT ||
++          payload->index >= MAX_SD_RANDOM_HEROES)) ||
++        (payload->kind != RANDOM_HERO_STATE_R_ARRAY &&
++         payload->kind != RANDOM_HERO_STATE_SD_CANDIDATE &&
++         payload->kind != RANDOM_HERO_STATE_RESET)) {
++      DebugHelper::recordTreeLog("random_hero_state",
++                                 "❌ [IPC] 随机英雄状态载荷字段越界或类型未知",
++                                 0, true);
++      break;
++    }
++
++    if (payload->kind == RANDOM_HERO_STATE_RESET) {
++      DebugHelper::recordTreeLog("random_hero_state",
++                                 "♻️ [IPC] R数组镜像与SD候选已重置", 0, true);
++    } else if (payload->kind == RANDOM_HERO_STATE_R_ARRAY) {
++      DebugHelper::recordTreeLog(
++          "random_hero_state",
++          QString("🎲 [IPC] R[%1] 状态更新为 %2")
++              .arg(payload->index)
++              .arg(payload->value != 0 ? "true" : "false"),
++          0, true);
++    } else {
++      DebugHelper::recordTreeLog(
++          "random_hero_state",
++          QString("🎲 [IPC] 玩家索引 %1 的 SD 候选 %2 更新 | unitId: 0x%3")
++              .arg(payload->playerIndex)
++              .arg(payload->index + 1)
++              .arg(payload->value, 8, 16, QLatin1Char('0'))
++              .toUpper(),
++          0, true);
++    }
++
++    QMetaObject::invokeMethod(&GameManager::instance(),
++                              "notifyRandomHeroStateChanged",
++                              Qt::QueuedConnection);
++    break;
++  }
++
++  case MSG_TYPE_SYNC_XL_BAN:
++    QMetaObject::invokeMethod(&GameManager::instance(), "notifyXlDraftChanged",
++                              Qt::QueuedConnection);
++    break;
++
++  case MSG_TYPE_HERO_WAIT_TIMER_START: {
++    int remainingSec = 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (sharedData) {
++      remainingSec = static_cast<int>(sharedData->pickHeroRemaining0);
++    }
++
++    DebugHelper::recordTreeLog(
++        "hero_wait_sync",
++        QString("⏱ [IPC] 选人准备倒计时启动 | 初始时长: %1s").arg(remainingSec),
++        0, true);
++
++    QMetaObject::invokeMethod(&GameManager::instance(),
++                              "notifyHeroWaitTimerStart", Qt::QueuedConnection);
++    break;
++  }
++
++  case MSG_TYPE_HERO_WAIT_TIMER_END: {
++    DebugHelper::recordTreeLog("hero_wait_sync",
++                               "🏁 [IPC] 选人准备阶段结束，切入正式选人环节", 0,
++                               true);
++
++    QMetaObject::invokeMethod(&GameManager::instance(),
++                              "notifyHeroWaitTimerEnd", Qt::QueuedConnection);
++    break;
++  }
++
++  case MSG_TYPE_HERO_ICONS_READY: {
++    DebugHelper::recordTreeLog(
++        "hero_icons", "🔔 [IPC] 收到 DLL 通知：英雄图标路径已就绪", 0, true);
++    DotaHeroHelper::instance().syncFromSharedData();
++    break;
++  }
++
++  case MSG_TYPE_HERO_ICON_CONVERTED: {
++    if (messageSlot.size < sizeof(int)) {
++      DebugHelper::recordTreeLog(
++          "hero_icons", "❌ [IPC] 图标转换包大小异常 (size < sizeof(int))", 0,
++          true);
++      break;
++    }
++
++    int heroIndex = *reinterpret_cast<const int *>(messageSlot.payload.data);
++    QString heroPath = QString::fromUtf8(messageSlot.payload.data + sizeof(int),
++                                         messageSlot.size - sizeof(int))
++                           .trimmed();
++
++    bool isValid = false;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (sharedData && heroIndex >= 1 && heroIndex <= MAX_DOTA83_HERO) {
++      if (sharedData->allHeroIconSource[heroIndex].path1[0] != '\0') {
++        isValid = true;
++      }
++    }
++
++    if (isValid) {
++      DebugHelper::recordTreeLog(
++          "hero_icons",
++          QString("✅ [图标转换] 英雄 #%1 渲染完成并存盘: %2")
++              .arg(heroIndex)
++              .arg(heroPath),
++          0, true);
++
++      QMetaObject::invokeMethod(&GameManager::instance(),
++                                "notifyHeroIconConverted", Qt::QueuedConnection,
++                                Q_ARG(int, heroIndex),
++                                Q_ARG(QString, heroPath));
++    } else {
++      DebugHelper::recordTreeLog(
++          "hero_icons",
++          QString(
++              "⚠ [IPC] 收到转换信号，但索引校验失败 (Idx: %1, MaxLimit: %2)")
++              .arg(heroIndex)
++              .arg(MAX_DOTA83_HERO),
++          0, true);
++    }
++    break;
++  }
++
++  case MSG_TYPE_NOT_YOUR_TURN_PICK: {
++    DebugHelper::recordTreeLog(
++        "hero_pick_sync", "🚫 [IPC Buffer] 收到 DLL 拦截信号：没有轮到你选择",
++        0, true);
++    QMetaObject::invokeMethod(&GameManager::instance(),
++                              "notifyNotYourTurnToPick", Qt::QueuedConnection);
++    break;
++  }
++
++  case MSG_TYPE_PLAYER_PICK_COMPLETED: {
++    if (messageSlot.size < sizeof(PlayerPickCompletedPayload)) {
++      DebugHelper::recordTreeLog("hero_pick_sync",
++                                 "❌ [IPC] 玩家选人完成包长度不足", 0, true);
++      break;
++    }
++    const auto *payload = reinterpret_cast<const PlayerPickCompletedPayload *>(
++        messageSlot.payload.data);
++    if (payload) {
++      DebugHelper::recordTreeLog(
++          "hero_pick_sync",
++          QString(
++              "🎯 [IPC] 玩家选人完成通知 | 序号: %1 | 槽位: %2 | 锁定状态: %3")
++              .arg(payload->index)
++              .arg(payload->slotIndex)
++              .arg(payload->isCompleted ? "已锁定" : "未锁定"),
++          0, true);
++
++      QMetaObject::invokeMethod(
++          &GameManager::instance(), "notifyPlayerPickCompleted",
++          Qt::QueuedConnection, Q_ARG(int, payload->index),
++          Q_ARG(int, payload->slotIndex), Q_ARG(bool, payload->isCompleted));
++    }
++    break;
++  }
++
++  case MSG_TYPE_DESIGNATED_ACTION_RECEIVED: {
++    if (messageSlot.size < sizeof(DesignatedActionPayload)) {
++      DebugHelper::recordTreeLog("action_report",
++                                 "❌ [IPC] 玩家指定动作包长度不足", 0, true);
++      break;
++    }
++
++    const auto *payload = reinterpret_cast<const DesignatedActionPayload *>(
++        messageSlot.payload.data);
++
++    QString actionName =
++        (payload->actionType == 0x60) ? "CHAT(0x60)" : "SYNC(0x6B)";
++    QString data = QString::fromUtf8(
++        payload->data, strnlen(payload->data, sizeof(payload->data)));
++    QString actionUserName = QString::fromUtf8(
++        payload->userName,
++        strnlen(payload->userName, sizeof(payload->userName)));
++
++    DebugHelper::recordTreeLog(
++        "action_report",
++        QString("🎯 [DLL动作反馈] 玩家: %1 | 动作: %2 | 载荷: %3")
++            .arg(actionUserName, actionName, data),
++        0, true);
++
++    sendDesignatedAction(payload->actionType, actionUserName, data,
++                         payload->dataSize);
++    break;
++  }
++
++  case MSG_TYPE_HERO_PICK_SYNCED: {
++    PERF_FUNCTION();
++    PERF_PARAMETER("IpcMessageType", ipcMessageTypeToString(messageSlot.type));
++    PERF_PARAMETER("payloadSizeBytes", QString::number(messageSlot.size));
++
++    if (messageSlot.size < sizeof(HeroIconSource)) {
++      DebugHelper::recordTreeLog("hero_pick_sync",
++                                 "❌ [IPC] 英雄图标资源包长度不足", 0, true);
++      break;
++    }
++
++    const auto *syncHero =
++        reinterpret_cast<const HeroIconSource *>(messageSlot.payload.data);
++
++    QString heroName = QString::fromLocal8Bit(syncHero->name);
++    QString heroId = QString::fromLatin1(syncHero->unitId);
++    QString tavernId = QString::fromLatin1(syncHero->belongTavernId);
++    QString displayId = QString::fromLatin1(syncHero->tavernId);
++    QString teamStr = (syncHero->team == 1)
++                          ? "🌳 近卫"
++                          : (syncHero->team == 2 ? "💀 天灾" : "❓ 未知");
++
++    DotaHeroHelper::instance().rememberUnitId(heroId, heroName);
++    DotaHeroHelper::instance().rememberUnitId(displayId, heroName);
++    // 同步记录会话英雄
++    if (!heroName.isEmpty() && heroName != tr("未知单位")) {
++      ReplayManager::instance().rememberSessionLocalHero(heroName);
++    }
++
++    int foundIndex = -1;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (sharedData) {
++      for (int i = 0; i < MAX_HERO; ++i) {
++        if (strncmp(sharedData->allHeroIconSource[i].unitId, syncHero->unitId,
++                    4) == 0) {
++          foundIndex = i;
++          break;
++        }
++      }
++    }
++
++    const QString logTag = "hero_pick_sync";
++    DebugHelper::recordTreeLog(logTag, "┌─ 🎯 [权威同步: 选人确认]", 0);
++    DebugHelper::recordTreeLog(logTag,
++                               QString("├─ 🏷 英雄名称: %1").arg(heroName), 1);
++    DebugHelper::recordTreeLog(logTag,
++                               QString("├─ 🆔 英雄 ID : %1").arg(heroId), 1);
++    DebugHelper::recordTreeLog(logTag,
++                               QString("├─ 🚩 归属阵营: %1").arg(teamStr), 1);
++    DebugHelper::recordTreeLog(logTag,
++                               QString("├─ 🏛 来源酒馆: %1")
++                                   .arg(tavernId.isEmpty() ? "未知" : tavernId),
++                               1);
++
++    if (foundIndex != -1) {
++      DebugHelper::recordTreeLog(
++          logTag, QString("├─ 🔢 全局序号: #%1").arg(foundIndex), 1);
++      DebugHelper::recordTreeLog(
++          logTag, "└─ ✅ 成功命中本地资源，正在触发 UI 刷新", 0, true);
++
++      QMetaObject::invokeMethod(&GameManager::instance(), "notifyHeroPicked",
++                                Qt::QueuedConnection, Q_ARG(int, foundIndex));
++    } else {
++      DebugHelper::recordTreeLog(
++          logTag,
++          QString("└─ ❌ 警告: ID [%1] 未在本地英雄库中备案").arg(heroId), 0,
++          true);
++    }
++    break;
++  }
++
++  case MSG_TYPE_HERO_PICK_COMPLETED: {
++    PERF_FUNCTION();
++    PERF_PARAMETER("IpcMessageType", ipcMessageTypeToString(messageSlot.type));
++    PERF_PARAMETER("payloadSizeBytes", QString::number(messageSlot.size));
++
++    if (messageSlot.size < sizeof(PlayerPickCompletedPayload)) {
++      DebugHelper::recordTreeLog(
++          "hero_pick_sync",
++          QString("❌ [IPC] 选人完成数据包长度不足: %1 字节")
++              .arg(messageSlot.size),
++          0, true);
++      break;
++    }
++
++    const QString logTag = "hero_pick_sync";
++    DebugHelper::recordTreeLog(logTag, "┌─ 🏆 [交易确认: 本地选人结束]", 0);
++
++    if (messageSlot.size >= sizeof(HeroIconSource)) {
++      const auto *syncHero =
++          reinterpret_cast<const HeroIconSource *>(messageSlot.payload.data);
++      QString heroName = QString::fromLocal8Bit(syncHero->name);
++      DebugHelper::recordTreeLog(
++          logTag, QStringLiteral("final pick: %1").arg(heroName), 1);
++      ReplayManager::instance().rememberSessionLocalHero(heroName);
++      DotaHeroHelper::instance().rememberUnitId(
++          QString::fromLatin1(syncHero->unitId), heroName);
++      DotaHeroHelper::instance().rememberUnitId(
++          QString::fromLatin1(syncHero->tavernId), heroName);
++    } else {
++      const auto *payload =
++          reinterpret_cast<const PlayerPickCompletedPayload *>(
++              messageSlot.payload.data);
++      DebugHelper::recordTreeLog(logTag,
++                                 QString("├─ 🏷 本地槽位: %1 (Index: %2)")
++                                     .arg(payload->slotIndex)
++                                     .arg(payload->index),
++                                 1);
++    }
++
++      // 通用选人完成同步记录会话英雄
++      const int localHeroIndex = GameManager::instance().getXlLocalHeroIndex();
++      const QString localHero = GameManager::instance().getHeroName(localHeroIndex);
++      if (!localHero.isEmpty() && localHero != tr("未知单位")) {
++        ReplayManager::instance().rememberSessionLocalHero(localHero);
++      }
++      DebugHelper::recordTreeLog(logTag, "└─ 🔒 动作: 已锁定本地操作面板", 0,
++                               true);
++
++    QMetaObject::invokeMethod(&GameManager::instance(),
++                              "notifyHeroPickCompleted", Qt::QueuedConnection);
++    break;
++  }
++
++  case MSG_TYPE_GLOBAL_CONST_STRING: {
++    if (messageSlot.size < sizeof(GlobalConstStringPayload)) {
++      DebugHelper::recordTreeLog(
++          "global_const_string",
++          QString("❌ [IPC] 全局常量字符串包长度不足: %1 字节")
++              .arg(messageSlot.size),
++          0, true);
++      break;
++    }
++
++    const auto *payload = reinterpret_cast<const GlobalConstStringPayload *>(
++        messageSlot.payload.data);
++
++    QString keyStr = QString::fromUtf8(payload->key).trimmed();
++    QString valStr = QString::fromUtf8(payload->value).trimmed();
++    quint32 maxSize = payload->maxSize;
++
++    if (keyStr.isEmpty())
++      break;
++
++    bool isNewString = !m_globalConstStringMap.contains(keyStr);
++    GlobalConstString &globalConstString = m_globalConstStringMap[keyStr];
++
++    globalConstString.key = keyStr;
++    globalConstString.originalValue = valStr;
++    globalConstString.bufferMaxSize = maxSize;
++    globalConstString.hitCount++;
++    globalConstString.lastSeenTime = QDateTime::currentDateTime();
++
++    int utf8ByteLen = valStr.toUtf8().size();
++    bool isOverflowRisk =
++        (maxSize > 0 && utf8ByteLen >= static_cast<int>(maxSize));
++
++    const QString logFile = "global_const_string";
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("┌─ 🔤 [常量字符串捕获] Key: \"%1\" %2")
++            .arg(keyStr, isNewString ? "🆕 (新发现)"
++                                     : QString("🔁 (第%1次查询)")
++                                           .arg(globalConstString.hitCount)),
++        0);
++
++    DebugHelper::recordTreeLog(
++        logFile, QString("├─ 📝 原始内容: \"%1\"").arg(valStr), 1);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 📦 缓冲区上限: %1 字节 (当前占用: %2 字节)")
++            .arg(maxSize)
++            .arg(utf8ByteLen),
++        1);
++
++    if (isOverflowRisk) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString(
++              "├─ 🚨 [溢出警告] "
++              "文本字节数(%1)接近/超过缓冲区容量(%2)，国际化替换时严禁超长！")
++              .arg(utf8ByteLen)
++              .arg(maxSize),
++          1);
++    }
++
++    DebugHelper::recordTreeLog(logFile,
++                               QString("└─ 📊 当前字典总词条数: %1")
++                                   .arg(m_globalConstStringMap.size()),
++                               0, true);
++
++    emit globalConstStringReceived(keyStr, valStr, maxSize);
++    break;
++  }
++
++  case MSG_TYPE_TRANSLATE_REQUEST: {
++    if (messageSlot.size < sizeof(NotifyTranslatePayload)) {
++      DebugHelper::recordTreeLog("chat_translate",
++                                 "❌ [IPC] 聊天翻译请求包长度不足", 0, true);
++      break;
++    }
++
++    // 1. 基础数据解析
++    const auto *payload = reinterpret_cast<const NotifyTranslatePayload *>(
++        messageSlot.payload.data);
++
++    const quint32 msgId = static_cast<quint32>(payload->msgId);
++    const quint32 pid = payload->pid;
++    const quint32 flag = payload->flag;
++    const quint32 extraScope = payload->extraScope;
++    const quint32 direction = payload->direction; // 0: 接收, 1: 发送
++
++    // 2. 文本清洗
++    QString rawText =
++        QString::fromUtf8(payload->message,
++                          strnlen(payload->message, sizeof(payload->message)))
++            .trimmed();
++
++    // 3. 开启日志树
++    QString dirStr = (direction == 1) ? "Outgoing (发送)" : "Incoming (接收)";
++    DebugHelper::recordTreeLog(
++        "chat_translate",
++        QString("┌─ 📥 [翻译请求] %1 | ID: %2").arg(dirStr).arg(msgId), 0);
++    DebugHelper::recordTreeLog(
++        "chat_translate", QString("├─ 📝 原始文本: \"%1\"").arg(rawText), 1);
++
++    // 4. 噪音拦截
++    static QRegularExpression noiseRegex("[\\p{L}\\p{N}]");
++    if (!rawText.contains(noiseRegex)) {
++      DebugHelper::recordTreeLog("chat_translate",
++                                 "└─ ⏩ [跳过] 文本为纯符号/噪音，不触发翻译",
++                                 0, true);
++      break;
++    }
++
++    // 5. 记录消息属性
++    DebugHelper::recordTreeLog(
++        "chat_translate",
++        QString("├─ 🛠 属性: PID=%1 | Flag=0x%2 | Scope=0x%3")
++            .arg(pid)
++            .arg(QString::number(flag, 16).toUpper(),
++                 QString::number(extraScope, 16).toUpper()),
++        1);
++
++    // 6. 确定发送者名称，并写入 Launcher 聊天记录（不依赖是否开启翻译）
++    QString senderName;
++    if (direction == 1) {
++      senderName = tr("我");
++    } else {
++      senderName = QString("Player(%1)").arg(pid);
++      if (IpcManager::instance().m_pSharedData && pid < MAX_SLOT) {
++        QString nameFromMem = QString::fromLocal8Bit(
++            IpcManager::instance().m_pSharedData->pid_to_name[pid]);
++        if (!nameFromMem.isEmpty())
++          senderName = nameFromMem;
++      }
++    }
++    if (!rawText.isEmpty()) {
++      QMetaObject::invokeMethod(&ChatManager::instance(), "sendMessage",
++                                Qt::QueuedConnection,
++                                Q_ARG(QString, rawText),
++                                Q_ARG(QString, senderName));
++    }
++    DebugHelper::recordTreeLog(
++        "chat_translate", QString("├─ 👤 发送者识别: %1").arg(senderName), 1);
++
++    // 7. 更新 UI 拦截列表
++    QMetaObject::invokeMethod(
++        this, "incomingMessageIntercepted", Qt::QueuedConnection,
++        Q_ARG(quint32, pid), Q_ARG(QString, senderName),
++        Q_ARG(QString, rawText), Q_ARG(quint32, direction));
++
++    // 8. 翻译任务分发中心
++    if (direction == 0) {
++      // --- 模式 A: 接收模式 (单语种翻译) ---
++      QString targetLang = SettingsManager::instance().translateLanguage();
++      if (targetLang.isEmpty()) {
++        DebugHelper::recordTreeLog("chat_translate",
++                                   "└─ ❌ 中止: 目标语言未配置", 0, true);
++        break;
++      }
++
++      DebugHelper::recordTreeLog(
++          "chat_translate",
++          QString("├─ 🎯 接收模式: 翻译至 [%1]").arg(targetLang), 1);
++
++      QMetaObject::invokeMethod(
++          &TranslateManager::instance(), "requestTranslationWithMetadata",
++          Qt::QueuedConnection, Q_ARG(quint32, msgId), Q_ARG(quint32, pid),
++          Q_ARG(quint32, flag), Q_ARG(quint32, extraScope),
++          Q_ARG(quint32, direction), Q_ARG(QString, rawText),
++          Q_ARG(QString, targetLang));
++    } else {
++      // --- 模式 B: 发送模式 (多语种广播) ---
++      QStringList targetLangs =
++          SettingsManager::instance().translateLanguages();
++      if (targetLangs.isEmpty()) {
++        DebugHelper::recordTreeLog("chat_translate",
++                                   "└─ ❌ 中止: 待广播语种列表为空", 0, true);
++        break;
++      }
++
++      DebugHelper::recordTreeLog(
++          "chat_translate",
++          QString("├─ 🎯 发送模式: 广播总数 %1").arg(targetLangs.size()), 1);
++
++      for (const QString &lang : qAsConst(targetLangs)) {
++        DebugHelper::recordTreeLog(
++            "chat_translate", QString("│  ├─ 🚀 分派语种: [%1]").arg(lang), 1);
++
++        QMetaObject::invokeMethod(
++            &TranslateManager::instance(), "requestTranslationWithMetadata",
++            Qt::QueuedConnection, Q_ARG(quint32, msgId), Q_ARG(quint32, pid),
++            Q_ARG(quint32, flag), Q_ARG(quint32, extraScope),
++            Q_ARG(quint32, direction), Q_ARG(QString, rawText),
++            Q_ARG(QString, lang));
++      }
++    }
++
++    // 9. 任务结束
++    DebugHelper::recordTreeLog("chat_translate", "└─ ✅ 翻译流水线已成功启动",
++                               0, true);
++    break;
++  }
++
++  case MSG_TYPE_TRANSLATE_MAPPED: {
++    if (messageSlot.size < sizeof(TranslatedResultPayload)) {
++      DebugHelper::recordTreeLog("ipc_mapped",
++                                 "❌ [IPC] 聊天翻译结果包长度不足", 0, true);
++      break;
++    }
++
++    const auto *payload = reinterpret_cast<const TranslatedResultPayload *>(
++        messageSlot.payload.data);
++    quint32 direction = payload->direction;
++    quint32 msgId = static_cast<quint32>(payload->msgId);
++
++    if (direction == 0) {
++      QString taggedMessage =
++          QString::fromUtf8(payload->taggedMessage).trimmed();
++      QString cleanMessage =
++          QString::fromUtf8(payload->translatedMessage).trimmed();
++
++      DebugHelper::recordTreeLog(
++          "ipc_mapped",
++          QString("┌─ ✅ [Mapped] 接收到 DLL 确认 | ID: %1").arg(msgId), 0);
++      DebugHelper::recordTreeLog(
++          "ipc_mapped",
++          QString("├─ 来源: 接收 (Incoming) | 目标 PID: %1").arg(payload->pid),
++          1);
++      DebugHelper::recordTreeLog(
++          "ipc_mapped", QString("├─ 译文: \"%1\"").arg(cleanMessage), 1);
++      DebugHelper::recordTreeLog(
++          "ipc_mapped", QString("├─ 标签: \"%1\"").arg(taggedMessage), 1);
++
++      NetworkManager::instance().sendTranslatedMessage(
++          payload->pid, payload->flag, payload->extraScope, taggedMessage);
++
++      DebugHelper::recordTreeLog(
++          "ipc_mapped", "└─ 🌐 译文(带标签)已同步推送至服务端", 0, true);
++    } else {
++      DebugHelper::recordTreeLog(
++          "ipc_mapped",
++          QString("ℹ [IPC Mapped] 忽略发送端自身的映射确认 | ID: %1")
++              .arg(msgId),
++          0, true);
++    }
++    break;
++  }
++
++  case MSG_TYPE_SYNC_SWITCH_TO_LAUNCHER: {
++    if (messageSlot.size < sizeof(SwitchSyncPayload)) {
++      DebugHelper::recordTreeLog("keys_sync", "❌ [IPC] 开关同步包长度不足", 0,
++                                 true);
++      break;
++    }
++
++    const auto *payload =
++        reinterpret_cast<const SwitchSyncPayload *>(messageSlot.payload.data);
++
++    bool enabled = payload->enabled;
++    QString category = QString::fromLatin1(payload->category);
++    QString key = QString::fromLatin1(payload->key);
++    QString enableString = enabled ? "开启" : "关闭";
++
++    DebugHelper::recordTreeLog("keys_sync",
++                               "┌─ 🔘 [IPC Buffer] 开关状态变更同步", 0);
++    DebugHelper::recordTreeLog("keys_sync",
++                               QString("└─ 路径: %1 -> %2 | 结果: %3")
++                                   .arg(category, key, enableString),
++                               0, true);
++
++    QMetaObject::invokeMethod(
++        &SettingsManager::instance(),
++        [category, key, enabled]() {
++          SettingsManager::instance().notifyEnabledChanged(category, key, enabled);
++        },
++        Qt::QueuedConnection);
++    break;
++  }
++  case MSG_TYPE_SYNC_MAP_LOAD_PROGRESS: {
++    if (messageSlot.size >= sizeof(ProgressSyncPayload) ||
++        messageSlot.size >= 68) {
++      const auto *payload = reinterpret_cast<const ProgressSyncPayload *>(
++          messageSlot.payload.data);
++      int progress = static_cast<int>(payload->progress);
++      quint16 stateCode = static_cast<quint16>(payload->stateCode);
++      bool isError = payload->isError;
++
++      QString pUserName = QString::fromUtf8(payload->userName,
++                                            strnlen(payload->userName,
++                                                    sizeof(payload->userName)))
++                              .trimmed();
++      QString pRoomName = QString::fromUtf8(payload->roomName,
++                                            strnlen(payload->roomName,
++                                                    sizeof(payload->roomName)))
++                              .trimmed();
++
++      sendMapLoadProgress(progress, stateCode, isError, pUserName, pRoomName);
++    } else {
++      DebugHelper::recordTreeLog(
++          "ipc_message",
++          QString("❌ [IPC] 地图进度包长度不足: %1 字节 (期望至少 68 字节)")
++              .arg(messageSlot.size),
++          0, true);
++    }
++    break;
++  }
++  case MSG_TYPE_SYNC_KEY_TO_LAUNCHER: {
++    if (messageSlot.size < sizeof(KeySyncPayload)) {
++      DebugHelper::recordTreeLog("keys_sync", "❌ [IPC] 改键同步包长度不足", 0,
++                                 true);
++      break;
++    }
++
++    const auto *payload =
++        reinterpret_cast<const KeySyncPayload *>(messageSlot.payload.data);
++
++    QString category = QString::fromLatin1(payload->category);
++    int index = payload->index;
++    quint32 code = payload->war3KeyCode;
++
++    QString keyName = KeyboardHelper::instance().vkCodeToKeyText(code);
++    if (keyName.isEmpty())
++      keyName = "空";
++
++    DebugHelper::recordTreeLog("keys_sync", "┌─ ⌨ [IPC Buffer] 快捷键变更同步",
++                               0);
++    DebugHelper::recordTreeLog(
++        "keys_sync",
++        QString("└─ 分类: %1 | 索引: %2 | 新按键: %3 (0x%4)")
++            .arg(category)
++            .arg(index)
++            .arg(keyName)
++            .arg(code, 0, 16),
++        0, true);
++
++    SettingsManager::instance().notifyKeyChanged(category, index, code);
++    break;
++  }
++
++  case MSG_TYPE_SYNC_CAMERA_DISTANCE: {
++    if (messageSlot.size < sizeof(float)) {
++      DebugHelper::recordTreeLog("display_sync", "❌ [IPC] 视距数据包长度不足",
++                                 0, true);
++      break;
++    }
++
++    float incomingDist =
++        *reinterpret_cast<const float *>(messageSlot.payload.data);
++
++    DebugHelper::recordTreeLog(
++        "display_sync",
++        QString("📸 [IPC Buffer] 视距同步信号来自游戏 | 数值: %1")
++            .arg(incomingDist),
++        0, true);
++
++    // 游戏→Launcher 单向同步，禁止再 setCameraDistance 回推（会与游戏内滑条形成 IPC 风暴并踩 hook 堆）
++    QMetaObject::invokeMethod(&SettingsManager::instance(), "applyCameraDistanceFromGame",
++                              Qt::QueuedConnection, Q_ARG(float, incomingDist));
++    break;
++  }
++
++  case MSG_TYPE_SYNC_KEY_SCHEME_TO_LAUNCHER: {
++    if (messageSlot.size < sizeof(int32_t)) {
++      DebugHelper::recordTreeLog("keys_sync",
++                                 QStringLiteral("❌ [IPC] 改键方案同步包长度不足"),
++                                 0, true);
++      break;
++    }
++
++    int32_t schemeIndex =
++        *reinterpret_cast<const int32_t *>(messageSlot.payload.data);
++
++    DebugHelper::recordTreeLog(
++        "keys_sync",
++        QStringLiteral("🔀 [IPC Buffer] 改键方案同步自游戏 | 索引: %1")
++            .arg(schemeIndex),
++        0, true);
++
++    QMetaObject::invokeMethod(&SettingsManager::instance(), "applyKeySchemeFromGame",
++                              Qt::QueuedConnection, Q_ARG(int, static_cast<int>(schemeIndex)));
++    break;
++  }
++
++  case MSG_TYPE_SYNC_RENDER_INFO: {
++    if (messageSlot.size < sizeof(RenderInfoPayload)) {
++      DebugHelper::recordTreeLog("display_sync",
++                                 "❌ [IPC] 渲染信息数据包长度不足", 0, true);
++      break;
++    }
++    RenderInfoPayload p{};
++    memcpy(&p, messageSlot.payload.data, sizeof(p));
++
++    QVariantMap info;
++    info["apiCode"] = static_cast<int>(p.apiCode);
++    info["apiName"] = p.apiCode == 1   ? QStringLiteral("DirectX (Direct3D)")
++                      : p.apiCode == 0 ? QStringLiteral("OpenGL")
++                                       : QStringLiteral("未知");
++    info["hwTnl"] = p.hwTnl == 1;
++    info["adapterIndex"] = p.adapterIndex;
++    {
++      QStringList monitors, descList;
++      int primaryIdx = 0;
++      int attachedIdx = 0;
++      for (DWORD i = 0;; ++i) {
++        DISPLAY_DEVICEW dd{};
++        dd.cb = sizeof(dd);
++        if (!EnumDisplayDevicesW(nullptr, i, &dd, 0))
++          break;
++        if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP))
++          continue;
++
++        DISPLAY_DEVICEW mon{};
++        mon.cb = sizeof(mon);
++        QString monName = EnumDisplayDevicesW(dd.DeviceName, 0, &mon, 0)
++                              ? QString::fromWCharArray(mon.DeviceString)
++                              : QStringLiteral("未知显示器");
++        DEVMODEW dm{};
++        dm.dmSize = sizeof(dm);
++        QString res = QStringLiteral("未知分辨率");
++        if (EnumDisplaySettingsW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &dm)) {
++          res = QStringLiteral("%1x%2 @%3Hz")
++                    .arg(dm.dmPelsWidth)
++                    .arg(dm.dmPelsHeight)
++                    .arg(dm.dmDisplayFrequency);
++        }
++        // 枚举所有显示模式，取最大分辨率作为显示器主要描述
++        DWORD maxW = 0, maxH = 0;
++        for (DWORD m = 0;; ++m) {
++          DEVMODEW mode{};
++          mode.dmSize = sizeof(mode);
++          if (!EnumDisplaySettingsW(dd.DeviceName, m, &mode))
++            break;
++          if (mode.dmPelsWidth * mode.dmPelsHeight > maxW * maxH) {
++            maxW = mode.dmPelsWidth;
++            maxH = mode.dmPelsHeight;
++          }
++        }
++        const QString desc = QStringLiteral("%1 (最大分辨率: %2x%3)")
++                                 .arg(monName)
++                                 .arg(maxW)
++                                 .arg(maxH);
++        QString line =
++            QStringLiteral("[%1] %2 | %3 | %4")
++                .arg(attachedIdx)
++                .arg(QString::fromWCharArray(dd.DeviceName), desc, res);
++        monitors << line;
++        descList << desc;
++        if (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE)
++          primaryIdx = attachedIdx;
++        ++attachedIdx;
++      }
++      // 游戏传入的索引超出范围时（如只有一个显示器却传入 1），回退到主显示器
++      const int pick = (p.adapterIndex >= 0 && p.adapterIndex < descList.size())
++                           ? p.adapterIndex
++                           : primaryIdx;
++      if (pick >= 0 && pick < descList.size())
++        info["adapterName"] = descList.at(pick);
++      info["monitors"] = monitors;
++      DebugHelper::recordTreeLog(
++          "display_sync",
++          QString("🖥 [IPC] 显示器列表 (%1 个), 游戏适配器索引 %2:\n%3")
++              .arg(monitors.size())
++              .arg(p.adapterIndex)
++              .arg(monitors.join("\n")),
++          0, true);
++    }
++    info["windowProc"] = QStringLiteral("0x%1")
++                             .arg(p.windowProc, 8, 16, QLatin1Char('0'))
++                             .toUpper();
++    info["profileIndex"] = p.profileIndex;
++    info["cmdOpenGL"] = (p.cmdFlags & RENDER_CMD_OPENGL) != 0;
++    info["cmdD3D"] = (p.cmdFlags & RENDER_CMD_D3D) != 0;
++    info["cmdSwTnl"] = (p.cmdFlags & RENDER_CMD_SWTNL) != 0;
++    info["windowed"] = (p.cmdFlags & RENDER_CMD_WINDOW) != 0;
++    info["nativeFull"] = (p.cmdFlags & RENDER_CMD_NATIVE_FULL) != 0;
++    info["width"] = p.cmdWidth;
++    info["height"] = p.cmdHeight;
++    info["pid"] = static_cast<uint>(p.processId);
++
++    DebugHelper::recordTreeLog(
++        "display_sync",
++        QString("🎮 [IPC] 渲染信息 | API: %1 | T&L: %2 | PID: %3")
++            .arg(info["apiName"].toString())
++            .arg(p.hwTnl)
++            .arg(p.processId),
++        0, true);
++
++    QMetaObject::invokeMethod(&SettingsManager::instance(), "setRenderInfo",
++                              Qt::QueuedConnection, Q_ARG(QVariantMap, info));
++    break;
++  }
++
++  case MSG_TYPE_SYNC_PACKET_TO_LAUNCHER: {
++    if (messageSlot.size >= 4) {
++      const char *data = messageSlot.payload.data;
++      unsigned char header = static_cast<unsigned char>(data[0]);
++
++      if (header == 0xF7 || header == 0xFF) {
++        quint16 totalLen = static_cast<unsigned char>(data[2]) |
++                           (static_cast<unsigned char>(data[3]) << 8);
++        int safeLen = qMin(static_cast<int>(totalLen),
++                           static_cast<int>(messageSlot.size));
++
++        if (safeLen >= 4) {
++          QByteArray rawPacket(data, safeLen);
++          unsigned char packetId = static_cast<unsigned char>(data[1]);
++          QByteArray payload = rawPacket.mid(4);
++
++          if (header == 0xF7) {
++            W3GSPacketID w3gsId = static_cast<W3GSPacketID>(packetId);
++            QMetaObject::invokeMethod(
++                &RoomManager::instance(), "processForwardedW3GSPacket",
++                Qt::QueuedConnection, Q_ARG(W3GSPacketID, w3gsId),
++                Q_ARG(QByteArray, payload));
++          } else if (header == 0xFF) {
++            BNCSPacketID bncsId = static_cast<BNCSPacketID>(packetId);
++            QMetaObject::invokeMethod(
++                &ClientManager::instance(), "processForwardedBNCSPacket",
++                Qt::QueuedConnection, Q_ARG(BNCSPacketID, bncsId),
++                Q_ARG(QByteArray, payload));
++          }
++
++          DebugHelper::recordTreeLog(
++              "network_sync",
++              QString("📦 [IPC Buffer] 物理链路数据包转发 | 协议: %1 | ID: "
++                      "0x%2 | 长度: %3 字节")
++                  .arg(header == 0xF7 ? "W3GS" : "BNCS",
++                       QString::number(packetId, 16).toUpper())
++                  .arg(safeLen),
++              0, true);
++        }
++      }
++    }
++    break;
++  }
++
++  case MSG_TYPE_GAME_CLOSED:
++  case MSG_TYPE_SOCKET_CLOSED: {
++    SceneState closedScene = SceneState::MainMenu;
++    if (messageSlot.type == MSG_TYPE_SOCKET_CLOSED &&
++        messageSlot.size >= sizeof(SocketClosedPayload)) {
++      SocketClosedPayload payload{};
++      memcpy(&payload, messageSlot.payload.data, sizeof(payload));
++      closedScene = payload.sceneState;
++      DebugHelper::recordTreeLog("launch_progress",
++                                 QString("🔌 [SocketClosed IPC] Socket: %1 | "
++                                         "PID: %2 | 场景: %3，清理房间状态")
++                                     .arg(static_cast<quintptr>(payload.socket))
++                                     .arg(payload.processId)
++                                     .arg(static_cast<int>(payload.sceneState)),
++                                 0, true);
++      // 对局中/局后关掉游戏主 Socket：触发局末自动保存（LastReplay 可能稍后才写出，内部有重试）
++      if (payload.sceneState >= SceneState::GameLoaded) {
++        QMetaObject::invokeMethod(
++            &ReplayManager::instance(),
++            [closedScene]() {
++              ReplayManager::instance().requestAutoSaveAfterMatch(
++                  QStringLiteral("CloseSocket/scene=%1")
++                      .arg(static_cast<int>(closedScene)));
++            },
++            Qt::QueuedConnection);
++      }
++    } else if (messageSlot.type == MSG_TYPE_SOCKET_CLOSED) {
++      DebugHelper::recordTreeLog(
++          "launch_progress",
++          "🔌 [SocketClosed IPC] 收到无效载荷，仍执行房间兜底清理", 0, true);
++    }
++
++    if (messageSlot.type == MSG_TYPE_GAME_CLOSED) {
++      QMetaObject::invokeMethod(&SettingsManager::instance(), "clearRenderInfo",
++                                Qt::QueuedConnection);
++      // 窗口关闭兜底再请求一次（与 CloseSocket / 进程退出去重）
++      QMetaObject::invokeMethod(
++          &ReplayManager::instance(),
++          []() {
++            ReplayManager::instance().requestAutoSaveAfterMatch(
++                QStringLiteral("GameClosed"));
++          },
++          Qt::QueuedConnection);
++    }
++    cleanupAfterGameExitOnce(
++        messageSlot.type == MSG_TYPE_GAME_CLOSED
++            ? QStringLiteral("Game Window Closed IPC")
++            : QStringLiteral("Game Main Socket Closed IPC"));
++    break;
++  }
++
++  default:
++    DebugHelper::recordTreeLog(
++        "ipc_message",
++        QString("⚠ [IPC Buffer] 收到未处理或未知的指令类型: 0x%1 (%2)")
++            .arg(static_cast<int>(messageSlot.type), 2, 16, QLatin1Char('0'))
++            .toUpper()
++            .arg(static_cast<int>(messageSlot.type)),
++        0, true);
++    break;
++  }
++}
+diff --git a/managers/NetworkManager_Turn.cpp b/managers/NetworkManager_Turn.cpp
+new file mode 100644
+index 0000000..cc65d3a
+--- /dev/null
++++ b/managers/NetworkManager_Turn.cpp
+@@ -0,0 +1,921 @@
++#include "../managers/NetworkManager.h"
++#include "../PerformanceProbe.h"
++#include "../helpers/DebugHelper.h"
++#include "../helpers/FileHelper.h"
++#include "../helpers/KeyboardHelper.h"
++#include "../helpers/ProcessHelper.h"
++#include "../managers/ChatManager.h"
++#include "../managers/ClientManager.h"
++#include "../managers/GameManager.h"
++#include "../managers/IpcManager.h"
++#include "../managers/ReplayManager.h"
++#include "../managers/SettingsManager.h"
++#include "../managers/ThreadManager.h"
++#include "../managers/TranslateManager.h"
++#include "../shared/SharedMemory.h"
++#include "../shared/DotaActiveItemAbbrev.h"
++#include "../shared/DotaHeroAbbrev.h"
++#include "../shared/DotaTavernAbbrev.h"
++#include "../monitors/DataMonitor.h"
++#include "../helpers/DotaHeroHelper.h"
++#include <QCoreApplication>
++#include <functional>
++#include <QCryptographicHash>
++#include <QDataStream>
++#include <QDateTime>
++#include <QDir>
++#include <QFileInfo>
++#include <QImage>
++#include <QUrl>
++#include <QElapsedTimer>
++#include <QHostInfo>
++#include <QNetworkDatagram>
++#include <QNetworkInterface>
++#include <QNetworkProxy>
++#include <QPointer>
++#include <QRandomGenerator>
++#include <QRegularExpression>
++#include <QSettings>
++#include <QStandardPaths>
++#include <QThread>
++#include <QtConcurrentRun>
++#include <QtEndian>
++#include <cstddef>
++#include <limits>
++#include <vector>
++
++bool NetworkManager::isSTUNResponse(const QByteArray &data) const {
++  // 1. 基础长度检查
++  if (data.size() < 20)
++    return false;
++
++  const QString logFile = "nat_stun";
++
++  // 2. 解析头部
++  quint16 messageType =
++      (static_cast<quint8>(data[0]) << 8) | static_cast<quint8>(data[1]);
++  quint32 magicCookie = (static_cast<quint8>(data[4]) << 24) |
++                        (static_cast<quint8>(data[5]) << 16) |
++                        (static_cast<quint8>(data[6]) << 8) |
++                        static_cast<quint8>(data[7]);
++
++  bool hasMagicCookie = (magicCookie == 0x2112A442);
++  QString typeHex =
++      QString("0x%1").arg(messageType, 4, 16, QChar('0')).toUpper();
++
++  // 3. Cookie 校验失败处理
++  if (!hasMagicCookie) {
++    // 仅当首字节看起来像 STUN 时记录警告，避免随机 UDP 噪音干扰
++    if (data[0] == 0 || data[0] == 1) {
++      QString cookieHex =
++          QString("0x%1").arg(magicCookie, 8, 16, QChar('0')).toUpper();
++      DebugHelper::recordTreeLog(logFile, "┌─ ⚠ [STUN 协议校验失败]", 0);
++      DebugHelper::recordTreeLog(logFile,
++                                 QString("├─ 🏷 MsgType: %1").arg(typeHex), 1);
++      DebugHelper::recordTreeLog(
++          logFile, QString("├─ ❌ 收到 Cookie: %1").arg(cookieHex), 1);
++      DebugHelper::recordTreeLog(logFile, "└─ 💡 标准预期值: 0x2112A442", 0,
++                                 true);
++    }
++    return false;
++  }
++
++  // 4. 判断响应类型
++  bool isStunTurnResponse = (messageType >= 0x0100 && messageType <= 0x0117);
++  QString resultStr = isStunTurnResponse ? "有效 STUN 响应" : "类型未知/不支持";
++  QString icon = isStunTurnResponse ? "✅" : "❓";
++
++  // 5. 树状日志闭环
++  DebugHelper::recordTreeLog(logFile, "┌─ 🔍 [STUN 协议检查]", 0);
++  DebugHelper::recordTreeLog(logFile, "├─ 🎫 Cookie : ✅ 有效", 1);
++  DebugHelper::recordTreeLog(logFile, QString("├─ 🏷 MsgType: %1").arg(typeHex),
++                             1);
++  DebugHelper::recordTreeLog(
++      logFile, QString("└─ %1 判定结果: %2").arg(icon, resultStr), 0, true);
++
++  return isStunTurnResponse;
++}
++
++bool NetworkManager::isTURNResponse(const QByteArray &data) const {
++  if (data.size() < 20)
++    return false;
++
++  quint16 messageType =
++      (static_cast<quint8>(data[0]) << 8) | static_cast<quint8>(data[1]);
++  quint32 magicCookie = (static_cast<quint8>(data[4]) << 24) |
++                        (static_cast<quint8>(data[5]) << 16) |
++                        (static_cast<quint8>(data[6]) << 8) |
++                        static_cast<quint8>(data[7]);
++
++  bool hasMagicCookie = (magicCookie == 0x2112A442);
++  // TURN 响应范围 (0x0103 ~ 0x0117)
++  bool isTurnResponse = (messageType >= 0x0103 && messageType <= 0x0117);
++
++  // 仅在 Cookie 有效时记录日志
++  if (hasMagicCookie) {
++    const QString logFile = "turn_relay";
++    QString typeHex =
++        QString("0x%1").arg(messageType, 4, 16, QChar('0')).toUpper();
++
++    DebugHelper::recordTreeLog(logFile, "┌─ 🔍 [TURN 协议检查]", 0);
++    DebugHelper::recordTreeLog(logFile, "├─ 🎫 Cookie : ✅ 有效", 1);
++    DebugHelper::recordTreeLog(logFile,
++                               QString("├─ 🏷 MsgType: %1").arg(typeHex), 1);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("└─ 🚥 判定结果: %1")
++            .arg(isTurnResponse ? "是 TURN 流量 (YES)" : "非 TURN 流量 (NO)"),
++        0, true);
++  }
++
++  return isTurnResponse && hasMagicCookie;
++}
++
++bool NetworkManager::createTurnAllocation() {
++  // 线程安全重定向（带返回值）
++  if (thread() != QThread::currentThread()) {
++    bool res = false;
++    QMetaObject::invokeMethod(this, "createTurnAllocation",
++                              Qt::BlockingQueuedConnection,
++                              Q_RETURN_ARG(bool, res));
++    return res;
++  }
++
++  const QString logFile = "turn_relay";
++
++  if (!ensurePublicSocketCreated()) {
++    DebugHelper::recordTreeLog(
++        logFile, "❌ 创建 Socket 失败，无法发送 TURN 分配请求", 0, true);
++    return false;
++  }
++
++  QByteArray request;
++  QDataStream stream(&request, QIODevice::WriteOnly);
++  stream.setByteOrder(QDataStream::BigEndian);
++
++  // 1. STUN/TURN 头部
++  stream << quint16(TURN_ALLOCATE_REQUEST);
++  stream << quint16(0);          // 长度占位符
++  stream << quint32(0x2112A442); // Magic Cookie
++  m_transactionId = generateTransactionId();
++  stream.writeRawData(m_transactionId.constData(), 12);
++
++  // USERNAME 属性
++  QByteArray usernameBytes = m_turnUsername.toUtf8();
++  stream << quint16(STUN_ATTR_USERNAME);
++  stream << quint16(usernameBytes.size());
++  stream.writeRawData(usernameBytes.constData(), usernameBytes.size());
++  if (usernameBytes.size() % 4 != 0) {
++    stream.writeRawData(
++        QByteArray(4 - (usernameBytes.size() % 4), '\0').constData(),
++        4 - (usernameBytes.size() % 4));
++  }
++
++  // REALM 属性
++  QByteArray realmBytes = m_turnRealm.toUtf8();
++  stream << quint16(STUN_ATTR_REALM);
++  stream << quint16(realmBytes.size());
++  stream.writeRawData(realmBytes.constData(), realmBytes.size());
++  if (realmBytes.size() % 4 != 0) {
++    stream.writeRawData(
++        QByteArray(4 - (realmBytes.size() % 4), '\0').constData(),
++        4 - (realmBytes.size() % 4));
++  }
++
++  // NONCE 属性
++  if (!m_turnNonce.isEmpty()) {
++    stream << quint16(STUN_ATTR_NONCE);
++    stream << quint16(m_turnNonce.size());
++    stream.writeRawData(m_turnNonce.constData(), m_turnNonce.size());
++    if (m_turnNonce.size() % 4 != 0) {
++      stream.writeRawData(
++          QByteArray(4 - (m_turnNonce.size() % 4), '\0').constData(),
++          4 - (m_turnNonce.size() % 4));
++    }
++  }
++
++  // REQUESTED-TRANSPORT 属性
++  stream << quint16(TURN_ATTR_REQUESTED_TRANSPORT);
++  stream << quint16(4);
++  stream << quint32(17); // UDP
++
++  // MESSAGE-INTEGRITY 计算
++  QByteArray requestForHmac = request;
++  quint16 lengthWithIntegrity = (request.size() - 20) + 24;
++  memcpy(requestForHmac.data() + 2, &lengthWithIntegrity, 2);
++
++  QByteArray key = QCryptographicHash::hash(
++      (m_turnUsername + ":" + m_turnRealm + ":" + m_turnPassword).toUtf8(),
++      QCryptographicHash::Md5);
++  QByteArray hmac = hmacSha1(key, requestForHmac);
++
++  stream << quint16(STUN_ATTR_MESSAGE_INTEGRITY);
++  stream << quint16(20);
++  stream.writeRawData(hmac.constData(), 20);
++
++  // 回填头部总长度
++  stream.device()->seek(2);
++  stream << quint16(request.size() - 20);
++
++  // 发送请求
++  DebugHelper::recordTreeLog(logFile,
++                             QString("┌─ 📤 [TURN 分配] 发送认证请求至: %1:%2")
++                                 .arg(m_relayAddress.toString())
++                                 .arg(m_relayPort),
++                             0);
++  DebugHelper::recordTreeLog(
++      logFile, QString("├─ 📊 请求体大小: %1 字节").arg(request.size()), 1);
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("├─ 🔑 事务 ID: %1")
++          .arg(QString(m_transactionId.toHex().toUpper())),
++      1);
++
++  quint64 bytesSent = sendUdpRaw(request, m_serverAddress, m_serverPort);
++
++  if (bytesSent > 0) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        "└─ ✅ ALLOCATE_REQUEST 已发出，启动 10s 超时定时器等待响应...", 0,
++        true);
++    if (m_turnRefreshTimer) {
++      m_turnRefreshTimer->start(10000);
++    }
++    return true;
++  } else {
++    QString err =
++        m_publicSocket ? m_publicSocket->errorString() : "Socket 无效";
++    DebugHelper::recordTreeLog(
++        logFile, QString("└─ ❌ 发送 ALLOCATE_REQUEST 失败: %1").arg(err), 0,
++        true);
++    return false;
++  }
++}
++
++QByteArray NetworkManager::generateTransactionId() {
++  QByteArray id(12, 0);
++  QRandomGenerator *gen = QRandomGenerator::global();
++
++  for (int i = 0; i < 12; i += 4) {
++    quint32 randomValue = gen->generate();
++    id[i] = static_cast<char>((randomValue >> 24) & 0xFF);
++    id[i + 1] = static_cast<char>((randomValue >> 16) & 0xFF);
++    id[i + 2] = static_cast<char>((randomValue >> 8) & 0xFF);
++    id[i + 3] = static_cast<char>(randomValue & 0xFF);
++  }
++
++  return id;
++}
++
++void NetworkManager::parseRelayedAddress(const QByteArray &response) {
++  const QString logFile = "turn_relay";
++  DebugHelper::recordTreeLog(
++      logFile, "┌─ 🔍 尝试从响应属性中解析中继端点 (XOR-RELAYED-ADDRESS)", 0);
++
++  int pos = 20;
++  while (pos + 4 <= response.size()) {
++    quint16 attrType = (static_cast<quint8>(response[pos]) << 8) |
++                       static_cast<quint8>(response[pos + 1]);
++    quint16 attrLength = (static_cast<quint8>(response[pos + 2]) << 8) |
++                         static_cast<quint8>(response[pos + 3]);
++
++    if (pos + 4 + attrLength > response.size())
++      break;
++
++    if (attrType == 0x0016) { // XOR-RELAYED-ADDRESS
++      if (attrLength >= 8) {
++        quint16 xoredPort = (static_cast<quint8>(response[pos + 6]) << 8) |
++                            static_cast<quint8>(response[pos + 7]);
++        m_relayedPort = xoredPort ^ (0x2112A442 >> 16);
++
++        quint32 xoredIP = (static_cast<quint8>(response[pos + 8]) << 24) |
++                          (static_cast<quint8>(response[pos + 9]) << 16) |
++                          (static_cast<quint8>(response[pos + 10]) << 8) |
++                          static_cast<quint8>(response[pos + 11]);
++        m_relayedAddress = QHostAddress(xoredIP ^ 0x2112A442);
++
++        DebugHelper::recordTreeLog(logFile,
++                                   QString("└─ ✅ 解析中继端点成功: %1:%2")
++                                       .arg(m_relayedAddress.toString())
++                                       .arg(m_relayedPort),
++                                   0, true);
++        emit turnAllocationCreated(m_relayedAddress, m_relayedPort);
++        return;
++      }
++    }
++
++    pos += 4 + attrLength;
++    if (attrLength % 4 != 0) {
++      pos += 4 - (attrLength % 4);
++    }
++  }
++
++  DebugHelper::recordTreeLog(logFile, "└─ ❌ 无法从响应中检索到有效的中继地址",
++                             0, true);
++}
++
++QByteArray NetworkManager::hmacSha1(const QByteArray &key,
++                                    const QByteArray &message) {
++  int blockSize = 64;
++  QByteArray normalizedKey = key;
++
++  if (normalizedKey.length() > blockSize) {
++    normalizedKey =
++        QCryptographicHash::hash(normalizedKey, QCryptographicHash::Sha1);
++  }
++  normalizedKey.append(QByteArray(blockSize - normalizedKey.length(), 0));
++
++  QByteArray innerPadding(blockSize, static_cast<char>(0x36));
++  QByteArray outerPadding(blockSize, static_cast<char>(0x5C));
++
++  for (int i = 0; i < blockSize; ++i) {
++    innerPadding[i] =
++        static_cast<char>(static_cast<unsigned char>(innerPadding[i]) ^
++                          static_cast<unsigned char>(normalizedKey[i]));
++    outerPadding[i] =
++        static_cast<char>(static_cast<unsigned char>(outerPadding[i]) ^
++                          static_cast<unsigned char>(normalizedKey[i]));
++  }
++
++  QByteArray innerHash = QCryptographicHash::hash(innerPadding + message,
++                                                  QCryptographicHash::Sha1);
++  return QCryptographicHash::hash(outerPadding + innerHash,
++                                  QCryptographicHash::Sha1);
++}
++
++void NetworkManager::handleTURNResponse(const QByteArray &response,
++                                        const QHostAddress &sender,
++                                        quint16 senderPort) {
++  const QString logFile = "turn_relay";
++
++  if (response.size() < 20) {
++    DebugHelper::recordTreeLog(
++        logFile, "❌ [TURN 响应错误] 报文长度过小 (< 20 字节)，已丢弃", 0,
++        true);
++    return;
++  }
++
++  quint16 messageType = (static_cast<quint8>(response[0]) << 8) |
++                        static_cast<quint8>(response[1]);
++  QByteArray transactionId = response.mid(8, 12);
++  QString typeHex =
++      QString("0x%1").arg(messageType, 4, 16, QLatin1Char('0')).toUpper();
++
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("┌─ 🔄 [TURN 响应分流] 来源: %1:%2 | 类型: %3 | TID: %4")
++          .arg(sender.toString())
++          .arg(senderPort)
++          .arg(typeHex, QString(transactionId.toHex().toUpper())),
++      0);
++
++  // 检查是否是分配错误响应 (0x0111)
++  if (messageType == 0x0111) {
++    DebugHelper::recordTreeLog(logFile,
++                               "└─ ❌ 检测到 TURN 分配错误响应 (0x0111)，转交 "
++                               "handleAllocateErrorResponse 处理",
++                               0, true);
++    handleAllocateErrorResponse(response, transactionId);
++    return;
++  }
++
++  switch (messageType) {
++  case 0x0103:
++    DebugHelper::recordTreeLog(logFile, "└─ 🚀 匹配 Allocate 成功响应 (0x0103)",
++                               0, true);
++    handleAllocateResponse(response, transactionId);
++    break;
++  case 0x0104:
++    DebugHelper::recordTreeLog(logFile, "└─ 🚀 匹配 Refresh 刷新响应 (0x0104)",
++                               0, true);
++    handleRefreshResponse(response, transactionId);
++    break;
++  case 0x0108:
++    DebugHelper::recordTreeLog(
++        logFile, "└─ 🚀 匹配 Create Permission 权限响应 (0x0108)", 0, true);
++    handleCreatePermissionResponse(response, transactionId);
++    break;
++  case 0x0109:
++    DebugHelper::recordTreeLog(
++        logFile, "└─ 🚀 匹配 Channel Bind 通道绑定响应 (0x0109)", 0, true);
++    handleChannelBindResponse(response, transactionId);
++    break;
++  case 0x0117:
++    DebugHelper::recordTreeLog(
++        logFile, "└─ 🚀 匹配 Data Indication 数据指示 (0x0117)", 0, true);
++    handleDataIndication(response);
++    break;
++  default:
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("└─ ❓ 未知 TURN 响应类型 (%1)，尝试提取中继地址").arg(typeHex),
++        0, true);
++    parseRelayedAddress(response);
++    break;
++  }
++}
++
++void NetworkManager::handleAllocateErrorResponse(
++    const QByteArray &response, const QByteArray &transactionId) {
++  const QString logFile = "turn_relay";
++  DebugHelper::recordTreeLog(
++      logFile, "┌─ 💥 开始处理 TURN 分配错误响应 (Allocate Error)", 0);
++
++  if (transactionId != m_transactionId) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("└─ ❌ 事务 ID 不匹配 (预期: %1, 收到: %2)，忽略错误响应")
++            .arg(QString(m_transactionId.toHex().toUpper()),
++                 QString(transactionId.toHex().toUpper())),
++        0, true);
++    return;
++  }
++
++  quint16 errorCode = 0;
++  QString errorReasonText;
++  bool needsReAuthentication = false;
++
++  int pos = 20;
++  while (pos + 4 <= response.size()) {
++    quint16 attrType = (static_cast<quint8>(response[pos]) << 8) |
++                       static_cast<quint8>(response[pos + 1]);
++    quint16 attrLength = (static_cast<quint8>(response[pos + 2]) << 8) |
++                         static_cast<quint8>(response[pos + 3]);
++
++    if (pos + 4 + attrLength > response.size())
++      break;
++
++    QByteArray attrValue = response.mid(pos + 4, attrLength);
++
++    if (attrType == STUN_ATTR_ERROR_CODE && attrLength >= 4) {
++      quint16 errorClass = (static_cast<quint8>(attrValue[2]) & 0x07);
++      quint16 errorNumber = static_cast<quint8>(attrValue[3]);
++      errorCode = errorClass * 100 + errorNumber;
++      if (attrLength > 4) {
++        errorReasonText = QString::fromUtf8(attrValue.mid(4));
++      }
++      if (errorCode == 401) {
++        needsReAuthentication = true;
++      }
++    } else if (attrType == STUN_ATTR_REALM) {
++      m_turnRealm = QString::fromUtf8(attrValue);
++      DebugHelper::recordTreeLog(
++          logFile, QString("├─ ℹ 提取到 REALM: %1").arg(m_turnRealm), 1);
++    } else if (attrType == STUN_ATTR_NONCE) {
++      m_turnNonce = attrValue;
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("├─ ℹ 提取到 NONCE: %1").arg(QString(m_turnNonce.toHex())),
++          1);
++    }
++
++    pos += 4 + attrLength;
++    if (attrLength % 4 != 0) {
++      pos += 4 - (attrLength % 4);
++    }
++  }
++
++  if (needsReAuthentication) {
++    DebugHelper::recordTreeLog(logFile,
++                               "└─ 🔄 收到 401 Unauthorized，获取到新 REALM 与 "
++                               "NONCE，重新发起认证分配...",
++                               0, true);
++    createTurnAllocation();
++    return;
++  }
++
++  QString errorMessage;
++  switch (errorCode) {
++  case 400:
++    errorMessage = "错误请求";
++    break;
++  case 401:
++    errorMessage = "未授权";
++    break;
++  case 403:
++    errorMessage = "禁止访问";
++    break;
++  case 437:
++    errorMessage = "分配配额超出";
++    break;
++  case 486:
++    errorMessage = "分配已存在";
++    break;
++  default:
++    errorMessage = QString("未知错误代码: %1").arg(errorCode);
++    break;
++  }
++
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("├─ ❌ 错误代码: %1 (%2)").arg(errorCode).arg(errorMessage), 1);
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("└─ 🛑 失败详细描述: %1")
++          .arg(errorReasonText.isEmpty() ? "(无)" : errorReasonText),
++      0, true);
++
++  emit turnAllocationFailed(
++      QString("TURN分配失败: %1 - %2").arg(errorMessage, errorReasonText));
++}
++
++void NetworkManager::handleAllocateResponse(const QByteArray &response,
++                                            const QByteArray &transactionId) {
++  const QString logFile = "turn_relay";
++  DebugHelper::recordTreeLog(
++      logFile, "┌─ 🔄 [TURN] 开始处理分配成功响应 (Allocate Response)", 0);
++
++  // 1. 事务 ID 验证
++  if (transactionId != m_transactionId) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("└─ ❌ [TURN] 事务 ID 不匹配 (预期: %1, 收到: %2)，忽略")
++            .arg(QString(m_transactionId.toHex().toUpper()),
++                 QString(transactionId.toHex().toUpper())),
++        0, true);
++    return;
++  }
++
++  bool relayedAddressFound = false;
++  int pos = 20;
++
++  // 2. 循环遍历所有属性
++  while (pos + 4 <= response.size()) {
++    quint16 attrType = (static_cast<quint8>(response[pos]) << 8) |
++                       static_cast<quint8>(response[pos + 1]);
++    quint16 attrLength = (static_cast<quint8>(response[pos + 2]) << 8) |
++                         static_cast<quint8>(response[pos + 3]);
++
++    if (pos + 4 + attrLength > response.size()) {
++      DebugHelper::recordTreeLog(logFile,
++                                 "├─ ⚠ [TURN] 属性长度异常，中止解析循环", 1);
++      break;
++    }
++
++    // XOR-MAPPED-ADDRESS
++    if (attrType == 0x0020 && attrLength >= 8) {
++      quint16 xoredPort = (static_cast<quint8>(response[pos + 6]) << 8) |
++                          static_cast<quint8>(response[pos + 7]);
++      quint32 xoredIP = (static_cast<quint8>(response[pos + 8]) << 24) |
++                        (static_cast<quint8>(response[pos + 9]) << 16) |
++                        (static_cast<quint8>(response[pos + 10]) << 8) |
++                        static_cast<quint8>(response[pos + 11]);
++      QString ip = QHostAddress(xoredIP ^ 0x2112A442).toString();
++      quint16 port = xoredPort ^ (0x2112A442 >> 16);
++
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("├─ 📍 反射地址 (XOR-MAPPED): %1:%2").arg(ip).arg(port), 1);
++      handlePublicAddressDetected(ip, port);
++    }
++    // XOR-RELAYED-ADDRESS
++    else if (attrType == 0x0016 && attrLength >= 8) {
++      quint16 xoredPort = (static_cast<quint8>(response[pos + 6]) << 8) |
++                          static_cast<quint8>(response[pos + 7]);
++      m_relayedPort = xoredPort ^ (0x2112A442 >> 16);
++
++      quint32 xoredIP = (static_cast<quint8>(response[pos + 8]) << 24) |
++                        (static_cast<quint8>(response[pos + 9]) << 16) |
++                        (static_cast<quint8>(response[pos + 10]) << 8) |
++                        static_cast<quint8>(response[pos + 11]);
++      m_relayedAddress = QHostAddress(xoredIP ^ 0x2112A442);
++      relayedAddressFound = true;
++
++      DebugHelper::recordTreeLog(logFile,
++                                 QString("├─ 🌐 中继地址 (XOR-RELAYED): %1:%2")
++                                     .arg(m_relayedAddress.toString())
++                                     .arg(m_relayedPort),
++                                 1);
++      emit turnAllocationCreated(m_relayedAddress, m_relayedPort);
++    }
++    // LIFETIME
++    else if (attrType == 0x000D && attrLength >= 4) {
++      m_turnLifetime = (static_cast<quint8>(response[pos + 4]) << 24) |
++                       (static_cast<quint8>(response[pos + 5]) << 16) |
++                       (static_cast<quint8>(response[pos + 6]) << 8) |
++                       static_cast<quint8>(response[pos + 7]);
++
++      quint32 refreshDelaySec =
++          (m_turnLifetime > 60) ? (m_turnLifetime - 60) : (m_turnLifetime / 2);
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("├─ ⏰ 会话时长 (LIFETIME): %1 秒 (将在 %2 秒后刷新)")
++              .arg(m_turnLifetime)
++              .arg(refreshDelaySec),
++          1);
++
++      if (m_turnRefreshTimer) {
++        m_turnRefreshTimer->start(refreshDelaySec * 1000);
++      }
++    }
++
++    pos += 4 + attrLength;
++    if (attrLength % 4 != 0) {
++      pos += 4 - (attrLength % 4);
++    }
++  }
++
++  // 3. 结果闭环
++  if (relayedAddressFound) {
++    DebugHelper::recordTreeLog(
++        logFile, "└─ ✅ [TURN] 资源分配完成，安排 1 秒后向主服务器注册", 0,
++        true);
++    QTimer::singleShot(1000, this, &NetworkManager::registerToServer);
++  } else {
++    DebugHelper::recordTreeLog(
++        logFile, "└─ ❌ [TURN] 响应中未包含有效的中继地址属性 (0x0016)", 0,
++        true);
++    emit turnAllocationFailed("响应中缺少中继地址属性");
++  }
++}
++
++void NetworkManager::handleRefreshResponse(const QByteArray &response,
++                                           const QByteArray &transactionId) {
++  const QString logFile = "turn_relay";
++  DebugHelper::recordTreeLog(
++      logFile, "┌─ 🔄 处理 TURN 会话刷新响应 (Refresh Response)", 0);
++
++  if (transactionId != m_transactionId) {
++    DebugHelper::recordTreeLog(logFile, "└─ ❌ 事务 ID 不匹配，忽略刷新响应", 0,
++                               true);
++    return;
++  }
++
++  int pos = 20;
++  while (pos + 4 <= response.size()) {
++    quint16 attrType = (static_cast<quint8>(response[pos]) << 8) |
++                       static_cast<quint8>(response[pos + 1]);
++    quint16 attrLength = (static_cast<quint8>(response[pos + 2]) << 8) |
++                         static_cast<quint8>(response[pos + 3]);
++
++    if (pos + 4 + attrLength > response.size())
++      break;
++
++    if (attrType == TURN_ATTR_LIFETIME && attrLength >= 4) {
++      m_turnLifetime = (static_cast<quint8>(response[pos + 4]) << 24) |
++                       (static_cast<quint8>(response[pos + 5]) << 16) |
++                       (static_cast<quint8>(response[pos + 6]) << 8) |
++                       static_cast<quint8>(response[pos + 7]);
++
++      quint32 refreshTime = qMax(120000u, (m_turnLifetime - 60) * 1000u);
++      if (m_turnRefreshTimer) {
++        m_turnRefreshTimer->start(refreshTime);
++      }
++
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString(
++              "└─ ✅ TURN 会话刷新成功，新生命周期: %1 秒 (刷新间隔: %2 秒)")
++              .arg(m_turnLifetime)
++              .arg(refreshTime / 1000),
++          0, true);
++      return;
++    }
++
++    pos += 4 + attrLength;
++    if (attrLength % 4 != 0) {
++      pos += 4 - (attrLength % 4);
++    }
++  }
++
++  DebugHelper::recordTreeLog(logFile, "└─ ❌ 未找到 LIFETIME 属性，刷新失败", 0,
++                             true);
++}
++
++void NetworkManager::handleCreatePermissionResponse(
++    const QByteArray &response, const QByteArray &transactionId) {
++  const QString logFile = "turn_relay";
++
++  if (transactionId != m_transactionId) {
++    DebugHelper::recordTreeLog(
++        logFile, "⚠ [TURN] 权限创建响应事务 ID 不匹配，已忽略", 0, true);
++    return;
++  }
++
++  DebugHelper::recordTreeLog(
++      logFile, "✅ [TURN] 对等端访问权限创建成功 (Create Permission ACK)", 0,
++      true);
++}
++
++void NetworkManager::handleChannelBindResponse(
++    const QByteArray &response, const QByteArray &transactionId) {
++  const QString logFile = "turn_relay";
++
++  if (transactionId != m_transactionId) {
++    DebugHelper::recordTreeLog(
++        logFile, "⚠ [TURN] 通道绑定响应事务 ID 不匹配，已忽略", 0, true);
++    return;
++  }
++
++  DebugHelper::recordTreeLog(
++      logFile, "✅ [TURN] 通道绑定成功 (Channel Bind ACK)", 0, true);
++}
++
++void NetworkManager::handleDataIndication(const QByteArray &response) {
++  const QString logFile = "turn_relay";
++
++  QHostAddress peerAddress;
++  quint16 peerPort = 0;
++  QByteArray data;
++
++  int pos = 20;
++  while (pos + 4 <= response.size()) {
++    quint16 attrType = (static_cast<quint8>(response[pos]) << 8) |
++                       static_cast<quint8>(response[pos + 1]);
++    quint16 attrLength = (static_cast<quint8>(response[pos + 2]) << 8) |
++                         static_cast<quint8>(response[pos + 3]);
++
++    if (pos + 4 + attrLength > response.size())
++      break;
++
++    if (attrType == TURN_ATTR_XOR_PEER_ADDRESS && attrLength >= 8) {
++      quint16 xoredPort = (static_cast<quint8>(response[pos + 6]) << 8) |
++                          static_cast<quint8>(response[pos + 7]);
++      peerPort = xoredPort ^ (0x2112A442 >> 16);
++
++      quint32 xoredIP = (static_cast<quint8>(response[pos + 8]) << 24) |
++                        (static_cast<quint8>(response[pos + 9]) << 16) |
++                        (static_cast<quint8>(response[pos + 10]) << 8) |
++                        static_cast<quint8>(response[pos + 11]);
++      peerAddress = QHostAddress(xoredIP ^ 0x2112A442);
++    } else if (attrType == TURN_ATTR_DATA && attrLength > 0) {
++      data = response.mid(pos + 4, attrLength);
++    }
++
++    pos += 4 + attrLength;
++    if (attrLength % 4 != 0) {
++      pos += 4 - (attrLength % 4);
++    }
++  }
++
++  if (!data.isEmpty() && !peerAddress.isNull() && peerPort > 0) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("┌─ 📦 [TURN 数据中继] 来自: %1:%2 | 大小: %3 字节")
++            .arg(peerAddress.toString())
++            .arg(peerPort)
++            .arg(data.size()),
++        0);
++
++    if (m_gameSocket) {
++      m_gameSocket->writeDatagram(data, QHostAddress::LocalHost, 6112);
++      DebugHelper::recordTreeLog(
++          logFile,
++          "└─ 🚀 [RELAY FWD] 数据已成功转发至本地游戏 (127.0.0.1:6112)", 0,
++          true);
++    } else {
++      DebugHelper::recordTreeLog(
++          logFile,
++          "└─ ⚠ [RELAY FWD] 本地游戏代理 GameSocket 未就绪，丢弃中继包", 0,
++          true);
++    }
++
++    emit dataReceived(data, peerAddress, peerPort);
++  }
++}
++
++void NetworkManager::handleSTUNRequestReady(const QByteArray &request,
++                                            const QHostAddress &address,
++                                            quint16 port,
++                                            const QByteArray &transactionId) {
++  const QString logFile = "nat_stun";
++
++  QString tidDisplay = transactionId.toHex().toUpper();
++  QString targetDisplay = QString("%1:%2").arg(address.toString()).arg(port);
++
++  QString headerHex;
++  int headerLen = qMin(20, request.size());
++  QByteArray header = request.left(headerLen);
++  QString rawHex = header.toHex().toUpper();
++  for (int i = 0; i < rawHex.length(); i += 8) {
++    headerHex += rawHex.mid(i, 8) + " ";
++  }
++  headerHex = headerHex.trimmed();
++
++  quint64 bytesSent =
++      m_publicSocket ? m_publicSocket->writeDatagram(request, address, port)
++                     : 0;
++  bool success = (bytesSent > 0);
++
++  DebugHelper::recordTreeLog(logFile, "┌─ 📤 [STUN 请求分发] 发送探测数据报",
++                             0);
++  DebugHelper::recordTreeLog(
++      logFile, QString("├─ 🎯 目标地址: %1").arg(targetDisplay), 1);
++  DebugHelper::recordTreeLog(logFile,
++                             QString("├─ 🔑 事务标识: %1").arg(tidDisplay), 1);
++  DebugHelper::recordTreeLog(logFile,
++                             QString("├─ 📦 载荷大小: %1 字节 (Head: %2)")
++                                 .arg(request.size())
++                                 .arg(headerHex),
++                             1);
++
++  if (success) {
++    DebugHelper::recordTreeLog(logFile, "└─ ✅ 发送状态: 成功送出", 0, true);
++  } else {
++    QString err =
++        m_publicSocket ? m_publicSocket->errorString() : "Socket 无效";
++    DebugHelper::recordTreeLog(
++        logFile, QString("└─ ❌ 发送状态: 失败 (%1)").arg(err), 0, true);
++  }
++}
++
++void NetworkManager::handleNATTestCompleted(NATType natType) {
++  const QString logFile = "nat_test";
++
++  // 1. 同步探测结果到成员变量
++  auto &detector = NetworkDetector::instance();
++  m_natType = natType;
++  m_detectedPublicIp = detector.getPublicAddress();
++  m_detectedPublicPort = detector.getPublicPort();
++
++  // 2. 准备格式化数据
++  QString typeDesc = detector.getNATTypeDescription(natType);
++  QString analysis =
++      detector.getNatAnalyzeResult().trimmed().section('\n', 0, 0);
++
++  QString suggestion;
++  if (natType == NAT_UNKNOWN) {
++    suggestion = "无法判定 (探测数据不足，请检查网络或重试)";
++  } else if (natType <= NAT_FULL_CONE) {
++    suggestion = "极佳 (全开放，非常适合联机)";
++  } else if (natType <= NAT_PORT_RESTRICTED_CONE) {
++    suggestion = "良好 (大部分情况可直连)";
++  } else {
++    suggestion = "受限 (P2P 穿透困难，可能需要中继)";
++  }
++
++  // 3. 打印整齐的树状日志
++  DebugHelper::recordTreeLog(logFile, "┌─ 🎯 [NAT 探测任务完成]", 0);
++  DebugHelper::recordTreeLog(logFile,
++                             QString("├─ 🏷 判定类型: %1").arg(typeDesc), 1);
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("├─ 🌐 映射端点: %1:%2")
++          .arg(m_detectedPublicIp.isEmpty() ? "未知" : m_detectedPublicIp)
++          .arg(m_detectedPublicPort),
++      1);
++
++  if (!analysis.isEmpty()) {
++    DebugHelper::recordTreeLog(logFile,
++                               QString("├─ 🔬 核心结论: %1").arg(analysis), 1);
++  }
++
++  DebugHelper::recordTreeLog(logFile,
++                             QString("├─ 💡 联机建议: %1").arg(suggestion), 1);
++  DebugHelper::recordTreeLog(
++      logFile, "└─ 🚀 执行动作: 探测数据已同步，正式发起服务器注册流程", 0,
++      true);
++
++  // 同步向注册日志报备
++  DebugHelper::recordTreeLog("server_register",
++                             QString("🌐 NAT 探测就绪: [%1] %2:%3，启动注册")
++                                 .arg(typeDesc, m_detectedPublicIp)
++                                 .arg(m_detectedPublicPort),
++                             0, true);
++
++  // 4. 辅助详细日志打印
++  detector.logNATCharacteristics();
++
++  // 5. 正式发起注册
++  registerToServer();
++}
++
++void NetworkManager::handlePublicAddressDetected(const QString &ip,
++                                                 quint16 port) {
++  const QString logFile = "nat_stun";
++  bool isChanged = (m_detectedPublicPort != port || m_detectedPublicIp != ip);
++
++  // 1. 树状根节点与端点有效性
++  DebugHelper::recordTreeLog(
++      logFile, "┌─ 📡 [公网端点映射] 接收到 NetworkDetector 更新信号", 0);
++
++  if (port > 0) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("✅ 探测结果: 有效公网映射端点 %1:%2").arg(ip).arg(port), 1);
++  } else {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ ⚠ 探测警告: 接收到初始/无效端口 (Port=0) | IP: %1").arg(ip),
++        1);
++  }
++
++  // 2. 状态变更判定与终态闭环
++  if (isChanged) {
++    QString oldIp =
++        m_detectedPublicIp.isEmpty() ? "0.0.0.0" : m_detectedPublicIp;
++    DebugHelper::recordTreeLog(logFile,
++                               QString("└─ 🔄 端点变更: [%1:%2] -> [%3:%4]")
++                                   .arg(oldIp)
++                                   .arg(m_detectedPublicPort)
++                                   .arg(ip)
++                                   .arg(port),
++                               0, true);
++  } else {
++    DebugHelper::recordTreeLog(logFile, "└─ ℹ 端点状态未变 (忽略重复信号)", 0,
++                               true);
++  }
++
++  m_detectedPublicPort = port;
++  m_detectedPublicIp = ip;
++}
