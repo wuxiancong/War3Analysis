@@ -1,0 +1,1838 @@
+diff --git a/include/botconfig.h b/include/botconfig.h
+index c0fdb51..711e88f 100644
+--- a/include/botconfig.h
++++ b/include/botconfig.h
+@@ -2,6 +2,9 @@
+ #define BOTCONFIG_H
+ 
+ #include <QString>
++#include <QtGlobal>
++
++#include "protocol.h"
+ 
+ namespace BotConfig {
+ 
+@@ -16,6 +19,158 @@ QString initIniPath(const QString &cliConfigPath = QString(), bool *outFound = n
+ // If called before initIniPath(), lazily initializes using the default search order.
+ QString iniPath();
+ 
++struct LogSettings {
++    QString level;
++    bool enableConsole = true;
++    QString logFile;
++    qint64 maxSize = 5000000;
++    int backupCount = 5;
++    bool enableGameTick = false;
++    int gameTickFrequency = 60;
++    bool gameTickSpecificAction = false;
++    bool enableEmptyAction = false;
++    bool enableKeepAlive = false;
++};
++
++struct AiControlSettings {
++    bool enabled = false;
++    bool autoStart = false;
++    int listNumber = 0;
++    QString displayName;
++    QString serverName;
++    QString controlAddr;
++    bool isLocal = true;
++    quint16 controlPort = Protocol::DEFAULT_BOT_CONTROL_PORT;
++    int startupDelayMs = 0;
++};
++
++struct AntiCheatSettings {
++    bool enabled = true;
++    bool enforceWinnerVote = true;
++    int winnerVoteTimeoutMs = 8000;
++    int winnerMinVotes = 2;
++    int orderApmLimit = 600;
++};
++
++struct FullBotSettings {
++    quint16 controlPort = Protocol::DEFAULT_BOT_CONTROL_PORT;
++    quint16 broadcastPort = Protocol::DEFAULT_BNET_PORT;
++    bool enableBroadcast = false;
++    QString serverName;
++
++    LogSettings log;
++
++    QString bnetServer;
++    quint16 bnetPort = Protocol::DEFAULT_BNET_PORT;
++
++    quint16 listNumber = 1;
++    quint16 initCount = 10;
++    QString displayName;
++    bool autoGenerate = false;
++    quint16 portStart = Protocol::DEFAULT_BOT_HOST_PORT_START;
++    quint16 portEnd = 7113;
++
++    QString dbHost;
++    quint16 dbPort = 3306;
++    QString dbUser;
++    QString dbPass;
++};
++
++// [server]
++bool serverIsLocal(const QString &configPath = QString());
++bool hasServerIsLocal(const QString &configPath = QString());
++void setServerIsLocal(bool isLocal, const QString &configPath = QString());
++QString serverControlAddr(const QString &configPath = QString(),
++                          const QString &defaultValue = QString());
++void setServerControlAddr(const QString &addr, const QString &configPath = QString());
++quint16 serverControlPort(const QString &configPath = QString(),
++                          quint16 defaultValue = Protocol::DEFAULT_BOT_CONTROL_PORT);
++quint16 serverPortLegacy(const QString &configPath = QString(),
++                         quint16 defaultValue = Protocol::DEFAULT_BOT_CONTROL_PORT);
++void setServerControlPort(quint16 port, const QString &configPath = QString());
++quint16 serverBroadcastPort(const QString &configPath = QString());
++bool serverEnableBroadcast(const QString &configPath = QString(), bool *outFound = nullptr);
++int serverBroadcastInterval(const QString &configPath = QString(), bool *outFound = nullptr);
++quint64 serverPeerTimeout(const QString &configPath = QString(), bool *outFound = nullptr);
++int serverCleanupInterval(const QString &configPath = QString(), bool *outFound = nullptr);
++bool serverAllowDuplicateHwid(const QString &configPath = QString(), bool *outFound = nullptr);
++QString serverName(const QString &configPath = QString(),
++                   const QString &defaultValue = QString());
++
++// [bnet]
++QString bnetServer(const QString &configPath = QString(),
++                   const QString &defaultValue = QStringLiteral("127.0.0.1"));
++quint16 bnetPort(const QString &configPath = QString(),
++                 quint16 defaultValue = Protocol::DEFAULT_BNET_PORT);
++QString bnetPortString(const QString &configPath = QString());
++QString bnetBindAddr(const QString &configPath = QString());
++void setBnetServerAndPort(const QString &addr, const QString &port,
++                          const QString &configPath = QString());
++
++// [bots]
++int botsListNumber(const QString &configPath = QString(), int defaultValue = 1);
++quint16 botsInitCount(const QString &configPath = QString());
++QString botsDisplayName(const QString &configPath = QString(),
++                        const QString &defaultValue = QStringLiteral("CC.Dota.XXX"));
++bool botsAutoGenerate(const QString &configPath = QString());
++bool botsDebugMode(const QString &configPath = QString());
++quint16 botsPortStart(const QString &configPath = QString());
++quint16 botsPortEnd(const QString &configPath = QString());
++QString botsChannels(const QString &configPath = QString());
++
++// [room]
++quint8 roomDisbandTime(const QString &configPath = QString());
++quint8 roomProtectionTime(const QString &configPath = QString());
++
++// [log]
++LogSettings loadLogSettings(const QString &configPath,
++                            const QString &defaultLogFile,
++                            bool defaultEnableGameTick,
++                            int defaultGameTickFrequency);
++
++// [mysql]
++QString mysqlHost(const QString &configPath = QString());
++quint16 mysqlPort(const QString &configPath = QString());
++QString mysqlUser(const QString &configPath = QString(),
++                  const QString &defaultValue = QStringLiteral("root"));
++QString mysqlPass(const QString &configPath = QString(),
++                  const QString &defaultValue = QString());
++
++// [AiControl]
++AiControlSettings loadAiControlSettings(bool defaultEnabled,
++                                        const QString &configPath = QString());
++bool saveAiControlIdentity(bool isLocal,
++                           const QString &controlAddr,
++                           quint16 controlPort,
++                           const QString &serverName,
++                           int listNumber,
++                           const QString &displayName,
++                           const QString &configPath = QString());
++
++// [anticheat]
++AntiCheatSettings loadAntiCheatSettings(const QString &configPath = QString());
++
++// [ladder]
++QString ladderApiBase(const QString &configPath = QString());
++QString ladderBotSecretKey(const QString &configPath = QString());
++
++// [dbadmin]
++QString dbAdminServerDb(const QString &configPath = QString());
++
++// [tests]
++QString testsResultsDir(const QString &configPath = QString());
++void setTestsResultsDir(const QString &dir, const QString &configPath = QString());
++
++// Composite writers
++bool saveStartupIdentity(const QString &serverName,
++                         int listNumber,
++                         const QString &displayName,
++                         const QString &configPath = QString());
++void saveAllSettings(const FullBotSettings &s, const QString &configPath = QString());
++
++// Effective config dump for `ui configcheck` IPC (passwords/secrets redacted as <set>/<empty>).
++QString dumpEffectiveConfig(const QString &configPath = QString());
++
+ } // namespace BotConfig
+ 
+ #endif // BOTCONFIG_H
+diff --git a/include/botmanager.h b/include/botmanager.h
+index 98fb493..c4aa8bb 100644
+--- a/include/botmanager.h
++++ b/include/botmanager.h
+@@ -9,7 +9,6 @@
+ #include <QObject>
+ #include <QVector>
+ #include <QMetaType>
+-#include <QSettings>
+ #include <QJsonArray>
+ #include <QJsonDocument>
+ 
+diff --git a/include/netmanager.h b/include/netmanager.h
+index b1438b1..d34da45 100644
+--- a/include/netmanager.h
++++ b/include/netmanager.h
+@@ -1,6 +1,7 @@
+ #ifndef NETMANAGER_H
+ #define NETMANAGER_H
+ 
++#include "botconfig.h"
+ #include "protocol.h"
+ #include "securitywatchdog.h"
+ 
+@@ -8,7 +9,6 @@
+ #include <QTimer>
+ #include <QObject>
+ #include <QDateTime>
+-#include <QSettings>
+ #include <QUdpSocket>
+ #include <QTcpServer>
+ #include <QTcpSocket>
+@@ -131,8 +131,8 @@ public:
+     QList<RegisterInfo> getOnlinePlayers() const;
+     quint32 getUdpSessionCount() const { return m_sessionIndex.size(); }
+     quint32 getTcpConnectionCount() const { return m_tcpClients.size(); }
+-    QString serverName() const { return m_settings ? m_settings->value("server/server_name").toString().trimmed() : QString(); }
+-    QString botDisplayName() const { return m_settings ? m_settings->value("bots/display_name").toString().trimmed() : QString(); }
++    QString serverName() const { return !m_configPath.isEmpty() ? BotConfig::serverName(m_configPath) : QString(); }
++    QString botDisplayName() const { return !m_configPath.isEmpty() ? BotConfig::botsDisplayName(m_configPath, QString()).trimmed() : QString(); }
+     // 上报给 Launcher 的服务器标签：优先 server_name(Test)，回退 display_name(CC.Dota.Test)，避免 Custom/自定义
+     QString resolveReportServerName() const;
+ 
+@@ -269,7 +269,7 @@ private:
+     quint64 m_peerTimeout = 60000;
+     quint64 m_controlPort = Protocol::DEFAULT_BOT_CONTROL_PORT;
+     quint64 m_broadcastPort = Protocol::DEFAULT_BNET_PORT;
+-    QSettings *m_settings = nullptr;
++    QString m_configPath;
+ 
+     // 用户名映射
+     QHash<QString, QString> m_userNameToClientId;
+diff --git a/include/war3bot.h b/include/war3bot.h
+index 62ebec0..6d0415e 100644
+--- a/include/war3bot.h
++++ b/include/war3bot.h
+@@ -5,7 +5,6 @@
+ #include <QTimer>
+ #include <QThread>
+ #include <QPoint>
+-#include <QSettings>
+ #include <QJsonArray>
+ #include <QFileSystemWatcher>
+ 
+diff --git a/src/aicontrolmanager.cpp b/src/aicontrolmanager.cpp
+index 62c0ee3..c224e1f 100644
+--- a/src/aicontrolmanager.cpp
++++ b/src/aicontrolmanager.cpp
+@@ -9,7 +9,6 @@
+ #include <QFileInfo>
+ #include <QHostAddress>
+ #include <QNetworkInterface>
+-#include <QSettings>
+ 
+ AiControlManager &AiControlManager::instance()
+ {
+@@ -62,23 +61,16 @@ void AiControlManager::loadConfig(const QString &configPath)
+     const bool defaultEnabled = false;
+ #endif
+ 
+-    QSettings settings(m_configPath, QSettings::IniFormat);
+-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
+-    settings.setIniCodec("UTF-8");
+-#endif
+-    settings.beginGroup(QStringLiteral("AiControl"));
+-
+-    bool enabled = settings.value(QStringLiteral("Enabled"), defaultEnabled).toBool();
+-    m_autoStart = settings.value(QStringLiteral("AutoStart"), false).toBool();
+-    m_listNumber = qBound(0, settings.value(QStringLiteral("ListNumber"), 0).toInt(), 65535);
+-    m_displayName = settings.value(QStringLiteral("DisplayName"), QStringLiteral("CC.Dota.Test")).toString().trimmed();
+-    m_serverName = settings.value(QStringLiteral("ServerName"), QStringLiteral("Test")).toString().trimmed();
+-    m_preferredControlAddr = settings.value(QStringLiteral("ControlAddr")).toString().trimmed();
+-    m_isLocal = settings.value(QStringLiteral("IsLocal"), true).toBool();
+-    m_controlPort = static_cast<quint16>(settings.value(QStringLiteral("ControlPort"), Protocol::DEFAULT_BOT_CONTROL_PORT).toUInt());
+-    m_startupDelayMs = qMax(0, settings.value(QStringLiteral("StartupDelayMs"), 0).toInt());
+-
+-    settings.endGroup();
++    const BotConfig::AiControlSettings aiCfg = BotConfig::loadAiControlSettings(defaultEnabled, m_configPath);
++    bool enabled = aiCfg.enabled;
++    m_autoStart = aiCfg.autoStart;
++    m_listNumber = aiCfg.listNumber;
++    m_displayName = aiCfg.displayName;
++    m_serverName = aiCfg.serverName;
++    m_preferredControlAddr = aiCfg.controlAddr;
++    m_isLocal = aiCfg.isLocal;
++    m_controlPort = aiCfg.controlPort;
++    m_startupDelayMs = aiCfg.startupDelayMs;
+ 
+     if (m_hasSessionEnabledOverride)
+         enabled = m_sessionEnabled;
+@@ -337,20 +329,8 @@ bool AiControlManager::applyIdentityToIni(const QString &configPath)
+         return false;
+     }
+ 
+-    QSettings settings(configPath, QSettings::IniFormat);
+-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
+-    settings.setIniCodec("UTF-8");
+-#endif
+-
+-    settings.setValue(QStringLiteral("server/is_local"), m_isLocal);
+-    settings.setValue(QStringLiteral("server/control_addr"), localIp);
+-    settings.setValue(QStringLiteral("server/control_port"), m_controlPort);
+-    settings.setValue(QStringLiteral("server/server_name"), m_serverName);
+-    settings.setValue(QStringLiteral("bots/list_number"), m_listNumber);
+-    settings.setValue(QStringLiteral("bots/display_name"), m_displayName);
+-    settings.sync();
+-
+-    if (settings.status() != QSettings::NoError) {
++    if (!BotConfig::saveAiControlIdentity(m_isLocal, localIp, m_controlPort,
++                                          m_serverName, m_listNumber, m_displayName, configPath)) {
+         LOG_WARNING(QString("❌ [AiControl] 写入配置失败: %1").arg(configPath));
+         return false;
+     }
+diff --git a/src/botconfig.cpp b/src/botconfig.cpp
+index eef7503..e6bce45 100644
+--- a/src/botconfig.cpp
++++ b/src/botconfig.cpp
+@@ -5,7 +5,9 @@
+ #include <QFileInfo>
+ #include <QMutex>
+ #include <QMutexLocker>
++#include <QSettings>
+ #include <QStringList>
++#include <QVariant>
+ 
+ namespace BotConfig {
+ 
+@@ -23,6 +25,42 @@ QString &storedIniPath()
+     return path;
+ }
+ 
++QString effectivePath(const QString &configPath)
++{
++    return configPath.isEmpty() ? iniPath() : configPath;
++}
++
++void applyUtf8Codec(QSettings &settings)
++{
++#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
++    settings.setIniCodec("UTF-8");
++#else
++    Q_UNUSED(settings);
++#endif
++}
++
++QVariant readWithFound(const QString &configPath,
++                       const QString &key,
++                       const QVariant &defaultValue,
++                       bool *outFound,
++                       bool utf8 = false)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    if (utf8) {
++        applyUtf8Codec(settings);
++    }
++    const bool found = settings.contains(key);
++    if (outFound) {
++        *outFound = found;
++    }
++    return found ? settings.value(key) : defaultValue;
++}
++
++QString redactSecret(const QString &value)
++{
++    return value.trimmed().isEmpty() ? QStringLiteral("<empty>") : QStringLiteral("<set>");
++}
++
+ QString resolveIniPathInternal(const QString &cliConfigPath, bool *outFound)
+ {
+     const QString requested = cliConfigPath.trimmed().isEmpty()
+@@ -98,4 +136,520 @@ QString iniPath()
+     return storedIniPath();
+ }
+ 
++// ==================== [server] ====================
++
++bool serverIsLocal(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.value(QStringLiteral("server/is_local"), false).toBool();
++}
++
++bool hasServerIsLocal(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.contains(QStringLiteral("server/is_local"));
++}
++
++void setServerIsLocal(bool isLocal, const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    settings.setValue(QStringLiteral("server/is_local"), isLocal);
++    settings.sync();
++}
++
++QString serverControlAddr(const QString &configPath, const QString &defaultValue)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.value(QStringLiteral("server/control_addr"), defaultValue).toString();
++}
++
++void setServerControlAddr(const QString &addr, const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    settings.setValue(QStringLiteral("server/control_addr"), addr);
++    settings.sync();
++}
++
++quint16 serverControlPort(const QString &configPath, quint16 defaultValue)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.value(QStringLiteral("server/control_port"), defaultValue).value<quint16>();
++}
++
++quint16 serverPortLegacy(const QString &configPath, quint16 defaultValue)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    return settings.value(QStringLiteral("server/port"), defaultValue).value<quint16>();
++}
++
++void setServerControlPort(quint16 port, const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    settings.setValue(QStringLiteral("server/control_port"), port);
++    settings.sync();
++}
++
++quint16 serverBroadcastPort(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.value(QStringLiteral("server/broadcast_port"), Protocol::DEFAULT_BNET_PORT).value<quint16>();
++}
++
++bool serverEnableBroadcast(const QString &configPath, bool *outFound)
++{
++    return readWithFound(configPath, QStringLiteral("server/enable_broadcast"), false, outFound, true).toBool();
++}
++
++int serverBroadcastInterval(const QString &configPath, bool *outFound)
++{
++    return readWithFound(configPath, QStringLiteral("server/broadcast_interval"), 10000, outFound).toInt();
++}
++
++quint64 serverPeerTimeout(const QString &configPath, bool *outFound)
++{
++    return readWithFound(configPath, QStringLiteral("server/peer_timeout"), 60000, outFound).toULongLong();
++}
++
++int serverCleanupInterval(const QString &configPath, bool *outFound)
++{
++    return readWithFound(configPath, QStringLiteral("server/cleanup_interval"), 20000, outFound).toInt();
++}
++
++bool serverAllowDuplicateHwid(const QString &configPath, bool *outFound)
++{
++    return readWithFound(configPath, QStringLiteral("server/allow_duplicate_hwid"), false, outFound).toBool();
++}
++
++QString serverName(const QString &configPath, const QString &defaultValue)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.value(QStringLiteral("server/server_name"), defaultValue).toString().trimmed();
++}
++
++// ==================== [bnet] ====================
++
++QString bnetServer(const QString &configPath, const QString &defaultValue)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.value(QStringLiteral("bnet/server"), defaultValue).value<QString>();
++}
++
++quint16 bnetPort(const QString &configPath, quint16 defaultValue)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    return settings.value(QStringLiteral("bnet/port"), defaultValue).value<quint16>();
++}
++
++QString bnetPortString(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    return settings.value(QStringLiteral("bnet/port"), QString::number(Protocol::DEFAULT_BNET_PORT)).value<QString>();
++}
++
++QString bnetBindAddr(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    return settings.value(QStringLiteral("bnet/bind_addr"), QString()).toString().trimmed();
++}
++
++void setBnetServerAndPort(const QString &addr, const QString &port, const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    settings.setValue(QStringLiteral("bnet/server"), addr);
++    settings.setValue(QStringLiteral("bnet/port"), port);
++    settings.sync();
++}
++
++// ==================== [bots] ====================
++
++int botsListNumber(const QString &configPath, int defaultValue)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.value(QStringLiteral("bots/list_number"), defaultValue).toInt();
++}
++
++quint16 botsInitCount(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.value(QStringLiteral("bots/init_count"), 10).value<quint16>();
++}
++
++QString botsDisplayName(const QString &configPath, const QString &defaultValue)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.value(QStringLiteral("bots/display_name"), defaultValue).value<QString>();
++}
++
++bool botsAutoGenerate(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    return settings.value(QStringLiteral("bots/auto_generate"), false).value<bool>();
++}
++
++bool botsDebugMode(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    return settings.value(QStringLiteral("bots/debug_mode"), false).value<bool>();
++}
++
++quint16 botsPortStart(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    return settings.value(QStringLiteral("bots/port_start"), Protocol::DEFAULT_BOT_HOST_PORT_START).value<quint16>();
++}
++
++quint16 botsPortEnd(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    return settings.value(QStringLiteral("bots/port_end"), 7113).value<quint16>();
++}
++
++QString botsChannels(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    return settings.value(QStringLiteral("bots/channels"), QString()).toString();
++}
++
++// ==================== [room] ====================
++
++quint8 roomDisbandTime(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.value(QStringLiteral("room/disband_time"), 120).value<quint8>();
++}
++
++quint8 roomProtectionTime(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.value(QStringLiteral("room/protection_time"), 120).value<quint8>();
++}
++
++// ==================== [log] ====================
++
++LogSettings loadLogSettings(const QString &configPath,
++                            const QString &defaultLogFile,
++                            bool defaultEnableGameTick,
++                            int defaultGameTickFrequency)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    LogSettings s;
++    s.level = settings.value(QStringLiteral("log/level"), QStringLiteral("info")).toString();
++    s.enableConsole = settings.value(QStringLiteral("log/enable_console"), true).toBool();
++    s.logFile = settings.value(QStringLiteral("log/log_file"), defaultLogFile).toString();
++    s.maxSize = settings.value(QStringLiteral("log/max_size"), 5000000).toLongLong();
++    s.backupCount = settings.value(QStringLiteral("log/backup_count"), 5).toInt();
++    s.enableGameTick = settings.value(QStringLiteral("log/enable_game_tick"), defaultEnableGameTick).toBool();
++    s.gameTickFrequency = settings.value(QStringLiteral("log/game_tick_frequency"), defaultGameTickFrequency).toInt();
++    s.gameTickSpecificAction = settings.value(QStringLiteral("log/game_tick_specific_action"), false).toBool();
++    s.enableEmptyAction = settings.value(QStringLiteral("log/enable_empty_action"), false).toBool();
++    s.enableKeepAlive = settings.value(QStringLiteral("log/enable_keep_alive"), false).toBool();
++    return s;
++}
++
++// ==================== [mysql] ====================
++
++QString mysqlHost(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.value(QStringLiteral("mysql/host"), QStringLiteral("127.0.0.1")).value<QString>();
++}
++
++quint16 mysqlPort(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    return settings.value(QStringLiteral("mysql/port"), 3306).value<quint16>();
++}
++
++QString mysqlUser(const QString &configPath, const QString &defaultValue)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.value(QStringLiteral("mysql/user"), defaultValue).value<QString>();
++}
++
++QString mysqlPass(const QString &configPath, const QString &defaultValue)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    return settings.value(QStringLiteral("mysql/pass"), defaultValue).value<QString>();
++}
++
++// ==================== [AiControl] ====================
++
++AiControlSettings loadAiControlSettings(bool defaultEnabled, const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    settings.beginGroup(QStringLiteral("AiControl"));
++
++    AiControlSettings s;
++    s.enabled = settings.value(QStringLiteral("Enabled"), defaultEnabled).toBool();
++    s.autoStart = settings.value(QStringLiteral("AutoStart"), false).toBool();
++    s.listNumber = qBound(0, settings.value(QStringLiteral("ListNumber"), 0).toInt(), 65535);
++    s.displayName = settings.value(QStringLiteral("DisplayName"), QStringLiteral("CC.Dota.Test")).toString().trimmed();
++    s.serverName = settings.value(QStringLiteral("ServerName"), QStringLiteral("Test")).toString().trimmed();
++    s.controlAddr = settings.value(QStringLiteral("ControlAddr")).toString().trimmed();
++    s.isLocal = settings.value(QStringLiteral("IsLocal"), true).toBool();
++    s.controlPort = static_cast<quint16>(
++        settings.value(QStringLiteral("ControlPort"), Protocol::DEFAULT_BOT_CONTROL_PORT).toUInt());
++    s.startupDelayMs = qMax(0, settings.value(QStringLiteral("StartupDelayMs"), 0).toInt());
++
++    settings.endGroup();
++    return s;
++}
++
++bool saveAiControlIdentity(bool isLocal,
++                           const QString &controlAddr,
++                           quint16 controlPort,
++                           const QString &serverName,
++                           int listNumber,
++                           const QString &displayName,
++                           const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++
++    settings.setValue(QStringLiteral("server/is_local"), isLocal);
++    settings.setValue(QStringLiteral("server/control_addr"), controlAddr);
++    settings.setValue(QStringLiteral("server/control_port"), controlPort);
++    settings.setValue(QStringLiteral("server/server_name"), serverName);
++    settings.setValue(QStringLiteral("bots/list_number"), listNumber);
++    settings.setValue(QStringLiteral("bots/display_name"), displayName);
++    settings.sync();
++
++    return settings.status() == QSettings::NoError;
++}
++
++// ==================== [anticheat] ====================
++
++AntiCheatSettings loadAntiCheatSettings(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    settings.beginGroup(QStringLiteral("anticheat"));
++
++    AntiCheatSettings s;
++    s.enabled = settings.value(QStringLiteral("enabled"), true).toBool();
++    s.enforceWinnerVote = settings.value(QStringLiteral("enforce_winner_vote"), true).toBool();
++    s.winnerVoteTimeoutMs = settings.value(QStringLiteral("winner_vote_timeout_ms"), 8000).toInt();
++    s.winnerMinVotes = settings.value(QStringLiteral("winner_min_votes"), 2).toInt();
++    s.orderApmLimit = settings.value(QStringLiteral("order_apm_limit"), 600).toInt();
++
++    settings.endGroup();
++    return s;
++}
++
++// ==================== [ladder] ====================
++
++QString ladderApiBase(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    return settings.value(QStringLiteral("ladder/api_base")).toString().trimmed();
++}
++
++QString ladderBotSecretKey(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    return settings.value(QStringLiteral("ladder/bot_secret_key")).toString().trimmed();
++}
++
++// ==================== [dbadmin] ====================
++
++QString dbAdminServerDb(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    return settings.value(QStringLiteral("dbadmin/server_db")).toString().trimmed();
++}
++
++// ==================== [tests] ====================
++
++QString testsResultsDir(const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    return settings.value(QStringLiteral("tests/results_dir")).toString().trimmed();
++}
++
++void setTestsResultsDir(const QString &dir, const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    if (dir.isEmpty()) {
++        settings.remove(QStringLiteral("tests/results_dir"));
++    } else {
++        settings.setValue(QStringLiteral("tests/results_dir"), dir);
++    }
++    settings.sync();
++}
++
++// ==================== Composite writers ====================
++
++bool saveStartupIdentity(const QString &serverName,
++                         int listNumber,
++                         const QString &displayName,
++                         const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++    settings.setValue(QStringLiteral("server/server_name"), serverName);
++    settings.setValue(QStringLiteral("bots/list_number"), listNumber);
++    settings.setValue(QStringLiteral("bots/display_name"), displayName);
++    settings.sync();
++    return settings.status() == QSettings::NoError;
++}
++
++void saveAllSettings(const FullBotSettings &s, const QString &configPath)
++{
++    QSettings settings(effectivePath(configPath), QSettings::IniFormat);
++    applyUtf8Codec(settings);
++
++    settings.setValue(QStringLiteral("server/control_port"), s.controlPort);
++    settings.setValue(QStringLiteral("server/broadcast_port"), s.broadcastPort);
++    settings.setValue(QStringLiteral("server/enable_broadcast"), s.enableBroadcast);
++    settings.setValue(QStringLiteral("server/server_name"), s.serverName);
++
++    settings.setValue(QStringLiteral("log/level"), s.log.level);
++    settings.setValue(QStringLiteral("log/enable_console"), s.log.enableConsole);
++    settings.setValue(QStringLiteral("log/log_file"), s.log.logFile);
++    settings.setValue(QStringLiteral("log/max_size"), s.log.maxSize);
++    settings.setValue(QStringLiteral("log/backup_count"), s.log.backupCount);
++    settings.setValue(QStringLiteral("log/enable_game_tick"), s.log.enableGameTick);
++    settings.setValue(QStringLiteral("log/game_tick_frequency"), s.log.gameTickFrequency);
++    settings.setValue(QStringLiteral("log/game_tick_specific_action"), s.log.gameTickSpecificAction);
++    settings.setValue(QStringLiteral("log/enable_empty_action"), s.log.enableEmptyAction);
++    settings.setValue(QStringLiteral("log/enable_keep_alive"), s.log.enableKeepAlive);
++
++    settings.setValue(QStringLiteral("bnet/server"), s.bnetServer);
++    settings.setValue(QStringLiteral("bnet/port"), s.bnetPort);
++
++    settings.setValue(QStringLiteral("bots/list_number"), s.listNumber);
++    settings.setValue(QStringLiteral("bots/init_count"), s.initCount);
++    settings.setValue(QStringLiteral("bots/display_name"), s.displayName);
++    settings.setValue(QStringLiteral("bots/auto_generate"), s.autoGenerate);
++    settings.setValue(QStringLiteral("bots/port_start"), s.portStart);
++    settings.setValue(QStringLiteral("bots/port_end"), s.portEnd);
++
++    settings.setValue(QStringLiteral("mysql/host"), s.dbHost);
++    settings.setValue(QStringLiteral("mysql/port"), s.dbPort);
++    settings.setValue(QStringLiteral("mysql/user"), s.dbUser);
++    settings.setValue(QStringLiteral("mysql/pass"), s.dbPass);
++
++    settings.sync();
++}
++
++// ==================== Diagnostic dump ====================
++
++QString dumpEffectiveConfig(const QString &configPath)
++{
++    const QString path = effectivePath(configPath);
++    QSettings settings(path, QSettings::IniFormat);
++    applyUtf8Codec(settings);
++
++    const auto kv = [](const QString &key, const QString &val) {
++        return key + QLatin1Char('=') + val;
++    };
++    const auto bstr = [](bool v) {
++        return v ? QStringLiteral("true") : QStringLiteral("false");
++    };
++
++    QStringList items;
++    items << kv(QStringLiteral("path"), path);
++    items << kv(QStringLiteral("exists"), bstr(QFileInfo::exists(path)));
++
++    // [server]
++    items << kv(QStringLiteral("server/is_local"), bstr(serverIsLocal(path)));
++    items << kv(QStringLiteral("server/control_addr"), serverControlAddr(path));
++    items << kv(QStringLiteral("server/control_port"), QString::number(serverControlPort(path)));
++    items << kv(QStringLiteral("server/broadcast_port"), QString::number(serverBroadcastPort(path)));
++    items << kv(QStringLiteral("server/enable_broadcast"), bstr(serverEnableBroadcast(path)));
++    items << kv(QStringLiteral("server/broadcast_interval"), QString::number(serverBroadcastInterval(path)));
++    items << kv(QStringLiteral("server/peer_timeout"), QString::number(serverPeerTimeout(path)));
++    items << kv(QStringLiteral("server/cleanup_interval"), QString::number(serverCleanupInterval(path)));
++    items << kv(QStringLiteral("server/allow_duplicate_hwid"), bstr(serverAllowDuplicateHwid(path)));
++    items << kv(QStringLiteral("server/server_name"), serverName(path, QStringLiteral("Custom")));
++
++    // [bnet]
++    items << kv(QStringLiteral("bnet/server"), bnetServer(path));
++    items << kv(QStringLiteral("bnet/port"), QString::number(bnetPort(path)));
++    items << kv(QStringLiteral("bnet/bind_addr"), bnetBindAddr(path));
++
++    // [bots]
++    items << kv(QStringLiteral("bots/list_number"), QString::number(botsListNumber(path)));
++    items << kv(QStringLiteral("bots/init_count"), QString::number(botsInitCount(path)));
++    items << kv(QStringLiteral("bots/display_name"), botsDisplayName(path));
++    items << kv(QStringLiteral("bots/auto_generate"), bstr(botsAutoGenerate(path)));
++    items << kv(QStringLiteral("bots/debug_mode"), bstr(botsDebugMode(path)));
++    items << kv(QStringLiteral("bots/port_start"), QString::number(botsPortStart(path)));
++    items << kv(QStringLiteral("bots/port_end"), QString::number(botsPortEnd(path)));
++    items << kv(QStringLiteral("bots/channels"), botsChannels(path));
++
++    // [room]
++    items << kv(QStringLiteral("room/disband_time"), QString::number(roomDisbandTime(path)));
++    items << kv(QStringLiteral("room/protection_time"), QString::number(roomProtectionTime(path)));
++
++    // [log]
++    const LogSettings log = loadLogSettings(path, QStringLiteral("war3bot.log"), false, 60);
++    items << kv(QStringLiteral("log/level"), log.level);
++    items << kv(QStringLiteral("log/enable_console"), bstr(log.enableConsole));
++    items << kv(QStringLiteral("log/log_file"), log.logFile);
++    items << kv(QStringLiteral("log/max_size"), QString::number(log.maxSize));
++    items << kv(QStringLiteral("log/backup_count"), QString::number(log.backupCount));
++    items << kv(QStringLiteral("log/enable_game_tick"), bstr(log.enableGameTick));
++    items << kv(QStringLiteral("log/game_tick_frequency"), QString::number(log.gameTickFrequency));
++    items << kv(QStringLiteral("log/game_tick_specific_action"), bstr(log.gameTickSpecificAction));
++    items << kv(QStringLiteral("log/enable_empty_action"), bstr(log.enableEmptyAction));
++    items << kv(QStringLiteral("log/enable_keep_alive"), bstr(log.enableKeepAlive));
++
++    // [mysql] (password redacted)
++    items << kv(QStringLiteral("mysql/host"), mysqlHost(path));
++    items << kv(QStringLiteral("mysql/port"), QString::number(mysqlPort(path)));
++    items << kv(QStringLiteral("mysql/user"), mysqlUser(path));
++    items << kv(QStringLiteral("mysql/pass"), redactSecret(mysqlPass(path)));
++
++    // [AiControl]
++    const AiControlSettings ai = loadAiControlSettings(false, path);
++    items << kv(QStringLiteral("AiControl/Enabled"), bstr(ai.enabled));
++    items << kv(QStringLiteral("AiControl/AutoStart"), bstr(ai.autoStart));
++    items << kv(QStringLiteral("AiControl/ListNumber"), QString::number(ai.listNumber));
++    items << kv(QStringLiteral("AiControl/DisplayName"), ai.displayName);
++    items << kv(QStringLiteral("AiControl/ServerName"), ai.serverName);
++    items << kv(QStringLiteral("AiControl/ControlAddr"), ai.controlAddr);
++    items << kv(QStringLiteral("AiControl/IsLocal"), bstr(ai.isLocal));
++    items << kv(QStringLiteral("AiControl/ControlPort"), QString::number(ai.controlPort));
++    items << kv(QStringLiteral("AiControl/StartupDelayMs"), QString::number(ai.startupDelayMs));
++
++    // [anticheat]
++    const AntiCheatSettings ac = loadAntiCheatSettings(path);
++    items << kv(QStringLiteral("anticheat/enabled"), bstr(ac.enabled));
++    items << kv(QStringLiteral("anticheat/enforce_winner_vote"), bstr(ac.enforceWinnerVote));
++    items << kv(QStringLiteral("anticheat/winner_vote_timeout_ms"), QString::number(ac.winnerVoteTimeoutMs));
++    items << kv(QStringLiteral("anticheat/winner_min_votes"), QString::number(ac.winnerMinVotes));
++    items << kv(QStringLiteral("anticheat/order_apm_limit"), QString::number(ac.orderApmLimit));
++
++    // [ladder] (secret redacted)
++    items << kv(QStringLiteral("ladder/api_base"), ladderApiBase(path));
++    items << kv(QStringLiteral("ladder/bot_secret_key"), redactSecret(ladderBotSecretKey(path)));
++
++    // [dbadmin] & [tests]
++    items << kv(QStringLiteral("dbadmin/server_db"), dbAdminServerDb(path));
++    items << kv(QStringLiteral("tests/results_dir"), testsResultsDir(path));
++
++    return items.join(QLatin1Char(' '));
++}
++
+ } // namespace BotConfig
+diff --git a/src/botmanager.cpp b/src/botmanager.cpp
+index ce47c31..9393b2d 100644
+--- a/src/botmanager.cpp
++++ b/src/botmanager.cpp
+@@ -1,4 +1,5 @@
+ #include "botmanager.h"
++#include "botconfig.h"
+ #include "matchmanager.h"
+ #include "dbmanager.h"
+ #include "logger.h"
+@@ -221,14 +222,13 @@ void BotManager::initializeBots(const quint32 initialCount, const QString &confi
+     LOG_BOT_LINK("│   ├─ 🧹 环境清理: 完成");
+ 
+     // 3. 读取配置文件
+-    QSettings settings(configPath, QSettings::IniFormat);
+-    m_targetServer = settings.value("bnet/server", "127.0.0.1").value<QString>();
+-    m_targetPort = settings.value("bnet/port", Protocol::DEFAULT_BNET_PORT).value<quint16>();
+-
+-    m_botDisplayName = settings.value("bots/display_name", "CC.Dota.XXX").value<QString>();
+-    m_isRunningDebugMode = settings.value("bots/debug_mode", false).value<bool>();
+-    bool autoGenerate = settings.value("bots/auto_generate", false).value<bool>();
+-    int listNumber = settings.value("bots/list_number", 0).toInt();
++    m_targetServer = BotConfig::bnetServer(configPath, QStringLiteral("127.0.0.1"));
++    m_targetPort = BotConfig::bnetPort(configPath, Protocol::DEFAULT_BNET_PORT);
++
++    m_botDisplayName = BotConfig::botsDisplayName(configPath, QStringLiteral("CC.Dota.XXX"));
++    m_isRunningDebugMode = BotConfig::botsDebugMode(configPath);
++    bool autoGenerate = BotConfig::botsAutoGenerate(configPath);
++    int listNumber = BotConfig::botsListNumber(configPath, 0);
+ 
+     m_initialLoginCount = initialCount;
+     // 允许 list_number=0 -> bots_auto_00.json（AI 联调账号库）
+diff --git a/src/client.cpp b/src/client.cpp
+index 5625e54..b950d64 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -184,21 +184,17 @@ Client::Client(QObject *parent, const quint32 id, const QString &userName, const
+     // 优先载入 INI 配置文件
+     QString iniPath = getIniPath();
+     if (QFile::exists(iniPath)) {
+-        QSettings settings(iniPath, QSettings::IniFormat);
+-        m_isLocal = settings.value("server/is_local", false).toBool();
+-        m_serverAddr = settings.value("bnet/server", "127.0.0.1").value<QString>();
+-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
+-        settings.setIniCodec("UTF-8");
+-#endif
++        m_isLocal = BotConfig::serverIsLocal(iniPath);
++        m_serverAddr = BotConfig::bnetServer(iniPath, QStringLiteral("127.0.0.1"));
+ 
+         // 读取是否为局域网模式
+-        bool isLocal = settings.value("server/is_local", false).toBool();
++        bool isLocal = BotConfig::serverIsLocal(iniPath);
+ 
+-        m_serverAddr = settings.value("bnet/server", "").value<QString>();
+-        m_serverPort = settings.value("bnet/port", Protocol::DEFAULT_BNET_PORT).value<quint16>();
+-        m_controlPort = settings.value("server/control_port", Protocol::DEFAULT_BOT_CONTROL_PORT).value<quint16>();
+-        m_configDisbandTime = settings.value("room/disband_time", 120).value<quint8>();
+-        m_configProtectionTime = settings.value("room/protection_time", 120).value<quint8>();
++        m_serverAddr = BotConfig::bnetServer(iniPath, QString());
++        m_serverPort = BotConfig::bnetPort(iniPath, Protocol::DEFAULT_BNET_PORT);
++        m_controlPort = BotConfig::serverControlPort(iniPath, Protocol::DEFAULT_BOT_CONTROL_PORT);
++        m_configDisbandTime = BotConfig::roomDisbandTime(iniPath);
++        m_configProtectionTime = BotConfig::roomProtectionTime(iniPath);
+ 
+         if (m_controlAddr.isEmpty()) {
+             m_controlAddr = m_isLocal ? getLocalPrimaryIPv4() : "127.0.0.1";
+@@ -206,7 +202,7 @@ Client::Client(QObject *parent, const quint32 id, const QString &userName, const
+         m_listenAddr = m_controlAddr;
+         // 根据 is_local 决定控制地址 m_controlAddr
+         if (isLocal) {
+-            QString configuredAddr = settings.value("server/control_addr", "").toString().trimmed();
++            QString configuredAddr = BotConfig::serverControlAddr(iniPath, QString()).trimmed();
+             QString localIp = getLocalPrimaryIPv4();
+             if (localIp.isEmpty()) {
+                 localIp = "127.0.0.1";
+@@ -234,13 +230,12 @@ Client::Client(QObject *parent, const quint32 id, const QString &userName, const
+ 
+             // 若配置文件的旧值不是当前选用 IP，立即更新并持久化写回
+             if (configuredAddr != localIp) {
+-                settings.setValue("server/control_addr", localIp);
+-                settings.sync();
++                BotConfig::setServerControlAddr(localIp, iniPath);
+                 LOG_APP_RUN(QString("📝 [本地模式] control_addr 已自动更正为局域网 IP 并写回 INI: %1").arg(localIp));
+             }
+         } else {
+             // 公网模式直接读取配置的值
+-            m_controlAddr = settings.value("server/control_addr", "").value<QString>();
++            m_controlAddr = BotConfig::serverControlAddr(iniPath, QString());
+         }
+ 
+         LOG_APP_RUN("✅ [配置载入] 成功定位并读取 INI 配置文件");
+@@ -402,9 +397,8 @@ void Client::connectToHost(const QString &address, quint16 port)
+         else {
+             QString iniPath = getIniPath();
+             if (QFile::exists(iniPath)) {
+-                QSettings settings(iniPath, QSettings::IniFormat);
+-                finalAddr = settings.value("bnet/server", "").toString();
+-                finalPort = settings.value("bnet/port", 0).value<quint16>();
++                finalAddr = BotConfig::bnetServer(iniPath, QString());
++                finalPort = BotConfig::bnetPort(iniPath, 0);
+                 LOG_INFO(QString("层级 3: 从配置文件 [%1] 读取").arg(QFileInfo(iniPath).fileName()));
+             }
+ 
+@@ -429,8 +423,7 @@ void Client::connectToHost(const QString &address, quint16 port)
+         QString bindAddr;
+         const QString bindIniPath = getIniPath();
+         if (QFile::exists(bindIniPath)) {
+-            QSettings bindSettings(bindIniPath, QSettings::IniFormat);
+-            bindAddr = bindSettings.value("bnet/bind_addr", "").toString().trimmed();
++            bindAddr = BotConfig::bnetBindAddr(bindIniPath);
+         }
+         if (!bindAddr.isEmpty() && m_tcpSocket->state() == QAbstractSocket::UnconnectedState) {
+             // 系统代理下 QTcpSocket 不支持 bind（Unsupported socket operation），直连网卡必须先关代理
+@@ -3338,8 +3331,7 @@ void Client::joinRandomChannel()
+     // 2. 尝试从配置文件读取
+     QString configPath = BotConfig::iniPath();
+     if (QFile::exists(configPath)) {
+-        QSettings settings(configPath, QSettings::IniFormat);
+-        QString configChans = settings.value("bots/channels", "").toString();
++        QString configChans = BotConfig::botsChannels(configPath);
+ 
+         if (!configChans.isEmpty()) {
+             QStringList customList = configChans.split(",", Qt::SkipEmptyParts);
+@@ -6135,11 +6127,9 @@ bool Client::bindToRandomPort()
+     // 2. 尝试从配置文件读取自定义范围
+     QString configPath = BotConfig::iniPath();
+     if (QFile::exists(configPath)) {
+-        QSettings settings(configPath, QSettings::IniFormat);
+-
+         // 使用临时变量读取
+-        quint16 cfgStart = settings.value("bots/port_start", Protocol::DEFAULT_BOT_HOST_PORT_START).value<quint16>();
+-        quint16 cfgEnd = settings.value("bots/port_end", 7113).value<quint16>();
++        quint16 cfgStart = BotConfig::botsPortStart(configPath);
++        quint16 cfgEnd = BotConfig::botsPortEnd(configPath);
+ 
+         // 基础逻辑校验：如果配置合法，才去覆盖默认的 portStart 和 portEnd
+         if (cfgStart > 0 && cfgEnd > cfgStart) {
+@@ -6213,18 +6203,14 @@ void Client::getListenAddr(bool needLog)
+ 
+     // 1. 读取配置文件 [server] 节点
+     if (QFile::exists(iniPath)) {
+-        QSettings settings(iniPath, QSettings::IniFormat);
+-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
+-        settings.setIniCodec("UTF-8");
+-#endif
+-        m_isLocal = settings.value("server/is_local", false).toBool();
+-        QString configuredAddr = settings.value("server/control_addr", "").toString().trimmed();
++        m_isLocal = BotConfig::serverIsLocal(iniPath);
++        QString configuredAddr = BotConfig::serverControlAddr(iniPath, QString()).trimmed();
+         if (!configuredAddr.isEmpty()) {
+             m_controlAddr = configuredAddr;
+             m_listenAddr = configuredAddr;
+         }
+-        isLocal = settings.value("server/is_local", false).toBool();
+-        configuredAddr = settings.value("server/control_addr", "").toString().trimmed();
++        isLocal = BotConfig::serverIsLocal(iniPath);
++        configuredAddr = BotConfig::serverControlAddr(iniPath, QString()).trimmed();
+     }
+ 
+     // 分支 A: 处于局域网测试模式 (is_local == true)
+@@ -6247,12 +6233,7 @@ void Client::getListenAddr(bool needLog)
+                 }
+             }
+             if (QFile::exists(iniPath) && configuredAddr != localIp) {
+-                QSettings settings(iniPath, QSettings::IniFormat);
+-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
+-                settings.setIniCodec("UTF-8");
+-#endif
+-                settings.setValue("server/control_addr", localIp);
+-                settings.sync();
++                BotConfig::setServerControlAddr(localIp, iniPath);
+                 if (needLog) {
+                     LOG_NET_DATA(QString("📝 [本地模式] control_addr 已自动修正并持久化写回: %1").arg(localIp));
+                 }
+@@ -6343,12 +6324,7 @@ void Client::getListenAddr(bool needLog)
+                     }
+ 
+                     // 写入 INI 配置文件
+-                    QSettings settings(iniPath, QSettings::IniFormat);
+-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
+-                    settings.setIniCodec("UTF-8");
+-#endif
+-                    settings.setValue("server/control_addr", out);
+-                    settings.sync();
++                    BotConfig::setServerControlAddr(out, iniPath);
+ 
+                     m_listenAddr = out;
+                     m_controlAddr = out;
+@@ -8764,15 +8740,13 @@ void Client::initPlayerMatchLogs()
+ 
+     // 启动本局反作弊监控（从 war3bot.ini [anticheat] 读取可覆盖参数）
+     if (m_acMonitor) {
+-        QSettings acCfg(getIniPath(), QSettings::IniFormat);
+-        acCfg.beginGroup(QStringLiteral("anticheat"));
++        const BotConfig::AntiCheatSettings acIni = BotConfig::loadAntiCheatSettings(getIniPath());
+         AntiCheatMonitor::Config cfg;
+-        cfg.enabled             = acCfg.value(QStringLiteral("enabled"), true).toBool();
+-        cfg.enforceWinnerVote   = acCfg.value(QStringLiteral("enforce_winner_vote"), true).toBool();
+-        cfg.winnerVoteTimeoutMs = acCfg.value(QStringLiteral("winner_vote_timeout_ms"), 8000).toInt();
+-        cfg.winnerMinVotes      = acCfg.value(QStringLiteral("winner_min_votes"), 2).toInt();
+-        cfg.orderApmLimit       = acCfg.value(QStringLiteral("order_apm_limit"), 600).toInt();
+-        acCfg.endGroup();
++        cfg.enabled             = acIni.enabled;
++        cfg.enforceWinnerVote   = acIni.enforceWinnerVote;
++        cfg.winnerVoteTimeoutMs = acIni.winnerVoteTimeoutMs;
++        cfg.winnerMinVotes      = acIni.winnerMinVotes;
++        cfg.orderApmLimit       = acIni.orderApmLimit;
+         m_acMonitor->setConfig(cfg);
+ 
+         QHash<quint8, QString> humans;
+@@ -9523,10 +9497,7 @@ void Client::settleMatchResult(quint8 winnerTeam)
+     apiPayload["durationSeconds"] = durationSec;
+     apiPayload["earlyRemake"] = settlement.earlyRemake;
+     apiPayload["debugMode"] = debugMode;
+-    QSettings localCfg(getIniPath(), QSettings::IniFormat);
+-    localCfg.beginGroup(QStringLiteral("server"));
+-    const bool isLocalServer = localCfg.value(QStringLiteral("is_local"), false).toBool();
+-    localCfg.endGroup();
++    const bool isLocalServer = BotConfig::serverIsLocal(getIniPath());
+     apiPayload["localMode"] = isLocalServer || debugMode;
+     if (m_acMonitor) {
+         apiPayload["acStatus"] = m_acMonitor->matchStatus();
+@@ -9561,20 +9532,15 @@ void Client::settleMatchResult(quint8 winnerTeam)
+ 
+     // 与 Launcher GlobalConfig.bnetApiAddress 对齐：http://{bnet.server}/api
+     // 优先级：LADDER_API_BASE > war3bot.ini [ladder] api_base > [bnet] server 推导 > 现网默认
+-    QSettings ladderCfg(getIniPath(), QSettings::IniFormat);
+-    ladderCfg.beginGroup(QStringLiteral("ladder"));
+-    QString apiBase = ladderCfg.value(QStringLiteral("api_base")).toString().trimmed();
+-    const QString iniSecret = ladderCfg.value(QStringLiteral("bot_secret_key")).toString().trimmed();
+-    ladderCfg.endGroup();
++    const QString ladderIniPath = getIniPath();
++    QString apiBase = BotConfig::ladderApiBase(ladderIniPath);
++    const QString iniSecret = BotConfig::ladderBotSecretKey(ladderIniPath);
+ 
+     const QByteArray envApiBase = qgetenv("LADDER_API_BASE");
+     if (!envApiBase.isEmpty()) {
+         apiBase = QString::fromUtf8(envApiBase).trimmed();
+     } else if (apiBase.isEmpty()) {
+-        ladderCfg.beginGroup(QStringLiteral("bnet"));
+-        const QString bnetHost = ladderCfg.value(QStringLiteral("server"),
+-                                                 QStringLiteral("139.155.155.166")).toString().trimmed();
+-        ladderCfg.endGroup();
++        const QString bnetHost = BotConfig::bnetServer(ladderIniPath, QStringLiteral("139.155.155.166")).trimmed();
+         apiBase = bnetHost.isEmpty()
+                 ? QStringLiteral("http://139.155.155.166/api")
+                 : QStringLiteral("http://%1/api").arg(bnetHost);
+diff --git a/src/dbadminprovider.cpp b/src/dbadminprovider.cpp
+index 3defdd0..848898a 100644
+--- a/src/dbadminprovider.cpp
++++ b/src/dbadminprovider.cpp
+@@ -7,7 +7,6 @@
+ #include <QCoreApplication>
+ #include <QDir>
+ #include <QFileInfo>
+-#include <QSettings>
+ #include <QSqlError>
+ #include <QSqlQuery>
+ #include <QSqlRecord>
+@@ -225,8 +224,7 @@ QVariantList DbAdminProvider::dataSources() const
+     QString serverDb;
+     const QString iniPath = BotConfig::iniPath();
+     if (QFileInfo::exists(iniPath)) {
+-        QSettings settings(iniPath, QSettings::IniFormat);
+-        serverDb = settings.value(QStringLiteral("dbadmin/server_db")).toString().trimmed();
++        serverDb = BotConfig::dbAdminServerDb(iniPath);
+     }
+ #ifdef Q_OS_WIN
+     if (serverDb.isEmpty())
+diff --git a/src/main.cpp b/src/main.cpp
+index b9931bd..96c4597 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -21,7 +21,6 @@
+ #include <QProcess>
+ #include <QCalendar>
+ #include <QMetaType>
+-#include <QSettings>
+ #include <QUdpSocket>
+ #include <QTextCodec>
+ #include <QSslSocket>
+@@ -152,20 +151,15 @@ QString getPrimaryLocalIPv4() {
+ void resolveAndSyncControlAddr(const QString &iniPath) {
+     if (!QFile::exists(iniPath)) return;
+ 
+-    QSettings settings(iniPath, QSettings::IniFormat);
+-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
+-    settings.setIniCodec("UTF-8");
+-#endif
+-
+-    bool isLocal = settings.value("server/is_local", false).toBool();
+-    QString configuredAddr = settings.value("server/control_addr", "").toString().trimmed();
++    bool isLocal = BotConfig::serverIsLocal(iniPath);
++    QString configuredAddr = BotConfig::serverControlAddr(iniPath, QString()).trimmed();
+ 
+     LOG_APP_RUN("┌─ 🌐 [网络地址预决议] 正在预先解析服务器物理通信端点...");
+ 
+     // -------------------------------------------------------------
+     // 情况 1: 本地局域网测试模式 (is_local == true)
+     // -------------------------------------------------------------
+-    if (isLocal || (configuredAddr == "127.0.0.1" && settings.contains("server/is_local") && isLocal)) {
++    if (isLocal || (configuredAddr == "127.0.0.1" && BotConfig::hasServerIsLocal(iniPath) && isLocal)) {
+         QString localIp = getPrimaryLocalIPv4();
+         if (localIp.isEmpty()) localIp = "127.0.0.1";
+ 
+@@ -197,8 +191,7 @@ void resolveAndSyncControlAddr(const QString &iniPath) {
+         }
+ 
+         if (configuredAddr != localIp) {
+-            settings.setValue("server/control_addr", localIp);
+-            settings.sync();
++            BotConfig::setServerControlAddr(localIp, iniPath);
+             LOG_APP_RUN(QString("│   └─ 📝 配置更新: control_addr 已同步写回 -> %1").arg(localIp));
+         } else {
+             LOG_APP_RUN("│   └─ ✅ 配置确认: control_addr 保持一致");
+@@ -278,8 +271,7 @@ void resolveAndSyncControlAddr(const QString &iniPath) {
+         if (resolvedIp.isEmpty()) resolvedIp = "127.0.0.1";
+     }
+ 
+-    settings.setValue("server/control_addr", resolvedIp);
+-    settings.sync();
++    BotConfig::setServerControlAddr(resolvedIp, iniPath);
+     LOG_APP_RUN(QString("│   └─ 📝 最终确定: control_addr 已写入 -> %1").arg(resolvedIp));
+ }
+ 
+@@ -616,7 +608,6 @@ int main(int argc, char *argv[])
+         }
+     }
+ 
+-    QSettings configSettings(configFile, QSettings::IniFormat);
+     war3bot->loadSettingsFromFile(configFile);
+ 
+     // 命令行 --ai-local / --local：强制开启本地局域网模式（优先于 QML 加载，保证界面开关与控制地址同步）
+@@ -627,9 +618,9 @@ int main(int argc, char *argv[])
+ 
+ #ifdef Q_OS_LINUX
+     if (!parser.isSet(silentOption) && isatty(STDIN_FILENO)) {
+-        const QString configuredServerName = configSettings.value("server/server_name", "Custom").toString().trimmed();
+-        const QString configuredListNumber = configSettings.value("bots/list_number", 1).toString();
+-        const QString configuredDisplayName = configSettings.value("bots/display_name", "CC.Dota.XXX").toString().trimmed();
++        QString configuredServerName = BotConfig::serverName(configFile, QStringLiteral("Custom"));
++        int configuredListNumberVal = BotConfig::botsListNumber(configFile, 1);
++        QString configuredDisplayName = BotConfig::botsDisplayName(configFile, QStringLiteral("CC.Dota.XXX")).trimmed();
+ 
+         std::string input;
+         std::cout << "服务器名称 (server_name) [" << configuredServerName.toStdString() << "]: " << std::flush;
+@@ -638,10 +629,10 @@ int main(int argc, char *argv[])
+             return 1;
+         }
+         if (!QString::fromStdString(input).trimmed().isEmpty()) {
+-            configSettings.setValue("server/server_name", QString::fromStdString(input).trimmed());
++            configuredServerName = QString::fromStdString(input).trimmed();
+         }
+ 
+-        std::cout << "机器人库序号 (list_number) [" << configuredListNumber.toStdString() << "]: " << std::flush;
++        std::cout << "机器人库序号 (list_number) [" << configuredListNumberVal << "]: " << std::flush;
+         if (!std::getline(std::cin, input)) {
+             LOG_ERROR("读取机器人库序号失败");
+             return 1;
+@@ -653,7 +644,7 @@ int main(int argc, char *argv[])
+                 LOG_ERROR("机器人库序号必须是 0 到 65535 之间的整数");
+                 return 1;
+             }
+-            configSettings.setValue("bots/list_number", listNumber);
++            configuredListNumberVal = static_cast<int>(listNumber);
+         }
+ 
+         std::cout << "机器人显示名称 (display_name) [" << configuredDisplayName.toStdString() << "]: " << std::flush;
+@@ -662,11 +653,10 @@ int main(int argc, char *argv[])
+             return 1;
+         }
+         if (!QString::fromStdString(input).trimmed().isEmpty()) {
+-            configSettings.setValue("bots/display_name", QString::fromStdString(input).trimmed());
++            configuredDisplayName = QString::fromStdString(input).trimmed();
+         }
+ 
+-        configSettings.sync();
+-        if (configSettings.status() != QSettings::NoError) {
++        if (!BotConfig::saveStartupIdentity(configuredServerName, configuredListNumberVal, configuredDisplayName, configFile)) {
+             LOG_ERROR(QString("保存启动身份配置失败: %1").arg(configFile));
+             return 1;
+         }
+@@ -675,16 +665,18 @@ int main(int argc, char *argv[])
+ #endif
+ 
+     // 初始化日志
+-    QString configLogLevel = configSettings.value("log/level", "info").toString().toLower();
+-    bool enableConsole = configSettings.value("log/enable_console", true).toBool();
+-    QString logFilePath = configSettings.value("log/log_file", "/var/log/war3bot/war3bot.log").toString();
+-    qint64 maxLogSize = configSettings.value("log/max_size", 5000000).toLongLong();
+-    int backupCount = configSettings.value("log/backup_count", 5).toInt();
+-    bool enableGameTickLog = configSettings.value("log/enable_game_tick", false).toBool();
+-    int gameTickLogFrequency = configSettings.value("log/game_tick_frequency", 60).toInt();
+-    bool gameTickLogSpecificActionOnly = configSettings.value("log/game_tick_specific_action", false).toBool();
+-    bool enableEmptyActionLog = configSettings.value("log/enable_empty_action", false).toBool();
+-    bool enableKeepAliveLog = configSettings.value("log/enable_keep_alive", false).toBool();
++    const BotConfig::LogSettings logCfg = BotConfig::loadLogSettings(
++        configFile, QStringLiteral("/var/log/war3bot/war3bot.log"), false, 60);
++    QString configLogLevel = logCfg.level.toLower();
++    bool enableConsole = logCfg.enableConsole;
++    QString logFilePath = logCfg.logFile;
++    qint64 maxLogSize = logCfg.maxSize;
++    int backupCount = logCfg.backupCount;
++    bool enableGameTickLog = logCfg.enableGameTick;
++    int gameTickLogFrequency = logCfg.gameTickFrequency;
++    bool gameTickLogSpecificActionOnly = logCfg.gameTickSpecificAction;
++    bool enableEmptyActionLog = logCfg.enableEmptyAction;
++    bool enableKeepAliveLog = logCfg.enableKeepAlive;
+ 
+     QFileInfo logFileInfo(logFilePath);
+     if (!logFileInfo.dir().exists()) logFileInfo.dir().mkpath(".");
+@@ -835,7 +827,7 @@ int main(int argc, char *argv[])
+     // === 2. 端口检查与清理 ===
+     quint16 port = parser.value(portOption).toUShort();
+     if (port == 0) port = Protocol::DEFAULT_BOT_CONTROL_PORT;
+-    int broadcastPort = configSettings.value("server/broadcast_port", Protocol::DEFAULT_BNET_PORT).toInt();
++    int broadcastPort = BotConfig::serverBroadcastPort(configFile);
+ 
+     bool killExisting = parser.isSet(killOption);
+     bool forceReuse = parser.isSet(forceOption);
+@@ -887,8 +879,7 @@ int main(int argc, char *argv[])
+         }
+         // prepareEnvironment 可能改写了 control_port / 身份，重新载入
+         war3bot->loadSettingsFromFile(configFile);
+-        const quint16 aiPort = static_cast<quint16>(
+-            QSettings(configFile, QSettings::IniFormat).value("server/control_port", port).toUInt());
++        const quint16 aiPort = BotConfig::serverControlPort(configFile, port);
+         if (aiPort > 0)
+             port = aiPort;
+     }
+@@ -935,9 +926,8 @@ int main(int argc, char *argv[])
+         QString action = parts[0].toLower();
+ 
+         // 读取配置以判断模式
+-        QSettings settings(configFile, QSettings::IniFormat);
+-        QString configServer = settings.value("bnet/server", "").value<QString>();
+-        ushort configPort = settings.value("bnet/port", Protocol::DEFAULT_BNET_PORT).value<quint16>();
++        QString configServer = BotConfig::bnetServer(configFile, QString());
++        ushort configPort = BotConfig::bnetPort(configFile, Protocol::DEFAULT_BNET_PORT);
+ 
+         if (action == "log") {
+             QString subOption = (parts.size() > 1) ? parts[1].toLower() : "";
+@@ -1356,10 +1346,12 @@ int main(int argc, char *argv[])
+                 result = testResultsProvider ? "OK " + testResultsProvider->describeRuns() : "ERR no UI";
+             } else if (sub == "inipath") {
+                 result = QStringLiteral("OK ") + BotConfig::iniPath();
++            } else if (sub == "configcheck") {
++                result = QStringLiteral("OK ") + BotConfig::dumpEffectiveConfig();
+             } else if (!sub.isEmpty()) {
+                 result = UiRemoteOps::windowAction(sub);
+             } else {
+-                result = "ERR usage: ui front|max|normal|min | ui tab <index|name> | ui screenshot [path] | ui hover|click <x> <y> | ui testrun <suite> | ui testpause|testresume|teststop|testdelete <suite> | ui teststate | ui inipath";
++                result = "ERR usage: ui front|max|normal|min | ui tab <index|name> | ui screenshot [path] | ui hover|click <x> <y> | ui testrun <suite> | ui testpause|testresume|teststop|testdelete <suite> | ui teststate | ui inipath | ui configcheck";
+             }
+             LOG_APP_RUN(QString("🧪 [UI] %1 -> %2").arg(cmd, result));
+         }
+diff --git a/src/netmanager.cpp b/src/netmanager.cpp
+index f6fc9e5..f34ecc2 100644
+--- a/src/netmanager.cpp
++++ b/src/netmanager.cpp
+@@ -85,8 +85,8 @@ bool NetManager::setupDatabase()
+     LOG_APP_RUN("│   ├─ 🛠 准备数据库配置...");
+ 
+     // 规则：本地自定义 / is_local=true → SQLite(pvpgn.db)；CN1/CN2/非本地 → MySQL
+-    const bool isLocal = m_settings
+-            ? m_settings->value(QStringLiteral("server/is_local"), false).toBool()
++    const bool isLocal = !m_configPath.isEmpty()
++            ? BotConfig::serverIsLocal(m_configPath)
+             : false;
+     QString driver;
+     QString dbName;
+@@ -542,10 +542,10 @@ bool NetManager::setupDatabase()
+                     .arg(isLocal ? QStringLiteral("SQLite") : QStringLiteral("MySQL")));
+ 
+     // 3. 读取连接参数（仅非本地 MySQL 使用）
+-    QString host = m_settings ? m_settings->value("mysql/host", "127.0.0.1").value<QString>() : "127.0.0.1";
+-    quint16 port = m_settings ? m_settings->value("mysql/port", 3306).value<quint16>() : 3306;
+-    QString user = m_settings ? m_settings->value("mysql/user", "pvpgn").value<QString>() : "pvpgn";
+-    QString pass = m_settings ? m_settings->value("mysql/pass", "Wxc@15685243548").value<QString>() : "Wxc@15685243548";
++    QString host = !m_configPath.isEmpty() ? BotConfig::mysqlHost(m_configPath) : QStringLiteral("127.0.0.1");
++    quint16 port = !m_configPath.isEmpty() ? BotConfig::mysqlPort(m_configPath) : 3306;
++    QString user = !m_configPath.isEmpty() ? BotConfig::mysqlUser(m_configPath, QStringLiteral("pvpgn")) : QStringLiteral("pvpgn");
++    QString pass = !m_configPath.isEmpty() ? BotConfig::mysqlPass(m_configPath, QStringLiteral("Wxc@15685243548")) : QStringLiteral("Wxc@15685243548");
+ 
+     if (!isLocal) {
+         LOG_APP_RUN(QString("│   ├─ 🌐 远程服务器: %1:%2").arg(host).arg(port));
+@@ -580,7 +580,7 @@ bool NetManager::startServer(quint16 port, const QString &configFile)
+     // 2. 配置文件加载
+     const QString effectiveConfigFile = configFile.isEmpty() ? BotConfig::iniPath() : configFile;
+     LOG_APP_RUN(QString("├─ 📄 正在读取配置文件: %1").arg(effectiveConfigFile));
+-    m_settings = new QSettings(effectiveConfigFile, QSettings::IniFormat, this);
++    m_configPath = effectiveConfigFile;
+     loadConfiguration();
+     LOG_APP_RUN("│   └─ ✅ 配置信息已载入内存");
+ 
+@@ -634,29 +634,36 @@ bool NetManager::startServer(quint16 port, const QString &configFile)
+ 
+ void NetManager::loadConfiguration()
+ {
+-    if (!m_settings) {
+-        LOG_ERROR("❌ [CONFIG] 加载失败: QSettings 指针为空，将维持头文件默认值");
++    if (m_configPath.isEmpty()) {
++        LOG_ERROR("❌ [CONFIG] 加载失败: 配置文件路径为空，将维持头文件默认值");
+         return;
+     }
+ 
+-    LOG_APP_RUN(QString("⚙ [CONFIG] 开始从配置文件 [%1] 加载网络服务配置...").arg(m_settings->fileName()));
++    LOG_APP_RUN(QString("⚙ [CONFIG] 开始从配置文件 [%1] 加载网络服务配置...").arg(m_configPath));
+ 
+-    // 辅助宏/ lambda 用于检查配置项是否存在并安全读取
+-    auto readValue = [this](const QString &key, const QVariant &defaultValue) -> QVariant {
+-        if (!m_settings->contains(key)) {
+-            LOG_WARNING(QString("⚠ 配置项 '%1' 未找到，使用默认值: %2").arg(key, defaultValue.toString()));
+-            return defaultValue;
++    auto logRead = [](const QString &key, const QVariant &val, bool found) {
++        if (!found) {
++            LOG_WARNING(QString("⚠ 配置项 '%1' 未找到，使用默认值: %2").arg(key, val.toString()));
++        } else {
++            LOG_APP_RUN(QString("✅ 加载成功 '%1' -> %2").arg(key, val.toString()));
+         }
+-        QVariant val = m_settings->value(key);
+-        LOG_APP_RUN(QString("✅ 加载成功 '%1' -> %2").arg(key, val.toString()));
+-        return val;
+     };
+ 
+-    m_peerTimeout        = readValue("server/peer_timeout", 60000).toULongLong();
+-    m_cleanupInterval    = readValue("server/cleanup_interval", 20000).toInt();
+-    m_enableBroadcast    = readValue("server/enable_broadcast", false).toBool();
+-    m_broadcastInterval  = readValue("server/broadcast_interval", 10000).toInt();
+-    m_allowDuplicateHwid = readValue("server/allow_duplicate_hwid", false).toBool();
++    bool found = false;
++    m_peerTimeout = BotConfig::serverPeerTimeout(m_configPath, &found);
++    logRead(QStringLiteral("server/peer_timeout"), QVariant::fromValue(m_peerTimeout), found);
++
++    m_cleanupInterval = BotConfig::serverCleanupInterval(m_configPath, &found);
++    logRead(QStringLiteral("server/cleanup_interval"), m_cleanupInterval, found);
++
++    m_enableBroadcast = BotConfig::serverEnableBroadcast(m_configPath, &found);
++    logRead(QStringLiteral("server/enable_broadcast"), m_enableBroadcast, found);
++
++    m_broadcastInterval = BotConfig::serverBroadcastInterval(m_configPath, &found);
++    logRead(QStringLiteral("server/broadcast_interval"), m_broadcastInterval, found);
++
++    m_allowDuplicateHwid = BotConfig::serverAllowDuplicateHwid(m_configPath, &found);
++    logRead(QStringLiteral("server/allow_duplicate_hwid"), m_allowDuplicateHwid, found);
+ 
+     LOG_APP_RUN("⚙ [CONFIG] 网络配置加载完成。");
+ }
+@@ -728,7 +735,7 @@ void NetManager::setupTimers()
+     // 2. 根据配置决定是否初始化广播定时器
+     if (m_enableBroadcast) {
+         int interval = m_broadcastInterval != 0 ? m_broadcastInterval :
+-                           m_settings->value("server/broadcast_interval", 10000).toInt();
++                           BotConfig::serverBroadcastInterval(m_configPath);
+ 
+         m_broadcastTimer = new QTimer(this);
+         connect(m_broadcastTimer, &QTimer::timeout, this, &NetManager::onBroadcastTimeout);
+@@ -3774,10 +3781,10 @@ void NetManager::onCleanupTimeout()
+ void NetManager::onBroadcastTimeout()
+ {
+     // 基础检查
+-    if (!m_enableBroadcast || !m_udpSocket || !m_settings) return;
++    if (!m_enableBroadcast || !m_udpSocket || m_configPath.isEmpty()) return;
+ 
+     // 1. 从配置文件动态读取 display_name
+-    QString displayName = m_settings->value("bots/display_name", "CC.Dota.XXX").toString();
++    QString displayName = BotConfig::botsDisplayName(m_configPath, QStringLiteral("CC.Dota.XXX"));
+ 
+     // 2. 构造二进制 Payload
+     SCServerInfo payload;
+diff --git a/src/testresultsprovider.cpp b/src/testresultsprovider.cpp
+index d014fdc..1c0e514 100644
+--- a/src/testresultsprovider.cpp
++++ b/src/testresultsprovider.cpp
+@@ -14,7 +14,6 @@
+ #include <QMap>
+ #include <QProcess>
+ #include <QProcessEnvironment>
+-#include <QSettings>
+ #include <QUrl>
+ #include <QVariantMap>
+ #include <algorithm>
+@@ -24,8 +23,6 @@
+ #include <tlhelp32.h>
+ #endif
+ 
+-static const char *kResultsKey = "tests/results_dir";
+-
+ namespace {
+ 
+ #ifdef Q_OS_WIN
+@@ -169,8 +166,7 @@ TestResultsProvider::TestResultsProvider(QObject *parent)
+ 
+     QString dir;
+     if (QFileInfo::exists(m_iniPath)) {
+-        QSettings settings(m_iniPath, QSettings::IniFormat);
+-        dir = settings.value(QLatin1String(kResultsKey)).toString().trimmed();
++        dir = BotConfig::testsResultsDir(m_iniPath);
+     }
+     m_resultsDir = dir.isEmpty() ? m_defaultResultsDir : QDir::cleanPath(QDir(dir).absolutePath());
+ 
+@@ -416,12 +412,7 @@ bool TestResultsProvider::setResultsDir(const QString &pathOrUrl)
+     if (!QDir().mkpath(dir))
+         return false;
+ 
+-    QSettings settings(m_iniPath, QSettings::IniFormat);
+-    if (useDefault)
+-        settings.remove(QLatin1String(kResultsKey));
+-    else
+-        settings.setValue(QLatin1String(kResultsKey), dir);
+-    settings.sync();
++    BotConfig::setTestsResultsDir(useDefault ? QString() : dir, m_iniPath);
+ 
+     if (dir != m_resultsDir) {
+         m_resultsDir = dir;
+diff --git a/src/war3bot.cpp b/src/war3bot.cpp
+index c2982fd..525ae2a 100644
+--- a/src/war3bot.cpp
++++ b/src/war3bot.cpp
+@@ -215,47 +215,46 @@ War3Bot::~War3Bot()
+ }
+ 
+ void War3Bot::loadSettings() {
+-    QSettings settings(m_configPath, QSettings::IniFormat);
+-    settings.setIniCodec("UTF-8");
+-
+     // [server]
+-    m_isLocal = settings.value("server/is_local", false).toBool();
+-    m_controlAddr = settings.value("server/control_addr", "127.0.0.1").toString();
+-    m_controlPort = settings.value("server/control_port", Protocol::DEFAULT_BOT_CONTROL_PORT).value<quint16>();
+-    m_broadcastPort = settings.value("server/broadcast_port", Protocol::DEFAULT_BNET_PORT).value<quint16>();
+-    m_enableBroadcast = settings.value("server/enable_broadcast", false).value<bool>();
+-    m_serverName = settings.value("server/server_name", "Custom").toString().trimmed();
++    m_isLocal = BotConfig::serverIsLocal(m_configPath);
++    m_controlAddr = BotConfig::serverControlAddr(m_configPath, QStringLiteral("127.0.0.1"));
++    m_controlPort = BotConfig::serverControlPort(m_configPath, Protocol::DEFAULT_BOT_CONTROL_PORT);
++    m_broadcastPort = BotConfig::serverBroadcastPort(m_configPath);
++    m_enableBroadcast = BotConfig::serverEnableBroadcast(m_configPath);
++    m_serverName = BotConfig::serverName(m_configPath, QStringLiteral("Custom"));
+     emit serverNameChanged();
+ 
+     // [bnet]
+-    m_bnetServer = settings.value("bnet/server", "127.0.0.1").toString();
+-    m_bnetPort = settings.value("bnet/port", Protocol::DEFAULT_BNET_PORT).value<quint16>();
++    m_bnetServer = BotConfig::bnetServer(m_configPath, QStringLiteral("127.0.0.1"));
++    m_bnetPort = BotConfig::bnetPort(m_configPath, Protocol::DEFAULT_BNET_PORT);
+ 
+     // [log]
+-    m_logLevel = settings.value("log/level", "info").toString();
+-    m_logEnableConsole = settings.value("log/enable_console", true).toBool();
+-    m_logFile = settings.value("log/log_file", "war3bot.log").toString();
+-    m_logMaxSize = settings.value("log/max_size", 5000000).toLongLong();
+-    m_logBackupCount = settings.value("log/backup_count", 5).toInt();
+-    m_enableGameTickLog = settings.value("log/enable_game_tick", true).toBool();
+-    m_gameTickLogFrequency = settings.value("log/game_tick_frequency", 1).toInt();
+-    m_gameTickLogSpecificActionOnly = settings.value("log/game_tick_specific_action", false).toBool();
+-    m_enableEmptyActionLog = settings.value("log/enable_empty_action", false).toBool();
+-    m_enableKeepAliveLog = settings.value("log/enable_keep_alive", false).toBool();
++    const BotConfig::LogSettings logCfg = BotConfig::loadLogSettings(
++        m_configPath, QStringLiteral("war3bot.log"), true, 1);
++    m_logLevel = logCfg.level;
++    m_logEnableConsole = logCfg.enableConsole;
++    m_logFile = logCfg.logFile;
++    m_logMaxSize = logCfg.maxSize;
++    m_logBackupCount = logCfg.backupCount;
++    m_enableGameTickLog = logCfg.enableGameTick;
++    m_gameTickLogFrequency = logCfg.gameTickFrequency;
++    m_gameTickLogSpecificActionOnly = logCfg.gameTickSpecificAction;
++    m_enableEmptyActionLog = logCfg.enableEmptyAction;
++    m_enableKeepAliveLog = logCfg.enableKeepAlive;
+ 
+     // [bots]
+-    m_listNumber = settings.value("bots/list_number", 1).value<quint16>();
+-    m_initCount = settings.value("bots/init_count", 10).value<quint16>();
+-    m_botDisplayName = settings.value("bots/display_name", "CC.Dota.XXX").value<QString>();
+-    m_autoGenerate = settings.value("bots/auto_generate", false).value<bool>();
+-    m_portStart = settings.value("bots/port_start", Protocol::DEFAULT_BOT_HOST_PORT_START).value<quint16>();
+-    m_portEnd = settings.value("bots/port_end", 7113).value<quint16>();
++    m_listNumber = static_cast<quint16>(BotConfig::botsListNumber(m_configPath, 1));
++    m_initCount = BotConfig::botsInitCount(m_configPath);
++    m_botDisplayName = BotConfig::botsDisplayName(m_configPath, QStringLiteral("CC.Dota.XXX"));
++    m_autoGenerate = BotConfig::botsAutoGenerate(m_configPath);
++    m_portStart = BotConfig::botsPortStart(m_configPath);
++    m_portEnd = BotConfig::botsPortEnd(m_configPath);
+ 
+     // [mysql]
+-    m_dbHost = settings.value("mysql/host", "127.0.0.1").value<QString>();
+-    m_dbPort = settings.value("mysql/port", 3306).value<quint16>();
+-    m_dbUser = settings.value("mysql/user", "root").value<QString>();
+-    m_dbPass = settings.value("mysql/pass", "").value<QString>();
++    m_dbHost = BotConfig::mysqlHost(m_configPath);
++    m_dbPort = BotConfig::mysqlPort(m_configPath);
++    m_dbUser = BotConfig::mysqlUser(m_configPath, QStringLiteral("root"));
++    m_dbPass = BotConfig::mysqlPass(m_configPath, QString());
+ 
+     emit isLocalChanged();
+     emit controlAddrChanged();
+@@ -297,13 +296,7 @@ bool War3Bot::saveStartupIdentity(const QString &serverName, int listNumber, con
+         return false;
+     }
+ 
+-    QSettings settings(m_configPath, QSettings::IniFormat);
+-    settings.setIniCodec("UTF-8");
+-    settings.setValue("server/server_name", cleanServerName);
+-    settings.setValue("bots/list_number", listNumber);
+-    settings.setValue("bots/display_name", cleanDisplayName);
+-    settings.sync();
+-    if (settings.status() != QSettings::NoError) {
++    if (!BotConfig::saveStartupIdentity(cleanServerName, listNumber, cleanDisplayName, m_configPath)) {
+         LOG_ERROR(QString("启动身份配置写入失败: %1").arg(m_configPath));
+         return false;
+     }
+@@ -320,41 +313,39 @@ bool War3Bot::saveStartupIdentity(const QString &serverName, int listNumber, con
+ }
+ 
+ void War3Bot::saveAllSettings() {
+-    QSettings settings(m_configPath, QSettings::IniFormat);
+-    settings.setIniCodec("UTF-8");
+-
+-    settings.setValue("server/control_port", m_controlPort);
+-    settings.setValue("server/broadcast_port", m_broadcastPort);
+-    settings.setValue("server/enable_broadcast", m_enableBroadcast);
+-    settings.setValue("server/server_name", m_serverName);
+-
+-    settings.setValue("log/level", m_logLevel);
+-    settings.setValue("log/enable_console", m_logEnableConsole);
+-    settings.setValue("log/log_file", m_logFile);
+-    settings.setValue("log/max_size", m_logMaxSize);
+-    settings.setValue("log/backup_count", m_logBackupCount);
+-    settings.setValue("log/enable_game_tick", m_enableGameTickLog);
+-    settings.setValue("log/game_tick_frequency", m_gameTickLogFrequency);
+-    settings.setValue("log/game_tick_specific_action", m_gameTickLogSpecificActionOnly);
+-    settings.setValue("log/enable_empty_action", m_enableEmptyActionLog);
+-    settings.setValue("log/enable_keep_alive", m_enableKeepAliveLog);
+-
+-    settings.setValue("bnet/server", m_bnetServer);
+-    settings.setValue("bnet/port", m_bnetPort);
+-
+-    settings.setValue("bots/list_number", m_listNumber);
+-    settings.setValue("bots/init_count", m_initCount);
+-    settings.setValue("bots/display_name", m_botDisplayName);
+-    settings.setValue("bots/auto_generate", m_autoGenerate);
+-    settings.setValue("bots/port_start", m_portStart);
+-    settings.setValue("bots/port_end", m_portEnd);
+-
+-    settings.setValue("mysql/host", m_dbHost);
+-    settings.setValue("mysql/port", m_dbPort);
+-    settings.setValue("mysql/user", m_dbUser);
+-    settings.setValue("mysql/pass", m_dbPass);
+-
+-    settings.sync();
++    BotConfig::FullBotSettings s;
++    s.controlPort = m_controlPort;
++    s.broadcastPort = m_broadcastPort;
++    s.enableBroadcast = m_enableBroadcast;
++    s.serverName = m_serverName;
++
++    s.log.level = m_logLevel;
++    s.log.enableConsole = m_logEnableConsole;
++    s.log.logFile = m_logFile;
++    s.log.maxSize = m_logMaxSize;
++    s.log.backupCount = m_logBackupCount;
++    s.log.enableGameTick = m_enableGameTickLog;
++    s.log.gameTickFrequency = m_gameTickLogFrequency;
++    s.log.gameTickSpecificAction = m_gameTickLogSpecificActionOnly;
++    s.log.enableEmptyAction = m_enableEmptyActionLog;
++    s.log.enableKeepAlive = m_enableKeepAliveLog;
++
++    s.bnetServer = m_bnetServer;
++    s.bnetPort = m_bnetPort;
++
++    s.listNumber = m_listNumber;
++    s.initCount = m_initCount;
++    s.displayName = m_botDisplayName;
++    s.autoGenerate = m_autoGenerate;
++    s.portStart = m_portStart;
++    s.portEnd = m_portEnd;
++
++    s.dbHost = m_dbHost;
++    s.dbPort = m_dbPort;
++    s.dbUser = m_dbUser;
++    s.dbPass = m_dbPass;
++
++    BotConfig::saveAllSettings(s, m_configPath);
+ }
+ 
+ QString War3Bot::mainThreadId() const
+@@ -371,9 +362,7 @@ void War3Bot::selectControlAddr(const QString &ip)
+     emit controlAddrChanged();
+ 
+     // 持久化保存
+-    QSettings settings(m_configPath, QSettings::IniFormat);
+-    settings.setValue("server/control_addr", ip);
+-    settings.sync();
++    BotConfig::setServerControlAddr(ip, m_configPath);
+ 
+     LOG_APP_RUN(QString("📝 [管理员指定] 对外端点已手动指定为: %1").arg(ip));
+ 
+@@ -538,9 +527,7 @@ void War3Bot::resolvePublicAddressAsync()
+         m_controlAddr = fallbackIp;
+         emit controlAddrChanged(); // 🔥 直接刷新 QML 显示
+ 
+-        QSettings settings(m_configPath, QSettings::IniFormat);
+-        settings.setValue("server/control_addr", fallbackIp);
+-        settings.sync();
++        BotConfig::setServerControlAddr(fallbackIp, m_configPath);
+ 
+         manager->deleteLater();
+     });
+@@ -572,12 +559,7 @@ void War3Bot::resolvePublicAddressAsync()
+                     emit controlAddrChanged();
+ 
+                     // 2. 写回 INI 配置文件
+-                    QSettings settings(m_configPath, QSettings::IniFormat);
+-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
+-                    settings.setIniCodec("UTF-8");
+-#endif
+-                    settings.setValue("server/control_addr", outIp);
+-                    settings.sync();
++                    BotConfig::setServerControlAddr(outIp, m_configPath);
+                     emit serverAddressResolved(outIp, false);
+ 
+                     // 3. 通知所有在线机器人更新端点（经工作线程队列刷新）
+@@ -608,9 +590,7 @@ void War3Bot::resolvePublicAddressAsync()
+                 m_controlAddr = fallbackIp;
+                 emit controlAddrChanged();
+ 
+-                QSettings settings(m_configPath, QSettings::IniFormat);
+-                settings.setValue("server/control_addr", fallbackIp);
+-                settings.sync();
++                BotConfig::setServerControlAddr(fallbackIp, m_configPath);
+ 
+                 manager->deleteLater();
+             }
+@@ -779,9 +759,7 @@ void War3Bot::executeFinalStop()
+ 
+     // 停止服务时，将端口写回 6116
+     if (!m_configPath.isEmpty() && QFile::exists(m_configPath)) {
+-        QSettings settings(m_configPath, QSettings::IniFormat);
+-        settings.setValue("server/control_port", Protocol::DEFAULT_BOT_CONTROL_PORT);
+-        settings.sync();
++        BotConfig::setServerControlPort(Protocol::DEFAULT_BOT_CONTROL_PORT, m_configPath);
+         LOG_APP_RUN("│   ├─ 💾 服务停止，控制端口已重置回 6116 并同步写入配置文件");
+     }
+ 
+@@ -798,10 +776,9 @@ void War3Bot::startServer()
+     quint16 controlPort = Protocol::DEFAULT_BOT_CONTROL_PORT;
+ 
+     if (!m_configPath.isEmpty() && QFile::exists(m_configPath)) {
+-        QSettings settings(m_configPath, QSettings::IniFormat);
+-        quint16 configControlPort = settings.value("server/control_port", 0).value<quint16>();
++        quint16 configControlPort = BotConfig::serverControlPort(m_configPath, 0);
+         if (configControlPort == 0) {
+-            configControlPort = settings.value("server/port", Protocol::DEFAULT_BOT_CONTROL_PORT).value<quint16>();
++            configControlPort = BotConfig::serverPortLegacy(m_configPath, Protocol::DEFAULT_BOT_CONTROL_PORT);
+         }
+ 
+         if (configControlPort > 0) {
+@@ -833,26 +810,21 @@ bool War3Bot::startServer(quint16 port, const QString &configFile)
+     m_uptime = "0s";
+ 
+     // 2. 刷新写入 control_port
+-    QSettings settings(m_configPath, QSettings::IniFormat);
+-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
+-    settings.setIniCodec("UTF-8");
+-#endif
+-    m_pendingBotCount = settings.value("bots/init_count", 10).value<quint16>();
+-    settings.setValue("server/control_port", port);
+-    settings.sync();
++    m_pendingBotCount = BotConfig::botsInitCount(m_configPath);
++    BotConfig::setServerControlPort(port, m_configPath);
+     LOG_APP_RUN(QString("│   └─ 💾 control_port %1 已写入配置文件").arg(port));
+ 
+     setControlPort(port);
+     BotManager::instance()->setControlPort(port);
+ 
+     // 3. 本地模式 vs 公网模式
+-    bool isLocalMode = settings.value("server/is_local", false).toBool();
++    bool isLocalMode = BotConfig::serverIsLocal(m_configPath);
+ 
+     if (isLocalMode) {
+         // --- 本地模式：优先沿用已配置的非回环地址；否则自动探测本机 IPv4 ---
+         LOG_APP_RUN("├─ 🏠 [本地模式] 激活 (is_local = true)...");
+ 
+-        QString configuredAddr = settings.value("server/control_addr", "").toString().trimmed();
++        QString configuredAddr = BotConfig::serverControlAddr(m_configPath, QString()).trimmed();
+         QString localIp;
+         if (!configuredAddr.isEmpty()
+             && configuredAddr != QStringLiteral("127.0.0.1")
+@@ -865,8 +837,7 @@ bool War3Bot::startServer(quint16 port, const QString &configFile)
+                 localIp = "127.0.0.1";
+                 LOG_WARNING("│   └─ ⚠ 未检测到有效网卡，回退使用 127.0.0.1");
+             }
+-            settings.setValue("server/control_addr", localIp);
+-            settings.sync();
++            BotConfig::setServerControlAddr(localIp, m_configPath);
+             LOG_APP_RUN(QString("│   ├─ 📝 局域网地址写入 INI: %1").arg(localIp));
+         }
+ 
+@@ -908,12 +879,7 @@ void War3Bot::saveConfig(const QString &addr, const QString &port)
+ {
+     if (m_configPath.isEmpty()) m_configPath = BotConfig::iniPath();
+ 
+-    QSettings settings(m_configPath, QSettings::IniFormat);
+-    settings.setIniCodec("UTF-8");
+-
+-    settings.setValue("bnet/server", addr);
+-    settings.setValue("bnet/port", port);
+-    settings.sync();
++    BotConfig::setBnetServerAndPort(addr, port, m_configPath);
+ 
+     LOG_INFO(QString("📝 [Config] 配置已更新: %1:%2").arg(addr, port));
+     emit configChanged();
+@@ -1106,12 +1072,7 @@ void War3Bot::switchLocalMode(bool isLocal)
+ {
+     setIsLocal(isLocal);
+ 
+-    QSettings settings(m_configPath, QSettings::IniFormat);
+-#if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
+-    settings.setIniCodec("UTF-8");
+-#endif
+-    settings.setValue("server/is_local", isLocal);
+-    settings.sync();
++    BotConfig::setServerIsLocal(isLocal, m_configPath);
+ 
+     if (isLocal) {
+         // --- 局域网模式：0 秒提取网卡 IP，直接写入并刷新 ---
+@@ -1119,8 +1080,7 @@ void War3Bot::switchLocalMode(bool isLocal)
+         if (localIp.isEmpty()) localIp = "127.0.0.1";
+ 
+         m_controlAddr = localIp;
+-        settings.setValue("server/control_addr", localIp);
+-        settings.sync();
++        BotConfig::setServerControlAddr(localIp, m_configPath);
+ 
+         emit controlAddrChanged();
+         LOG_APP_RUN(QString("🏠 [模式切换] 局域网模式激活: %1").arg(localIp));
+@@ -1147,14 +1107,12 @@ void War3Bot::switchLocalMode(bool isLocal)
+ 
+ QString War3Bot::serverAddress() const
+ {
+-    QSettings settings(m_configPath, QSettings::IniFormat);
+-    return settings.value("bnet/server", "127.0.0.1").value<QString>();
++    return BotConfig::bnetServer(m_configPath, QStringLiteral("127.0.0.1"));
+ }
+ 
+ QString War3Bot::serverPort() const
+ {
+-    QSettings settings(m_configPath, QSettings::IniFormat);
+-    return settings.value("bnet/port", QString::number(Protocol::DEFAULT_BNET_PORT)).value<QString>();
++    return BotConfig::bnetPortString(m_configPath);
+ }
+ 
+ void War3Bot::getGameCreateInfo(const QString &userName)

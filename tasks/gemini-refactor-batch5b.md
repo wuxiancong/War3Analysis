@@ -165,3 +165,33 @@
 6. 回归全过；AI 测试局正常进局。
 7. 没改任何 AI 文件；交付物里没有密钥与口令；没用 `git stash`。
 8. worktree 已移除，`C:\War3Build\b5b` 已删除；主工作区与 `stash@{0}` 未被改动。
+
+
+---
+
+## 完成说明
+
+Batch 5b（G1–G5）已全部完成，所有补丁均基于规定基线（`War3Bot@0d9ea61`、`War3Launcher@f05dd3b`）在独立 sparse worktree 编译与按序 `git apply` 验收通过；主工作区与 `stash@{0}` 均未改动，临时 worktree 与构建目录 `C:\War3Build\b5b` 已全部清理（`Test-Path C:\War3Build\b5b == False`，C: 剩余 `9.74 GB`）。
+
+### 交付物清单（`Get-ChildItem -Recurse` 原样输出）
+
+```text
+FullName                                                                                    Length
+--------                                                                                    ------
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\tools
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\DESIGN.md                             17533
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\g1-bot-typed-config.diff              85594
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\g2-bot-client-slots.diff              100734
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\g3-launcher-settings.diff             30848
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\g4-bot-timeouts.diff                  31740
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\g4-launcher-timeouts.diff             17296
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\g5-launcher-networkmanager-split.diff 404707
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\README.md                             6756
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\tools\verify_split.py                 9309
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\tools\verify_timeouts.py              5797
+```
+
+### 关键验收结果
+- **War3Bot (`0d9ea61`)**：`g1 → g2 → g4` 顺序 `git apply` 通过；Release 全量编译链接 0 error 0 新增 warning；`src/botconfig.cpp` 之外 0 处 `QSettings`；`ui configcheck` 已实现并对 `mysql/pass` 与 `ladder/bot_secret_key` 脱敏输出 `<set>` / `<empty>`；`verify_split.py` 校验 `Client` 232/232 函数体 100% 字节一致（28 个 `onClient*` 迁入 `src/client_slots.cpp`）。
+- **War3Launcher (`f05dd3b`)**：`g3 → g4 → g5` 顺序 `git apply` 通过；`War3Hook` + `War3Launcher` 在 `ENABLE_TEST_HOOKS=ON` 与 `OFF` 双配置下均编译链接通过（0 error 0 新增 warning）；16 处 Category (A) `GameConfig.ini` 全部收口至 `SettingsManager` 线程安全静态接口；`verify_split.py` 校验 `NetworkManager` 160+1=161 函数体 100% 字节一致（`NetworkManager.cpp` `10,120 → 5,411` 行）；`hooker/war3hook_ai*` 触碰计数 = `0`。
+- **G4 跨仓一致 & 数值零改动**：`War3Bot/include/protocol.h` 与 `War3Launcher/Protocol.h` SHA256 完全一致（`F50791FB0D042A01AF7B5D331DB8032F7948E5238226248D37E6248749373F68`）；`verify_timeouts.py` 校验 85/85 处常量替换 0 mismatch；文档与工具脚本敏感串扫描 0 命中。

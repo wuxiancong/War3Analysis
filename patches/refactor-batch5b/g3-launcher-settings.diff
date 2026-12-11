@@ -1,0 +1,722 @@
+diff --git a/functions/MainUIFunction.cpp b/functions/MainUIFunction.cpp
+index 34aa4ce..463bad9 100644
+--- a/functions/MainUIFunction.cpp
++++ b/functions/MainUIFunction.cpp
+@@ -1067,12 +1067,7 @@ void MainUIFunction::launchGameWithDelayedInjection(const QString &gamePath)
+ 
+ QVariant MainUIFunction::getDisplayValue(const QString &key, const QVariant &defaultValue)
+ {
+-    QString configPath = GlobalConfig::instance().getConfigFilePath();
+-    QSettings settings(configPath, QSettings::IniFormat);
+-    settings.setIniCodec("UTF-8"); // 统一编码
+-
+-    // 自动拼凑 Display/ 分类
+-    return settings.value("Display/" + key, defaultValue);
++    return SettingsManager::readDisplaySetting(key, defaultValue);
+ }
+ 
+ int MainUIFunction::getResolutionWidth()
+diff --git a/main.cpp b/main.cpp
+index b110dae..ff07287 100644
+--- a/main.cpp
++++ b/main.cpp
+@@ -223,23 +223,7 @@ void syncLanguageToAllStorages(const QString &langCode) {
+ 
+     static const QString LOG_TAG = "main";
+     DebugHelper::recordTreeLog(LOG_TAG, QString("✨ 正在同步语言设置 [%1] 到三端存储...").arg(langCode), 0, true);
+-
+-    QStringList paths = {
+-        GlobalConfig::instance().getConfigFilePath(),      // 本地
+-        GlobalConfig::instance().getRegistryPath(),        // 注册表
+-        GlobalConfig::instance().getAppDataConfigPath()    // AppData
+-    };
+-
+-    for (int i = 0; i < paths.size(); ++i) {
+-        bool isReg = (i == 1);
+-        QSettings settings(paths[i], isReg ? QSettings::NativeFormat : QSettings::IniFormat);
+-        if (!isReg) settings.setIniCodec("UTF-8");
+-
+-        settings.beginGroup("Base");
+-        settings.setValue("languageCode", langCode);
+-        settings.endGroup();
+-        settings.sync();
+-    }
++    SettingsManager::syncLanguageCodeAcrossStorages(langCode);
+ }
+ 
+ void preloadSingletons()
+@@ -434,26 +418,10 @@ QString loadTranslations(QApplication &app, QTranslator &appTranslator, QTransla
+ 
+     // 2. 优先级 2: 配置文件
+     if (rawLang.isEmpty()) {
+-        QStringList paths = {
+-            GlobalConfig::instance().getAppDataConfigPath(),
+-            GlobalConfig::instance().getRegistryPath(),
+-            GlobalConfig::instance().getConfigFilePath()
+-        };
+-
+-        for (int i = 0; i < paths.size(); ++i) {
+-            bool isReg = (i == 1);
+-            DebugHelper::recordRestartEvent("DEBUG", "准备读取语言配置：" + paths[i]);
+-            QSettings settings(paths[i], isReg ? QSettings::NativeFormat : QSettings::IniFormat);
+-            if (!isReg) settings.setIniCodec("UTF-8");
+-
+-            rawLang = settings.value("Base/languageCode").toString();
+-            if (rawLang.isEmpty()) rawLang = settings.value("Language").toString();
+-
+-            if (!rawLang.isEmpty()) {
+-                QString source = isReg ? "注册表" : (i == 0 ? "AppData" : "本地 INI");
+-                DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 👉 来源: %1 -> %2").arg(source, rawLang), 1, false);
+-                break;
+-            }
++        QString source;
++        rawLang = SettingsManager::readBootLanguageCode(&source);
++        if (!rawLang.isEmpty()) {
++            DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 👉 来源: %1 -> %2").arg(source, rawLang), 1, false);
+         }
+         DebugHelper::recordRestartEvent("DEBUG", "语言配置读取完成");
+     }
+@@ -1030,19 +998,7 @@ int main(int argc, char *argv[])
+     auto syncLanguage = [&](const QString& lang) {
+         if (lang.isEmpty()) return;
+         DebugHelper::recordRestartEvent("DEBUG", "统一同步语言配置:" + lang);
+-        QStringList paths = {
+-            GlobalConfig::instance().getConfigFilePath(),
+-            GlobalConfig::instance().getRegistryPath(),
+-            GlobalConfig::instance().getAppDataConfigPath()
+-        };
+-        for (int i = 0; i < paths.size(); ++i) {
+-            bool isReg = (i == 1);
+-            DebugHelper::recordRestartEvent("DEBUG", "准备写入语言配置:" + paths[i]);
+-            QSettings s(paths[i], isReg ? QSettings::NativeFormat : QSettings::IniFormat);
+-            if(!isReg) s.setIniCodec("UTF-8");
+-            s.setValue("Base/languageCode", lang);
+-            s.sync();
+-        }
++        SettingsManager::syncLanguageCodeAcrossStorages(lang);
+         DebugHelper::recordRestartEvent("DEBUG", "语言配置写入完成");
+     };
+ 
+diff --git a/managers/AiControlManager.cpp b/managers/AiControlManager.cpp
+index 53be1a6..79cf490 100644
+--- a/managers/AiControlManager.cpp
++++ b/managers/AiControlManager.cpp
+@@ -3322,22 +3322,7 @@ void AiControlManager::notifyUser(const QString &message, int type)
+ 
+ void AiControlManager::persistCustomServerConfig(const QString &ip, quint16 port) const
+ {
+-    const QStringList paths = {
+-        GlobalConfig::instance().getConfigFilePath(),
+-        GlobalConfig::instance().getRegistryPath(),
+-        GlobalConfig::instance().getAppDataConfigPath()
+-    };
+-
+-    for (int i = 0; i < paths.size(); ++i) {
+-        const bool isReg = (i == 1);
+-        QSettings settings(paths[i], isReg ? QSettings::NativeFormat : QSettings::IniFormat);
+-        if (!isReg)
+-            settings.setIniCodec("UTF-8");
+-        settings.setValue(QStringLiteral("Bot/name"), QStringLiteral("Custom"));
+-        settings.setValue(QStringLiteral("Bot/custom_ip"), ip);
+-        settings.setValue(QStringLiteral("Bot/custom_port"), port);
+-        settings.sync();
+-    }
++    SettingsManager::saveCustomBotServerAcrossStorages(ip, port);
+ 
+     // 同步写回 DebugConfig，避免下次启动仍读到过期 CustomServerIp
+     const QString debugIni = QCoreApplication::applicationDirPath()
+diff --git a/managers/LanguageManager.cpp b/managers/LanguageManager.cpp
+index b0c9229..3d20347 100644
+--- a/managers/LanguageManager.cpp
++++ b/managers/LanguageManager.cpp
+@@ -48,34 +48,11 @@ void LanguageManager::initLanguageManager()
+ 
+ void LanguageManager::syncLanguageFromConfig(int flags)
+ {
+-    QStringList configPaths = {
+-        GlobalConfig::instance().getAppDataConfigPath(),
+-        GlobalConfig::instance().getConfigFilePath(),
+-        GlobalConfig::instance().getRegistryPath()
+-    };
+-
+-    QString targetLanguageName = "简体中文";
+-    bool foundConfig = false;
+-
+-    for (int i = 0; i < configPaths.size(); ++i) {
+-        bool isReg = (i == 2);
+-        QSettings settings(configPaths[i], isReg ? QSettings::NativeFormat : QSettings::IniFormat);
+-        if (!isReg) settings.setIniCodec("UTF-8");
+-
+-        if (settings.childGroups().contains("Advanced")) {
+-            settings.beginGroup("Advanced");
+-            if (settings.contains("gameLanguage")) {
+-                targetLanguageName = settings.value("gameLanguage").toString();
+-                foundConfig = true;
+-            }
+-            settings.endGroup();
+-        }
+-
+-        if (foundConfig) {
+-            DebugHelper::recordTreeLog(LOG_TAG, QString("🔍 [Language] 从 %1 加载语言配置: %2")
+-                                                    .arg(isReg ? "注册表" : (i == 0 ? "AppData" : "本地INI"), targetLanguageName), 0, true);
+-            break;
+-        }
++    QString source;
++    QString targetLanguageName = SettingsManager::readGameLanguageAcrossStorages(&source);
++    if (!source.isEmpty()) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("🔍 [Language] 从 %1 加载语言配置: %2")
++                                                .arg(source, targetLanguageName), 0, true);
+     }
+ 
+     QString targetCode = getLanguageCodeFromName(targetLanguageName);
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index 5aab32d..29e6306 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -95,43 +95,19 @@ void NetworkManager::initializeServer() {
+ 
+   DebugHelper::recordTreeLog(logFile, "┌─ 🚀 开始初始化服务器网络配置", 0);
+ 
+-  // 1. 定义优先级路径
+-  QStringList paths = {GlobalConfig::instance().getConfigFilePath(),
+-                       GlobalConfig::instance().getRegistryPath(),
+-                       GlobalConfig::instance().getAppDataConfigPath()};
+-
+-  QString savedServerName;
+-  QString customIp;      // 用于在循环外存储读取到的 IP
+-  int customPort = Protocol::DEFAULT_BOT_CONTROL_PORT; // 用于在循环外存储读取到的端口
+-  bool found = false;
+-
+-  // 2. 依次尝试读取
+-  for (int i = 0; i < paths.size(); ++i) {
+-    bool isReg = (i == 1);
+-    QSettings settings(paths[i],
+-                       isReg ? QSettings::NativeFormat : QSettings::IniFormat);
+-    if (!isReg)
+-      settings.setIniCodec("UTF-8");
+-
+-    savedServerName = settings.value("Bot/name").toString();
+-    if (!savedServerName.isEmpty()) {
+-      found = true;
+-
+-      if (savedServerName == "自定义" || savedServerName == "Custom" ||
+-          savedServerName == "Unknow" || savedServerName == "---") {
+-        customIp = settings.value("Bot/custom_ip").toString();
+-        customPort = settings.value("Bot/custom_port", Protocol::DEFAULT_BOT_CONTROL_PORT).toInt();
+-      }
+-
+-      QString storageLabel = isReg
+-                                 ? "Windows 注册表"
+-                                 : (i == 0 ? "本地 INI 配置" : "AppData 备份");
+-      DebugHelper::recordTreeLog(logFile,
+-                                 QString("├─ 🔍 从 [%1] 成功读取配置: %2")
+-                                     .arg(storageLabel, savedServerName),
+-                                 1);
+-      break;
+-    }
++  // 1. 从三端存储依次尝试读取 Bot 配置
++  const SettingsManager::BotServerConfig botCfg =
++      SettingsManager::readBotServerConfigAcrossStorages();
++  QString savedServerName = botCfg.name;
++  QString customIp = botCfg.customIp;
++  int customPort = botCfg.customPort;
++  bool found = botCfg.found;
++
++  if (found) {
++    DebugHelper::recordTreeLog(logFile,
++                               QString("├─ 🔍 从 [%1] 成功读取配置: %2")
++                                   .arg(botCfg.sourceLabel, savedServerName),
++                               1);
+   }
+ 
+   // 3. 兜底与初始化
+@@ -233,18 +209,7 @@ void NetworkManager::setupServer(GlobalConfig::ServerName serverName) {
+         logFile, "🔍 节点参数为 UNKNOWN，准备从配置文件解析目标...", 0);
+ 
+     // 尝试从三端读取保存的 name 标签
+-    QString savedName;
+-    QStringList paths = {GlobalConfig::instance().getConfigFilePath(),
+-                         GlobalConfig::instance().getRegistryPath(),
+-                         GlobalConfig::instance().getAppDataConfigPath()};
+-
+-    for (const QString &path : paths) {
+-      QSettings s(path, path.contains("HKEY_") ? QSettings::NativeFormat
+-                                               : QSettings::IniFormat);
+-      savedName = s.value("Bot/name").toString();
+-      if (!savedName.isEmpty())
+-        break;
+-    }
++    QString savedName = SettingsManager::readBotNameAcrossStorages();
+ 
+     // --- 分支判断 ---
+     if (savedName == "自定义" || savedName == "Custom" ||
+@@ -312,24 +277,7 @@ void NetworkManager::setupServer(GlobalConfig::ServerName serverName) {
+                              1);
+ 
+   // 5. 持久化同步
+-  auto syncServerSetting = [&](const QString &path, bool isReg) {
+-    QString storageLabel =
+-        isReg ? "Windows 注册表"
+-              : (path.contains("Roaming") ? "AppData 备份" : "本地 INI 配置");
+-    QSettings s(path, isReg ? QSettings::NativeFormat : QSettings::IniFormat);
+-    if (!isReg)
+-      s.setIniCodec("UTF-8");
+-    s.setValue("Bot/name", nameStr);
+-    s.remove("Bot/custom_ip");
+-    s.remove("Bot/custom_port");
+-    s.sync();
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("│  ├─ 💾 持久化同步: [%1]").arg(storageLabel), 2);
+-  };
+-
+-  syncServerSetting(GlobalConfig::instance().getConfigFilePath(), false);
+-  syncServerSetting(GlobalConfig::instance().getRegistryPath(), true);
+-  syncServerSetting(GlobalConfig::instance().getAppDataConfigPath(), false);
++  SettingsManager::savePresetBotServerAcrossStorages(nameStr, logFile);
+ 
+   // 6. 执行物理切换
+   DebugHelper::recordTreeLog(logFile, "├─ 🔌 强制回收当前链路 (Abort)...", 1);
+@@ -467,14 +415,8 @@ void NetworkManager::switchServerForRoom(const QString &serverName,
+       return;
+     }
+ 
+-    QSettings settings(GlobalConfig::instance().getConfigFilePath(),
+-                       QSettings::IniFormat);
+-    settings.setIniCodec("UTF-8");
+-    settings.setValue("Bot/name", "Custom");
+-    settings.setValue("Bot/custom_ip", parsedAddress.toString());
+-    settings.setValue("Bot/custom_port", parsedPort);
+-    settings.sync();
+-    if (settings.status() != QSettings::NoError) {
++    if (!SettingsManager::saveLocalCustomBotServer(parsedAddress.toString(),
++                                                   parsedPort, true)) {
+       emit roomServerSwitchCompleted(false, label,
+                                      tr("无法保存自定义服务器配置"));
+       return;
+@@ -1602,11 +1544,8 @@ void NetworkManager::executePendingServerSwitch() {
+   m_isConnectionReportedBroken.store(false, std::memory_order_relaxed);
+ 
+   if (pending.isCustom) {
+-    QSettings s(GlobalConfig::instance().getConfigFilePath(),
+-                QSettings::IniFormat);
+-    s.setValue("Bot/custom_ip", pending.customIp);
+-    s.setValue("Bot/custom_port", pending.customPort);
+-    s.sync();
++    SettingsManager::saveLocalCustomBotServer(pending.customIp,
++                                              pending.customPort, false);
+ 
+     handleCustomServer();
+   } else {
+@@ -7018,34 +6957,16 @@ QString NetworkManager::handleCustomServer() {
+ 
+   QString customIp;
+   int customPort = Protocol::DEFAULT_BOT_CONTROL_PORT;
++  QString sourceLabel;
+ 
+-  auto tryReadConfig = [&](const QString &path, bool isReg,
+-                           const QString &storageLabel) -> bool {
+-    QSettings s(path, isReg ? QSettings::NativeFormat : QSettings::IniFormat);
+-    if (!isReg)
+-      s.setIniCodec("UTF-8");
+-    QString ip = s.value("Bot/custom_ip", "").toString().trimmed();
+-    if (!ip.isEmpty()) {
+-      customIp = ip;
+-      customPort = s.value("Bot/custom_port", Protocol::DEFAULT_BOT_CONTROL_PORT).toInt();
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("├─ 🔍 从 [%1] 成功读取自定义端点: %2:%3")
+-              .arg(storageLabel, customIp)
+-              .arg(customPort),
+-          1);
+-      return true;
+-    }
+-    return false;
+-  };
+-
+-  if (!tryReadConfig(GlobalConfig::instance().getConfigFilePath(), false,
+-                     "本地 INI 配置")) {
+-    if (!tryReadConfig(GlobalConfig::instance().getRegistryPath(), true,
+-                       "Windows 注册表")) {
+-      tryReadConfig(GlobalConfig::instance().getAppDataConfigPath(), false,
+-                    "AppData 备份");
+-    }
++  if (SettingsManager::readCustomBotEndpointAcrossStorages(customIp, customPort,
++                                                           &sourceLabel)) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 🔍 从 [%1] 成功读取自定义端点: %2:%3")
++            .arg(sourceLabel, customIp)
++            .arg(customPort),
++        1);
+   }
+ 
+   if (customIp.isEmpty()) {
+@@ -7097,24 +7018,8 @@ QString NetworkManager::handleCustomServer() {
+   changeServerAddress(customIp, targetPort);
+ 
+   // 5. 持久化同步到三端
+-  auto syncCustom = [&](const QString &path, bool isReg) {
+-    QString storageLabel =
+-        isReg ? "Windows 注册表"
+-              : (path.contains("Roaming") ? "AppData 备份" : "本地 INI 配置");
+-    QSettings s(path, isReg ? QSettings::NativeFormat : QSettings::IniFormat);
+-    if (!isReg)
+-      s.setIniCodec("UTF-8");
+-    s.setValue("Bot/name", "Custom");
+-    s.setValue("Bot/custom_ip", customIp);
+-    s.setValue("Bot/custom_port", customPort);
+-    s.sync();
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("│  ├─ 💾 物理同步成功: [%1]").arg(storageLabel), 2);
+-  };
+-
+-  syncCustom(GlobalConfig::instance().getConfigFilePath(), false);
+-  syncCustom(GlobalConfig::instance().getRegistryPath(), true);
+-  syncCustom(GlobalConfig::instance().getAppDataConfigPath(), false);
++  SettingsManager::saveCustomBotServerAcrossStorages(customIp, customPort,
++                                                     logFile);
+ 
+   DebugHelper::recordTreeLog(
+       logFile, QString("└─ ✅ 自定义服务器配置应用完毕: %1").arg(resultStr), 0,
+@@ -8148,11 +8053,7 @@ void NetworkManager::handleChatCommand(const QString &fullText,
+         m_pendingBotSwitch.displayName = displayName;
+         setBotSwitchState(BotSwitchState::Switching);
+ 
+-        QSettings s(GlobalConfig::instance().getConfigFilePath(),
+-                    QSettings::IniFormat);
+-        s.setValue("Bot/custom_ip", customIp);
+-        s.setValue("Bot/custom_port", customPort);
+-        s.sync();
++        SettingsManager::saveLocalCustomBotServer(customIp, customPort, false);
+ 
+         handleCustomServer();
+       }
+@@ -9383,14 +9284,12 @@ bool NetworkManager::isLocalOrDebugBotMode() const
+     return true;
+   }
+ 
+-  QSettings s(GlobalConfig::instance().getConfigFilePath(), QSettings::IniFormat);
+-  s.setIniCodec("UTF-8");
+-  const QString botName = s.value(QStringLiteral("Bot/name")).toString().trimmed();
++  const QString botName = SettingsManager::readLocalBotName();
+   if (botName.compare(QStringLiteral("Custom"), Qt::CaseInsensitive) == 0
+       || botName.contains(QStringLiteral("自定义"))) {
+     return true;
+   }
+-  if (!s.value(QStringLiteral("Bot/custom_ip")).toString().trimmed().isEmpty())
++  if (!SettingsManager::readLocalCustomBotIp().isEmpty())
+     return true;
+ 
+   const QString addr = m_serverAddress.toString();
+@@ -9414,9 +9313,7 @@ QString NetworkManager::currentServerShortName() const
+   if (!reported.isEmpty())
+     return reported;
+ 
+-  QSettings s(GlobalConfig::instance().getConfigFilePath(), QSettings::IniFormat);
+-  s.setIniCodec("UTF-8");
+-  const QString botName = s.value(QStringLiteral("Bot/name")).toString().trimmed();
++  const QString botName = SettingsManager::readLocalBotName();
+   if (!botName.isEmpty()
+       && botName.compare(QStringLiteral("Custom"), Qt::CaseInsensitive) != 0
+       && !botName.contains(QStringLiteral("自定义"))) {
+diff --git a/managers/SettingsManager.cpp b/managers/SettingsManager.cpp
+index eb85825..ee9a716 100644
+--- a/managers/SettingsManager.cpp
++++ b/managers/SettingsManager.cpp
+@@ -4812,3 +4812,248 @@ void SettingsManager::updateReplaySettingsToSharedMemory(const QString &updateFr
+                                    .arg(updateFrom), 1, false);
+ }
+ // --- AI 修改结束 [REPLAY-SPEED-UNLOCK] ---
++
++// ==================== 跨线程/启动期 GameConfig.ini 静态读写入口 ====================
++
++QString SettingsManager::readBootLanguageCode(QString *outSource)
++{
++    const QStringList paths = {
++        GlobalConfig::instance().getAppDataConfigPath(),
++        GlobalConfig::instance().getRegistryPath(),
++        GlobalConfig::instance().getConfigFilePath()
++    };
++
++    for (int i = 0; i < paths.size(); ++i) {
++        const bool isReg = (i == 1);
++        DebugHelper::recordRestartEvent("DEBUG", "准备读取语言配置：" + paths[i]);
++        QSettings settings(paths[i], isReg ? QSettings::NativeFormat : QSettings::IniFormat);
++        if (!isReg) settings.setIniCodec("UTF-8");
++
++        QString rawLang = settings.value("Base/languageCode").toString();
++        if (rawLang.isEmpty()) rawLang = settings.value("Language").toString();
++
++        if (!rawLang.isEmpty()) {
++            if (outSource) {
++                *outSource = isReg ? QStringLiteral("注册表")
++                                   : (i == 0 ? QStringLiteral("AppData") : QStringLiteral("本地 INI"));
++            }
++            return rawLang;
++        }
++    }
++    return QString();
++}
++
++void SettingsManager::syncLanguageCodeAcrossStorages(const QString &langCode)
++{
++    const QStringList paths = {
++        GlobalConfig::instance().getConfigFilePath(),
++        GlobalConfig::instance().getRegistryPath(),
++        GlobalConfig::instance().getAppDataConfigPath()
++    };
++
++    for (int i = 0; i < paths.size(); ++i) {
++        const bool isReg = (i == 1);
++        QSettings settings(paths[i], isReg ? QSettings::NativeFormat : QSettings::IniFormat);
++        if (!isReg) settings.setIniCodec("UTF-8");
++        settings.setValue("Base/languageCode", langCode);
++        settings.sync();
++    }
++}
++
++QString SettingsManager::readGameLanguageAcrossStorages(QString *outSource)
++{
++    const QStringList configPaths = {
++        GlobalConfig::instance().getAppDataConfigPath(),
++        GlobalConfig::instance().getConfigFilePath(),
++        GlobalConfig::instance().getRegistryPath()
++    };
++
++    for (int i = 0; i < configPaths.size(); ++i) {
++        const bool isReg = (i == 2);
++        QSettings settings(configPaths[i], isReg ? QSettings::NativeFormat : QSettings::IniFormat);
++        if (!isReg) settings.setIniCodec("UTF-8");
++
++        if (settings.childGroups().contains("Advanced")) {
++            settings.beginGroup("Advanced");
++            if (settings.contains("gameLanguage")) {
++                const QString lang = settings.value("gameLanguage").toString();
++                settings.endGroup();
++                if (outSource) {
++                    *outSource = isReg ? QStringLiteral("注册表")
++                                       : (i == 0 ? QStringLiteral("AppData") : QStringLiteral("本地INI"));
++                }
++                return lang;
++            }
++            settings.endGroup();
++        }
++    }
++    return QStringLiteral("简体中文");
++}
++
++QVariant SettingsManager::readDisplaySetting(const QString &key, const QVariant &defaultValue)
++{
++    const QString configPath = GlobalConfig::instance().getConfigFilePath();
++    QSettings settings(configPath, QSettings::IniFormat);
++    settings.setIniCodec("UTF-8");
++    return settings.value(QStringLiteral("Display/") + key, defaultValue);
++}
++
++SettingsManager::BotServerConfig SettingsManager::readBotServerConfigAcrossStorages()
++{
++    BotServerConfig cfg;
++    const QStringList paths = {
++        GlobalConfig::instance().getConfigFilePath(),
++        GlobalConfig::instance().getRegistryPath(),
++        GlobalConfig::instance().getAppDataConfigPath()
++    };
++
++    for (int i = 0; i < paths.size(); ++i) {
++        const bool isReg = (i == 1);
++        QSettings settings(paths[i], isReg ? QSettings::NativeFormat : QSettings::IniFormat);
++        if (!isReg) settings.setIniCodec("UTF-8");
++
++        const QString savedServerName = settings.value("Bot/name").toString();
++        if (!savedServerName.isEmpty()) {
++            cfg.found = true;
++            cfg.name = savedServerName;
++            if (savedServerName == QStringLiteral("自定义")
++                || savedServerName == QStringLiteral("Custom")
++                || savedServerName == QStringLiteral("Unknow")
++                || savedServerName == QStringLiteral("---")) {
++                cfg.customIp = settings.value("Bot/custom_ip").toString();
++                cfg.customPort = settings.value("Bot/custom_port", Protocol::DEFAULT_BOT_CONTROL_PORT).toInt();
++            }
++            cfg.sourceLabel = isReg
++                ? QStringLiteral("Windows 注册表")
++                : (i == 0 ? QStringLiteral("本地 INI 配置") : QStringLiteral("AppData 备份"));
++            break;
++        }
++    }
++    return cfg;
++}
++
++QString SettingsManager::readBotNameAcrossStorages()
++{
++    const QStringList paths = {
++        GlobalConfig::instance().getConfigFilePath(),
++        GlobalConfig::instance().getRegistryPath(),
++        GlobalConfig::instance().getAppDataConfigPath()
++    };
++
++    for (const QString &path : paths) {
++        QSettings s(path, path.contains("HKEY_") ? QSettings::NativeFormat : QSettings::IniFormat);
++        const QString savedName = s.value("Bot/name").toString();
++        if (!savedName.isEmpty())
++            return savedName;
++    }
++    return QString();
++}
++
++bool SettingsManager::readCustomBotEndpointAcrossStorages(QString &outIp,
++                                                          int &outPort,
++                                                          QString *outSourceLabel)
++{
++    struct Tier {
++        QString path;
++        bool isReg;
++        QString label;
++    };
++    const QVector<Tier> tiers = {
++        { GlobalConfig::instance().getConfigFilePath(), false, QStringLiteral("本地 INI 配置") },
++        { GlobalConfig::instance().getRegistryPath(), true, QStringLiteral("Windows 注册表") },
++        { GlobalConfig::instance().getAppDataConfigPath(), false, QStringLiteral("AppData 备份") }
++    };
++
++    for (const Tier &t : tiers) {
++        QSettings s(t.path, t.isReg ? QSettings::NativeFormat : QSettings::IniFormat);
++        if (!t.isReg) s.setIniCodec("UTF-8");
++        const QString ip = s.value("Bot/custom_ip", "").toString().trimmed();
++        if (!ip.isEmpty()) {
++            outIp = ip;
++            outPort = s.value("Bot/custom_port", Protocol::DEFAULT_BOT_CONTROL_PORT).toInt();
++            if (outSourceLabel) *outSourceLabel = t.label;
++            return true;
++        }
++    }
++    return false;
++}
++
++QString SettingsManager::readLocalBotName()
++{
++    QSettings s(GlobalConfig::instance().getConfigFilePath(), QSettings::IniFormat);
++    s.setIniCodec("UTF-8");
++    return s.value(QStringLiteral("Bot/name")).toString().trimmed();
++}
++
++QString SettingsManager::readLocalCustomBotIp()
++{
++    QSettings s(GlobalConfig::instance().getConfigFilePath(), QSettings::IniFormat);
++    s.setIniCodec("UTF-8");
++    return s.value(QStringLiteral("Bot/custom_ip")).toString().trimmed();
++}
++
++bool SettingsManager::saveLocalCustomBotServer(const QString &ip, int port, bool setBotNameCustom)
++{
++    QSettings settings(GlobalConfig::instance().getConfigFilePath(), QSettings::IniFormat);
++    settings.setIniCodec("UTF-8");
++    if (setBotNameCustom) {
++        settings.setValue("Bot/name", "Custom");
++    }
++    settings.setValue("Bot/custom_ip", ip);
++    settings.setValue("Bot/custom_port", port);
++    settings.sync();
++    return settings.status() == QSettings::NoError;
++}
++
++void SettingsManager::savePresetBotServerAcrossStorages(const QString &nameStr,
++                                                        const QString &logFile)
++{
++    const QStringList paths = {
++        GlobalConfig::instance().getConfigFilePath(),
++        GlobalConfig::instance().getRegistryPath(),
++        GlobalConfig::instance().getAppDataConfigPath()
++    };
++
++    for (int i = 0; i < paths.size(); ++i) {
++        const bool isReg = (i == 1);
++        QSettings s(paths[i], isReg ? QSettings::NativeFormat : QSettings::IniFormat);
++        if (!isReg) s.setIniCodec("UTF-8");
++        s.setValue("Bot/name", nameStr);
++        s.remove("Bot/custom_ip");
++        s.remove("Bot/custom_port");
++        s.sync();
++        if (!logFile.isEmpty()) {
++            const QString storageLabel = isReg
++                ? QStringLiteral("Windows 注册表")
++                : (paths[i].contains("Roaming") ? QStringLiteral("AppData 备份") : QStringLiteral("本地 INI 配置"));
++            DebugHelper::recordTreeLog(logFile, QString("│  ├─ 💾 持久化同步: [%1]").arg(storageLabel), 2);
++        }
++    }
++}
++
++void SettingsManager::saveCustomBotServerAcrossStorages(const QString &ip,
++                                                        int port,
++                                                        const QString &logFile)
++{
++    const QStringList paths = {
++        GlobalConfig::instance().getConfigFilePath(),
++        GlobalConfig::instance().getRegistryPath(),
++        GlobalConfig::instance().getAppDataConfigPath()
++    };
++
++    for (int i = 0; i < paths.size(); ++i) {
++        const bool isReg = (i == 1);
++        QSettings s(paths[i], isReg ? QSettings::NativeFormat : QSettings::IniFormat);
++        if (!isReg) s.setIniCodec("UTF-8");
++        s.setValue(QStringLiteral("Bot/name"), QStringLiteral("Custom"));
++        s.setValue(QStringLiteral("Bot/custom_ip"), ip);
++        s.setValue(QStringLiteral("Bot/custom_port"), port);
++        s.sync();
++        if (!logFile.isEmpty()) {
++            const QString storageLabel = isReg
++                ? QStringLiteral("Windows 注册表")
++                : (paths[i].contains("Roaming") ? QStringLiteral("AppData 备份") : QStringLiteral("本地 INI 配置"));
++            DebugHelper::recordTreeLog(logFile, QString("│  ├─ 💾 物理同步成功: [%1]").arg(storageLabel), 2);
++        }
++    }
++}
+diff --git a/managers/SettingsManager.h b/managers/SettingsManager.h
+index b09d133..0e90acd 100644
+--- a/managers/SettingsManager.h
++++ b/managers/SettingsManager.h
+@@ -8,6 +8,8 @@
+ #include <QTimer>
+ #include <QHash>
+ #include <QSet>
++#include <QVariant>
++#include "../Protocol.h"
+ 
+ struct ScreenMode {
+     int width;
+@@ -152,6 +154,34 @@ public:
+     // 获取单例实例
+     static SettingsManager &instance();
+ 
++    // ==================== 跨线程/启动期 GameConfig.ini 静态读写入口 ====================
++    struct BotServerConfig {
++        QString name;
++        QString customIp;
++        int customPort = Protocol::DEFAULT_BOT_CONTROL_PORT;
++        QString sourceLabel;
++        bool found = false;
++    };
++
++    static QString readBootLanguageCode(QString *outSource = nullptr);
++    static void syncLanguageCodeAcrossStorages(const QString &langCode);
++    static QString readGameLanguageAcrossStorages(QString *outSource = nullptr);
++    static QVariant readDisplaySetting(const QString &key, const QVariant &defaultValue);
++
++    static BotServerConfig readBotServerConfigAcrossStorages();
++    static QString readBotNameAcrossStorages();
++    static bool readCustomBotEndpointAcrossStorages(QString &outIp,
++                                                    int &outPort,
++                                                    QString *outSourceLabel = nullptr);
++    static QString readLocalBotName();
++    static QString readLocalCustomBotIp();
++    static bool saveLocalCustomBotServer(const QString &ip, int port, bool setBotNameCustom = true);
++    static void savePresetBotServerAcrossStorages(const QString &nameStr,
++                                                  const QString &logFile = QString());
++    static void saveCustomBotServerAcrossStorages(const QString &ip,
++                                                  int port,
++                                                  const QString &logFile = QString());
++
+     Q_INVOKABLE void cleanup();
+ 
+     // 存储类型枚举
