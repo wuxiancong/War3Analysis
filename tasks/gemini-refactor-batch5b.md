@@ -195,3 +195,26 @@ D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\tools\verify_timeouts.py  
 - **War3Bot (`0d9ea61`)**：`g1 → g2 → g4` 顺序 `git apply` 通过；Release 全量编译链接 0 error 0 新增 warning；`src/botconfig.cpp` 之外 0 处 `QSettings`；`ui configcheck` 已实现并对 `mysql/pass` 与 `ladder/bot_secret_key` 脱敏输出 `<set>` / `<empty>`；`verify_split.py` 校验 `Client` 232/232 函数体 100% 字节一致（28 个 `onClient*` 迁入 `src/client_slots.cpp`）。
 - **War3Launcher (`f05dd3b`)**：`g3 → g4 → g5` 顺序 `git apply` 通过；`War3Hook` + `War3Launcher` 在 `ENABLE_TEST_HOOKS=ON` 与 `OFF` 双配置下均编译链接通过（0 error 0 新增 warning）；16 处 Category (A) `GameConfig.ini` 全部收口至 `SettingsManager` 线程安全静态接口；`verify_split.py` 校验 `NetworkManager` 160+1=161 函数体 100% 字节一致（`NetworkManager.cpp` `10,120 → 5,411` 行）；`hooker/war3hook_ai*` 触碰计数 = `0`。
 - **G4 跨仓一致 & 数值零改动**：`War3Bot/include/protocol.h` 与 `War3Launcher/Protocol.h` SHA256 完全一致（`F50791FB0D042A01AF7B5D331DB8032F7948E5238226248D37E6248749373F68`）；`verify_timeouts.py` 校验 85/85 处常量替换 0 mismatch；文档与工具脚本敏感串扫描 0 命中。
+
+## Claude 复审（2026-12-11）
+
+**结论：通过，已应用**（War3Bot 基于 `b878c87`、War3Launcher 基于 `50866a9`，6 个 diff 均干净应用）。以下为 Claude 独立核对，不依赖交付的脚本。
+
+### 代码核对
+- **G2 / G5 纯移动**：按"删除行多重集 = 新增行多重集"逐行比对两份 diff。除 `#include`、空行、G2 丢掉的 2 行分节注释、G5 `normalizedProbeAddress` 由文件级 `static` 改为私有静态成员外，无任何删改，也没有把文件级状态复制成两份。
+- **G4 数值**：把新常量的值代回改动行，与原行逐一相同（`DROPPED_QUARANTINE_TIMEOUT_MS = 5 * 60 * 1000` 单独核对；`15000ULL` → `15000` 在 `uint64_t` 下等值）。两仓 `protocol.h` / `Protocol.h` SHA256 一致。
+- **G3**：抽查 `readBotServerConfigAcrossStorages` 与原 `NetworkManager::setupServer` 三端读取逐行一致，`customPort` 默认值保持；注册表、游戏文件的 `QSettings` 未动。
+- **G1：与 DESIGN.md "零行为变化"不完全一致的两处（均为改进，接受）**：
+  1. `bots/display_name`、`server/server_name` 现在一律按 UTF-8 读取。原来 `botmanager.cpp`、`main.cpp`、`netmanager` 不设编码，`war3bot.cpp` 以 UTF-8 写入的中文名在这些地方会读成乱码。
+  2. `NetManager` 原来持有一个长期 `QSettings`，现在每次调用都重读文件，改 ini 后生效更快。
+- **`ui configcheck`**：`mysql/pass`、`ladder/bot_secret_key` 只输出 `<set>` / `<empty>`。
+
+### 交付物处理
+- `g1-bot-typed-config.diff` 含 `netmanager.cpp` 里硬编码的 MySQL 默认口令 4 处（源码本身改动需要这一行）。归档前已替换为 `<secret>`，因此**归档的 g1 diff 不能直接 `git apply`**，以 War3Bot 提交为准。口令本身留到安全批次处理。
+
+### 编译与实机验证
+- 两仓全叠编译：War3Bot 0 警告；Launcher（`ENABLE_TEST_HOOKS=ON`）只有原有 2 个 C4573；`hook.dll`、`load.dll` 均编出。应用到 D: 后（含新提交的打野 AI 代码）再编一次，结果相同。
+- `ui configcheck` 与 `war3bot.ini` 中设置的 7 个键全部一致。
+- 回归 171/171：ProtocolSync 2/2、RoomFlow 6/6、Batch1Refactor 17/17、Batch2Concurrency 32/32、Batch3b 31/31（含切换 Bot 服务器并复原 `GameConfig.ini`）、StateRefactor 83/83。
+- AI 测试局（`Start-AiGame.ps1 -Hero cm -NoLock -Tester Claude`）读图 26 s、英雄就位、AI 开启，无「玩家接管」。
+- 未手动测试启动器设置页的语言 / 显示项。
