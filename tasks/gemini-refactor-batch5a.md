@@ -209,3 +209,77 @@
 7. 没改任何 AI 文件（`war3hook_ai*`、`war3hook_threads.cpp` 的 AI 部分）。
 8. 交付文件、diff、终端输出里不出现签名密钥与账号密码。
 9. 两个 worktree 已移除，`C:\War3Build\b5a` 已删除；两仓主工作区（含别人的 `hooker/*` 改动）与 War3Launcher `stash@{0}` 未被改动。
+
+
+---
+
+## 完成说明
+
+- **完成时间**：2026-12-11 05:04
+- **交付目录**：`D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\`
+- **基线核对**：`War3Bot main@6f7f1f4`、`War3Launcher main@c345b11`（两仓主工作区与 `stash@{0}` 均未改动）
+
+### 编译与验证结果
+1. **War3Bot（基于 `6f7f1f4`）**：
+   - `g1-bot-deadcode.diff`：删除 `broadcastGamePings` 注释块、4 个死 API（连同只为其服务的 `Bot::onBotRequestAudit` / `Bot::getAudit` / `SignalAudit` / `Bot::onBotResetPendingTask`），改写 2 处历史“阶段 2”注释；零残留引用，编译通过（0 error / 0 warning）。
+   - `g2-bot-inipath.diff`：新增 `include/botconfig.h` + `src/botconfig.cpp` 统一 `BotConfig::iniPath()`，替换全仓 7 处路径找法/硬编码，新增 IPC 命令 `ui inipath`（仅输出绝对路径）；重配后编译通过（0 error / 0 warning）。
+   - `g4-bot-ports.diff`：在 `include/protocol.h` 末尾新增 4 个默认端口常量，替换 32 处代码值字面量；编译通过（0 error / 0 warning）。
+   - 重置到 `6f7f1f4` 后顺序 `git apply g1 → g2 → g4` 全部零错误通过。
+2. **War3Launcher（基于 `c345b11`）**：
+   - `g1-launcher-deadcode.diff`：删除 5 处不可达 `break;`、25 个注释 `#define`、`lockRoomListUntilLoginRefresh` 注释块、11 个 RF-13 死 API + 1 个级联死信号 `RoomManager::serverErrorReceived`，改写 7 处历史“阶段 2/3/4”注释；零残留引用；`ENABLE_TEST_HOOKS=ON` 编出 `hook.dll`（2,588,160 字节）与 `War3Launcher.exe`（0 error / 0 新增 warning）。
+   - `g3-launcher-hook-watchdog.diff`：新增 `hooker/war3hook_watchdog.cpp` 实现单阶段 15s 看门狗（120 上膛、推进重置、255/错误解除、超时还原 ConnectDialog 虚表并上报一次 `LSC_ERR_TIMEOUT=124`，`DllMain` 卸载安全退出）；`war3hook_process.cpp` `getModuleSize` 去除 `try/catch (...)` 改为 `isReadable` + `e_lfanew` 校验与日志；`ENABLE_TEST_HOOKS=ON` 编出 `hook.dll`（2,590,208 字节）与 `War3Launcher.exe`（0 error / 0 新增 warning）。
+   - `g4-launcher-ports.diff`：在 `Protocol.h` 末尾新增与 `War3Bot/include/protocol.h` 逐字一致的 4 个端口常量（SHA256 均为 `58574DC51DAA1CF3747FAF2EBABAFC79D12B6037F088C727A9B11F0632C4F039`），替换 36 处 C++ 代码值；`ENABLE_TEST_HOOKS=ON` 编出 `hook.dll` + `War3Launcher.exe`；删掉 ON 构建目录后全量 `ENABLE_TEST_HOOKS=OFF` 编出 `hook.dll`（2,590,208 字节）与 `War3Launcher.exe`（11,043,328 字节，142/142，0 error / 0 新增 warning）。
+   - 重置到 `c345b11` 后顺序 `git apply g1 → g3 → g4` 全部零错误通过。
+3. **合规与安全核查**：敏感信息扫描命中 `0`；AI 文件（`war3hook_ai*`、`war3hook_threads.cpp`）在所有 diff 中修改数为 `0`。
+
+### 未合并项摘要
+- **G1**：`war3hook_process.cpp:4600-4605` `extractMapNameFromHostCommand`（`// 临时使用 6.83`）按要求未改代码，已在 `DESIGN.md` 说明其调用方与当前死代码状态（`SET_NET_ROUTER_TO_CLIENT` 未开启）。
+- **G3a**：Launcher 侧收到 `LSC_ERR_TIMEOUT` 后的 `RoomComponent.qml:5201` 动画未停与保护期保持逻辑按要求未改，已在 `DESIGN.md` 标出缺的一环及 5b 建议改法；其余 4 处 `ret4` 界面（150/175/210/245）未在 5a 还原。
+- **G3b**：`war3hook.cpp` 3 处性能监控 `catch (...)` 与 `war3hook_threads.cpp` 2 处 `GetTickCount() + delay` 仅审计列表未改。
+- **G4**：`hooker/war3hook_net.cpp:371`（Hooker 不包含 Qt `Protocol.h`）、QML、INI 模板与脚本端口字面量保留原样。
+
+### 偏离说明
+- 无偏离；所有 6 个补丁与 2 份文档均严格按任务规范分层交付。
+
+### 清理确认
+- 两个 worktree 已移除，`C:\War3Build\b5a` 已彻底删除（`Test-Path C:\War3Build\b5a` = `False`，C: 剩余 `9.78 GB`）。
+- 两仓主工作区（含已有未提交改动）与 `War3Launcher` `stash@{0}` 完好未动。
+
+### 落盘文件清单（`Get-ChildItem -Recurse` 原样输出）
+```text
+FullName                                                                             Length
+--------                                                                             ------
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\DESIGN.md                       25231
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\g1-bot-deadcode.diff            18955
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\g1-launcher-deadcode.diff       16432
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\g2-bot-inipath.diff             16095
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\g3-launcher-hook-watchdog.diff  10400
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\g4-bot-ports.diff               17260
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\g4-launcher-ports.diff          18631
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\README.md                        9263
+```
+
+---
+
+## Claude 复审（2026-12-11）
+
+- 6 个 diff 在 `C:\War3Build\r5a` 的干净 worktree 上按序 `git apply` 全部干净应用；War3Bot 0 警告，War3Launcher（`ENABLE_TEST_HOOKS=ON`）2 个警告均在 `AiControlManager.cpp:3180/3202`，补丁未触及，属既有。
+- **复审修正**（`patches/refactor-batch5a/claude-review-fixes.diff`，叠在 6 个 diff 之上）：
+  1. **G3 看门狗完成判据错误（严重）**：交付版以进度 255 解除，但 255 由 Launcher 发送，Hooker 自己最多上报 250。用 `launch_progress_local.log` 1227 条实测回放：交付版会误报 24 次，几乎都是正常进房后约 15 s。交付版还对任意 ≥120 的进度上膛，而 135 在手动（非静默）模式也会上报，手动停在战网主界面也会误报。
+     - 改为：收到 Code:305 才开始监视（只有静默自动登录会上报）；到达 250、上报过错误或超时后，本 war3 进程内不再监视（留房重开会起新进程）。
+     - 同一日志回放误报降为 0，剩 6 次都是此后 50–110 s 无任何进度、直到重开 war3 的真实卡死。
+  2. **G1 误删一条信号链**：`NetworkManager::errorReceived` → `RoomManager::serverErrorReceived` 在 `components/MatchComponent.qml:1749` 仍有 `function onServerErrorReceived(code, msg)` 处理器（`Connections { target: RoomManager }` 新写法，交付版的 `on<Name>` 检索漏了）。它的用意是服务器报特定错误码时停止匹配；因为 `errorReceived` 从未 `emit`，这是**潜在 bug** 而不是死代码。已恢复这条链，bug 另报。
+- **实机验证**（复审构建部署到 `C:\War3Run`，结束后已还原原二进制，哈希一致）：
+  - `ui inipath` → `OK C:/War3Run/War3Bot/config/war3bot.ini`；War3Bot 启动日志读同一个 ini；无 QML / 信号连接告警。
+  - 回归：Batch3b 31/31、Batch2Concurrency 32/32、RoomFlow 6/6、Batch1Refactor 17/17、ProtocolSync 2/2、`Start-AiGame.ps1 -Hero cm -NoLock` 正常进局；全程 `War3Hook.log` 无看门狗误报。
+  - StateRefactor 首跑 80/83：3 条失败都在 L-1（精确注入失败回退延迟注入）。那次延迟注入在 war3 启动后约 130 ms 注入，Launcher 记下的基地址为 `0x00000000`，Hooker 在 game.dll 多段特征码搜索中途停住（`findOffsetBySigns` 整段扫描 12 MB，无逐页可读检查），随后 CrashMonitor 附加，进程挂起到 120 s 保护过期。属**既有时序竞争**，与 5a 无关；重跑 83/83（基地址 `0x00400000`）。
+  - **Code:305 卡死实测**（Launcher 登录建房后、war3 出现时立即停 bnetd）：
+    - 看门狗按设计工作：05:52:24.4 收到 Code:305 上膛，05:52:39.8（15.3 s）超时，`restoredConnectDialog=1`，向 Launcher 上报 124。
+    - **但 war3 在 05:52:26 已崩溃**（0xC0000005，EIP=`0x1`，栈上有 game.dll 与 `hook.dll+0x33C94`），比看门狗早 13 s；看门狗是在主线程卡在崩溃对话框时由自己的线程触发的。
+    - **原 hook.dll A/B 对照**：同样步骤，同样在 ret4 后约 2.2 s 崩溃（EIP=`0x1`、ESP 相同）。所以这是**既有崩溃**：连接弹窗被 `ret4` 后连接失败，游戏以不同参数个数调用该渲染槽，`ret 4` 弄乱栈。真实的 `Code:305` 场景是"连上失败就崩"，不是"静默干等"。
+    - 崩溃转储：`C:\War3Run\War3Launcher\crash_20261211_055226_665.dmp`（复审版）、`crash_20261211_055433_309.dmp`（原版）。
+- **待用户决定 / 后续**：
+  1. `ret4` 连接弹窗崩溃：需逆向该渲染槽的调用约定（按规则覆盖 `versions` 下全部 game.dll 版本），改为参数个数正确的空渲染或在连接失败时提前还原虚表；看门狗只能事后上报，不能防崩。
+  2. Launcher 收到 124 后转圈动画不停（`RoomComponent.qml:5201` 不看 `isLaunchFailed`），见 DESIGN.md。
+  3. `MatchComponent.qml` 匹配期服务器报错不停止匹配（`errorReceived` 从未发射）。
+  4. 延迟注入时序竞争：`findOffsetBySigns` 整段扫描前应逐页检查可读，或等 game.dll 完整映射后再搜索。

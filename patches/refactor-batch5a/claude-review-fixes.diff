@@ -1,0 +1,107 @@
+diff --git a/hooker/war3hook_internal.h b/hooker/war3hook_internal.h
+index 8c0a8e6..84f987d 100644
+--- a/hooker/war3hook_internal.h
++++ b/hooker/war3hook_internal.h
+@@ -4209,7 +4209,8 @@ size_t getContainerMemoryUsage(const T *t) {
+ constexpr uint64_t kLaunchWatchdogStageTimeoutMs = 15000ULL; // 单阶段停留超时阈值（15 秒）
+ constexpr DWORD    kLaunchWatchdogPollMs         = 500U;     // 看门狗轮询间隔
+ constexpr uint8_t  kLaunchWatchdogArmProgress    = 120U;     // 上膛进度（Code:305 ConnectDialog ret4）
+-constexpr uint8_t  kLaunchWatchdogDoneProgress   = 255U;     // 完成进度（解除看门狗）
++constexpr uint16_t kLaunchWatchdogArmStateCode   = 305U;     // 上膛状态码：只有静默自动登录才会上报，手动模式不上膛
++constexpr uint8_t  kLaunchWatchdogDoneProgress   = 250U;     // Hooker 自己上报的最后一步（玩家已进房、自动准备）；255 由 Launcher 发，Hooker 收不到
+ constexpr uint16_t kLaunchWatchdogTimeoutCode    = 124U;     // 对应 Protocol::LSC_ERR_TIMEOUT
+ 
+ void startLaunchWatchdog();
+diff --git a/hooker/war3hook_watchdog.cpp b/hooker/war3hook_watchdog.cpp
+index 15b0f4b..3abd5e8 100644
+--- a/hooker/war3hook_watchdog.cpp
++++ b/hooker/war3hook_watchdog.cpp
+@@ -4,6 +4,10 @@
+ namespace {
+ 
+ std::atomic<bool>     g_watchdogArmed{false};
++// 一个 war3 进程只跑一次自动登录流水线（留房重开会起新进程、重新加载 DLL）：
++// 收到 Code:305 才开始监视；到达 250、上报过错误或超时后本进程内不再监视。
++std::atomic<bool>     g_watchdogStarted{false};
++std::atomic<bool>     g_watchdogDone{false};
+ std::atomic<uint8_t>  g_watchdogProgress{0};
+ std::atomic<uint16_t> g_watchdogStateCode{0};
+ std::atomic<uint64_t> g_watchdogLastAdvanceMs{0};
+@@ -111,26 +115,31 @@ void stopLaunchWatchdog(bool waitThread)
+ 
+ void launchWatchdogOnProgress(uint8_t progress, uint16_t stateCode, bool isError)
+ {
++    if (g_watchdogDone.load(std::memory_order_acquire)) {
++        return;
++    }
++
+     if (isError || progress >= kLaunchWatchdogDoneProgress) {
++        g_watchdogDone.store(true, std::memory_order_release);
+         g_watchdogArmed.store(false, std::memory_order_release);
+         g_watchdogProgress.store(progress, std::memory_order_release);
+         g_watchdogStateCode.store(stateCode, std::memory_order_release);
+         return;
+     }
+ 
+-    if (progress < kLaunchWatchdogArmProgress) {
+-        g_watchdogArmed.store(false, std::memory_order_release);
+-        g_watchdogProgress.store(progress, std::memory_order_release);
+-        g_watchdogStateCode.store(stateCode, std::memory_order_release);
++    if (stateCode == kLaunchWatchdogArmStateCode && progress >= kLaunchWatchdogArmProgress) {
++        g_watchdogStarted.store(true, std::memory_order_release);
++    }
++
++    // 手动（非静默）模式不会上报 Code:305，也就不会上膛；Code:305 之前（如 115、145 乱序）的进度不计时
++    if (!g_watchdogStarted.load(std::memory_order_acquire) || progress < kLaunchWatchdogArmProgress) {
+         return;
+     }
+ 
+     const bool wasArmed = g_watchdogArmed.load(std::memory_order_acquire);
+     const uint8_t prevProgress = g_watchdogProgress.load(std::memory_order_acquire);
+ 
+-    // Arm at progress >= 120 (Code:305), reset timer when advancing to a larger progress,
+-    // or when a new launch cycle starts at a smaller progress >= 120.
+-    // Repeated reports at the same progress do NOT reset the timer.
++    // 进度变化（推进到新阶段）才重新计时；同一进度重复上报（如 215 刷新房间列表）不重置
+     if (!wasArmed || progress != prevProgress) {
+         g_watchdogProgress.store(progress, std::memory_order_release);
+         g_watchdogStateCode.store(stateCode, std::memory_order_release);
+diff --git a/managers/NetworkManager.h b/managers/NetworkManager.h
+index 66dc21d..59d9848 100644
+--- a/managers/NetworkManager.h
++++ b/managers/NetworkManager.h
+@@ -242,6 +242,7 @@ signals:
+     void unregisteredStateDetected();
+     void networkError(const QString &error);
+     void gamePingsReceived(const QVariantMap &pings);
++    void errorReceived(int code, const QString &msg);
+     void hostCommandReceived(const QString &fullText);
+     void networkConnectionStateChanged(bool isConnected);
+     void botChanged(GlobalConfig::ServerName serverName);
+diff --git a/managers/RoomManager.cpp b/managers/RoomManager.cpp
+index 3b9bbda..5d313d6 100644
+--- a/managers/RoomManager.cpp
++++ b/managers/RoomManager.cpp
+@@ -224,6 +224,10 @@ RoomManager::RoomManager(QObject *parent)
+             [this](int matchId, int winnerTeam, int durationSec, const QVariantList &players) {
+                 emit matchResultReceived(matchId, winnerTeam, durationSec, players);
+             }, Qt::QueuedConnection);
++    connect(&NetworkManager::instance(), &NetworkManager::errorReceived, this,
++            [this](int code, const QString &msg) {
++                emit serverErrorReceived(code, msg);
++            }, Qt::QueuedConnection);
+ 
+     connect(qApp, &QCoreApplication::aboutToQuit, this, &RoomManager::onAppQuitCleanup);
+ 
+diff --git a/managers/RoomManager.h b/managers/RoomManager.h
+index 2a67faf..da06f34 100644
+--- a/managers/RoomManager.h
++++ b/managers/RoomManager.h
+@@ -484,6 +484,7 @@ signals:
+     void                        roomJoined(bool success, const QString &msg);
+     void                        hostCommandReceived(const QString &fullText);
+     void                        systemMessageReceived(const QString &message);
++    void                        serverErrorReceived(int code, const QString &msg);
+     void                        roomCreatedSuccessfully(bool isMigration = false);
+     void                        joinSourceChanged(RoomManager::JoinSource joinSource);
+     void                        roomHostChanged(bool isMe, const QString &newHostName);

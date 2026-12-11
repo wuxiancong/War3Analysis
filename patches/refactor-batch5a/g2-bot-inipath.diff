@@ -1,0 +1,444 @@
+diff --git a/include/botconfig.h b/include/botconfig.h
+new file mode 100644
+index 0000000..c0fdb51
+--- /dev/null
++++ b/include/botconfig.h
+@@ -0,0 +1,21 @@
++#ifndef BOTCONFIG_H
++#define BOTCONFIG_H
++
++#include <QString>
++
++namespace BotConfig {
++
++// Resolve and freeze the single authoritative absolute path to war3bot.ini.
++// Should be called once during startup in main.cpp (before singletons read ini).
++// If cliConfigPath is empty, defaults to "war3bot.ini".
++// Sets *outFound to true if an existing file matched the search order, false if
++// returning the default creation target path.
++QString initIniPath(const QString &cliConfigPath = QString(), bool *outFound = nullptr);
++
++// Returns the frozen absolute ini path (thread-safe after initIniPath).
++// If called before initIniPath(), lazily initializes using the default search order.
++QString iniPath();
++
++} // namespace BotConfig
++
++#endif // BOTCONFIG_H
+diff --git a/include/netmanager.h b/include/netmanager.h
+index 8ff6847..21b76ae 100644
+--- a/include/netmanager.h
++++ b/include/netmanager.h
+@@ -125,7 +125,7 @@ public:
+     void stopServer();
+     bool setupDatabase();
+     bool isRunning() const;
+-    bool startServer(quint16 port, const QString &configFile = "war3bot.ini");
++    bool startServer(quint16 port, const QString &configFile = QString());
+ 
+     QByteArray getAppSecret() const;
+     QList<RegisterInfo> getOnlinePlayers() const;
+diff --git a/src/aicontrolmanager.cpp b/src/aicontrolmanager.cpp
+index cdbf0b1..fedaa5e 100644
+--- a/src/aicontrolmanager.cpp
++++ b/src/aicontrolmanager.cpp
+@@ -1,5 +1,6 @@
+ #include "aicontrolmanager.h"
+ 
++#include "botconfig.h"
+ #include "logger.h"
+ #include "war3bot.h"
+ 
+@@ -118,24 +119,7 @@ QString AiControlManager::resolveConfigPath(const QString &preferred) const
+     if (!m_configPath.isEmpty() && QFileInfo::exists(m_configPath))
+         return m_configPath;
+ 
+-    const QString appDir = QCoreApplication::applicationDirPath();
+-    const QStringList candidates = {
+-        appDir + QStringLiteral("/config/war3bot.ini"),
+-        appDir + QStringLiteral("/war3bot.ini"),
+-        QStringLiteral("config/war3bot.ini"),
+-        QStringLiteral("war3bot.ini"),
+-#ifdef Q_OS_LINUX
+-        QStringLiteral("/etc/War3Bot/config/war3bot.ini"),
+-        QStringLiteral("/etc/War3Bot/war3bot.ini"),
+-#endif
+-    };
+-
+-    for (const QString &path : candidates) {
+-        if (QFileInfo::exists(path))
+-            return path;
+-    }
+-
+-    return preferred.isEmpty() ? (appDir + QStringLiteral("/config/war3bot.ini")) : preferred;
++    return preferred.isEmpty() ? BotConfig::iniPath() : preferred;
+ }
+ 
+ QString AiControlManager::stateText() const
+diff --git a/src/botconfig.cpp b/src/botconfig.cpp
+new file mode 100644
+index 0000000..eef7503
+--- /dev/null
++++ b/src/botconfig.cpp
+@@ -0,0 +1,101 @@
++#include "botconfig.h"
++
++#include <QCoreApplication>
++#include <QDir>
++#include <QFileInfo>
++#include <QMutex>
++#include <QMutexLocker>
++#include <QStringList>
++
++namespace BotConfig {
++
++namespace {
++
++QMutex &pathMutex()
++{
++    static QMutex m;
++    return m;
++}
++
++QString &storedIniPath()
++{
++    static QString path;
++    return path;
++}
++
++QString resolveIniPathInternal(const QString &cliConfigPath, bool *outFound)
++{
++    const QString requested = cliConfigPath.trimmed().isEmpty()
++        ? QStringLiteral("war3bot.ini")
++        : cliConfigPath.trimmed();
++
++    bool found = false;
++    QString resolved;
++
++    const QFileInfo reqInfo(requested);
++    if (reqInfo.isAbsolute() && reqInfo.exists()) {
++        resolved = QDir::cleanPath(reqInfo.absoluteFilePath());
++        found = true;
++    } else {
++        QStringList searchPaths;
++        // 1. Relative to current working directory
++        searchPaths << requested;
++        searchPaths << QStringLiteral("config/") + requested;
++
++        // 2. Relative to executable directory (portable / dev layout)
++        const QString exeDir = QCoreApplication::applicationDirPath();
++        if (!exeDir.isEmpty()) {
++            searchPaths << exeDir + QStringLiteral("/config/") + requested;
++            searchPaths << exeDir + QStringLiteral("/") + requested;
++        }
++
++        // 3. Linux system-wide install locations
++#ifdef Q_OS_LINUX
++        searchPaths << QStringLiteral("/etc/War3Bot/config/war3bot.ini");
++        searchPaths << QStringLiteral("/etc/War3Bot/war3bot.ini");
++#endif
++
++        for (const QString &candidate : qAsConst(searchPaths)) {
++            const QFileInfo fi(candidate);
++            if (fi.exists()) {
++                resolved = QDir::cleanPath(fi.absoluteFilePath());
++                found = true;
++                break;
++            }
++        }
++    }
++
++    if (!found) {
++        if (reqInfo.isAbsolute()) {
++            resolved = QDir::cleanPath(reqInfo.absoluteFilePath());
++        } else {
++            resolved = QDir::cleanPath(QFileInfo(QStringLiteral("config/war3bot.ini")).absoluteFilePath());
++        }
++    }
++
++    if (outFound) {
++        *outFound = found;
++    }
++    return resolved;
++}
++
++} // namespace
++
++QString initIniPath(const QString &cliConfigPath, bool *outFound)
++{
++    QMutexLocker locker(&pathMutex());
++    const QString resolved = resolveIniPathInternal(cliConfigPath, outFound);
++    storedIniPath() = resolved;
++    return resolved;
++}
++
++QString iniPath()
++{
++    QMutexLocker locker(&pathMutex());
++    if (storedIniPath().isEmpty()) {
++        storedIniPath() = resolveIniPathInternal(QString(), nullptr);
++    }
++    return storedIniPath();
++}
++
++} // namespace BotConfig
+diff --git a/src/client.cpp b/src/client.cpp
+index d7efb2c..a6f7852 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -1,4 +1,5 @@
+ #include "client.h"
++#include "botconfig.h"
+ #include "netaddress.h"
+ #include "war3bot.h"
+ #include "bnethash.h"
+@@ -359,22 +360,7 @@ Client::~Client()
+ 
+ QString Client::getIniPath() const
+ {
+-    QStringList searchPaths;
+-
+-#ifdef Q_OS_LINUX
+-    searchPaths << "/etc/War3Bot/config";
+-#endif
+-    searchPaths << QCoreApplication::applicationDirPath() + "/config";
+-    searchPaths << QDir::currentPath() + "/config";
+-
+-    for (const QString &dirPath : qAsConst(searchPaths)) {
+-        QString fullPath = dirPath + "/war3bot.ini";
+-        if (QFile::exists(fullPath)) {
+-            return fullPath;
+-        }
+-    }
+-
+-    return QCoreApplication::applicationDirPath() + "/config/war3bot.ini";
++    return BotConfig::iniPath();
+ }
+ 
+ // =========================================================
+@@ -3350,7 +3336,7 @@ void Client::joinRandomChannel()
+     QString source = "默认列表 (Default)";
+ 
+     // 2. 尝试从配置文件读取
+-    QString configPath = QCoreApplication::applicationDirPath() + "/config/war3bot.ini";
++    QString configPath = BotConfig::iniPath();
+     if (QFile::exists(configPath)) {
+         QSettings settings(configPath, QSettings::IniFormat);
+         QString configChans = settings.value("bots/channels", "").toString();
+@@ -6147,7 +6133,7 @@ bool Client::bindToRandomPort()
+     QString source = "默认列表";
+ 
+     // 2. 尝试从配置文件读取自定义范围
+-    QString configPath = QCoreApplication::applicationDirPath() + "/config/war3bot.ini";
++    QString configPath = BotConfig::iniPath();
+     if (QFile::exists(configPath)) {
+         QSettings settings(configPath, QSettings::IniFormat);
+ 
+diff --git a/src/dbadminprovider.cpp b/src/dbadminprovider.cpp
+index 9488c71..3defdd0 100644
+--- a/src/dbadminprovider.cpp
++++ b/src/dbadminprovider.cpp
+@@ -1,4 +1,5 @@
+ #include "dbadminprovider.h"
++#include "botconfig.h"
+ #include "logger.h"
+ 
+ #include <functional>
+@@ -222,7 +223,7 @@ QVariantList DbAdminProvider::dataSources() const
+ 
+     // War3Server(PvPGN) 账号库：war3bot.ini [dbadmin] server_db，未配置时 Windows 默认 D:/Qt/workspace/War3Server/run/var/users.db
+     QString serverDb;
+-    const QString iniPath = QCoreApplication::applicationDirPath() + QStringLiteral("/config/war3bot.ini");
++    const QString iniPath = BotConfig::iniPath();
+     if (QFileInfo::exists(iniPath)) {
+         QSettings settings(iniPath, QSettings::IniFormat);
+         serverDb = settings.value(QStringLiteral("dbadmin/server_db")).toString().trimmed();
+diff --git a/src/main.cpp b/src/main.cpp
+index 8ec77f6..578f826 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1,6 +1,7 @@
+ #include "logger.h"
+ #include "client.h"
+ #include "war3bot.h"
++#include "botconfig.h"
+ #include "netaddress.h"
+ #include "uiremoteops.h"
+ #include "dbadminprovider.h"
+@@ -473,7 +474,7 @@ int main(int argc, char *argv[])
+     QCommandLineOption logLevelOption({"l", "log-level"}, "日志级别", "level", "info");
+     parser.addOption(logLevelOption);
+ 
+-    QCommandLineOption configOption({"c", "config"}, "配置文件路径", "config", "war3bot.ini");
++    QCommandLineOption configOption({"c", "config"}, "配置文件路径 (默认: war3bot.ini)", "config");
+     parser.addOption(configOption);
+ 
+     QCommandLineOption killOption({"k", "kill-existing"}, "终止占用端口的现有进程");
+@@ -529,51 +530,17 @@ int main(int argc, char *argv[])
+         }
+     }
+ 
+-    // 6. 初始化核心逻辑
+-    Logger  *logger =  Logger::instance();
+-    War3Bot *war3bot = War3Bot::instance();
+-
+-    // === 1. 加载配置与日志初始化 (修改版) ===
+-    QString configFile = parser.value(configOption);
++    // 6. 冻结全局唯一配置文件路径（先于 War3Bot::instance()，避免构造期读错路径）
+     bool configFound = false;
++    QString configFile = BotConfig::initIniPath(parser.value(configOption), &configFound);
+ 
+-    // A. 如果用户在命令行指定了绝对路径，直接检查
+-    QFileInfo fileInfo(configFile);
+-    if (fileInfo.isAbsolute() && fileInfo.exists()) {
+-        configFound = true;
+-    }
+-    // B. 否则，在标准搜索路径中查找
+-    else {
+-        QStringList searchPaths;
+-
+-        // 1. 命令行参数 (如果是相对路径，结合当前工作目录)
+-        searchPaths << configFile;
+-        searchPaths << "config/" + configFile;
+-
+-        // 2. 开发/便携模式 (可执行文件所在目录)
+-        QString exeDir = SingleApplication::applicationDirPath();
+-        searchPaths << exeDir + "/config/" + configFile;
+-        searchPaths << exeDir + "/" + configFile;
+-
+-        // 3. Linux 系统标准安装路径
+-#ifdef Q_OS_LINUX
+-        searchPaths << "/etc/War3Bot/config/war3bot.ini";
+-        searchPaths << "/etc/War3Bot/war3bot.ini";
+-#endif
+-
+-        // 遍历查找
+-        for (const QString &path : qAsConst(searchPaths)) {
+-            if (QFileInfo::exists(path)) {
+-                configFile = path;
+-                configFound = true;
+-                break;
+-            }
+-        }
+-    }
++    // 初始化核心逻辑
++    Logger  *logger =  Logger::instance();
++    War3Bot *war3bot = War3Bot::instance();
+ 
+     // C. 如果到处都找不到，尝试在开发环境下生成默认配置
+     if (!configFound) {
+-        QString writePath = "config/war3bot.ini";
++        QString writePath = configFile;
+         QFileInfo writeInfo(writePath);
+         QDir dir = writeInfo.absoluteDir();
+         if (!dir.exists()) dir.mkpath(".");
+@@ -1387,10 +1354,12 @@ int main(int argc, char *argv[])
+                     result = QString("ERR nothing to delete or busy: %1 state=%2").arg(arg, testResultsProvider->runState(arg));
+             } else if (sub == "teststate") {
+                 result = testResultsProvider ? "OK " + testResultsProvider->describeRuns() : "ERR no UI";
++            } else if (sub == "inipath") {
++                result = QStringLiteral("OK ") + BotConfig::iniPath();
+             } else if (!sub.isEmpty()) {
+                 result = UiRemoteOps::windowAction(sub);
+             } else {
+-                result = "ERR usage: ui front|max|normal|min | ui tab <index|name> | ui screenshot [path] | ui hover|click <x> <y> | ui testrun <suite> | ui testpause|testresume|teststop|testdelete <suite> | ui teststate";
++                result = "ERR usage: ui front|max|normal|min | ui tab <index|name> | ui screenshot [path] | ui hover|click <x> <y> | ui testrun <suite> | ui testpause|testresume|teststop|testdelete <suite> | ui teststate | ui inipath";
+             }
+             LOG_APP_RUN(QString("🧪 [UI] %1 -> %2").arg(cmd, result));
+         }
+diff --git a/src/netmanager.cpp b/src/netmanager.cpp
+index 4bc353b..f6fc9e5 100644
+--- a/src/netmanager.cpp
++++ b/src/netmanager.cpp
+@@ -1,4 +1,5 @@
+ #include "dbmanager.h"
++#include "botconfig.h"
+ #include "botmanager.h"
+ #include "matchmanager.h"
+ #include "netmanager.h"
+@@ -577,8 +578,9 @@ bool NetManager::startServer(quint16 port, const QString &configFile)
+     LOG_APP_RUN("📂 [启动服务] 开始全系统启动流程...");
+ 
+     // 2. 配置文件加载
+-    LOG_APP_RUN(QString("├─ 📄 正在读取配置文件: %1").arg(configFile));
+-    m_settings = new QSettings(configFile, QSettings::IniFormat, this);
++    const QString effectiveConfigFile = configFile.isEmpty() ? BotConfig::iniPath() : configFile;
++    LOG_APP_RUN(QString("├─ 📄 正在读取配置文件: %1").arg(effectiveConfigFile));
++    m_settings = new QSettings(effectiveConfigFile, QSettings::IniFormat, this);
+     loadConfiguration();
+     LOG_APP_RUN("│   └─ ✅ 配置信息已载入内存");
+ 
+diff --git a/src/testresultsprovider.cpp b/src/testresultsprovider.cpp
+index c6c8d30..d014fdc 100644
+--- a/src/testresultsprovider.cpp
++++ b/src/testresultsprovider.cpp
+@@ -1,4 +1,5 @@
+ #include "testresultsprovider.h"
++#include "botconfig.h"
+ 
+ #include <QCoreApplication>
+ #include <QDesktopServices>
+@@ -162,7 +163,7 @@ TestResultsProvider::TestResultsProvider(QObject *parent)
+     : QObject(parent)
+ {
+     const QString appDir = QCoreApplication::applicationDirPath();
+-    m_iniPath = appDir + QStringLiteral("/config/war3bot.ini");
++    m_iniPath = BotConfig::iniPath();
+     m_scriptsDir = QDir::cleanPath(appDir + QStringLiteral("/test/scripts"));
+     m_defaultResultsDir = QDir::cleanPath(appDir + QStringLiteral("/test/results"));
+ 
+diff --git a/src/war3bot.cpp b/src/war3bot.cpp
+index d782d23..e6741f7 100644
+--- a/src/war3bot.cpp
++++ b/src/war3bot.cpp
+@@ -1,4 +1,5 @@
+ #include "war3bot.h"
++#include "botconfig.h"
+ #include "bot.h"
+ #include "logger.h"
+ #include "netmanager.h"
+@@ -79,7 +80,7 @@ War3Bot::War3Bot(QObject *parent)
+     , m_botPortModel(new PortListModel(this))
+     , m_systemPortModel(new PortListModel(this))
+ {
+-    m_configPath = "config/war3bot.ini";
++    m_configPath = BotConfig::iniPath();
+     loadSettings();
+ 
+     // 初始化后台监控工作线程
+@@ -820,25 +821,7 @@ void War3Bot::startServer()
+ bool War3Bot::startServer(quint16 port, const QString &configFile)
+ {
+     LOG_APP_RUN("🚀 [System] 正在初始化服务核心...");
+-    m_configPath = configFile;
+-
+-    if (m_configPath.isEmpty()) {
+-        QStringList searchPaths;
+-#ifdef Q_OS_LINUX
+-        searchPaths << "/etc/War3Bot/config/war3bot.ini";
+-        searchPaths << "/etc/War3Bot/war3bot.ini";
+-#endif
+-        searchPaths << QCoreApplication::applicationDirPath() + "/config/war3bot.ini";
+-        searchPaths << "config/war3bot.ini";
+-
+-        for (const QString &path : qAsConst(searchPaths)) {
+-            if (QFile::exists(path)) {
+-                m_configPath = path;
+-                LOG_APP_RUN(QString("│   ✅ 匹配到有效配置: %1").arg(QDir::toNativeSeparators(m_configPath)));
+-                break;
+-            }
+-        }
+-    }
++    m_configPath = configFile.isEmpty() ? BotConfig::iniPath() : configFile;
+ 
+     // 1. 先启动网络中心 NetManager (开启 UDP/TCP 的 6116 监听)
+     if (!NetManager::instance()->startServer(port, m_configPath)) {
+@@ -923,7 +906,7 @@ void War3Bot::loadMoreBots(int count)
+ 
+ void War3Bot::saveConfig(const QString &addr, const QString &port)
+ {
+-    if (m_configPath.isEmpty()) m_configPath = "config/war3bot.ini";
++    if (m_configPath.isEmpty()) m_configPath = BotConfig::iniPath();
+ 
+     QSettings settings(m_configPath, QSettings::IniFormat);
+     settings.setIniCodec("UTF-8");

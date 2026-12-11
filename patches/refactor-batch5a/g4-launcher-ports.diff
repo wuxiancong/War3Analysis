@@ -1,0 +1,368 @@
+diff --git a/GlobalConfig.cpp b/GlobalConfig.cpp
+index 78bc56f..cd8d9cb 100644
+--- a/GlobalConfig.cpp
++++ b/GlobalConfig.cpp
+@@ -388,7 +388,7 @@ QString GlobalConfig::stunPassword() const
+ 
+ quint16 GlobalConfig::serverPort() const
+ {
+-    return 6116;
++    return Protocol::DEFAULT_BOT_CONTROL_PORT;
+ }
+ 
+ QString GlobalConfig::serverAddresses(quint32 index) const
+diff --git a/Protocol.h b/Protocol.h
+index 58732ac..5c7ffc7 100644
+--- a/Protocol.h
++++ b/Protocol.h
+@@ -560,6 +560,11 @@ static_assert(sizeof(MatchPlayerResultWire) == 102, "MatchPlayerResultWire wire
+ static_assert(sizeof(SCMatchResultPacket) == 1028, "SCMatchResultPacket wire size changed");
+ #pragma pack(pop)
+ 
++constexpr quint16 DEFAULT_BNET_PORT           = 6112; // PvPGN / bnetd & War3 默认通信端口
++constexpr quint16 DEFAULT_BOT_HOST_PORT_START = 6113; // War3Bot 建房随机监听端口池起始端口
++constexpr quint16 DEFAULT_BOT_CONTROL_PORT    = 6116; // War3Bot 控制服务默认 TCP/UDP 端口
++constexpr quint16 DEFAULT_REMOTE_CONTROL_PORT = 6120; // War3Launcher RemoteControl 本地默认端口
++
+ }
+ 
+ using namespace Protocol;
+diff --git a/detectors/NetworkDetector.cpp b/detectors/NetworkDetector.cpp
+index 6c08948..f13d73d 100644
+--- a/detectors/NetworkDetector.cpp
++++ b/detectors/NetworkDetector.cpp
+@@ -161,11 +161,11 @@ void NetworkDetector::detectNetworkEnvironment(bool includeVirtualization)
+                                        "ℹ 已跳过虚拟化扫描：周期网络检查不执行该扫描，或游戏已进入启动/对局状态",
+                                        0, true);
+         }
+-        checkNetworkConnectivity(GlobalConfig::instance().serverAddresses(GlobalConfig::CN1), 6116, "War3Bot");
++        checkNetworkConnectivity(GlobalConfig::instance().serverAddresses(GlobalConfig::CN1), Protocol::DEFAULT_BOT_CONTROL_PORT, "War3Bot");
+         checkNetworkConnectivity(GlobalConfig::instance().serverAddresses(GlobalConfig::CN1), 3478, "War3Nat");
+-        checkNetworkConnectivity(GlobalConfig::instance().serverAddresses(GlobalConfig::CN2), 6116, "War3Bot");
++        checkNetworkConnectivity(GlobalConfig::instance().serverAddresses(GlobalConfig::CN2), Protocol::DEFAULT_BOT_CONTROL_PORT, "War3Bot");
+         checkNetworkConnectivity(GlobalConfig::instance().serverAddresses(GlobalConfig::CN2), 3478, "War3Nat");
+-        checkNetworkConnectivity(GlobalConfig::instance().serverAddresses(GlobalConfig::US1), 6116, "War3Bot");
++        checkNetworkConnectivity(GlobalConfig::instance().serverAddresses(GlobalConfig::US1), Protocol::DEFAULT_BOT_CONTROL_PORT, "War3Bot");
+         checkNetworkConnectivity(GlobalConfig::instance().serverAddresses(GlobalConfig::US1), 3478, "War3Nat");
+ 
+         DebugHelper::recordTreeLog(logFile, "└─ ✅ [子任务就绪] 防火墙/端口/虚拟化/各区域连通性测试均已异步派发", 0, true);
+@@ -478,7 +478,7 @@ void NetworkDetector::checkPortEntry(DWORD port, DWORD pid, const QString &proto
+     USHORT localPort = ntohs(static_cast<USHORT>(port));
+ 
+     // 只关注核心游戏与穿透端口
+-    if (localPort == 3478 || localPort == 6112) {
++    if (localPort == 3478 || localPort == Protocol::DEFAULT_BNET_PORT) {
+         QString processName = ProcessHelper::instance().getProcessNameById(pid);
+         QString stateStr = "N/A";
+ 
+diff --git a/managers/AiControlManager.cpp b/managers/AiControlManager.cpp
+index 0b146c3..53be1a6 100644
+--- a/managers/AiControlManager.cpp
++++ b/managers/AiControlManager.cpp
+@@ -2149,7 +2149,7 @@ void AiControlManager::loadConfig()
+         apiBase = QStringLiteral("http://127.0.0.1:4000/api");
+     }
+     GlobalConfig::instance().setBnetApiBaseOverride(enabled ? apiBase : QString());
+-    m_port = static_cast<quint16>(settings.value(QStringLiteral("Port"), 6112).toUInt());
++    m_port = static_cast<quint16>(settings.value(QStringLiteral("Port"), Protocol::DEFAULT_BNET_PORT).toUInt());
+     m_serverIndex = settings.value(QStringLiteral("ServerIndex"), 0).toInt();
+ 
+     m_modeAndMap = settings.value(QStringLiteral("ModeAndMap"), QStringLiteral("AP83")).toString().trimmed();
+@@ -2199,7 +2199,7 @@ void AiControlManager::loadConfig()
+     m_useCustomServer = settings.value(QStringLiteral("UseCustomServer"), false).toBool();
+     // 空 / 127.0.0.1 / localhost 都会在 apply 时解析；优先对齐 War3Bot control_addr
+     m_customServerIp = settings.value(QStringLiteral("CustomServerIp")).toString().trimmed();
+-    m_customServerPort = static_cast<quint16>(settings.value(QStringLiteral("CustomServerPort"), 6116).toUInt());
++    m_customServerPort = static_cast<quint16>(settings.value(QStringLiteral("CustomServerPort"), Protocol::DEFAULT_BOT_CONTROL_PORT).toUInt());
+     m_war3BotIniPath = settings.value(QStringLiteral("War3BotIniPath")).toString().trimmed();
+     m_reportedServerName = settings.value(QStringLiteral("ReportedServerName"),
+                                           QStringLiteral("Test")).toString().trimmed();
+@@ -2216,9 +2216,9 @@ void AiControlManager::loadConfig()
+     // 本机 TCP 控制口：Enabled 时默认开；仅绑 127.0.0.1
+     m_remoteControlEnabled = settings.value(QStringLiteral("RemoteControlEnabled"), true).toBool();
+     m_remoteControlPort = static_cast<quint16>(
+-        settings.value(QStringLiteral("RemoteControlPort"), 6120).toUInt());
++        settings.value(QStringLiteral("RemoteControlPort"), Protocol::DEFAULT_REMOTE_CONTROL_PORT).toUInt());
+     if (m_remoteControlPort == 0)
+-        m_remoteControlPort = 6120;
++        m_remoteControlPort = Protocol::DEFAULT_REMOTE_CONTROL_PORT;
+     // 游戏内 -move 等默认不回显聊天（频繁移动会刷屏）；仅调试时可 ShowAiCommandChat=true
+     m_showAiCommandChat = settings.value(QStringLiteral("ShowAiCommandChat"), false).toBool();
+     // 窗口模式：true 时 startAutomation 前强制 displayMode=1（启动带 -window）；false 不改动显示设置
+@@ -2228,7 +2228,7 @@ void AiControlManager::loadConfig()
+     if (m_serverIndex < 0 || m_serverIndex > 2)
+         m_serverIndex = 0;
+     if (m_customServerPort == 0)
+-        m_customServerPort = 6116;
++        m_customServerPort = Protocol::DEFAULT_BOT_CONTROL_PORT;
+     // 本地自定义联调时默认不自动切公网节点
+     if (m_useCustomServer) {
+         m_autoSwitchServer = settings.value(QStringLiteral("AutoSwitchServer"), false).toBool();
+@@ -3073,7 +3073,7 @@ QString AiControlManager::resolveHost() const
+ 
+ quint16 AiControlManager::resolvePort() const
+ {
+-    return m_port == 0 ? static_cast<quint16>(6112) : m_port;
++    return m_port == 0 ? Protocol::DEFAULT_BNET_PORT : m_port;
+ }
+ 
+ void AiControlManager::fail(const QString &reason, bool showPopup)
+@@ -3388,13 +3388,13 @@ bool AiControlManager::readWar3BotControlEndpoint(QString *outIp, quint16 *outPo
+         // Bot 启动 resolveAndSyncControlAddr 写的是 [server] control_addr
+         QString ip = settings.value(QStringLiteral("server/control_addr")).toString().trimmed();
+         quint16 port = static_cast<quint16>(
+-            settings.value(QStringLiteral("server/control_port"), 6116).toUInt());
++            settings.value(QStringLiteral("server/control_port"), Protocol::DEFAULT_BOT_CONTROL_PORT).toUInt());
+ 
+         // 兼容 [AiControl] ControlAddr（若 server 段为空）
+         if (ip.isEmpty()) {
+             ip = settings.value(QStringLiteral("AiControl/ControlAddr")).toString().trimmed();
+             port = static_cast<quint16>(
+-                settings.value(QStringLiteral("AiControl/ControlPort"), port ? port : 6116).toUInt());
++                settings.value(QStringLiteral("AiControl/ControlPort"), port ? port : Protocol::DEFAULT_BOT_CONTROL_PORT).toUInt());
+         }
+ 
+         if (ip.isEmpty()
+@@ -3412,7 +3412,7 @@ bool AiControlManager::readWar3BotControlEndpoint(QString *outIp, quint16 *outPo
+         }
+ 
+         if (port == 0)
+-            port = 6116;
++            port = Protocol::DEFAULT_BOT_CONTROL_PORT;
+ 
+         *outIp = ip;
+         if (outPort)
+@@ -3580,7 +3580,7 @@ bool AiControlManager::matchReportedServerEndpoint(const QString &serverLabel, Q
+ 
+     *outIp = ip;
+     if (outPort)
+-        *outPort = (m_customServerPort == 0) ? static_cast<quint16>(6116) : m_customServerPort;
++        *outPort = (m_customServerPort == 0) ? Protocol::DEFAULT_BOT_CONTROL_PORT : m_customServerPort;
+     if (outBotUser)
+         *outBotUser = best->userName;
+     return true;
+diff --git a/managers/AiControlManager.h b/managers/AiControlManager.h
+index 4a24865..715cefd 100644
+--- a/managers/AiControlManager.h
++++ b/managers/AiControlManager.h
+@@ -1,6 +1,7 @@
+ #ifndef AICONTROLMANAGER_H
+ #define AICONTROLMANAGER_H
+ 
++#include "../Protocol.h"
+ #include <QTimer>
+ #include <QObject>
+ #include <QString>
+@@ -344,13 +345,13 @@ private:
+     QString m_host;
+     QString m_userName;
+     QString m_password;
+-    quint16 m_port = 6112;
++    quint16 m_port = Protocol::DEFAULT_BNET_PORT;
+     int m_serverIndex = 0;
+     QString m_war3BotIniPath;
+     int m_serverRetryCount = 0;
+     int m_maxServerRetries = 3;
+     QVector<int> m_serverOrder;
+-    quint16 m_customServerPort = 6116;
++    quint16 m_customServerPort = Protocol::DEFAULT_BOT_CONTROL_PORT;
+     QString m_reportedServerName = QStringLiteral("Test");
+     QString m_customServerIp = QStringLiteral("127.0.0.1");
+ 
+@@ -394,7 +395,7 @@ private:
+     QTimer *m_stepTimeoutTimer = nullptr;
+ 
+     bool m_remoteControlEnabled = true;
+-    quint16 m_remoteControlPort = 6120;
++    quint16 m_remoteControlPort = Protocol::DEFAULT_REMOTE_CONTROL_PORT;
+     // 游戏内 -move 等指令是否回显聊天（默认 false；频繁移动会刷屏）
+     bool m_showAiCommandChat = false;
+     QTcpServer *m_remoteServer = nullptr;
+diff --git a/managers/ClientManager.cpp b/managers/ClientManager.cpp
+index ed31889..b1c953f 100644
+--- a/managers/ClientManager.cpp
++++ b/managers/ClientManager.cpp
+@@ -256,7 +256,7 @@ void ClientManager::registerAccount(const QString &user, const QString &pass, co
+ 
+     QString targetHost = GlobalConfig::instance().bnetLoginHost();
+     m_bnetHost = targetHost;
+-    m_bnetPort = 6112;
++    m_bnetPort = Protocol::DEFAULT_BNET_PORT;
+ 
+     // 树状日志记录注册参数
+     DebugHelper::recordTreeLog(logFile, "┌─ 📝 [ClientManager] 发起新账号注册流程 (Register)", 0);
+@@ -266,7 +266,7 @@ void ClientManager::registerAccount(const QString &user, const QString &pass, co
+ 
+     emit statusChanged(tr("正在发起注册..."));
+     applyDirectConnectForLocalHost(m_socket, targetHost, logFile);
+-    m_socket->connectToHost(targetHost, 6112);
++    m_socket->connectToHost(targetHost, Protocol::DEFAULT_BNET_PORT);
+ }
+ 
+ QString ClientManager::makeRoomKey(const QString &roomName, const QString &hostName)
+@@ -759,7 +759,7 @@ void ClientManager::onRoomPongReceived(const QString &ip, quint16 port, int late
+         // 必须有身份识别，严防同 IP 多房间误串
+         bool clientIdMatch = (!clientId.isEmpty() && !rCid.isEmpty() && rCid == clientId);
+         bool nameMatch     = (!hostName.isEmpty() && rHost.compare(hostName, Qt::CaseInsensitive) == 0);
+-        bool portMatch     = (rPort == port || port == 6116 || rPort == 6116);
++        bool portMatch     = (rPort == port || port == Protocol::DEFAULT_BOT_CONTROL_PORT || rPort == Protocol::DEFAULT_BOT_CONTROL_PORT);
+ 
+         bool isSameRoom = probeRoomName.isEmpty()
+                               ? (clientIdMatch || (nameMatch && portMatch))
+@@ -2096,7 +2096,7 @@ void ClientManager::startBnftpDownload(const QString &fileName, quint64 expected
+     }
+     quint16 targetPort = m_bnetPort;
+     if (targetPort == 0) {
+-        targetPort = (m_socket && m_socket->peerPort() != 0) ? m_socket->peerPort() : 6112;
++        targetPort = (m_socket && m_socket->peerPort() != 0) ? m_socket->peerPort() : Protocol::DEFAULT_BNET_PORT;
+     }
+ 
+     const QString gamePath = SettingsManager::instance().getGamePath();
+diff --git a/managers/ClientManager.h b/managers/ClientManager.h
+index ba956c7..2320d95 100644
+--- a/managers/ClientManager.h
++++ b/managers/ClientManager.h
+@@ -87,7 +87,7 @@ public:
+     AuthFlow authFlow() const { return m_authFlow; }
+ 
+     // --- QML 接口 ---
+-    Q_INVOKABLE void login(const QString &user, const QString &pass, const QString &host = "127.0.0.1", quint16 port = 6112);
++    Q_INVOKABLE void login(const QString &user, const QString &pass, const QString &host = "127.0.0.1", quint16 port = Protocol::DEFAULT_BNET_PORT);
+     Q_INVOKABLE bool isConnected() const { return m_socket && m_socket->state() == QAbstractSocket::ConnectedState; }
+     Q_INVOKABLE QString currentUserName() const { return m_user; }
+     Q_INVOKABLE void registerAccount(const QString &user, const QString &pass, const QString &email);
+@@ -192,7 +192,7 @@ private:
+     BnetSRP3 *m_srp = nullptr;
+     QTcpSocket *m_socket;
+     QString m_bnetHost;
+-    quint16 m_bnetPort = 6112;
++    quint16 m_bnetPort = Protocol::DEFAULT_BNET_PORT;
+     QSet<QString> m_activeBnftpDownloads;
+     QStringList m_channelNames;
+     int m_onlineCount = 0;
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index c7568a7..916db17 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -102,7 +102,7 @@ void NetworkManager::initializeServer() {
+ 
+   QString savedServerName;
+   QString customIp;      // 用于在循环外存储读取到的 IP
+-  int customPort = 6116; // 用于在循环外存储读取到的端口
++  int customPort = Protocol::DEFAULT_BOT_CONTROL_PORT; // 用于在循环外存储读取到的端口
+   bool found = false;
+ 
+   // 2. 依次尝试读取
+@@ -120,7 +120,7 @@ void NetworkManager::initializeServer() {
+       if (savedServerName == "自定义" || savedServerName == "Custom" ||
+           savedServerName == "Unknow" || savedServerName == "---") {
+         customIp = settings.value("Bot/custom_ip").toString();
+-        customPort = settings.value("Bot/custom_port", 6116).toInt();
++        customPort = settings.value("Bot/custom_port", Protocol::DEFAULT_BOT_CONTROL_PORT).toInt();
+       }
+ 
+       QString storageLabel = isReg
+@@ -7014,7 +7014,7 @@ QString NetworkManager::handleCustomServer() {
+       logFile, "┌─ 🛠 启动自定义服务器节点配置 (handleCustomServer)", 0);
+ 
+   QString customIp;
+-  int customPort = 6116;
++  int customPort = Protocol::DEFAULT_BOT_CONTROL_PORT;
+ 
+   auto tryReadConfig = [&](const QString &path, bool isReg,
+                            const QString &storageLabel) -> bool {
+@@ -7024,7 +7024,7 @@ QString NetworkManager::handleCustomServer() {
+     QString ip = s.value("Bot/custom_ip", "").toString().trimmed();
+     if (!ip.isEmpty()) {
+       customIp = ip;
+-      customPort = s.value("Bot/custom_port", 6116).toInt();
++      customPort = s.value("Bot/custom_port", Protocol::DEFAULT_BOT_CONTROL_PORT).toInt();
+       DebugHelper::recordTreeLog(
+           logFile,
+           QString("├─ 🔍 从 [%1] 成功读取自定义端点: %2:%3")
+@@ -7050,7 +7050,7 @@ QString NetworkManager::handleCustomServer() {
+     QHostAddress bestIp = getLocalAddress();
+     customIp =
+         (bestIp != QHostAddress::LocalHost) ? bestIp.toString() : "127.0.0.1";
+-    customPort = 6116;
++    customPort = Protocol::DEFAULT_BOT_CONTROL_PORT;
+ 
+     DebugHelper::recordTreeLog(
+         logFile,
+@@ -8120,7 +8120,7 @@ void NetworkManager::handleChatCommand(const QString &fullText,
+     if (match.hasMatch()) {
+       QString customIp = match.captured(1);
+       int customPort =
+-          match.captured(2).isEmpty() ? 6116 : match.captured(2).toInt();
++          match.captured(2).isEmpty() ? static_cast<int>(Protocol::DEFAULT_BOT_CONTROL_PORT) : match.captured(2).toInt();
+       QString displayName = QString("%1:%2").arg(customIp).arg(customPort);
+ 
+       if (inRoomOrGame) {
+diff --git a/managers/NetworkManager.h b/managers/NetworkManager.h
+index 04434bd..66dc21d 100644
+--- a/managers/NetworkManager.h
++++ b/managers/NetworkManager.h
+@@ -458,7 +458,7 @@ private:
+ 
+     // 服务器配置
+     QHostAddress m_serverAddress;
+-    quint16 m_serverPort = 6116;
++    quint16 m_serverPort = Protocol::DEFAULT_BOT_CONTROL_PORT;
+ 
+     // 状态标志
+     QAtomicInteger<bool> m_heartbeatRunning{false};
+@@ -568,13 +568,13 @@ private:
+     struct PendingBotSwitch {
+         bool isCustom = false;
+         QString customIp;
+-        int customPort = 6116;
++        int customPort = Protocol::DEFAULT_BOT_CONTROL_PORT;
+         GlobalConfig::ServerName serverName = GlobalConfig::UNKNOWN;
+         QString displayName;
+         void clear() {
+             isCustom = false;
+             customIp.clear();
+-            customPort = 6116;
++            customPort = Protocol::DEFAULT_BOT_CONTROL_PORT;
+             serverName = GlobalConfig::UNKNOWN;
+             displayName.clear();
+         }
+diff --git a/managers/NetworkManager_Turn.cpp b/managers/NetworkManager_Turn.cpp
+index 73e0291..e28ec5f 100644
+--- a/managers/NetworkManager_Turn.cpp
++++ b/managers/NetworkManager_Turn.cpp
+@@ -752,7 +752,7 @@ void NetworkManager::handleDataIndication(const QByteArray &response) {
+         0);
+ 
+     if (m_gameSocket) {
+-      m_gameSocket->writeDatagram(data, QHostAddress::LocalHost, 6112);
++      m_gameSocket->writeDatagram(data, QHostAddress::LocalHost, Protocol::DEFAULT_BNET_PORT);
+       DebugHelper::recordTreeLog(
+           logFile,
+           "└─ 🚀 [RELAY FWD] 数据已成功转发至本地游戏 (127.0.0.1:6112)", 0,
+diff --git a/managers/RoomManager.cpp b/managers/RoomManager.cpp
+index 94e05f5..3b9bbda 100644
+--- a/managers/RoomManager.cpp
++++ b/managers/RoomManager.cpp
+@@ -1614,7 +1614,7 @@ QByteArray RoomManager::createJoinPayload(const QString &name)
+     out << static_cast<quint32>(0)
+         << static_cast<quint32>(0)
+         << static_cast<quint8>(0)
+-        << static_cast<quint16>(6112)
++        << Protocol::DEFAULT_BNET_PORT
+         << static_cast<quint32>(0);
+ 
+     // Player Name (\0 结尾)
+diff --git a/monitors/GameMonitor.cpp b/monitors/GameMonitor.cpp
+index 922e066..8556ce9 100644
+--- a/monitors/GameMonitor.cpp
++++ b/monitors/GameMonitor.cpp
+@@ -278,7 +278,7 @@ bool GameMonitor::checkGameStatus()
+                         Q_ARG(QString, user),
+                         Q_ARG(QString, pass),
+                         Q_ARG(QString, host),
+-                        Q_ARG(quint16, 6112));
++                        Q_ARG(quint16, Protocol::DEFAULT_BNET_PORT));
+                     DebugHelper::recordTreeLog(
+                         LOG_TAG,
+                         QString("📨 [AutoRelogin #%1] login 调用已%2")
