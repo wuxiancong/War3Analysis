@@ -1,0 +1,880 @@
+diff --git a/include/botmanager.h b/include/botmanager.h
+index 584f246..82f7533 100644
+--- a/include/botmanager.h
++++ b/include/botmanager.h
+@@ -63,6 +63,34 @@ public:
+     BotManager& operator=(const BotManager&) = delete;
+ 
+     const QVector<QPointer<Bot>> &getAllBots() const;
++
++    template <typename Fn>
++    static void dispatchToClient(Client *target, Fn &&fn)
++    {
++        if (!target) {
++            return;
++        }
++        QPointer<Client> safeTarget(target);
++        QMetaObject::invokeMethod(target, [safeTarget, fn = std::forward<Fn>(fn)]() mutable {
++            if (safeTarget) {
++                fn(safeTarget.data());
++            }
++        }, Qt::QueuedConnection);
++    }
++
++    template <typename Fn>
++    void dispatchToClientOrAll(Client *target, Fn &&fn)
++    {
++        if (target) {
++            dispatchToClient(target, std::forward<Fn>(fn));
++            return;
++        }
++        for (const QPointer<Bot> &b : qAsConst(m_bots)) {
++            if (b && b->client) {
++                dispatchToClient(b->client, fn);
++            }
++        }
++    }
+     const QVector<QPointer<Bot>> &getIdleBots() const;
+     const QVector<QPointer<Bot>> &getBusyBots() const;
+ 
+@@ -266,30 +294,13 @@ public slots:
+ 
+ signals:
+     void createGame(QPointer<Bot> targetBot, quint16 generation, const QString &clientId, const QString &hostName, const QString &roomName, const QString &gameMode, CommandSource commandSource, const bool isSolo, const QString &botDisplayName, const QString &passWord);
+-    void checkCooldown(const Client *targetClient, const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, const quint8 flag);
+-    void designatedAction(const Client *targetClient, const QString &clientId, const QString &userName, const quint8 actionId, const QString &data, const quint32 dataSize);
+     void botStateChanged(const Protocol::BotState botState, const QString &username, const QString &threadName, const QString &threadCode, const quint16 port);
+     void botPortChanged(const Protocol::BotState botState, const QString &username, const QString &threadName, const QString &threadCode, const quint16 port);
+-    void startGame(const Client *targetClient, const QString &clientId, const QString &userName, const QString &roomName, const bool isRunningDebugMode);
+-    void disconnectPlayer(const Client *targetClient, const QString &clientId, quint8 pid, const QString &userName, const DisconnectFlag disconnectFlag);
+-    void checkPlayerInRoom(const Client *targetClient, const QString &clientId, const QString &userName, const QString &text, quint8 flag);
+     void resetGame(QPointer<Bot> targetBot, const bool disconnectFlag, const QString &reason = "", const bool isForceReset = false);
+-    void swapSlots(const Client *targetClient, const QString &clientId, const QString &userName, const int slot1, const int slot2);
+-    void updateRoomSettings(const Client *targetClient, const QString &roomName, const QString &passWord, const QString &gameMode);
+     void updateBotRoomSettings(QPointer<Bot> targetBot, const QString &roomName, const QString &passWord, const QString &gameMode, bool isSolo);
+-    void setReadyState(const Client *targetClient, const QString &clientId, const QString &userName, const bool isReady);
+-    void kickPlayer(const Client *targetClient, const QString &clientId, const QString &userName, const QString &text);
+-    // 房间槽位管理：/close /open /hold /comp（电脑）/rban（封禁）。2026-11-25 Launcher 槽位右键菜单
+-    void roomSlotCommand(const Client *targetClient, const QString &clientId, const QString &userName, const QString &command, const QString &text);
+-    void rejectCommandWithNotice(const Client *targetClient, const QString &clientId, const QString &command);
+-    void rejectUnhostWithNotice(const Client *targetClient, const QString &clientId, const QString &userName);
+-    void alreadyInGame(const Client *targetClient, const QString &clientId, const QString &userName);
+-    void swapSelfSlot(const Client *targetClient, const QString &clientId, const QString &userName);
+-    void replaceSlot(const Client *targetClient, const QString &clientId, const QString &userName);
+     void connectToHost(QPointer<Bot> targetBot, const QString &server, const quint16 port);
+     void setAutoReconnectEnabled(QPointer<Bot> targetBot, bool enabled);
+     void unhost(QPointer<Bot> targetBot, const QString &clientId, const QString &userName);
+-    void setGameTickInterval(const Client *targetClient, const quint16 value);
+     void showInformation(const QString &userName, const QString &information);
+     void massDisconnectDetected(int disconnectedCount, const QString &reason);
+     // 掉线 Bot 恢复进度：remaining=仍未回到在线的数量（0 表示全部恢复）
+@@ -297,11 +308,7 @@ signals:
+     void threadAssigned(const QString &userName, const quint32 threadId);
+     void requestAudit(QPointer<Bot> targetBot, const quint32 index);
+     void gameListUpdated(const QVector<GameListInfo> &gameList);
+-    void queryGameTickInterval(const Client *targetClient);
+-    void getGameCreateInfo(const Client *targetClient);
+-    void sendBnetKeepAlive(const Client *targetClient);
+     void resetGameCreateInfo(QPointer<Bot> targetBot);
+-    void updateGameList(const Client *targetClient);
+     void resetPendingTask(QPointer<Bot> targetBot);
+     void controlPortChanged(const quint16 port);
+     void setupClient(QPointer<Bot> targetBot);
+diff --git a/include/client.h b/include/client.h
+index 4ec7509..c82a42c 100644
+--- a/include/client.h
++++ b/include/client.h
+@@ -632,7 +632,7 @@ public:
+   void startProtectionTick(const QString &startFrom);                                                                                                                                                           // 启动保护倒计时
+   void restartProtectionTick(const QString &startFrom);                                                                                                                                                         // 重置并重启保护倒计时（同房重开）
+   void stopProtectionTick(const QString &stopFrom);                                                                                                                                                             // 停止保护倒计时
+-  void changeGameCreateInfo(Client *targetClient, const GameCreateInfo &gameCreateInfo);                                                                                                                        // 更改游戏信息
++  void changeGameCreateInfo(const GameCreateInfo &gameCreateInfo);                                                                                                                        // 更改游戏信息
+   bool updateRoomSettings(const QString &roomName, const QString &passWord, const QString &gameMode);                                                                                                           // 热更新房间名/密码/模式
+   void executeStartSequence(quint8 current, quint8 required, const QByteArray &whitelistData);                                                                                                                  // 执行启动流程
+   void createGame(const QString &roomName, const QString &passWord, ProviderVersion providerVersion, ComboGameType comboGameType, SubGameType subGameType, LadderType ladderType, CommandSource commandSource); // 创建游戏房间
+@@ -839,42 +839,42 @@ signals:
+ // ============================================================================
+ public slots:
+   // --- 1. 房间控制与玩家管理 ---
+-  void onClientSwapSelfSlot(const Client *targetClient, const QString &clientId, const QString &userName);                                                                                                      // 玩家自主交换槽位
+-  void onClientReplaceSlot(const Client *targetClient, const QString &clientId, const QString &userName);                                                                                                       // 玩家替补指定槽位
+-  void onClientAlreadyInGame(const Client *targetClient, const QString &clientId, const QString &userName);                                                                                                     // 玩家已在游戏中
+-  void onClientKickPlayer(const Client *targetClient, const QString &clientId, const QString &userName, const QString &text);                                                                                   // 踢出指定玩家
+-  void onClientRoomSlotCommand(const Client *targetClient, const QString &clientId, const QString &userName, const QString &command, const QString &text);  // /close /open /hold /comp /rban
+-  void onClientSetReadyState(const Client *targetClient, const QString &clientId, const QString &userName, const bool isReady);                                                                                 // 设置准备状态
+-  void onClientSwapSlots(const Client *targetClient, const QString &clientId, const QString &userName, const int slot1, const int slot2);                                                                       // 主动交换两槽位
+-  void onClientCheckPlayerInRoom(const Client *targetClient, const QString &clientId, const QString &userName, const QString &text, quint8 flag);                                                               // 检测房内玩家
+-  void onClientUpdateRoomSettings(const Client *targetClient, const QString &roomName, const QString &passWord, const QString &gameMode);                                                                       // 更新房间配置
+-  void onClientStartGame(const Client *targetClient, const QString &clientId, const QString &userName, const QString &roomName, const bool isRunningDebugMode);                                                 // 发起开始游戏
+-  void onClientDisconnectPlayer(const Client *targetClient, const QString &clientId, quint8 pid, const QString &userName, const DisconnectFlag disconnectFlag);                                                 // 强制断开玩家
++  void onClientSwapSelfSlot(const QString &clientId, const QString &userName);                                                                                                      // 玩家自主交换槽位
++  void onClientReplaceSlot(const QString &clientId, const QString &userName);                                                                                                       // 玩家替补指定槽位
++  void onClientAlreadyInGame(const QString &clientId, const QString &userName);                                                                                                     // 玩家已在游戏中
++  void onClientKickPlayer(const QString &clientId, const QString &userName, const QString &text);                                                                                   // 踢出指定玩家
++  void onClientRoomSlotCommand(const QString &clientId, const QString &userName, const QString &command, const QString &text);  // /close /open /hold /comp /rban
++  void onClientSetReadyState(const QString &clientId, const QString &userName, const bool isReady);                                                                                 // 设置准备状态
++  void onClientSwapSlots(const QString &clientId, const QString &userName, const int slot1, const int slot2);                                                                       // 主动交换两槽位
++  void onClientCheckPlayerInRoom(const QString &clientId, const QString &userName, const QString &text, quint8 flag);                                                               // 检测房内玩家
++  void onClientUpdateRoomSettings(const QString &roomName, const QString &passWord, const QString &gameMode);                                                                       // 更新房间配置
++  void onClientStartGame(const QString &clientId, const QString &userName, const QString &roomName, const bool isRunningDebugMode);                                                 // 发起开始游戏
++  void onClientDisconnectPlayer(const QString &clientId, quint8 pid, const QString &userName, const DisconnectFlag disconnectFlag);                                                 // 强制断开玩家
+ 
+   // --- 2. 命令冷却与拒绝提示 ---
+-  void onClientRejectUnhostWithNotice(const Client *targetClient, const QString &clientId, const QString &userName);                                                                                            // 拒绝取消建房提示
+-  void onClientRejectCommandWithNotice(const Client *targetClient, const QString &clientId, const QString &command);                                                                                            // 拒绝命令执行提示
+-  void onClientCheckCooldown(const Client *targetClient, const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, const quint8 flag);            // 校验命令冷却
++  void onClientRejectUnhostWithNotice(const QString &clientId, const QString &userName);                                                                                            // 拒绝取消建房提示
++  void onClientRejectCommandWithNotice(const QString &clientId, const QString &command);                                                                                            // 拒绝命令执行提示
++  void onClientCheckCooldown(const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, const quint8 flag);            // 校验命令冷却
+ 
+   // --- 3. 机器人与玩家路由映射 ---
+-  void onClientPreJoinDataReceived(const Client *targetClient, const QString &userName, const PreJoinData &preJoinData);                                                                                        // 预加入数据就绪
++  void onClientPreJoinDataReceived(const QString &userName, const PreJoinData &preJoinData);                                                                                        // 预加入数据就绪
+ 
+   // --- 4. 客户端进度与动作响应 ---
+-  void onClientDesignatedAction(const Client *targetClient, const QString &clientId, const QString &userName, const quint8 actionId, const QString &data, const quint32 dataSize);                              // 接收指定动作包
+-  void onClientUpdateProgressResponse(const Client *targetClient, const Protocol::CSUpdateProgressPacket &packet, const QHash<QString, QPointer<QTcpSocket>> &tcpClients);                                      // 进度响应包处理
++  void onClientDesignatedAction(const QString &clientId, const QString &userName, const quint8 actionId, const QString &data, const quint32 dataSize);                              // 接收指定动作包
++  void onClientUpdateProgressResponse(const Protocol::CSUpdateProgressPacket &packet, const QHash<QString, QPointer<QTcpSocket>> &tcpClients);                                      // 进度响应包处理
+ 
+   // --- 5. 战网请求与端口控制 ---
+-  void onClientUpdateGameList(const Client *targetClient);                                                                                                                                                      // 刷新游戏列表
++  void onClientUpdateGameList();                                                                                                                                                      // 刷新游戏列表
+   void onClientControlPortChanged(const quint16 port);                                                                                                                                                          // 控制端口变更
+-  void onClientGetGameCreateInfo(const Client *targetClient);                                                                                                                                                   // 获取创建房间信息
+-  void onClientSendBnetKeepAlive(const Client *targetClient);                                                                                                                                                   // 发送战网保活心跳
++  void onClientGetGameCreateInfo();                                                                                                                                                   // 获取创建房间信息
++  void onClientSendBnetKeepAlive();                                                                                                                                                   // 发送战网保活心跳
+ 
+   // --- 6. 游戏同步 Tick 与日志配置 ---
+-  void onClientQueryGameTickInterval(const Client *targetClient);                                                                                                                                               // 查询同步 Tick 频率
++  void onClientQueryGameTickInterval();                                                                                                                                               // 查询同步 Tick 频率
+   void onClientEnableGameTickLogChanged(const bool enableGameTickLog);                                                                                                                                          // 开关 Tick 同步日志
+   void onClientEnableKeepAliveLogChanged(const bool enableKeepAliveLog);                                                                                                                                        // 开关保活心跳日志
+   void onClientEnableEmptyActionLogChanged(const bool enableEmptyActionLog);                                                                                                                                    // 开关空动作记录日志
+-  void onClientSetGameTickInterval(const Client *targetClient, const quint16 value);                                                                                                                            // 动态设置同步 Tick
++  void onClientSetGameTickInterval(const quint16 value);                                                                                                                            // 动态设置同步 Tick
+   void onClientGameTickLogFrequencyChanged(const int gameTickLogFrequency);                                                                                                                                     // 修改日志采样频率
+   void onClientGameTickLogSpecificActionOnlyChanged(const bool gameTickLogSpecificActionOnly);                                                                                                                  // 开关仅特定动作日志
+ 
+diff --git a/include/netmanager.h b/include/netmanager.h
+index f48b2ce..71fccef 100644
+--- a/include/netmanager.h
++++ b/include/netmanager.h
+@@ -180,11 +180,9 @@ signals:
+     void serverStarted(quint16 port);
+     void clientExpired(const QString &clientId);
+     void controlLinkEstablished(const QString clientId);
+-    void preJoinDataReceived(Client *targetClient, const QString &userName, const PreJoinData &preJoinData);
+     void playerStateChanged(const QString &clientId, Protocol::PlayerState oldPlayerState, Protocol::PlayerState newPlayerState);
+     void roomPingReceived(const QHostAddress &senderAddr, quint16 senderPort, const QString &targetClientId, quint64 probeId, PingSearchMode mode);
+     void commandReceived(const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, quint8 flag, quint32 roomId);
+-    void updateProgressResponse(const Client *targetClient, const Protocol::CSUpdateProgressPacket &packet, const QHash<QString, QPointer<QTcpSocket>> &tcpClients);
+ 
+ public slots:
+     bool onNetSendReceivedMapCommand(const QString &hostClientId, const QString &receivedMapCommand);
+diff --git a/src/bot.cpp b/src/bot.cpp
+index 5ab8633..349f62b 100644
+--- a/src/bot.cpp
++++ b/src/bot.cpp
+@@ -364,7 +364,7 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+     checkRelay(connect(this, &Bot::gameCreateInfoChanged, client, [this, relayLog](){
+                    incrementSignalCount("gameCreateInfoChanged");
+                    relayLog("gameCreateInfoChanged");
+-                   client->changeGameCreateInfo(client, gameCreateInfo);
++                   client->changeGameCreateInfo(gameCreateInfo);
+                }), "gameCreateInfoChanged");
+ 
+     // --- 29 路信号中转绑定 ---
+diff --git a/src/botmanager.cpp b/src/botmanager.cpp
+index 98e8102..b6edd20 100644
+--- a/src/botmanager.cpp
++++ b/src/botmanager.cpp
+@@ -2028,7 +2028,9 @@ QPointer<Bot> BotManager::cleanupUserGhostSession(const QString &clientId, const
+             LOG_CMD_LEAVE(QString("│   ├─ 📊 客户端状态 : %1").arg(flag));
+             LOG_CMD_LEAVE(QString("│   └─ 🚀 执行动作   : 发射 disconnectPlayer 信号断开该玩家连接"));
+ 
+-            emit disconnectPlayer(existingBot->client, clientId, 0, userName, Flag_GhostSession);
++            dispatchToClient(existingBot->client, [clientId, userName](Client *c) {
++                c->onClientDisconnectPlayer(clientId, 0, userName, Flag_GhostSession);
++            });
+         }
+         return nullptr;
+     }
+@@ -2298,7 +2300,10 @@ void BotManager::handleStartWar3(const QString &clientId, const QString &userNam
+     }
+ 
+     markPendingCommand(bot, PendingCommand::StartGame);
+-    emit startGame(bot->client, clientId, userName, roomName, m_isRunningDebugMode);
++    const bool debugMode = m_isRunningDebugMode;
++    dispatchToClientOrAll(bot->client, [clientId, userName, roomName, debugMode](Client *c) {
++        c->onClientStartGame(clientId, userName, roomName, debugMode);
++    });
+ }
+ 
+ void BotManager::handleReplaceSlot(const QString &clientId, const QString &userName)
+@@ -2313,7 +2318,9 @@ void BotManager::handleReplaceSlot(const QString &clientId, const QString &userN
+ 
+     LOG_INFO(QString("│   ├─ 🎯 命中机器人房间: %1，开始执行物理接管流程").arg(bot->userName));
+ 
+-    emit replaceSlot(bot->client, clientId, userName);
++    dispatchToClient(bot->client, [clientId, userName](Client *c) {
++        c->onClientReplaceSlot(clientId, userName);
++    });
+ }
+ 
+ void BotManager::handleDesignatedAction(const QString &clientId, const QString &userName,  const quint8 actionId, const QString &data, const quint32 dataSize)
+@@ -2329,7 +2336,9 @@ void BotManager::handleDesignatedAction(const QString &clientId, const QString &
+     LOG_DESIGNATE_ACTION(QString("├── ⚙ 动作 ID : %1").arg(actionId));
+     LOG_DESIGNATE_ACTION(QString("└── 📊 数据大小 : %1 字节").arg(dataSize));
+ 
+-    emit designatedAction(bot->client, clientId, userName, actionId, data, dataSize);
++    dispatchToClient(bot->client, [clientId, userName, actionId, data, dataSize](Client *c) {
++        c->onClientDesignatedAction(clientId, userName, actionId, data, dataSize);
++    });
+ }
+ 
+ void BotManager::handleHostCommand(const QString &clientId, const QString &userName, const QString &text, const quint8 flag)
+@@ -2370,7 +2379,9 @@ void BotManager::handleHostCommand(const QString &clientId, const QString &userN
+                          .arg(existingBot->id).arg(Bot::botStateToString(mirrorForBot(existingBot).state)));
+ 
+         // 等待子线程事件循环执行并回发结果
+-        emit checkPlayerInRoom(existingBot->client, clientId, userName, text, flag);
++        dispatchToClient(existingBot->client, [clientId, userName, text, flag](Client *c) {
++            c->onClientCheckPlayerInRoom(clientId, userName, text, flag);
++        });
+         return;
+     }
+ 
+@@ -2645,7 +2656,9 @@ void BotManager::onBotPlayerInRoomCheckCompleted(QPointer<Bot> bot, const QStrin
+         NetManager::instance()->sendError(clientId, ERR_ALREADY_IN_ROOM, 0,
+                                                     makeErrorTraceTag(flag, "/host"));
+         if (bot && bot->client) {
+-            emit alreadyInGame(bot->client, clientId, userName);
++            dispatchToClient(bot->client, [clientId, userName](Client *c) {
++                c->onClientAlreadyInGame(clientId, userName);
++            });
+         }
+         return;
+     }
+@@ -2675,7 +2688,9 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+             bool isReady = (command == "/ready");
+             LOG_CMD_READY(QString("│   └─ ⚙ 玩家请求变更准备状态: [%1] -> %2")
+                               .arg(userName, isReady ? "未准备 -> 准备" : "准备 -> 未准备"));
+-            emit setReadyState(client, clientId, userName, isReady);
++            dispatchToClient(client, [clientId, userName, isReady](Client *c) {
++                c->onClientSetReadyState(clientId, userName, isReady);
++            });
+             return;
+         }
+         else if (command == "/leave") {
+@@ -2712,11 +2727,15 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+             LOG_CMD_LEAVE("│   └─ 🚀 普通成员请求离开，执行 disconnectPlayer");
+             LOG_CMD_LEAVE("└────────────────────────────────────────────────────────");
+ 
+-            emit disconnectPlayer(client, clientId, 0, userName, Flag_UserLeft);
++            dispatchToClient(client, [clientId, userName](Client *c) {
++                c->onClientDisconnectPlayer(clientId, 0, userName, Flag_UserLeft);
++            });
+             return;
+         }
+         else if (command == "/swapself") {
+-            emit swapSelfSlot(client, clientId, userName);
++            dispatchToClient(client, [clientId, userName](Client *c) {
++                c->onClientSwapSelfSlot(clientId, userName);
++            });
+             return;
+         }
+         else if (command == "/swap") {
+@@ -2731,7 +2750,9 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+             int s1 = parts[0].toInt();
+             int s2 = parts[1].toInt();
+ 
+-            emit swapSlots(client, clientId, userName, s1, s2);
++            dispatchToClient(client, [clientId, userName, s1, s2](Client *c) {
++                c->onClientSwapSlots(clientId, userName, s1, s2);
++            });
+             return;
+         }
+         else if (command == "/unhost") {
+@@ -2776,8 +2797,10 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                                                                 makeErrorTraceTag(flag, "/unhost"), false, bot->currentRoomId());
+                 }
+ 
+-                // 线程安全：发射信号通知 Client 子线程组装消息并发送魔兽聊天
+-                emit rejectUnhostWithNotice(bot->client, clientId, userName);
++                // 线程安全：投递至 Client 子线程组装消息并发送魔兽聊天
++                dispatchToClient(bot->client, [clientId, userName](Client *c) {
++                    c->onClientRejectUnhostWithNotice(clientId, userName);
++                });
+                 return;
+             }
+ 
+@@ -2830,7 +2853,9 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+         if (!mirrorForBot(bot).isOwner(clientId, userName)) {
+             LOG_CMD_ALL(QString("│   └─ 🛑 拦截: 玩家 %1 试图执行管理指令 %2")
+                             .arg(userName, command));
+-            emit rejectCommandWithNotice(client, clientId, command);
++            dispatchToClient(client, [clientId, command](Client *c) {
++                c->onClientRejectCommandWithNotice(clientId, command);
++            });
+             return;
+         }
+ 
+@@ -2838,19 +2863,26 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+         if (command == "/start") {
+             LOG_CMD_START(QString("📬 [指令委派] 房主 %1 (客户端: %2) 请求启动游戏，正在推入事件队列...").arg(userName, clientId));
+             markPendingCommand(bot, PendingCommand::StartGame);
+-            emit startGame(bot->client, clientId, userName, roomName, m_isRunningDebugMode);
++            const bool debugMode = m_isRunningDebugMode;
++            dispatchToClient(bot->client, [clientId, userName, roomName, debugMode](Client *c) {
++                c->onClientStartGame(clientId, userName, roomName, debugMode);
++            });
+             return;
+         }
+         else if (command == "/rkick") {
+             if (text.trimmed().isEmpty()) return;
+-            emit kickPlayer(bot->client, clientId, userName, text);
++            dispatchToClient(bot->client, [clientId, userName, text](Client *c) {
++                c->onClientKickPlayer(clientId, userName, text);
++            });
+             return;
+         }
+         else if (command == "/rban" || command == "/close" || command == "/open" || command == "/hold" || command == "/comp") {
+             // 添加电脑只在调试模式（本地联调 / 测试）开放，正式房间不允许（2026-11-25 用户：仅限调试模式或者测试模式）
+             if (command == "/comp" && !m_isRunningDebugMode) {
+                 LOG_CMD_ALL(QString("│   └─ 🛑 拦截: 非调试模式不允许添加电脑 (%1 %2)").arg(command, text));
+-                emit rejectCommandWithNotice(client, clientId, command);
++                dispatchToClient(client, [clientId, command](Client *c) {
++                c->onClientRejectCommandWithNotice(clientId, command);
++            });
+                 return;
+             }
+             if (text.trimmed().isEmpty()) {
+@@ -2858,19 +2890,25 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                 return;
+             }
+             LOG_CMD_ALL(QString("│   └─ 🚪 房主 %1 槽位管理: %2 %3").arg(userName, command, text));
+-            emit roomSlotCommand(bot->client, clientId, userName, command, text);
++            dispatchToClient(bot->client, [clientId, userName, command, text](Client *c) {
++                c->onClientRoomSlotCommand(clientId, userName, command, text);
++            });
+             return;
+         }
+         else if (command == "/latency" || command == "/lat" || command == "/l") {
+             if (!mirrorForBot(bot).isOwner(clientId, userName)) {
+                 LOG_CMD_LAT(QString("│   └─ 🛑 拦截: 玩家 %1 不是房主，不能执行 %2")
+                                 .arg(userName, command));
+-                emit rejectCommandWithNotice(client, clientId, command);
++                dispatchToClient(client, [clientId, command](Client *c) {
++                c->onClientRejectCommandWithNotice(clientId, command);
++            });
+                 return;
+             }
+             if (text.trimmed().isEmpty()) {
+                 LOG_CMD_LAT(QString("│   └─ 🔍 房主查询当前游戏延迟"));
+-                emit queryGameTickInterval(bot->client);
++                dispatchToClient(bot->client, [](Client *c) {
++                    c->onClientQueryGameTickInterval();
++                });
+                 return;
+             }
+             bool ok = false;
+@@ -2884,7 +2922,10 @@ void BotManager::onBotCooldownCheckCompleted(QPointer<Bot> bot, const QString &c
+                 } else {
+                     LOG_CMD_LAT(QString("│   └─ 🚀 执行动作: 修改发包间隔为 %1 ms").arg(applied));
+                 }
+-                emit setGameTickInterval(bot->client, static_cast<quint16>(applied));
++                const quint16 intervalVal = static_cast<quint16>(applied);
++                dispatchToClient(bot->client, [intervalVal](Client *c) {
++                    c->onClientSetGameTickInterval(intervalVal);
++                });
+             }
+         }
+         else if (command == "/roomset") {
+@@ -4740,7 +4781,9 @@ void BotManager::onBotCommandReceived(const QString &clientId, const QString &us
+     }
+ 
+     // 冷却检查
+-    emit checkCooldown(targetClient, trimmedCid, trimmedUser, roomName, trimmedCommand, text, flag);
++    dispatchToClient(targetClient, [trimmedCid, trimmedUser, roomName, trimmedCommand, text, flag](Client *c) {
++        c->onClientCheckCooldown(trimmedCid, trimmedUser, roomName, trimmedCommand, text, flag);
++    });
+ }
+ 
+ void BotManager::onBotPeriodicCheck()
+@@ -4805,7 +4848,9 @@ void BotManager::onBotPeriodicCheck()
+                 LOG_NET_LIST(QString("📋 [房间列表] 已匹配房间映射 [%1] -> Bot-%2，仅由该房间机器人发起查询")
+                                  .arg(selected.first)
+                                  .arg(selected.second->id));
+-                emit updateGameList(selected.second->client);
++                dispatchToClient(selected.second->client, [](Client *c) {
++                    c->onClientUpdateGameList();
++                });
+             }
+         } else {
+             LOG_NET_LIST("📋 [房间列表] 当前没有已登记的活跃房间，跳过列表请求");
+@@ -4867,7 +4912,9 @@ void BotManager::onBotPeriodicCheck()
+ 
+                 if (bot->client) {
+                     LOG_BOT_TIME(QString("│   └─ 🚀 动作执行: 发送 SID_NULL (0x00) 保活包至专属线程"));
+-                    emit sendBnetKeepAlive(bot->client);
++                    dispatchToClient(bot->client, [](Client *c) {
++                        c->onClientSendBnetKeepAlive();
++                    });
+                 } else {
+                     LOG_BOT_TIME(QString("│   └─ ⚠ 异常中断: Bot-%1 底层 Client 指针为空").arg(bot->id));
+                 }
+diff --git a/src/client.cpp b/src/client.cpp
+index 7bb8519..26a3437 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -159,31 +159,8 @@ Client::Client(QObject *parent, const quint32 id, const QString &userName, const
+     });
+     connect(m_udpSocket, &QUdpSocket::readyRead, this, &Client::onUdpReadyRead);
+ 
+-    // 接收
+-    connect(BotManager::instance(), &BotManager::swapSlots, this, &Client::onClientSwapSlots, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::startGame, this, &Client::onClientStartGame, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::kickPlayer, this, &Client::onClientKickPlayer, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::roomSlotCommand, this, &Client::onClientRoomSlotCommand, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::replaceSlot, this, &Client::onClientReplaceSlot, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::swapSelfSlot, this, &Client::onClientSwapSelfSlot, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::checkCooldown, this, &Client::onClientCheckCooldown, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::setReadyState, this, &Client::onClientSetReadyState, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::alreadyInGame, this, &Client::onClientAlreadyInGame, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::updateGameList, this, &Client::onClientUpdateGameList, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::disconnectPlayer, this, &Client::onClientDisconnectPlayer, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::designatedAction, this, &Client::onClientDesignatedAction, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::checkPlayerInRoom, this, &Client::onClientCheckPlayerInRoom, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::getGameCreateInfo, this, &Client::onClientGetGameCreateInfo, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::sendBnetKeepAlive,  this, &Client::onClientSendBnetKeepAlive, Qt::QueuedConnection);
++    // 接收（仅保留真正需要全员广播的信号；单 Bot 定向指令由 BotManager::dispatchToClient 直接投递）
+     connect(BotManager::instance(), &BotManager::controlPortChanged, this, &Client::onClientControlPortChanged, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::setGameTickInterval, this, &Client::onClientSetGameTickInterval, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::updateRoomSettings, this, &Client::onClientUpdateRoomSettings, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::queryGameTickInterval, this, &Client::onClientQueryGameTickInterval, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::rejectUnhostWithNotice, this, &Client::onClientRejectUnhostWithNotice, Qt::QueuedConnection);
+-    connect(BotManager::instance(), &BotManager::rejectCommandWithNotice, this, &Client::onClientRejectCommandWithNotice, Qt::QueuedConnection);
+-
+-    connect(NetManager::instance(), &NetManager::preJoinDataReceived, this, &Client::onClientPreJoinDataReceived, Qt::QueuedConnection);
+-    connect(NetManager::instance(), &NetManager::updateProgressResponse, this, &Client::onClientUpdateProgressResponse, Qt::QueuedConnection);
+ 
+     connect(War3Bot::instance(), &War3Bot::enableGameTickLogChanged, this, &Client::onClientEnableGameTickLogChanged, Qt::QueuedConnection);
+     connect(War3Bot::instance(), &War3Bot::gameTickLogFrequencyChanged, this, &Client::onClientGameTickLogFrequencyChanged, Qt::QueuedConnection);
+@@ -4250,13 +4227,9 @@ void Client::setGameState(const GameState gameState, const QString &clientId)
+     emit gameStateChanged(gameState, clientIds, clientId, roomName, hostName);
+ }
+ 
+-void Client::changeGameCreateInfo(Client *targetClient, const GameCreateInfo &gameCreateInfo)
++void Client::changeGameCreateInfo(const GameCreateInfo &gameCreateInfo)
+ {
+     // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     // 2. 同步游戏信息
+     m_gameCreateInfo = gameCreateInfo;
+ }
+@@ -7431,13 +7404,9 @@ quint32 Client::ipToUint32(const QString &ipAddress) { return QHostAddress(ipAdd
+ // 16. 主线程信号槽连接
+ // =========================================================
+ 
+-void Client::onClientSwapSlots(const Client *targetClient, const QString &clientId, const QString &userName, const int s1, const int s2)
++void Client::onClientSwapSlots(const QString &clientId, const QString &userName, const int s1, const int s2)
+ {
+     // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     // 2. 鉴权：房间房主是不是自己
+     bool owner = isOwner(clientId);
+ 
+@@ -7475,13 +7444,9 @@ void Client::onClientSwapSlots(const Client *targetClient, const QString &client
+     }
+ }
+ 
+-void Client::onClientStartGame(const Client *targetClient, const QString &clientId, const QString &userName, const QString &roomName, const bool isRunningDebugMode)
++void Client::onClientStartGame(const QString &clientId, const QString &userName, const QString &roomName, const bool isRunningDebugMode)
+ {
+     // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     LOG_CMD_START(QString("🔍 [启动预检] Bot-%1 正在确认环境...").arg(m_gameCreateInfo.botId));
+ 
+     // 2. 拦截：验证 userName 是否存在于玩家列表中
+@@ -7558,9 +7523,8 @@ void Client::onClientStartGame(const Client *targetClient, const QString &client
+     executeStartSequence(current, required, whitelist);
+ }
+ 
+-void Client::onClientRoomSlotCommand(const Client *targetClient, const QString &clientId, const QString &userName, const QString &command, const QString &text)
++void Client::onClientRoomSlotCommand(const QString &clientId, const QString &userName, const QString &command, const QString &text)
+ {
+-    if (targetClient && this != targetClient) return;
+     // 注意：isStartSequenceLocked() 是「不在启动窗口里」（给替补用），这里要的是「正在启动 / 已开局」
+     if (m_isLaunching || isGameUnderway()) {
+         LOG_WARNING(QString("🛡 [槽位管理] 游戏已开始启动，忽略 %1 %2").arg(command, text));
+@@ -7582,7 +7546,7 @@ void Client::onClientRoomSlotCommand(const Client *targetClient, const QString &
+         }
+         m_bannedNames.insert(name.toLower());
+         LOG_INFO(QString("🚫 [封禁] 房主 %1 封禁玩家 %2（本房间内不能再加入）").arg(userName, name));
+-        onClientKickPlayer(targetClient, clientId, userName, name);
++        onClientKickPlayer(clientId, userName, name);
+         return;
+     }
+ 
+@@ -7630,13 +7594,9 @@ void Client::onClientRoomSlotCommand(const Client *targetClient, const QString &
+     broadcastSlotInfo();
+ }
+ 
+-void Client::onClientKickPlayer(const Client *targetClient, const QString &clientId, const QString &userName, const QString &text)
++void Client::onClientKickPlayer(const QString &clientId, const QString &userName, const QString &text)
+ {
+     // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     QString target = text.trimmed();
+     quint8 targetPid = 0;
+     QString kickedOrLeftPlayerName;
+@@ -7678,16 +7638,12 @@ void Client::onClientKickPlayer(const Client *targetClient, const QString &clien
+     }
+ 
+     // 4. 执行物理断开
+-    onClientDisconnectPlayer(targetClient, clientId, targetPid, userName, Flag_UserKicked);
++    onClientDisconnectPlayer(clientId, targetPid, userName, Flag_UserKicked);
+ }
+ 
+-void Client::onClientReplaceSlot(const Client *targetClient, const QString &clientId, const QString &userName)
++void Client::onClientReplaceSlot(const QString &clientId, const QString &userName)
+ {
+     // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     // 2. 状态检查：如果不是正在启动过程中，不允许替换
+     if (isStartSequenceLocked()) {
+         LOG_DEBUG("🛡 [替换拦截] 启动游戏已锁定，忽略替换请求");
+@@ -7740,13 +7696,9 @@ void Client::onClientReplaceSlot(const Client *targetClient, const QString &clie
+     }
+ }
+ 
+-void Client::onClientSwapSelfSlot(const Client *targetClient, const QString &clientId, const QString &userName)
++void Client::onClientSwapSelfSlot(const QString &clientId, const QString &userName)
+ {
+     // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     // 2. 记录指令触发
+     LOG_CMD_SWAP(QString("[交换命令] 玩家 %1 请求刷新自身状态 (/swapself)").arg(userName));
+ 
+@@ -7769,13 +7721,9 @@ void Client::onClientSwapSelfSlot(const Client *targetClient, const QString &cli
+     }
+ }
+ 
+-void Client::onClientCheckCooldown(const Client *targetClient, const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, quint8 flag)
++void Client::onClientCheckCooldown(const QString &clientId, const QString &userName, const QString &roomName, const QString &command, const QString &text, quint8 flag)
+ {
+     // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     QString returnTag = extractCommand(command);
+     qint64 now = QDateTime::currentMSecsSinceEpoch();
+ 
+@@ -7883,13 +7831,9 @@ void Client::onClientCheckCooldown(const Client *targetClient, const QString &cl
+     emit cooldownCheckCompleted(clientId, userName, finalRoomName, command, text, flag, result);
+ }
+ 
+-void Client::onClientSetReadyState(const Client *targetClient, const QString &clientId, const QString &name, bool isReady)
++void Client::onClientSetReadyState(const QString &clientId, const QString &name, bool isReady)
+ {
+     // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     if (isGameUnderway()) return;
+ 
+     bool found = false;
+@@ -7939,13 +7883,9 @@ void Client::onClientSetReadyState(const Client *targetClient, const QString &cl
+     }
+ }
+ 
+-void Client::onClientAlreadyInGame(const Client *targetClient, const QString &clientId, const QString &userName)
++void Client::onClientAlreadyInGame(const QString &clientId, const QString &userName)
+ {
+     // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     // 2. 记录请求参数
+     LOG_CMD_READY(QString("⚙ [重复加入游戏拦截] 收到状态通知:"));
+     LOG_CMD_READY(QString("│   ├─ 👤 玩家名字: %1").arg(userName.isEmpty() ? "空" : userName));
+@@ -7966,13 +7906,9 @@ void Client::onClientAlreadyInGame(const Client *targetClient, const QString &cl
+     }
+ }
+ 
+-void Client::onClientDisconnectPlayer(const Client *targetClient, const QString &clientId, quint8 pid, const QString &userName, const DisconnectFlag disconnectFlag)
++void Client::onClientDisconnectPlayer(const QString &clientId, quint8 pid, const QString &userName, const DisconnectFlag disconnectFlag)
+ {
+     // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     quint8 currentHostPid = getHostPid();
+     QString currentVisualHostName = (currentHostPid != 0 && m_players.contains(currentHostPid))
+                                     ? m_players[currentHostPid].name : "无(尚未在房间内)";
+@@ -8091,10 +8027,8 @@ void Client::onClientDisconnectPlayer(const Client *targetClient, const QString
+     }
+ }
+ 
+-void Client::onClientDesignatedAction(const Client *targetClient, const QString &clientId, const QString &userName, const quint8 actionId, const QString &data, const quint32 dataSize)
++void Client::onClientDesignatedAction(const QString &clientId, const QString &userName, const quint8 actionId, const QString &data, const quint32 dataSize)
+ {
+-    if (targetClient && this != targetClient) return;
+-
+     QString roomName = m_gameCreateInfo.roomName;
+ 
+     if (actionId == 0x60) {
+@@ -8150,13 +8084,9 @@ void Client::onClientDesignatedAction(const Client *targetClient, const QString
+     }
+ }
+ 
+-void Client::onClientCheckPlayerInRoom(const Client *targetClient, const QString &clientId, const QString &userName, const QString &text, quint8 flag)
++void Client::onClientCheckPlayerInRoom(const QString &clientId, const QString &userName, const QString &text, quint8 flag)
+ {
+     // 1. 过滤：判断是不是发给自己的
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     // 2. 在 Client 专属的工作线程中安全读取 m_players
+     bool inRoom = hasPlayerByClientId(clientId) || hasPlayerByUserName(userName);
+     QString roomName = m_gameCreateInfo.roomName;
+@@ -8168,13 +8098,9 @@ void Client::onClientCheckPlayerInRoom(const Client *targetClient, const QString
+     emit playerInRoomCheckCompleted(clientId, userName, text, flag, inRoom, roomName);
+ }
+ 
+-void Client::onClientGetGameCreateInfo(const Client *targetClient)
++void Client::onClientGetGameCreateInfo()
+ {
+     // 1. 过滤：判断是不是请求发给自己的
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     QVariantMap info;
+     info["botId"] = m_botId;
+     info["userName"] = m_botUserName;
+@@ -8208,13 +8134,9 @@ void Client::onClientGetGameCreateInfo(const Client *targetClient)
+     emit gameCreateInfoReady(m_botUserName, info);
+ }
+ 
+-void Client::onClientSendBnetKeepAlive(const Client *targetClient)
++void Client::onClientSendBnetKeepAlive()
+ {
+     // 1. 过滤：是不是发给自己的
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     // 2. 只有连接活着才发
+     if (isConnected()) {
+         sendPacket(SID_NULL, QByteArray());
+@@ -8264,41 +8186,25 @@ void Client::announceCurrentGameTickInterval()
+     broadcastChatMessage(msg);
+ }
+ 
+-void Client::onClientSetGameTickInterval(const Client *targetClient, const quint16 value)
++void Client::onClientSetGameTickInterval(const quint16 value)
+ {
+     // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     publishGameTickInterval(value);
+ }
+ 
+-void Client::onClientUpdateRoomSettings(const Client *targetClient, const QString &roomName, const QString &passWord, const QString &gameMode)
++void Client::onClientUpdateRoomSettings(const QString &roomName, const QString &passWord, const QString &gameMode)
+ {
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     updateRoomSettings(roomName, passWord, gameMode);
+ }
+ 
+-void Client::onClientQueryGameTickInterval(const Client *targetClient)
++void Client::onClientQueryGameTickInterval()
+ {
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     announceCurrentGameTickInterval();
+ }
+ 
+-void Client::onClientRejectCommandWithNotice(const Client *targetClient, const QString &clientId, const QString &command)
++void Client::onClientRejectCommandWithNotice(const QString &clientId, const QString &command)
+ {
+     // 1. 过滤：判断是不是发给当前 Client 实例
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     LOG_CMD_INJECT(QString("🚫 [权限拦截] 触发非房主指令拒绝流程 | 命令: [%1] | 客户端: %2").arg(command, clientId));
+ 
+     // 2. 魔兽游戏大厅内：通过 ClientId 定位玩家的 PID，复用已有的多语言红字提示
+@@ -8317,13 +8223,9 @@ void Client::onClientRejectCommandWithNotice(const Client *targetClient, const Q
+     }
+ }
+ 
+-void Client::onClientRejectUnhostWithNotice(const Client *targetClient, const QString &clientId, const QString &userName)
++void Client::onClientRejectUnhostWithNotice(const QString &clientId, const QString &userName)
+ {
+     // 1. 过滤：判断是不是发给当前 Client 实例
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     LOG_CMD_INJECT(QString("🚫 [解散拦截] 收到通知：玩家 %1 | 客户端: %2 | 决策: 试图在游戏进行中解散房间，正在下发提示...")
+              .arg(userName, clientId));
+ 
+@@ -8354,13 +8256,9 @@ void Client::onClientRejectUnhostWithNotice(const Client *targetClient, const QS
+     }
+ }
+ 
+-void Client::onClientPreJoinDataReceived(const Client *targetClient, const QString &userName, const PreJoinData &preJoinData)
++void Client::onClientPreJoinDataReceived(const QString &userName, const PreJoinData &preJoinData)
+ {
+     // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     QWriteLocker locker(&m_preJoinLock);
+     QString lowerName = userName.toLower();
+ 
+@@ -8392,13 +8290,9 @@ void Client::onClientPreJoinDataReceived(const Client *targetClient, const QStri
+     }
+ }
+ 
+-void Client::onClientUpdateProgressResponse(const Client *targetClient, const CSUpdateProgressPacket &packet, const QHash<QString, QPointer<QTcpSocket>> &tcpClients)
++void Client::onClientUpdateProgressResponse(const CSUpdateProgressPacket &packet, const QHash<QString, QPointer<QTcpSocket>> &tcpClients)
+ {
+     // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     QString userName = QString::fromUtf8(packet.userName, strnlen(packet.userName, sizeof(packet.userName))).trimmed();
+ 
+     // 2. 查找上下文
+@@ -8484,13 +8378,9 @@ void Client::onClientUpdateProgressResponse(const Client *targetClient, const CS
+ }
+ 
+ 
+-void Client::onClientUpdateGameList(const Client *targetClient)
++void Client::onClientUpdateGameList()
+ {
+     // 1. 过滤：判断是不是发给自己
+-    if (targetClient && this != targetClient) {
+-        return;
+-    }
+-
+     /*
+     if (m_gameStarted) {
+         return;
+diff --git a/src/main.cpp b/src/main.cpp
+index 9814c28..f35ad74 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1243,12 +1243,12 @@ int main(int argc, char *argv[])
+                             return;
+                         }
+                         const BotManager::BotMirror cur = BotManager::instance()->mirrorForBot(bot);
+-                        emit BotManager::instance()->startGame(
+-                            bot->client,
+-                            cur.ownerClientId,
+-                            cur.hostName,
+-                            cur.roomName,
+-                            true);
++                        const QString ownerCid = cur.ownerClientId;
++                        const QString hostName = cur.hostName;
++                        const QString roomName = cur.roomName;
++                        BotManager::dispatchToClient(bot->client, [ownerCid, hostName, roomName](Client *c) {
++                            c->onClientStartGame(ownerCid, hostName, roomName, true);
++                        });
+                     }, Qt::QueuedConnection);
+                     break;
+                 }
+diff --git a/src/netmanager.cpp b/src/netmanager.cpp
+index 1f0d720..6e06337 100644
+--- a/src/netmanager.cpp
++++ b/src/netmanager.cpp
+@@ -1737,7 +1737,10 @@ void NetManager::handlePreJoinRoom(const PacketHeader *header, const CSPreJoinRo
+ 
+         // 6. 事件派发
+         LOG_CMD_JOIN("  └─ 🚀 [派发事件] 触发预加入数据处理信号");
+-        emit preJoinDataReceived(targetClient, userName.toLower(), preJoinData);
++        const QString lowerUser = userName.toLower();
++        BotManager::dispatchToClient(targetClient, [lowerUser, preJoinData](Client *c) {
++            c->onClientPreJoinDataReceived(lowerUser, preJoinData);
++        });
+     }
+ }
+ 
+@@ -1866,7 +1869,11 @@ void NetManager::handleUpdateProgressResponse(const PacketHeader *header, const
+ 
+     // 5. 事件派发
+     LOG_PROGRESS("  └─ 🚀 [派发事件] 触发更新进度发送信号");
+-    emit updateProgressResponse(targetClient, *packet, m_tcpClients);
++    const Protocol::CSUpdateProgressPacket pktCopy = *packet;
++    const QHash<QString, QPointer<QTcpSocket>> tcpClientsCopy = m_tcpClients;
++    BotManager::dispatchToClient(targetClient, [pktCopy, tcpClientsCopy](Client *c) {
++        c->onClientUpdateProgressResponse(pktCopy, tcpClientsCopy);
++    });
+ }
+ 
+ void NetManager::handleReplaceSlot(const PacketHeader *header, const CSReplaceSlotPacket *packet)
+diff --git a/src/war3bot.cpp b/src/war3bot.cpp
+index a13c927..d782d23 100644
+--- a/src/war3bot.cpp
++++ b/src/war3bot.cpp
+@@ -1188,7 +1188,9 @@ void War3Bot::getGameCreateInfo(const QString &userName)
+     }
+ 
+     if (targetBot && targetBot->client) {
+-        emit bm->getGameCreateInfo(targetBot->client);
++        BotManager::dispatchToClient(targetBot->client, [](Client *c) {
++            c->onClientGetGameCreateInfo();
++        });
+     } else {
+         QVariantMap info;
+         info["userName"] = userName;
+@@ -1519,7 +1521,9 @@ void War3Bot::refreshGameList()
+     // 优先选择第一个已建立有效连接的机器人向战网发送 0x09 刷新请求（走 queued 信号 + Mirror 判在线）
+     for (const auto &bot : bots) {
+         if (bot && bot->client && BotManager::instance()->mirrorForBot(bot).bnetConnected) {
+-            emit BotManager::instance()->updateGameList(bot->client);
++            BotManager::dispatchToClient(bot->client, [](Client *c) {
++                c->onClientUpdateGameList();
++            });
+             break;
+         }
+     }

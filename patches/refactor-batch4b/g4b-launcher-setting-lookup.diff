@@ -1,0 +1,445 @@
+diff --git a/managers/SettingsManager.cpp b/managers/SettingsManager.cpp
+index 033a60e..90ea141 100644
+--- a/managers/SettingsManager.cpp
++++ b/managers/SettingsManager.cpp
+@@ -2154,281 +2154,161 @@ void SettingsManager::setAdvancedShoutEffectsEnabled(bool v)
+     }
+ }
+ 
+-QVariant SettingsManager::getSettingValueByName(const QString &group, const QString &prop)
+-{
+-    // --- 1. Path 分组 ---
+-    if (group == "Path") {
+-        if (prop == "GamePath") return m_gamePath;
+-        if (prop == "ReplayPath") return m_replayPath;
+-    }
+-    else if (group == "Replay") {
+-        if (prop == "autoSaveReplay") return m_autoSaveReplay;
+-        if (prop == "saveIntervalMinutes") return m_replaySaveIntervalMinutes;
+-        if (prop == "openFolderAfterGame") return m_openReplayFolderAfterGame;
+-        if (prop == "nameMode") return m_replayNameMode;
+-        // --- AI 修改开始 [REPLAY-SPEED-UNLOCK]：增加录像播放速率配置项查询 ---
+-        if (prop == "unlockMaxSpeed" || prop == "unlockReplaySpeed") return m_unlockReplaySpeed;
+-        if (prop == "maxSpeed" || prop == "maxReplaySpeed") return m_maxReplaySpeed;
++const QHash<QString, SettingsManager::SettingGetter> &SettingsManager::settingValueTable()
++{
++    static const QHash<QString, SettingGetter> kTable = {
++        // --- 1. Path 分组 ---
++        { QStringLiteral("Path/GamePath"),  [](const SettingsManager *s) -> QVariant { return s->m_gamePath; } },
++        { QStringLiteral("Path/ReplayPath"), [](const SettingsManager *s) -> QVariant { return s->m_replayPath; } },
++
++        // --- Replay 分组 ---
++        { QStringLiteral("Replay/autoSaveReplay"),      [](const SettingsManager *s) -> QVariant { return s->m_autoSaveReplay; } },
++        { QStringLiteral("Replay/saveIntervalMinutes"), [](const SettingsManager *s) -> QVariant { return s->m_replaySaveIntervalMinutes; } },
++        { QStringLiteral("Replay/openFolderAfterGame"), [](const SettingsManager *s) -> QVariant { return s->m_openReplayFolderAfterGame; } },
++        { QStringLiteral("Replay/nameMode"),            [](const SettingsManager *s) -> QVariant { return s->m_replayNameMode; } },
++        // --- AI 修改开始 [REPLAY-SPEED-UNLOCK]：增加录像播放速率配置项查询（含历史别名） ---
++        { QStringLiteral("Replay/unlockMaxSpeed"),      [](const SettingsManager *s) -> QVariant { return s->m_unlockReplaySpeed; } },
++        { QStringLiteral("Replay/unlockReplaySpeed"),   [](const SettingsManager *s) -> QVariant { return s->m_unlockReplaySpeed; } },
++        { QStringLiteral("Replay/maxSpeed"),            [](const SettingsManager *s) -> QVariant { return s->m_maxReplaySpeed; } },
++        { QStringLiteral("Replay/maxReplaySpeed"),      [](const SettingsManager *s) -> QVariant { return s->m_maxReplaySpeed; } },
+         // --- AI 修改结束 [REPLAY-SPEED-UNLOCK] ---
+-    }
+-    // --- 2. Display 分组 ---
+-    else if (group == "Display") {
+-        if (prop == "renderMode") return m_renderMode;
+-        else if (prop == "displayMode") return m_displayMode;
+-        else if (prop == "resolutionWidth") return m_resolutionWidth;
+-        else if (prop == "resolutionHeight") return m_resolutionHeight;
+-        else if (prop == "refreshRate") return m_refreshRate;
+-        else if (prop == "fpsLimit") return m_fpsLimit;
+-        else if (prop == "gamma") return m_gamma;
+-        else if (prop == "cameraDistance") return m_cameraDistance;
+-        else if (prop == "windowModeLockMouse") return m_windowModeLockMouse;
+-        else if (prop == "windowStyle") return m_windowStyle;
+-        else if (prop == "alwaysShowHealthBar") return m_alwaysShowHealthBar;
+-        else if (prop == "alwaysShowSettingsButton") return m_alwaysShowSettingsButton;
+-        else if (prop == "alwaysShowLaunchProgress") return m_alwaysShowLaunchProgress;
+-        else if (prop == "alwaysShowLoadingProgress") return m_alwaysShowLoadingProgress;
+-        else if (prop == "enableShowTooltipMessage") return m_enableShowTooltipMessage;
+-        else if (prop == "lockHeroCamera") return m_lockHeroCamera;
+-        else if (prop == "tooltips") return m_tooltips;
+-        else if (prop == "graphicsQuality") return m_graphicsQuality;
+-        else if (prop == "modelDetail") return m_modelDetail;
+-        else if (prop == "animQuality") return m_animQuality;
+-        else if (prop == "texQuality") return m_texQuality;
+-        else if (prop == "particles") return m_particles;
+-        else if (prop == "lights") return m_lights;
+-        else if (prop == "unitShadows") return m_unitShadows;
+-        else if (prop == "occlusion") return m_occlusion;
+-        else if (prop == "spellFilter") return m_spellFilter;
+-        else if (prop == "enablePingLimit") return m_enablePingLimit;
+-        else if (prop == "maxPingFrequency") return m_maxPingFrequency;
+-        else if (prop == "minPingInterval") return m_minPingInterval;
+-        else if (prop == "limitSelfPing") return m_limitSelfPing;
+-        else if (prop == "terrainFilter") return m_terrainFilter;
+-        else if (prop == "allyFilter") return m_allyFilter;
+-        else if (prop == "creepFilter") return m_creepFilter;
+-        else if (prop == "formations") return m_formations;
+-    }
+-    // --- 3. Control 分组 ---
+-    else if (group == "Control") {
+-        if (prop == "mouseSpeed") return m_mouseSpeed;
+-        else if (prop == "mouseScroll") return m_mouseScroll;
+-        else if (prop == "customCursor") return m_customCursor;
+-        else if (prop == "smoothCamera") return m_smoothCamera;
+-    }
+-    // --- 4. KeyModify 分组 ---
+-    else if (group == "KeyModify") {
+-        // A. 开关类变量
+-        if (prop == "modifyKeyVersionIndex") return m_modifyKeyVersionIndex;
+-        else if (prop == "keySchemeIndex") return m_keySchemeIndex;
+-        else if (prop == "smartKey_Enabled") return m_smartKey_Enabled;
+-        else if (prop == "smartCast_Enabled") return m_smartCast_Enabled;
+-        else if (prop == "inventory_Enabled") return m_inventory_Enabled;
+-        else if (prop == "skill_Enabled") return m_skill_Enabled;
+-        else if (prop == "unit_Enabled") return m_unit_Enabled;
+-        else if (prop == "skillPanel_Enabled") return m_skillPanel_Enabled;
+-        else if (prop == "altF4_Enabled") return m_altF4_Enabled;
+-        else if (prop == "windows_Enabled") return m_windows_Enabled;
+-        else if (prop == "altTab_Enabled") return m_altTab_Enabled;
+-        else if (prop == "altQ_Enabled") return m_altQ_Enabled;
+-        else if (prop == "ctrlEsc_Enabled") return m_ctrlEsc_Enabled;
+-        else if (prop == "altEsc_Enabled") return m_altEsc_Enabled;
+-
+-        // B. 物品栏按键 (0-5)
+-        else if (prop.startsWith("inventory_Key_")) {
+-            int idx = prop.section('_', 2).toInt();
+-            if (idx == 0) return m_inventory_Key_0;
+-            else if (idx == 1) return m_inventory_Key_1;
+-            else if (idx == 2) return m_inventory_Key_2;
+-            else if (idx == 3) return m_inventory_Key_3;
+-            else if (idx == 4) return m_inventory_Key_4;
+-            else if (idx == 5) return m_inventory_Key_5;
+-        }
+-        // C. 技能栏按键 (0-7)
+-        else if (prop.startsWith("skill_Key_")) {
+-            int idx = prop.section('_', 2).toInt();
+-            if (idx == 0) return m_skill_Key_0;
+-            else if (idx == 1) return m_skill_Key_1;
+-            else if (idx == 2) return m_skill_Key_2;
+-            else if (idx == 3) return m_skill_Key_3;
+-            else if (idx == 4) return m_skill_Key_4;
+-            else if (idx == 5) return m_skill_Key_5;
+-            else if (idx == 6) return m_skill_Key_6;
+-            else if (idx == 7) return m_skill_Key_7;
+-        }
+-        // D. 单位指令按键 (0-7)
+-        else if (prop.startsWith("unit_Key_")) {
+-            int idx = prop.section('_', 2).toInt();
+-            if (idx == 0) return m_unit_Key_0;
+-            else if (idx == 1) return m_unit_Key_1;
+-            else if (idx == 2) return m_unit_Key_2;
+-            else if (idx == 3) return m_unit_Key_3;
+-            else if (idx == 4) return m_unit_Key_4;
+-            else if (idx == 5) return m_unit_Key_5;
+-            else if (idx == 6) return m_unit_Key_6;
+-            else if (idx == 7) return m_unit_Key_7;
+-        }
+-        // E. 技能面板按键 (0-7)
+-        else if (prop.startsWith("skillPanel_Key_")) {
+-            int idx = prop.section('_', 2).toInt();
+-            if (idx == 0) return m_skillPanel_Key_0;
+-            else if (idx == 1) return m_skillPanel_Key_1;
+-            else if (idx == 2) return m_skillPanel_Key_2;
+-            else if (idx == 3) return m_skillPanel_Key_3;
+-            else if (idx == 4) return m_skillPanel_Key_4;
+-            else if (idx == 5) return m_skillPanel_Key_5;
+-            else if (idx == 6) return m_skillPanel_Key_6;
+-            else if (idx == 7) return m_skillPanel_Key_7;
+-        }
+-    }
+-    // --- 5. Index 分组 ---
+-    else if (group == "Index") {
+-        if (prop == "currentMainTabIndex") return m_currentMainTabIndex;
+-        else if (prop == "currentSettingsTabIndex") return m_currentSettingsTabIndex;
+-        else if (prop == "resolutionIndex") return m_resolutionIndex;
+-        else if (prop == "refreshRateIndex") return m_refreshRateIndex;
+-    }
+-    // --- 6. Updates 分组 ---
+-    else if (group == "Updates") {
+-        if (prop == "autoUpdateEnable") return m_autoUpdateEnable;
+-        else if (prop == "lastCheckDate") return m_lastCheckDate;
+-    }
+-    // --- 7. Advanced 分组 ---
+-    else if (group == "Advanced") {
+-        if (prop == "gameVersion") return m_gameVersion;
+-        else if (prop == "gameLanguage") return m_gameLanguage;
+-    }
+-    // --- 8. Chat 分组 ---
+-    else if (group == "Chat") {
+-        if (prop == "translateLanguage") return m_translateLanguage;
+-        if (prop == "translateLanguages") return m_translateLanguages;
+-        if (prop == "currentShoutSchemeIndex") return m_currentShoutSchemeIndex;
+-        else if (prop == "schemeNames") return m_shoutSchemes.join(",");
+-        else if (prop == "advancedShoutEffectsEnabled") return m_advancedShoutEffectsEnabled;
+-    }
+-    else if (group == "Bot") {
+-        if (prop == "name") {
+-            if (m_selectedServer == tr("自定义")) {
+-                return "Custom";
++
++        // --- 2. Display 分组 ---
++        { QStringLiteral("Display/renderMode"),               [](const SettingsManager *s) -> QVariant { return s->m_renderMode; } },
++        { QStringLiteral("Display/displayMode"),              [](const SettingsManager *s) -> QVariant { return s->m_displayMode; } },
++        { QStringLiteral("Display/resolutionWidth"),          [](const SettingsManager *s) -> QVariant { return s->m_resolutionWidth; } },
++        { QStringLiteral("Display/resolutionHeight"),         [](const SettingsManager *s) -> QVariant { return s->m_resolutionHeight; } },
++        { QStringLiteral("Display/refreshRate"),              [](const SettingsManager *s) -> QVariant { return s->m_refreshRate; } },
++        { QStringLiteral("Display/fpsLimit"),                 [](const SettingsManager *s) -> QVariant { return s->m_fpsLimit; } },
++        { QStringLiteral("Display/gamma"),                    [](const SettingsManager *s) -> QVariant { return s->m_gamma; } },
++        { QStringLiteral("Display/cameraDistance"),           [](const SettingsManager *s) -> QVariant { return s->m_cameraDistance; } },
++        { QStringLiteral("Display/windowModeLockMouse"),      [](const SettingsManager *s) -> QVariant { return s->m_windowModeLockMouse; } },
++        { QStringLiteral("Display/windowStyle"),              [](const SettingsManager *s) -> QVariant { return s->m_windowStyle; } },
++        { QStringLiteral("Display/alwaysShowHealthBar"),      [](const SettingsManager *s) -> QVariant { return s->m_alwaysShowHealthBar; } },
++        { QStringLiteral("Display/alwaysShowSettingsButton"), [](const SettingsManager *s) -> QVariant { return s->m_alwaysShowSettingsButton; } },
++        { QStringLiteral("Display/alwaysShowLaunchProgress"), [](const SettingsManager *s) -> QVariant { return s->m_alwaysShowLaunchProgress; } },
++        { QStringLiteral("Display/alwaysShowLoadingProgress"), [](const SettingsManager *s) -> QVariant { return s->m_alwaysShowLoadingProgress; } },
++        { QStringLiteral("Display/enableShowTooltipMessage"), [](const SettingsManager *s) -> QVariant { return s->m_enableShowTooltipMessage; } },
++        { QStringLiteral("Display/lockHeroCamera"),           [](const SettingsManager *s) -> QVariant { return s->m_lockHeroCamera; } },
++        { QStringLiteral("Display/tooltips"),                 [](const SettingsManager *s) -> QVariant { return s->m_tooltips; } },
++        { QStringLiteral("Display/graphicsQuality"),          [](const SettingsManager *s) -> QVariant { return s->m_graphicsQuality; } },
++        { QStringLiteral("Display/modelDetail"),              [](const SettingsManager *s) -> QVariant { return s->m_modelDetail; } },
++        { QStringLiteral("Display/animQuality"),              [](const SettingsManager *s) -> QVariant { return s->m_animQuality; } },
++        { QStringLiteral("Display/texQuality"),               [](const SettingsManager *s) -> QVariant { return s->m_texQuality; } },
++        { QStringLiteral("Display/particles"),                [](const SettingsManager *s) -> QVariant { return s->m_particles; } },
++        { QStringLiteral("Display/lights"),                   [](const SettingsManager *s) -> QVariant { return s->m_lights; } },
++        { QStringLiteral("Display/unitShadows"),              [](const SettingsManager *s) -> QVariant { return s->m_unitShadows; } },
++        { QStringLiteral("Display/occlusion"),                [](const SettingsManager *s) -> QVariant { return s->m_occlusion; } },
++        { QStringLiteral("Display/spellFilter"),              [](const SettingsManager *s) -> QVariant { return s->m_spellFilter; } },
++        { QStringLiteral("Display/enablePingLimit"),          [](const SettingsManager *s) -> QVariant { return s->m_enablePingLimit; } },
++        { QStringLiteral("Display/maxPingFrequency"),         [](const SettingsManager *s) -> QVariant { return s->m_maxPingFrequency; } },
++        { QStringLiteral("Display/minPingInterval"),          [](const SettingsManager *s) -> QVariant { return s->m_minPingInterval; } },
++        { QStringLiteral("Display/limitSelfPing"),            [](const SettingsManager *s) -> QVariant { return s->m_limitSelfPing; } },
++        { QStringLiteral("Display/terrainFilter"),            [](const SettingsManager *s) -> QVariant { return s->m_terrainFilter; } },
++        { QStringLiteral("Display/allyFilter"),               [](const SettingsManager *s) -> QVariant { return s->m_allyFilter; } },
++        { QStringLiteral("Display/creepFilter"),              [](const SettingsManager *s) -> QVariant { return s->m_creepFilter; } },
++        { QStringLiteral("Display/formations"),               [](const SettingsManager *s) -> QVariant { return s->m_formations; } },
++
++        // --- 3. Control 分组 ---
++        { QStringLiteral("Control/mouseSpeed"),   [](const SettingsManager *s) -> QVariant { return s->m_mouseSpeed; } },
++        { QStringLiteral("Control/mouseScroll"),  [](const SettingsManager *s) -> QVariant { return s->m_mouseScroll; } },
++        { QStringLiteral("Control/customCursor"), [](const SettingsManager *s) -> QVariant { return s->m_customCursor; } },
++        { QStringLiteral("Control/smoothCamera"), [](const SettingsManager *s) -> QVariant { return s->m_smoothCamera; } },
++
++        // --- 4. KeyModify 分组 ---
++        { QStringLiteral("KeyModify/modifyKeyVersionIndex"), [](const SettingsManager *s) -> QVariant { return s->m_modifyKeyVersionIndex; } },
++        { QStringLiteral("KeyModify/keySchemeIndex"),        [](const SettingsManager *s) -> QVariant { return s->m_keySchemeIndex; } },
++        { QStringLiteral("KeyModify/smartKey_Enabled"),      [](const SettingsManager *s) -> QVariant { return s->m_smartKey_Enabled; } },
++        { QStringLiteral("KeyModify/smartCast_Enabled"),     [](const SettingsManager *s) -> QVariant { return s->m_smartCast_Enabled; } },
++        { QStringLiteral("KeyModify/inventory_Enabled"),     [](const SettingsManager *s) -> QVariant { return s->m_inventory_Enabled; } },
++        { QStringLiteral("KeyModify/skill_Enabled"),         [](const SettingsManager *s) -> QVariant { return s->m_skill_Enabled; } },
++        { QStringLiteral("KeyModify/unit_Enabled"),          [](const SettingsManager *s) -> QVariant { return s->m_unit_Enabled; } },
++        { QStringLiteral("KeyModify/skillPanel_Enabled"),    [](const SettingsManager *s) -> QVariant { return s->m_skillPanel_Enabled; } },
++        { QStringLiteral("KeyModify/altF4_Enabled"),         [](const SettingsManager *s) -> QVariant { return s->m_altF4_Enabled; } },
++        { QStringLiteral("KeyModify/windows_Enabled"),       [](const SettingsManager *s) -> QVariant { return s->m_windows_Enabled; } },
++        { QStringLiteral("KeyModify/altTab_Enabled"),        [](const SettingsManager *s) -> QVariant { return s->m_altTab_Enabled; } },
++        { QStringLiteral("KeyModify/altQ_Enabled"),          [](const SettingsManager *s) -> QVariant { return s->m_altQ_Enabled; } },
++        { QStringLiteral("KeyModify/ctrlEsc_Enabled"),       [](const SettingsManager *s) -> QVariant { return s->m_ctrlEsc_Enabled; } },
++        { QStringLiteral("KeyModify/altEsc_Enabled"),        [](const SettingsManager *s) -> QVariant { return s->m_altEsc_Enabled; } },
++        { QStringLiteral("KeyModify/inventory_Key_0"),       [](const SettingsManager *s) -> QVariant { return s->m_inventory_Key_0; } },
++        { QStringLiteral("KeyModify/inventory_Key_1"),       [](const SettingsManager *s) -> QVariant { return s->m_inventory_Key_1; } },
++        { QStringLiteral("KeyModify/inventory_Key_2"),       [](const SettingsManager *s) -> QVariant { return s->m_inventory_Key_2; } },
++        { QStringLiteral("KeyModify/inventory_Key_3"),       [](const SettingsManager *s) -> QVariant { return s->m_inventory_Key_3; } },
++        { QStringLiteral("KeyModify/inventory_Key_4"),       [](const SettingsManager *s) -> QVariant { return s->m_inventory_Key_4; } },
++        { QStringLiteral("KeyModify/inventory_Key_5"),       [](const SettingsManager *s) -> QVariant { return s->m_inventory_Key_5; } },
++        { QStringLiteral("KeyModify/skill_Key_0"),           [](const SettingsManager *s) -> QVariant { return s->m_skill_Key_0; } },
++        { QStringLiteral("KeyModify/skill_Key_1"),           [](const SettingsManager *s) -> QVariant { return s->m_skill_Key_1; } },
++        { QStringLiteral("KeyModify/skill_Key_2"),           [](const SettingsManager *s) -> QVariant { return s->m_skill_Key_2; } },
++        { QStringLiteral("KeyModify/skill_Key_3"),           [](const SettingsManager *s) -> QVariant { return s->m_skill_Key_3; } },
++        { QStringLiteral("KeyModify/skill_Key_4"),           [](const SettingsManager *s) -> QVariant { return s->m_skill_Key_4; } },
++        { QStringLiteral("KeyModify/skill_Key_5"),           [](const SettingsManager *s) -> QVariant { return s->m_skill_Key_5; } },
++        { QStringLiteral("KeyModify/skill_Key_6"),           [](const SettingsManager *s) -> QVariant { return s->m_skill_Key_6; } },
++        { QStringLiteral("KeyModify/skill_Key_7"),           [](const SettingsManager *s) -> QVariant { return s->m_skill_Key_7; } },
++        { QStringLiteral("KeyModify/unit_Key_0"),            [](const SettingsManager *s) -> QVariant { return s->m_unit_Key_0; } },
++        { QStringLiteral("KeyModify/unit_Key_1"),            [](const SettingsManager *s) -> QVariant { return s->m_unit_Key_1; } },
++        { QStringLiteral("KeyModify/unit_Key_2"),            [](const SettingsManager *s) -> QVariant { return s->m_unit_Key_2; } },
++        { QStringLiteral("KeyModify/unit_Key_3"),            [](const SettingsManager *s) -> QVariant { return s->m_unit_Key_3; } },
++        { QStringLiteral("KeyModify/unit_Key_4"),            [](const SettingsManager *s) -> QVariant { return s->m_unit_Key_4; } },
++        { QStringLiteral("KeyModify/unit_Key_5"),            [](const SettingsManager *s) -> QVariant { return s->m_unit_Key_5; } },
++        { QStringLiteral("KeyModify/unit_Key_6"),            [](const SettingsManager *s) -> QVariant { return s->m_unit_Key_6; } },
++        { QStringLiteral("KeyModify/unit_Key_7"),            [](const SettingsManager *s) -> QVariant { return s->m_unit_Key_7; } },
++        { QStringLiteral("KeyModify/skillPanel_Key_0"),      [](const SettingsManager *s) -> QVariant { return s->m_skillPanel_Key_0; } },
++        { QStringLiteral("KeyModify/skillPanel_Key_1"),      [](const SettingsManager *s) -> QVariant { return s->m_skillPanel_Key_1; } },
++        { QStringLiteral("KeyModify/skillPanel_Key_2"),      [](const SettingsManager *s) -> QVariant { return s->m_skillPanel_Key_2; } },
++        { QStringLiteral("KeyModify/skillPanel_Key_3"),      [](const SettingsManager *s) -> QVariant { return s->m_skillPanel_Key_3; } },
++        { QStringLiteral("KeyModify/skillPanel_Key_4"),      [](const SettingsManager *s) -> QVariant { return s->m_skillPanel_Key_4; } },
++        { QStringLiteral("KeyModify/skillPanel_Key_5"),      [](const SettingsManager *s) -> QVariant { return s->m_skillPanel_Key_5; } },
++        { QStringLiteral("KeyModify/skillPanel_Key_6"),      [](const SettingsManager *s) -> QVariant { return s->m_skillPanel_Key_6; } },
++        { QStringLiteral("KeyModify/skillPanel_Key_7"),      [](const SettingsManager *s) -> QVariant { return s->m_skillPanel_Key_7; } },
++
++        // --- 5. Index 分组 ---
++        { QStringLiteral("Index/currentMainTabIndex"),     [](const SettingsManager *s) -> QVariant { return s->m_currentMainTabIndex; } },
++        { QStringLiteral("Index/currentSettingsTabIndex"), [](const SettingsManager *s) -> QVariant { return s->m_currentSettingsTabIndex; } },
++        { QStringLiteral("Index/resolutionIndex"),         [](const SettingsManager *s) -> QVariant { return s->m_resolutionIndex; } },
++        { QStringLiteral("Index/refreshRateIndex"),        [](const SettingsManager *s) -> QVariant { return s->m_refreshRateIndex; } },
++
++        // --- 6. Updates 分组 ---
++        { QStringLiteral("Updates/autoUpdateEnable"), [](const SettingsManager *s) -> QVariant { return s->m_autoUpdateEnable; } },
++        { QStringLiteral("Updates/lastCheckDate"),    [](const SettingsManager *s) -> QVariant { return s->m_lastCheckDate; } },
++
++        // --- 7. Advanced 分组 ---
++        { QStringLiteral("Advanced/gameVersion"),  [](const SettingsManager *s) -> QVariant { return s->m_gameVersion; } },
++        { QStringLiteral("Advanced/gameLanguage"), [](const SettingsManager *s) -> QVariant { return s->m_gameLanguage; } },
++
++        // --- 8. Chat 分组 ---
++        { QStringLiteral("Chat/translateLanguage"),           [](const SettingsManager *s) -> QVariant { return s->m_translateLanguage; } },
++        { QStringLiteral("Chat/translateLanguages"),          [](const SettingsManager *s) -> QVariant { return s->m_translateLanguages; } },
++        { QStringLiteral("Chat/currentShoutSchemeIndex"),     [](const SettingsManager *s) -> QVariant { return s->m_currentShoutSchemeIndex; } },
++        { QStringLiteral("Chat/schemeNames"),                 [](const SettingsManager *s) -> QVariant { return s->m_shoutSchemes.join(","); } },
++        { QStringLiteral("Chat/advancedShoutEffectsEnabled"), [](const SettingsManager *s) -> QVariant { return s->m_advancedShoutEffectsEnabled; } },
++
++        // --- 9. Bot 分组 ---
++        { QStringLiteral("Bot/name"), [](const SettingsManager *s) -> QVariant {
++            if (s->m_selectedServer == SettingsManager::tr("自定义")) {
++                return QStringLiteral("Custom");
+             }
+-            return m_selectedServer;
+-        }
+-    }
++            return s->m_selectedServer;
++        } },
++    };
++    return kTable;
++}
+ 
++QVariant SettingsManager::getSettingValueByName(const QString &group, const QString &prop)
++{
++    const auto &table = settingValueTable();
++    const auto it = table.constFind(group + QLatin1Char('/') + prop);
++    if (it != table.constEnd()) {
++        return (*it)(this);
++    }
+     return QVariant();
+ }
+ 
+ #ifdef ENABLE_TEST_HOOKS
+ QStringList SettingsManager::testKnownSettingKeys() const
+ {
+-    static const QStringList kKeys = {
+-        QStringLiteral("Advanced/gameLanguage"),
+-        QStringLiteral("Advanced/gameVersion"),
+-        QStringLiteral("Bot/name"),
+-        QStringLiteral("Chat/advancedShoutEffectsEnabled"),
+-        QStringLiteral("Chat/currentShoutSchemeIndex"),
+-        QStringLiteral("Chat/schemeNames"),
+-        QStringLiteral("Chat/translateLanguage"),
+-        QStringLiteral("Chat/translateLanguages"),
+-        QStringLiteral("Control/customCursor"),
+-        QStringLiteral("Control/mouseScroll"),
+-        QStringLiteral("Control/mouseSpeed"),
+-        QStringLiteral("Control/smoothCamera"),
+-        QStringLiteral("Display/allyFilter"),
+-        QStringLiteral("Display/alwaysShowHealthBar"),
+-        QStringLiteral("Display/alwaysShowLaunchProgress"),
+-        QStringLiteral("Display/alwaysShowLoadingProgress"),
+-        QStringLiteral("Display/alwaysShowSettingsButton"),
+-        QStringLiteral("Display/animQuality"),
+-        QStringLiteral("Display/cameraDistance"),
+-        QStringLiteral("Display/creepFilter"),
+-        QStringLiteral("Display/displayMode"),
+-        QStringLiteral("Display/enablePingLimit"),
+-        QStringLiteral("Display/enableShowTooltipMessage"),
+-        QStringLiteral("Display/formations"),
+-        QStringLiteral("Display/fpsLimit"),
+-        QStringLiteral("Display/gamma"),
+-        QStringLiteral("Display/graphicsQuality"),
+-        QStringLiteral("Display/lights"),
+-        QStringLiteral("Display/limitSelfPing"),
+-        QStringLiteral("Display/lockHeroCamera"),
+-        QStringLiteral("Display/maxPingFrequency"),
+-        QStringLiteral("Display/minPingInterval"),
+-        QStringLiteral("Display/modelDetail"),
+-        QStringLiteral("Display/occlusion"),
+-        QStringLiteral("Display/particles"),
+-        QStringLiteral("Display/refreshRate"),
+-        QStringLiteral("Display/renderMode"),
+-        QStringLiteral("Display/resolutionHeight"),
+-        QStringLiteral("Display/resolutionWidth"),
+-        QStringLiteral("Display/spellFilter"),
+-        QStringLiteral("Display/terrainFilter"),
+-        QStringLiteral("Display/texQuality"),
+-        QStringLiteral("Display/tooltips"),
+-        QStringLiteral("Display/unitShadows"),
+-        QStringLiteral("Display/windowModeLockMouse"),
+-        QStringLiteral("Display/windowStyle"),
+-        QStringLiteral("Index/currentMainTabIndex"),
+-        QStringLiteral("Index/currentSettingsTabIndex"),
+-        QStringLiteral("Index/refreshRateIndex"),
+-        QStringLiteral("Index/resolutionIndex"),
+-        QStringLiteral("KeyModify/altEsc_Enabled"),
+-        QStringLiteral("KeyModify/altF4_Enabled"),
+-        QStringLiteral("KeyModify/altQ_Enabled"),
+-        QStringLiteral("KeyModify/altTab_Enabled"),
+-        QStringLiteral("KeyModify/ctrlEsc_Enabled"),
+-        QStringLiteral("KeyModify/inventory_Enabled"),
+-        QStringLiteral("KeyModify/inventory_Key_0"),
+-        QStringLiteral("KeyModify/inventory_Key_1"),
+-        QStringLiteral("KeyModify/inventory_Key_2"),
+-        QStringLiteral("KeyModify/inventory_Key_3"),
+-        QStringLiteral("KeyModify/inventory_Key_4"),
+-        QStringLiteral("KeyModify/inventory_Key_5"),
+-        QStringLiteral("KeyModify/keySchemeIndex"),
+-        QStringLiteral("KeyModify/modifyKeyVersionIndex"),
+-        QStringLiteral("KeyModify/skillPanel_Enabled"),
+-        QStringLiteral("KeyModify/skillPanel_Key_0"),
+-        QStringLiteral("KeyModify/skillPanel_Key_1"),
+-        QStringLiteral("KeyModify/skillPanel_Key_2"),
+-        QStringLiteral("KeyModify/skillPanel_Key_3"),
+-        QStringLiteral("KeyModify/skillPanel_Key_4"),
+-        QStringLiteral("KeyModify/skillPanel_Key_5"),
+-        QStringLiteral("KeyModify/skillPanel_Key_6"),
+-        QStringLiteral("KeyModify/skillPanel_Key_7"),
+-        QStringLiteral("KeyModify/skill_Enabled"),
+-        QStringLiteral("KeyModify/skill_Key_0"),
+-        QStringLiteral("KeyModify/skill_Key_1"),
+-        QStringLiteral("KeyModify/skill_Key_2"),
+-        QStringLiteral("KeyModify/skill_Key_3"),
+-        QStringLiteral("KeyModify/skill_Key_4"),
+-        QStringLiteral("KeyModify/skill_Key_5"),
+-        QStringLiteral("KeyModify/skill_Key_6"),
+-        QStringLiteral("KeyModify/skill_Key_7"),
+-        QStringLiteral("KeyModify/smartCast_Enabled"),
+-        QStringLiteral("KeyModify/smartKey_Enabled"),
+-        QStringLiteral("KeyModify/unit_Enabled"),
+-        QStringLiteral("KeyModify/unit_Key_0"),
+-        QStringLiteral("KeyModify/unit_Key_1"),
+-        QStringLiteral("KeyModify/unit_Key_2"),
+-        QStringLiteral("KeyModify/unit_Key_3"),
+-        QStringLiteral("KeyModify/unit_Key_4"),
+-        QStringLiteral("KeyModify/unit_Key_5"),
+-        QStringLiteral("KeyModify/unit_Key_6"),
+-        QStringLiteral("KeyModify/unit_Key_7"),
+-        QStringLiteral("KeyModify/windows_Enabled"),
+-        QStringLiteral("Path/GamePath"),
+-        QStringLiteral("Path/ReplayPath"),
+-        QStringLiteral("Replay/autoSaveReplay"),
+-        QStringLiteral("Replay/maxReplaySpeed"),
+-        QStringLiteral("Replay/maxSpeed"),
+-        QStringLiteral("Replay/nameMode"),
+-        QStringLiteral("Replay/openFolderAfterGame"),
+-        QStringLiteral("Replay/saveIntervalMinutes"),
+-        QStringLiteral("Replay/unlockMaxSpeed"),
+-        QStringLiteral("Replay/unlockReplaySpeed"),
+-        QStringLiteral("Updates/autoUpdateEnable"),
+-        QStringLiteral("Updates/lastCheckDate"),
+-    };
+-    return kKeys;
++    QStringList keys = settingValueTable().keys();
++    keys.sort();
++    return keys;
+ }
+ 
+ QVariant SettingsManager::testGetSettingValue(const QString &group, const QString &prop)
+diff --git a/managers/SettingsManager.h b/managers/SettingsManager.h
+index e19c4da..b09d133 100644
+--- a/managers/SettingsManager.h
++++ b/managers/SettingsManager.h
+@@ -602,6 +602,8 @@ private:
+     void syncToIni();
+     void syncKeySetting(const QString &configKey, const QVariant &value, bool isEnabledKey);
+     void syncGeneralSetting(const QString &group, const QString &prop, const QVariant &value);
++    using SettingGetter = QVariant (*)(const SettingsManager *);
++    static const QHash<QString, SettingGetter> &settingValueTable();
+     QVariant getSettingValueByName(const QString &group, const QString &prop);
+     static QString tryRepairUtf8MisreadAsGbk(const QString &text);
+     void repairCorruptedShoutConfig();

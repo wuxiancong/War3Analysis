@@ -1,0 +1,235 @@
+diff --git a/managers/AiControlManager.cpp b/managers/AiControlManager.cpp
+index 1d6c425..0b146c3 100644
+--- a/managers/AiControlManager.cpp
++++ b/managers/AiControlManager.cpp
+@@ -1559,7 +1559,7 @@ QString AiControlManager::handleRemoteCommand(const QString &line)
+     }
+ 
+ #ifdef ENABLE_TEST_HOOKS
+-    return QStringLiteral("ERR unknown cmd (ping|status|start|host [name]|room|probe|testfault|uileave|testlaunch|testdetect|testinject|testregister|testregstatus|testswitch|testcreateview|testwar3exit|leave|unhost|startgame|stop|reload|version|versions|window|borderless|minimap|move|attack|lasthit|deny|units|tree|trees|eattree|cuttree|bag|use|item|inv|learn|cast|autolearn|skills|lhparam|tactic|aichat|pick|shop|buy|random|heroes|taverns|say|loadmap|focus|key|text|click|rclick|killgame|quit)");
++    return QStringLiteral("ERR unknown cmd (ping|status|start|host [name]|room|probe|testfault|uileave|testlaunch|testdetect|testinject|testregister|testregstatus|testswitch|testcreateview|testwar3exit|settingsdump|leave|unhost|startgame|stop|reload|version|versions|window|borderless|minimap|move|attack|lasthit|deny|units|tree|trees|eattree|cuttree|bag|use|item|inv|learn|cast|autolearn|skills|lhparam|tactic|aichat|pick|shop|buy|random|heroes|taverns|say|loadmap|focus|key|text|click|rclick|killgame|quit)");
+ #else
+     return QStringLiteral("ERR unknown cmd (ping|status|start|host [name]|room|leave|unhost|startgame|stop|reload|version|versions|window|borderless|minimap|move|attack|lasthit|deny|units|tree|trees|eattree|cuttree|bag|use|item|inv|learn|cast|autolearn|skills|lhparam|tactic|aichat|pick|shop|buy|random|heroes|taverns|say|loadmap|focus|key|text|click|rclick|killgame|quit)");
+ #endif
+diff --git a/managers/AiTestCommands.cpp b/managers/AiTestCommands.cpp
+index 1946bc9..0ff3d8e 100644
+--- a/managers/AiTestCommands.cpp
++++ b/managers/AiTestCommands.cpp
+@@ -6,6 +6,12 @@
+ #include "IpcManager.h"
+ #include "NetworkManager.h"
+ #include "RoomManager.h"
++#include "SettingsManager.h"
++#include <QCoreApplication>
++#include <QDir>
++#include <QFile>
++#include <QFileInfo>
++#include <QTextStream>
+ #include "../GlobalConfig.h"
+ #include "../detectors/NetworkDetector.h"
+ #include "../functions/MainUIFunction.h"
+@@ -240,6 +246,58 @@ QString AiControlManager::handleTestRemoteCommand(const QString &cmd, const QStr
+         }
+         return QStringLiteral("ERR testwar3exit: usage testwar3exit <begin|end>");
+     }
++    // settingsdump [路径]：自动化验证专用（Batch 4b G4a，按 group/key 排序转储全部设置键与 QVariant 类型）
++    if (cmd == QLatin1String("settingsdump") || cmd.startsWith(QLatin1String("settingsdump "))) {
++        QString outPath = rawLine.trimmed().section(QLatin1Char(' '), 1).trimmed();
++        if (outPath.startsWith(QLatin1Char('"')) && outPath.endsWith(QLatin1Char('"')) && outPath.size() >= 2) {
++            outPath = outPath.mid(1, outPath.size() - 2);
++        }
++        if (outPath.isEmpty()) {
++            outPath = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("logs/settings_dump.txt"));
++        }
++        QFileInfo fi(outPath);
++        QDir().mkpath(fi.absolutePath());
++        QFile f(outPath);
++        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
++            return QStringLiteral("ERR settingsdump: cannot open %1").arg(outPath);
++        }
++        QTextStream ts(&f);
++        ts.setCodec("UTF-8");
++
++        SettingsManager &sm = SettingsManager::instance();
++        QStringList keys = sm.testKnownSettingKeys();
++        keys.sort(Qt::CaseSensitive);
++        for (const QString &fullKey : keys) {
++            const int slash = fullKey.indexOf(QLatin1Char('/'));
++            const QString group = fullKey.left(slash);
++            const QString prop = fullKey.mid(slash + 1);
++            const QVariant val = sm.testGetSettingValue(group, prop);
++            const QString typeName = val.isValid() ? QString::fromLatin1(val.typeName()) : QStringLiteral("Invalid");
++
++            const bool sensitive =
++                prop.contains(QLatin1String("password"), Qt::CaseInsensitive) ||
++                prop.contains(QLatin1String("token"), Qt::CaseInsensitive) ||
++                prop.contains(QLatin1String("secret"), Qt::CaseInsensitive) ||
++                prop.contains(QLatin1String("key"), Qt::CaseInsensitive);
++            QString valStr;
++            if (sensitive) {
++                valStr = QStringLiteral("<redacted>");
++            } else if (!val.isValid()) {
++                valStr = QStringLiteral("<invalid>");
++            } else if (val.type() == QVariant::StringList) {
++                valStr = val.toStringList().join(QLatin1Char(','));
++            } else if (val.userType() == QMetaType::Float) {
++                valStr = QString::number(val.toFloat(), 'g', 7);
++            } else if (val.type() == QVariant::Bool) {
++                valStr = val.toBool() ? QStringLiteral("true") : QStringLiteral("false");
++            } else {
++                valStr = val.toString();
++            }
++            ts << fullKey << QLatin1String(" | ") << typeName << QLatin1String(" | ") << valStr << QLatin1Char('\n');
++        }
++        f.close();
++        return QStringLiteral("OK %1 %2").arg(QDir::toNativeSeparators(fi.absoluteFilePath())).arg(keys.size());
++    }
+     return QString();
+ }
+ 
+diff --git a/managers/SettingsManager.cpp b/managers/SettingsManager.cpp
+index 77c4beb..2860c9e 100644
+--- a/managers/SettingsManager.cpp
++++ b/managers/SettingsManager.cpp
+@@ -2492,6 +2492,126 @@ QVariant SettingsManager::getSettingValueByName(const QString &group, const QStr
+     return QVariant();
+ }
+ 
++#ifdef ENABLE_TEST_HOOKS
++QStringList SettingsManager::testKnownSettingKeys() const
++{
++    static const QStringList kKeys = {
++        QStringLiteral("Advanced/gameLanguage"),
++        QStringLiteral("Advanced/gameVersion"),
++        QStringLiteral("Bot/name"),
++        QStringLiteral("Chat/advancedShoutEffectsEnabled"),
++        QStringLiteral("Chat/currentShoutSchemeIndex"),
++        QStringLiteral("Chat/schemeNames"),
++        QStringLiteral("Chat/translateLanguage"),
++        QStringLiteral("Chat/translateLanguages"),
++        QStringLiteral("Control/customCursor"),
++        QStringLiteral("Control/mouseScroll"),
++        QStringLiteral("Control/mouseSpeed"),
++        QStringLiteral("Control/smoothCamera"),
++        QStringLiteral("Display/allyFilter"),
++        QStringLiteral("Display/alwaysShowHealthBar"),
++        QStringLiteral("Display/alwaysShowLaunchProgress"),
++        QStringLiteral("Display/alwaysShowLoadingProgress"),
++        QStringLiteral("Display/alwaysShowSettingsButton"),
++        QStringLiteral("Display/animQuality"),
++        QStringLiteral("Display/cameraDistance"),
++        QStringLiteral("Display/creepFilter"),
++        QStringLiteral("Display/displayMode"),
++        QStringLiteral("Display/enablePingLimit"),
++        QStringLiteral("Display/enableShowTooltipMessage"),
++        QStringLiteral("Display/formations"),
++        QStringLiteral("Display/fpsLimit"),
++        QStringLiteral("Display/gamma"),
++        QStringLiteral("Display/graphicsQuality"),
++        QStringLiteral("Display/lights"),
++        QStringLiteral("Display/limitSelfPing"),
++        QStringLiteral("Display/lockHeroCamera"),
++        QStringLiteral("Display/maxPingFrequency"),
++        QStringLiteral("Display/minPingInterval"),
++        QStringLiteral("Display/modelDetail"),
++        QStringLiteral("Display/occlusion"),
++        QStringLiteral("Display/particles"),
++        QStringLiteral("Display/refreshRate"),
++        QStringLiteral("Display/renderMode"),
++        QStringLiteral("Display/resolutionHeight"),
++        QStringLiteral("Display/resolutionWidth"),
++        QStringLiteral("Display/spellFilter"),
++        QStringLiteral("Display/terrainFilter"),
++        QStringLiteral("Display/texQuality"),
++        QStringLiteral("Display/tooltips"),
++        QStringLiteral("Display/unitShadows"),
++        QStringLiteral("Display/windowModeLockMouse"),
++        QStringLiteral("Display/windowStyle"),
++        QStringLiteral("Index/currentMainTabIndex"),
++        QStringLiteral("Index/currentSettingsTabIndex"),
++        QStringLiteral("Index/refreshRateIndex"),
++        QStringLiteral("Index/resolutionIndex"),
++        QStringLiteral("KeyModify/altEsc_Enabled"),
++        QStringLiteral("KeyModify/altF4_Enabled"),
++        QStringLiteral("KeyModify/altQ_Enabled"),
++        QStringLiteral("KeyModify/altTab_Enabled"),
++        QStringLiteral("KeyModify/ctrlEsc_Enabled"),
++        QStringLiteral("KeyModify/inventory_Enabled"),
++        QStringLiteral("KeyModify/inventory_Key_0"),
++        QStringLiteral("KeyModify/inventory_Key_1"),
++        QStringLiteral("KeyModify/inventory_Key_2"),
++        QStringLiteral("KeyModify/inventory_Key_3"),
++        QStringLiteral("KeyModify/inventory_Key_4"),
++        QStringLiteral("KeyModify/inventory_Key_5"),
++        QStringLiteral("KeyModify/keySchemeIndex"),
++        QStringLiteral("KeyModify/modifyKeyVersionIndex"),
++        QStringLiteral("KeyModify/skillPanel_Enabled"),
++        QStringLiteral("KeyModify/skillPanel_Key_0"),
++        QStringLiteral("KeyModify/skillPanel_Key_1"),
++        QStringLiteral("KeyModify/skillPanel_Key_2"),
++        QStringLiteral("KeyModify/skillPanel_Key_3"),
++        QStringLiteral("KeyModify/skillPanel_Key_4"),
++        QStringLiteral("KeyModify/skillPanel_Key_5"),
++        QStringLiteral("KeyModify/skillPanel_Key_6"),
++        QStringLiteral("KeyModify/skillPanel_Key_7"),
++        QStringLiteral("KeyModify/skill_Enabled"),
++        QStringLiteral("KeyModify/skill_Key_0"),
++        QStringLiteral("KeyModify/skill_Key_1"),
++        QStringLiteral("KeyModify/skill_Key_2"),
++        QStringLiteral("KeyModify/skill_Key_3"),
++        QStringLiteral("KeyModify/skill_Key_4"),
++        QStringLiteral("KeyModify/skill_Key_5"),
++        QStringLiteral("KeyModify/skill_Key_6"),
++        QStringLiteral("KeyModify/skill_Key_7"),
++        QStringLiteral("KeyModify/smartCast_Enabled"),
++        QStringLiteral("KeyModify/smartKey_Enabled"),
++        QStringLiteral("KeyModify/unit_Enabled"),
++        QStringLiteral("KeyModify/unit_Key_0"),
++        QStringLiteral("KeyModify/unit_Key_1"),
++        QStringLiteral("KeyModify/unit_Key_2"),
++        QStringLiteral("KeyModify/unit_Key_3"),
++        QStringLiteral("KeyModify/unit_Key_4"),
++        QStringLiteral("KeyModify/unit_Key_5"),
++        QStringLiteral("KeyModify/unit_Key_6"),
++        QStringLiteral("KeyModify/unit_Key_7"),
++        QStringLiteral("KeyModify/windows_Enabled"),
++        QStringLiteral("Path/GamePath"),
++        QStringLiteral("Path/ReplayPath"),
++        QStringLiteral("Replay/autoSaveReplay"),
++        QStringLiteral("Replay/maxReplaySpeed"),
++        QStringLiteral("Replay/maxSpeed"),
++        QStringLiteral("Replay/nameMode"),
++        QStringLiteral("Replay/openFolderAfterGame"),
++        QStringLiteral("Replay/saveIntervalMinutes"),
++        QStringLiteral("Replay/unlockMaxSpeed"),
++        QStringLiteral("Replay/unlockReplaySpeed"),
++        QStringLiteral("Updates/autoUpdateEnable"),
++        QStringLiteral("Updates/lastCheckDate"),
++    };
++    return kKeys;
++}
++
++QVariant SettingsManager::testGetSettingValue(const QString &group, const QString &prop)
++{
++    return getSettingValueByName(group, prop);
++}
++#endif // ENABLE_TEST_HOOKS
++
+ void SettingsManager::applyAllGameSettingToLauncherRegistry()
+ {
+     static const QString LOG_TAG = "settings_manager";
+diff --git a/managers/SettingsManager.h b/managers/SettingsManager.h
+index 6722e06..bf39b9b 100644
+--- a/managers/SettingsManager.h
++++ b/managers/SettingsManager.h
+@@ -308,6 +308,10 @@ public:
+     // Getters - Updates
+     bool autoUpdateEnable() const { return m_autoUpdateEnable; }
+     QString lastCheckDate() const { return m_lastCheckDate; }
++#ifdef ENABLE_TEST_HOOKS
++    QStringList testKnownSettingKeys() const;
++    QVariant testGetSettingValue(const QString &group, const QString &prop);
++#endif
+ 
+     // Getters - Advanced
+     QString gameVersion() const { return m_gameVersion; }

@@ -268,3 +268,89 @@ void SettingsManager::setFpsLimit(int v)
 5. 除 G2 外，日志文本、RemoteControl / IPC 命令与回复（新增的 `settingsdump` 除外）、`probe` 字段、协议字节、UI 全部没有变化。
 6. 交付文件、diff、转储、终端输出里不出现签名密钥与账号密码。
 7. 两个 worktree 已移除，`C:\War3Build\b4b` 已删除；两仓主工作区（含别人的 `hooker/*` 改动）与 War3Launcher `stash@{0}` 未被改动。
+
+
+---
+
+## 完成说明
+
+- **完成时间**：2026-12-11 03:02
+- **交付目录**：`D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\`
+- **基线核对**：`War3Bot main@06b133e`、`War3Launcher main@f54fa5d`（主工作区与 `stash@{0}` 均未改动）
+
+### 编译与验证结果
+1. **War3Bot**：
+   - `g1-bot-targeted-dispatch.diff`（基于 `06b133e`）：单独编译通过（0 error / 0 warning），`src/` 下 `this != targetClient` 守卫归零，22 个已替换信号无残留引用，仅 `handleStartWar3`（`botmanager.cpp:2301`）保留 `dispatchToClientOrAll` 空目标广播语义。
+   - `g2-bot-private-ip.diff`（叠在 G1 上）：编译通过（0 error / 0 warning）；独立测试程序 `tools/test_private_ip.cpp` 链接 `netaddress.cpp` 运行 **34 / 34 PASS**，四列对照表已写入 `PRIVATE-IP.md`。
+   - 从 `06b133e` 重置后按 `g1 → g2` 顺序 `git apply` 全部零错误通过。
+2. **War3Launcher**：
+   - `g4a-launcher-settingsdump.diff`（基于 `f54fa5d`，仅 `#ifdef ENABLE_TEST_HOOKS`）：`ENABLE_TEST_HOOKS=ON` 编译通过（0 error / 0 新增 warning）。
+   - `g3-launcher-setters.diff`（叠在 G4a 上）：合并 55 个 setter（39 纯样板 + 16 复用 `applySetting` 的夹取/后置副作用 setter），`ENABLE_TEST_HOOKS=ON` 编译通过（0 error / 0 新增 warning）。
+   - `g4b-launcher-setting-lookup.diff`（叠在 G3 上）：106 键表驱动 `getSettingValueByName` + `testKnownSettingKeys()` 同源，`ENABLE_TEST_HOOKS=ON` 编译通过；删除 ON 构建目录后全量 `ENABLE_TEST_HOOKS=OFF` 编译通过（141/141，0 error / 0 新增 warning），扫描 OFF 产物 `War3Launcher.exe` 确认 `settingsdump` 为 `ASCII=0 UTF-16LE=0`。
+   - 从 `f54fa5d` 重置后按 `g4a → g3 → g4b` 顺序 `git apply` 全部零错误通过。
+3. **敏感信息审计**：全部交付文件扫描密钥/密码命中数为 **0**。
+
+### 未合并项摘要
+- **G1**：保留 `BotManager::controlPortChanged` 与 `War3Bot` 5 个日志开关广播信号（均为真正的全量广播，无 `targetClient` 守卫）。
+- **G2**：`War3Launcher::NetworkManager::isPrivateOrLocalIp` 按要求未改，仅在 `PRIVATE-IP.md` 与 `DESIGN.md` 对照说明差异。
+- **G3**：26 个 `EXTRA` setter 保持原样（12 个 `emit` 前写 `SharedData` 的显示开关、2 个带 float 阈值/IPC 的 setter、2 个在 `emit` 与 `saveRequest` 之间同步共享内存的录像倍率 setter、10 个含自定义归一化/翻译/路径/方案切换逻辑的 setter）。
+- **G4**：`saveRequest` vs `getSettingValueByName` 对比发现 `Chat/translateSendInterval`（`SettingsManager.cpp:2272`）在 `saveRequest` 中存在但缺失于 `getSettingValueByName`，按要求仅在 `DESIGN.md` 报告、未修改。
+
+### 偏离说明
+- 无偏离；所有补丁、文档与测试程序均严格按任务要求分层交付。
+
+### 清理确认
+- `C:\War3Build\b4b\War3Bot`、`C:\War3Build\b4b\War3Launcher` 两个 worktree 已移除，`C:\War3Build\b4b` 已彻底删除（`Test-Path C:\War3Build\b4b` = `False`，C: 剩余 `9.83 GB`）。
+- `War3Bot` 主工作区干净，`War3Launcher` 主工作区（含已有 `hooker/*` 未提交修改）与 `stash@{0}` 完好未动。
+
+### 落盘文件清单（`Get-ChildItem -Recurse` 原样输出）
+```text
+FullName                                                                               Length
+--------                                                                               ------
+D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\DESIGN.md                         39125
+D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\g1-bot-targeted-dispatch.diff     55662
+D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\g2-bot-private-ip.diff             9120
+D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\g3-launcher-setters.diff          23118
+D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\g4a-launcher-settingsdump.diff    12149
+D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\g4b-launcher-setting-lookup.diff  30917
+D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\PRIVATE-IP.md                      3259
+D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\README.md                         11008
+D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\tools\test_private_ip.cpp          6963
+```
+
+## Claude 复审（2026-12-11，Claude Opus 5.5）
+
+基线 War3Bot `06b133e` / War3Launcher `f54fa5d`。交付物已落盘（9 个文件，与完成说明一致）。
+
+### 结论
+
+**通过**，没有需要修改的地方。5 个 diff 可以按 README 顺序应用。
+
+### 复核结果
+
+| 项 | 方法 | 结果 |
+|---|---|---|
+| 补丁应用 | C: 上 sparse worktree 顺序 `git apply` g1→g2、g4a→g3→g4b | 全部干净 |
+| 编译 | War3Bot 全叠；Launcher 全叠 ON；Launcher 只叠 G4a | 0 错误；Bot 0 告警；Launcher 只有 `AiControlManager.cpp` 2 条旧告警 |
+| G1 覆盖 | 原代码 27 个 `emit` 点与新代码 27 处 `dispatchToClient` / `dispatchToClientOrAll` 一一对应；`this != targetClient` 为 0；删掉的 22 个信号再无引用（`botmanager.cpp` 一处残留在注释块里） | 完整 |
+| G1 空目标 | 逐个回原代码核对 G1 表里的判空依据（`checkBotClient`、`if (bot && bot->client)` 等） | 全部属实；唯一没判空的 `handleStartWar3` 用 `dispatchToClientOrAll` 保持广播 |
+| G1 派发辅助 | `invokeMethod(target, functor, QueuedConnection)` + `QPointer` 防析构，参数按值捕获；与原排队信号一样从同一发送线程按序投递到目标线程 | 正确 |
+| G2 判定 | 编译运行 `tools/test_private_ip.cpp` | **34/34**，与 `PRIVATE-IP.md` 一致；测试里的旧实现只是去注释重排，逻辑与原文逐行相同 |
+| G2 实机 | 补丁版 War3Bot 本地模式启动 | `沿用已配置 control_addr: 172.16.0.4`，与预期一致 |
+| G3 setter | 脚本把每个 `applySetting(...)` 展开成等价旧代码，与 diff 删除的行逐行比对（`!=` 与 `== return` 两种写法都认） | **55/55** 完全等价 |
+| G4b 查询表 | 脚本解析旧 if 链（含 `*_Key_N` 分支）与新表 | 105 个键表达式逐个相同；`Bot/name` 的"自定义→Custom"保留 |
+| G3/G4 实机 | 同一 ini，G4a 版与全叠版 Launcher 各 `settingsdump` 一次 | 两次都 `OK ... 106`，**逐行相同** |
+| 回归 | 补丁版 War3Bot + 补丁版 Launcher | StateRefactor **83/83**、Batch3b **31/31**、Batch2Concurrency **32/32**、RoomFlow **6/6**、ProtocolSync **2/2**；`Start-AiGame.ps1 -Hero cm -NoLock` 读图 25 s、英雄就位并执行移动，无「玩家接管」 |
+
+- StateRefactor 第一次跑是 79/83：同一时间有人在 War3Bot「测试项目」页手动跑了 RoomFlow（03:48:34–03:49:19），它建的 `RC_1_408` 房间把 Launcher 拉了进去，4 条失败全部落在这段时间。单独重跑 83/83。
+- `settingsdump` 按任务要求屏蔽名字里含 `key` 的项，所以 30 多个快捷键值在转储里是 `<redacted>`；这些键靠上面的静态比对覆盖。
+
+### 遗留（不在本批）
+
+1. **现有 bug**：`setTranslateSendInterval` 调 `saveRequest("Chat/translateSendInterval")`，但查询表里没有这个键，所以这个设置从来写不进 ini。修法是在表里加一行。
+2. War3Launcher 的 `isPrivateOrLocalIp` 与 War3Bot 新语义仍不同（主机名、`::ffff:` 映射），是否跟进由用户决定。
+3. 旧的 `*_Key_` 前缀分支对 `inventory_Key_abc` 这类非法后缀会返回 `_Key_0`，新表返回空；调用方只传 `saveRequest` 的精确键，没有实际影响。
+
+### 清理
+
+`C:\War3Build\r4b` 已删除；`C:\War3Run` 的 War3Launcher / War3Bot 已换回测试前的 exe（哈希一致），War3Bot 已按原方式（`--ai-autostart`）重新启动；用户自己开的 Launcher 测试前已由用户关闭，未重启。三个仓工作区与 War3Launcher `stash@{0}` 未改动，本次复审没有 commit。

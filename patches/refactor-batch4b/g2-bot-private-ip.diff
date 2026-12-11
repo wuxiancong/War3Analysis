@@ -1,0 +1,232 @@
+diff --git a/include/client.h b/include/client.h
+index c82a42c..4275f04 100644
+--- a/include/client.h
++++ b/include/client.h
+@@ -598,7 +598,6 @@ public:
+   quint16 getListenPort(bool needLog = true);                                                                                                                                                                   // 获取控制监听端口
+   quint32 ipToUint32(const QString &ipAddress);                                                                                                                                                                 // IP 转 uint32
+   quint32 ipToUint32(const QHostAddress &address);                                                                                                                                                              // IP 转 uint32
+-  bool isPrivateOrLocalIp(const QString &ipString);                                                                                                                                                             // 判断是否为局域网/私有 IP
+   Q_INVOKABLE bool disconnectPlayerByPid(quint8 pid);                                                                                                                                                           // 断开指定 PID 玩家
+   void writeIpToStreamWithLog(QDataStream &out, const QHostAddress &ip);                                                                                                                                        // IP 地址写入流
+   Q_INVOKABLE bool disconnectPlayerByUserName(const QString &userName);                                                                                                                                         // 断开指定用户名玩家
+diff --git a/include/netaddress.h b/include/netaddress.h
+new file mode 100644
+index 0000000..6eb4ad5
+--- /dev/null
++++ b/include/netaddress.h
+@@ -0,0 +1,20 @@
++#ifndef NETADDRESS_H
++#define NETADDRESS_H
++
++#include <QString>
++
++/**
++ * @brief Unified private / loopback / link-local IP check for War3Bot.
++ *
++ * Semantics (Batch 4b G2):
++ *  - Empty string, hostname (e.g. bot.example.com, localhost), or invalid IP text -> false
++ *  - Loopback (127.0.0.0/8, ::1) -> true
++ *  - RFC1918 (10/8, 172.16/12, 192.168/16) & APIPA (169.254/16) -> true
++ *  - CGNAT (100.64/10), 0.0.0.0, other public IPv4 -> false
++ *  - IPv6 link-local (fe80::/10) & ULA (fc00::/7) -> true
++ *  - IPv4-mapped IPv6 (::ffff:a.b.c.d) -> evaluated by inner IPv4 address
++ *  - Other public IPv6 -> false
++ */
++bool isPrivateOrLocalIp(const QString &ipString);
++
++#endif // NETADDRESS_H
+diff --git a/src/client.cpp b/src/client.cpp
+index 26a3437..e8ba8d8 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -1,4 +1,5 @@
+ #include "client.h"
++#include "netaddress.h"
+ #include "war3bot.h"
+ #include "bnethash.h"
+ #include "bnetsrp3.h"
+@@ -6485,61 +6486,6 @@ quint16 Client::getListenPort(bool needLog)
+     return 0;
+ }
+ 
+-bool Client::isPrivateOrLocalIp(const QString &ipString)
+-{
+-    QHostAddress hostAddress(ipString);
+-
+-    // 1. 过滤无效 IP
+-    if (hostAddress.isNull()) {
+-        return false;
+-    }
+-
+-    // 2. 检查是否为回环地址 (127.0.0.1 或 IPv6 的 ::1)
+-    if (hostAddress.isLoopback()) {
+-        return true;
+-    }
+-
+-    // 3. 提取 IPv4 地址数值进行位运算匹配
+-    if (hostAddress.protocol() == QAbstractSocket::IPv4Protocol)
+-    {
+-        quint32 ip = hostAddress.toIPv4Address();
+-
+-        // 匹配 10.0.0.0 ~ 10.255.255.255 (A类局域网: 10.0.0.0/8)
+-        if ((ip & 0xFF000000) == 0x0A000000) {
+-            return true;
+-        }
+-
+-        // 匹配 172.16.0.0 ~ 172.31.255.255 (B类局域网: 172.16.0.0/12)
+-        if ((ip & 0xFFF00000) == 0xAC100000) {
+-            return true;
+-        }
+-
+-        // 匹配 192.168.0.0 ~ 192.168.255.255 (C类局域网: 192.168.0.0/16)
+-        if ((ip & 0xFFFF0000) == 0xC0A80000) {
+-            return true;
+-        }
+-
+-        // 匹配 169.254.0.0 ~ 169.254.255.255 (APIPA 本地链路地址: 169.254.0.0/16)
+-        // 这是系统在 DHCP 失败时自动分配的地址，也属于无法路由到公网的私有地址
+-        if ((ip & 0xFFFF0000) == 0xA9FE0000) {
+-            return true;
+-        }
+-    }
+-    else if (hostAddress.protocol() == QAbstractSocket::IPv6Protocol)
+-    {
+-        QString ipv6Str = hostAddress.toString().toLower();
+-        // IPv6 唯一本地地址 (fc00::/7) 和 本地链路地址 (fe80::/10)
+-        if (ipv6Str.startsWith("fc") || ipv6Str.startsWith("fd") ||
+-                ipv6Str.startsWith("fe8") || ipv6Str.startsWith("fe9") ||
+-                ipv6Str.startsWith("fea") || ipv6Str.startsWith("feb")) {
+-            return true;
+-        }
+-    }
+-
+-    // 如果以上都不满足，说明是公网 IP
+-    return false;
+-}
+-
+ bool Client::isBlackListedPort(quint16 port)
+ {
+     static const QSet<quint16> blacklist = {
+diff --git a/src/main.cpp b/src/main.cpp
+index f35ad74..7c39d9f 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1,6 +1,7 @@
+ #include "logger.h"
+ #include "client.h"
+ #include "war3bot.h"
++#include "netaddress.h"
+ #include "uiremoteops.h"
+ #include "dbadminprovider.h"
+ #include "testresultsprovider.h"
+@@ -84,20 +85,6 @@ static void qtMessageToLogger(QtMsgType type, const QMessageLogContext &context,
+     }
+ }
+ 
+-// === 判断是否为私有/局域网/回环 IP ===
+-bool isPrivateOrLocalIpAddress(const QString &ipString) {
+-    QHostAddress addr(ipString);
+-    if (addr.isNull() || addr.isLoopback()) return true;
+-    if (addr.protocol() == QAbstractSocket::IPv4Protocol) {
+-        quint32 ip = addr.toIPv4Address();
+-        if ((ip & 0xFF000000) == 0x0A000000) return true; // 10.0.0.0/8
+-        if ((ip & 0xFFF00000) == 0xAC100000) return true; // 172.16.0.0/12
+-        if ((ip & 0xFFFF0000) == 0xC0A80000) return true; // 192.168.0.0/16
+-        if ((ip & 0xFFFF0000) == 0xA9FE0000) return true; // 169.254.0.0/16
+-    }
+-    return false;
+-}
+-
+ // === 获取物理网卡局域网 IPv4 (支持物理网卡优先及虚拟机网卡适配) ===
+ QString getPrimaryLocalIPv4() {
+     QStringList physicalCandidates;
+@@ -195,7 +182,7 @@ void resolveAndSyncControlAddr(const QString &iniPath) {
+         if (!configuredAddr.isEmpty()
+             && configuredAddr != QStringLiteral("127.0.0.1")
+             && !configuredAddr.startsWith(QStringLiteral("127."))
+-            && isPrivateOrLocalIpAddress(configuredAddr)
++            && isPrivateOrLocalIp(configuredAddr)
+             && !preferDetectedPhysical) {
+             LOG_APP_RUN("│   ├─ 🏠 运行模式: 本地测试 (is_local = true)");
+             LOG_APP_RUN(QString("│   └─ ✅ 沿用已配置 control_addr: %1").arg(configuredAddr));
+@@ -221,7 +208,7 @@ void resolveAndSyncControlAddr(const QString &iniPath) {
+     // -------------------------------------------------------------
+     // 情况 2: 已配置好有效的公网 IP (非 127.0.0.1 / 非局域网 IP)
+     // -------------------------------------------------------------
+-    if (!configuredAddr.isEmpty() && !isPrivateOrLocalIpAddress(configuredAddr)) {
++    if (!configuredAddr.isEmpty() && !isPrivateOrLocalIp(configuredAddr)) {
+         LOG_APP_RUN("│   ├─ 🌐 运行模式: 公网运营 (is_local = false)");
+         LOG_APP_RUN(QString("│   └─ ✅ 命中既有公网配置: %1 (跳过外网探测)").arg(configuredAddr));
+         return;
+diff --git a/src/netaddress.cpp b/src/netaddress.cpp
+new file mode 100644
+index 0000000..1cf04fd
+--- /dev/null
++++ b/src/netaddress.cpp
+@@ -0,0 +1,65 @@
++#include "netaddress.h"
++
++#include <QAbstractSocket>
++#include <QHostAddress>
++
++namespace {
++
++bool isPrivateOrLocalIPv4(quint32 ip)
++{
++    // 127.0.0.0/8 loopback
++    if ((ip & 0xFF000000u) == 0x7F000000u) {
++        return true;
++    }
++    // 10.0.0.0/8 RFC1918
++    if ((ip & 0xFF000000u) == 0x0A000000u) {
++        return true;
++    }
++    // 172.16.0.0/12 RFC1918
++    if ((ip & 0xFFF00000u) == 0xAC100000u) {
++        return true;
++    }
++    // 192.168.0.0/16 RFC1918
++    if ((ip & 0xFFFF0000u) == 0xC0A80000u) {
++        return true;
++    }
++    // 169.254.0.0/16 APIPA link-local
++    if ((ip & 0xFFFF0000u) == 0xA9FE0000u) {
++        return true;
++    }
++    return false;
++}
++
++} // namespace
++
++bool isPrivateOrLocalIp(const QString &ipString)
++{
++    QHostAddress addr(ipString.trimmed());
++    if (addr.isNull()) {
++        return false;
++    }
++
++    if (addr.isLoopback()) {
++        return true;
++    }
++
++    bool isIpv4 = false;
++    const quint32 ipv4 = addr.toIPv4Address(&isIpv4);
++    if (isIpv4) {
++        return isPrivateOrLocalIPv4(ipv4);
++    }
++
++    if (addr.protocol() == QAbstractSocket::IPv6Protocol) {
++        const Q_IPV6ADDR bytes = addr.toIPv6Address();
++        // ULA fc00::/7 (0xFC..0xFD)
++        if ((bytes[0] & 0xFEu) == 0xFCu) {
++            return true;
++        }
++        // Link-local fe80::/10 (0xFE80..0xFEBF)
++        if (bytes[0] == 0xFEu && (bytes[1] & 0xC0u) == 0x80u) {
++            return true;
++        }
++    }
++
++    return false;
++}
