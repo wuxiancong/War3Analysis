@@ -1,0 +1,633 @@
+diff --git a/include/anticheatmonitor.h b/include/anticheatmonitor.h
+index 2beab1f..b349954 100644
+--- a/include/anticheatmonitor.h
++++ b/include/anticheatmonitor.h
+@@ -20,6 +20,7 @@
+ 
+ #include <QHash>
+ #include <QJsonArray>
++#include "timeouts.h"
+ #include <QObject>
+ #include <QQueue>
+ #include <QSet>
+@@ -55,7 +56,7 @@ public:
+     struct Config {
+         bool enabled              = true;   // 总开关
+         bool enforceWinnerVote    = true;   // 是否强制胜负信号投票（false = 兼容旧逻辑，首票即结算）
+-        int  winnerVoteTimeoutMs  = 8000;   // 投票窗口（首票到达后开始计时）
++        int  winnerVoteTimeoutMs  = BotTimeouts::ANTICHEAT_WINNER_VOTE_TIMEOUT_MS;   // 投票窗口（首票到达后开始计时）
+         int  winnerMinVotes       = 2;      // 多人局最少同意票数
+         int  orderApmLimit        = 600;    // 每分钟指令（0x10~0x14）上限
+         int  apmSustainMinutes    = 2;      // 连续超限分钟数才命中
+diff --git a/include/botconfig.h b/include/botconfig.h
+index 711e88f..7cf58cc 100644
+--- a/include/botconfig.h
++++ b/include/botconfig.h
+@@ -5,6 +5,7 @@
+ #include <QtGlobal>
+ 
+ #include "protocol.h"
++#include "timeouts.h"
+ 
+ namespace BotConfig {
+ 
+@@ -47,7 +48,7 @@ struct AiControlSettings {
+ struct AntiCheatSettings {
+     bool enabled = true;
+     bool enforceWinnerVote = true;
+-    int winnerVoteTimeoutMs = 8000;
++    int winnerVoteTimeoutMs = BotTimeouts::ANTICHEAT_WINNER_VOTE_TIMEOUT_MS;
+     int winnerMinVotes = 2;
+     int orderApmLimit = 600;
+ };
+diff --git a/include/botmanager.h b/include/botmanager.h
+index c4aa8bb..5b5059d 100644
+--- a/include/botmanager.h
++++ b/include/botmanager.h
+@@ -15,6 +15,7 @@
+ #include "bot.h"
+ #include "client.h"
+ #include "netmanager.h"
++#include "timeouts.h"
+ 
+ enum CommandFlag : quint8 {
+     Flag_Unknown                = 0,
+@@ -155,7 +156,7 @@ public:
+         QString        assignedThreadCode;
+         quint32        osThreadId = 0;
+         // 主线程过渡态（消除主线程发命令到工作线程确认快照之间的 7 类逻辑竞态）
+-        static constexpr quint64 PENDING_COMMAND_TIMEOUT_MS = 15000;
++        static constexpr quint64 PENDING_COMMAND_TIMEOUT_MS = BotTimeouts::BOT_PENDING_COMMAND_TIMEOUT_MS;
+         PendingCommand pendingCommand = PendingCommand::None;
+         quint64        pendingCommandTimeMs = 0;
+         quint16        pendingCommandGen = 0;
+@@ -418,7 +419,7 @@ private:
+     QHash<quint32, QuarantinedBotInfo>      m_quarantinedBots;            // 永久失败/持续超时被隔离的 Bot（不计入在途容量）
+     QHash<quint32, qint64>                  m_droppedTimerStartMs;        // 风暴保护解除后的掉线计时起点
+     QHash<quint32, BotMirror>               m_botMirrors;                 // 主线程独占 BotMirror 表（按 botId 索引）
+-    static constexpr qint64                 DROPPED_QUARANTINE_TIMEOUT_MS = 5 * 60 * 1000; // 5 分钟持续重连失败上限
++    static constexpr qint64                 DROPPED_QUARANTINE_TIMEOUT_MS = BotTimeouts::DROPPED_QUARANTINE_TIMEOUT_MS; // 5 分钟持续重连失败上限
+ 
+     int                                     m_currentFileIndex            = 0;
+     quint32                                 m_currentAccountIndex         = 0;
+diff --git a/include/netmanager.h b/include/netmanager.h
+index d34da45..82bdec0 100644
+--- a/include/netmanager.h
++++ b/include/netmanager.h
+@@ -172,7 +172,9 @@ public:
+     bool setPlayerState(const QString &clientId, PlayerState playerState,
+                         const QString &roomName = QString(),
+                         const QString &hostName = QString());
+-    bool lockPlayerCreating(const QString &clientId, quint64 cooldownMs = 2000, quint64 timeoutMs = 12000);
++    bool lockPlayerCreating(const QString &clientId,
++                            quint64 cooldownMs = Protocol::HOST_CREATE_COOLDOWN_MS,
++                            quint64 timeoutMs = Protocol::TASK_CREATE_TIMEOUT_MS);
+ 
+ signals:
+     void serverStopped();
+@@ -264,9 +266,9 @@ private:
+     // 基础状态与配置
+     bool m_isRunning = false;
+     bool m_enableBroadcast = false;
+-    int m_cleanupInterval = 20000;
+-    int m_broadcastInterval = 10000;
+-    quint64 m_peerTimeout = 60000;
++    int m_cleanupInterval = Protocol::DEFAULT_CLEANUP_INTERVAL_MS;
++    int m_broadcastInterval = Protocol::DEFAULT_BROADCAST_INTERVAL_MS;
++    quint64 m_peerTimeout = Protocol::DEFAULT_PEER_TIMEOUT_MS;
+     quint64 m_controlPort = Protocol::DEFAULT_BOT_CONTROL_PORT;
+     quint64 m_broadcastPort = Protocol::DEFAULT_BNET_PORT;
+     QString m_configPath;
+diff --git a/include/protocol.h b/include/protocol.h
+index 5c7ffc7..42f25f6 100644
+--- a/include/protocol.h
++++ b/include/protocol.h
+@@ -565,6 +565,18 @@ constexpr quint16 DEFAULT_BOT_HOST_PORT_START = 6113; // War3Bot 建房随机监
+ constexpr quint16 DEFAULT_BOT_CONTROL_PORT    = 6116; // War3Bot 控制服务默认 TCP/UDP 端口
+ constexpr quint16 DEFAULT_REMOTE_CONTROL_PORT = 6120; // War3Launcher RemoteControl 本地默认端口
+ 
++// ==================== 协议级超时与心跳常量 (ms) ====================
++constexpr quint64 DEFAULT_PEER_TIMEOUT_MS         = 60000; // 会话无心跳超时清理阈值
++constexpr int     DEFAULT_CLEANUP_INTERVAL_MS     = 20000; // 僵尸会话清理定时周期
++constexpr int     DEFAULT_BROADCAST_INTERVAL_MS   = 10000; // 局域网服务器发现广播周期
++constexpr int     UDP_HEARTBEAT_INTERVAL_MS       = 5000;  // 客户端 UDP 心跳周期
++constexpr int     TCP_HEARTBEAT_INTERVAL_MS       = 15000; // 客户端 TCP 心跳周期
++constexpr quint64 TASK_CREATE_TIMEOUT_MS          = 12000; // 建房任务 / 建房锁超时上限
++constexpr quint64 HOST_JOIN_TIMEOUT_MS            = 10000; // 房主进房 / 建房前端安全超时
++constexpr quint64 HOST_CREATE_COOLDOWN_MS         = 2000;  // 玩家连续建房防抖冷却
++constexpr int     MATCH_JOIN_TIMEOUT_MS           = 60000; // 匹配分配后进房超时
++constexpr int     MATCH_DECLINE_COOLDOWN_MS       = 30000; // 匹配拒绝/超时冷却
++
+ }
+ 
+ using namespace Protocol;
+diff --git a/include/timeouts.h b/include/timeouts.h
+new file mode 100644
+index 0000000..15ed5ca
+--- /dev/null
++++ b/include/timeouts.h
+@@ -0,0 +1,51 @@
++#ifndef TIMEOUTS_H
++#define TIMEOUTS_H
++
++#include <QtGlobal>
++
++namespace BotTimeouts {
++
++// ==================== 周期巡检与状态刷新 (ms) ====================
++constexpr int     PERIODIC_CHECK_INTERVAL_MS         = 1000;   // BotManager 1s 周期巡检 / UI 刷新 / 停止倒计时
++constexpr int     MATCH_TICK_INTERVAL_MS             = 1000;   // MatchManager 匹配调度 1s tick
++constexpr int     COUNTDOWN_TICK_INTERVAL_MS         = 1000;   // 房间解散 / 保护期 / 开局倒计时 / 大厅 ping 1s tick
++constexpr int     GAME_PING_INTERVAL_MS              = 2000;   // 对局中游戏内 ping 周期
++constexpr qint64  GAME_PING_PROBE_TIMEOUT_MS         = 10000;  // 游戏内 ping 探测超时
++constexpr qint64  GAME_PING_STALE_TIMEOUT_MS         = 10000;  // 游戏内 ping 样本过期阈值
++constexpr qint64  PING_LOG_THROTTLE_MS               = 5000;   // ping 日志打印节流间隔
++
++// ==================== Bot 生命周期与房间超时 (ms) ====================
++constexpr quint64 BOT_CREATING_STALE_TIMEOUT_MS      = 15000;  // BotManager::acquireIdleBot 建房卡死回收阈值
++constexpr quint64 BOT_FINISHING_STALE_TIMEOUT_MS     = 20000;  // BotManager::acquireIdleBot 结束态卡死回收阈值
++constexpr quint64 BOT_PENDING_COMMAND_TIMEOUT_MS     = 15000;  // BotMirror 待决指令超时
++constexpr quint64 BOT_COOLING_DOWN_MS                = 10000;  // 房间结束后入池缓冲冷却
++constexpr quint64 BNET_KEEP_ALIVE_INTERVAL_MS        = 60000;  // 战网 SID_NULL 保活周期
++constexpr qint64  DROPPED_QUARANTINE_TIMEOUT_MS      = 5 * 60 * 1000; // 5 分钟断线 Bot 隔离回收上限
++constexpr qint64  MASS_DISCONNECT_ALERT_COOLDOWN_MS  = 20000;  // 大规模断线告警抑制冷却
++constexpr int     TEMP_REGISTER_TIMEOUT_MS           = 5000;   // 临时账号批量注册单步超时
++
++// ==================== 玩家与游戏内超时/冷却 (ms) ====================
++constexpr quint64 DEFAULT_COMMAND_COOLDOWN_MS        = 1000;   // 默认聊天指令冷却
++constexpr int     HOST_REJOIN_COOLDOWN_MS            = 1500;   // 房主重连冷却
++constexpr int     PLAYER_REJOIN_COOLDOWN_MS          = 500;    // 普通玩家重连冷却
++constexpr qint64  MAP_COMMAND_GRACE_WINDOW_MS        = 30000;  // 地图指令生效窗口
++constexpr qint64  PLAYER_JOIN_GRACE_PERIOD_MS        = 10000;  // 玩家刚进房宽限期
++constexpr qint64  PLAYER_DOWNLOAD_TIMEOUT_MS         = 60000;  // 地图下载超时
++constexpr qint64  PLAYER_LOBBY_IDLE_TIMEOUT_MS       = 10000;  // 大厅无响应超时
++constexpr qint64  PLAYER_REAL_AFK_TIMEOUT_MS         = 300000; // 对局内 5 分钟挂机判定
++constexpr qint64  LATENCY_NOTICE_DEBOUNCE_MS         = 1500;   // 延迟通知防抖窗口
++constexpr qint64  DOTA_EVENT_DEDUP_WINDOW_MS         = 1500;   // DotA 击杀/事件去重窗口
++constexpr int     ANTICHEAT_WINNER_VOTE_TIMEOUT_MS   = 8000;   // 反作弊胜负投票默认窗口
++
++// ==================== 网络探测与辅助定时 (ms) ====================
++constexpr int     PUBLIC_IP_PROBE_STARTUP_TIMEOUT_MS = 3500;   // main.cpp 启动期公网 IP 探测超时
++constexpr int     PUBLIC_IP_PROBE_UI_TIMEOUT_MS      = 4000;   // War3Bot 异步公网 IP 探测超时
++constexpr int     PUBLIC_IP_PROBE_CLIENT_TIMEOUT_MS  = 5000;   // Client 异步公网 IP 探测超时
++constexpr int     PORT_KILL_WAIT_TIMEOUT_MS          = 5000;   // killProcessOnPort 进程等待超时
++constexpr qint64  GAME_DATA_CACHE_STALE_MS           = 60000;  // NetManager 房间缓存过期阈值
++constexpr int     TEST_RESULTS_DEBOUNCE_MS           = 500;    // TestResultsProvider 文件监听防抖
++constexpr int     MAP_PART_RETRY_DELAY_MS            = 300;    // 地图分片/延迟发送间隔
++
++} // namespace BotTimeouts
++
++#endif // TIMEOUTS_H
+diff --git a/src/botconfig.cpp b/src/botconfig.cpp
+index e6bce45..fb0a548 100644
+--- a/src/botconfig.cpp
++++ b/src/botconfig.cpp
+@@ -210,17 +210,17 @@ bool serverEnableBroadcast(const QString &configPath, bool *outFound)
+ 
+ int serverBroadcastInterval(const QString &configPath, bool *outFound)
+ {
+-    return readWithFound(configPath, QStringLiteral("server/broadcast_interval"), 10000, outFound).toInt();
++    return readWithFound(configPath, QStringLiteral("server/broadcast_interval"), Protocol::DEFAULT_BROADCAST_INTERVAL_MS, outFound).toInt();
+ }
+ 
+ quint64 serverPeerTimeout(const QString &configPath, bool *outFound)
+ {
+-    return readWithFound(configPath, QStringLiteral("server/peer_timeout"), 60000, outFound).toULongLong();
++    return readWithFound(configPath, QStringLiteral("server/peer_timeout"), Protocol::DEFAULT_PEER_TIMEOUT_MS, outFound).toULongLong();
+ }
+ 
+ int serverCleanupInterval(const QString &configPath, bool *outFound)
+ {
+-    return readWithFound(configPath, QStringLiteral("server/cleanup_interval"), 20000, outFound).toInt();
++    return readWithFound(configPath, QStringLiteral("server/cleanup_interval"), Protocol::DEFAULT_CLEANUP_INTERVAL_MS, outFound).toInt();
+ }
+ 
+ bool serverAllowDuplicateHwid(const QString &configPath, bool *outFound)
+@@ -448,7 +448,7 @@ AntiCheatSettings loadAntiCheatSettings(const QString &configPath)
+     AntiCheatSettings s;
+     s.enabled = settings.value(QStringLiteral("enabled"), true).toBool();
+     s.enforceWinnerVote = settings.value(QStringLiteral("enforce_winner_vote"), true).toBool();
+-    s.winnerVoteTimeoutMs = settings.value(QStringLiteral("winner_vote_timeout_ms"), 8000).toInt();
++    s.winnerVoteTimeoutMs = settings.value(QStringLiteral("winner_vote_timeout_ms"), BotTimeouts::ANTICHEAT_WINNER_VOTE_TIMEOUT_MS).toInt();
+     s.winnerMinVotes = settings.value(QStringLiteral("winner_min_votes"), 2).toInt();
+     s.orderApmLimit = settings.value(QStringLiteral("order_apm_limit"), 600).toInt();
+ 
+diff --git a/src/botmanager.cpp b/src/botmanager.cpp
+index 9393b2d..878ee41 100644
+--- a/src/botmanager.cpp
++++ b/src/botmanager.cpp
+@@ -160,7 +160,7 @@ BotManager::BotManager(QObject *parent) : QObject(parent)
+ 
+     QTimer *botPeriodicCheckTimer = new QTimer(this);
+     connect(botPeriodicCheckTimer, &QTimer::timeout, this, &BotManager::onBotPeriodicCheck);
+-    botPeriodicCheckTimer->start(1000);
++    botPeriodicCheckTimer->start(BotTimeouts::PERIODIC_CHECK_INTERVAL_MS);
+ 
+     if (NetManager::instance()) {
+         bool ok = connect(NetManager::instance(), &NetManager::roomPingReceived, this, &BotManager::onBotRoomPingReceived);
+@@ -1783,7 +1783,7 @@ bool BotManager::isGhostBot(QPointer<Bot> bot, quint64 now) const
+     // 4. Creating（创建中）超时幽灵（超过 15 秒仍未完成建房）
+     if (m.state == BotState::Creating) {
+         quint64 createStartTime = m.hasPendingTask ? m.pendingTaskRequestTime : m.createTime;
+-        const quint64 CREATING_TIMEOUT_MS = 15000;
++        const quint64 CREATING_TIMEOUT_MS = BotTimeouts::BOT_CREATING_STALE_TIMEOUT_MS;
+ 
+         if (createStartTime > 0 && now >= createStartTime && (now - createStartTime > CREATING_TIMEOUT_MS)) {
+             return true;
+@@ -1792,7 +1792,7 @@ bool BotManager::isGhostBot(QPointer<Bot> bot, quint64 now) const
+ 
+     // 5. Finishing（解散中）超时幽灵（超过 20 秒仍未完成清理）
+     if (m.state == BotState::Finishing && !m.hasPendingTask) {
+-        const quint64 FINISHING_TIMEOUT_MS = 20000;
++        const quint64 FINISHING_TIMEOUT_MS = BotTimeouts::BOT_FINISHING_STALE_TIMEOUT_MS;
+         if (m.finishingStartTime > 0 && now >= m.finishingStartTime && (now - m.finishingStartTime > FINISHING_TIMEOUT_MS)) {
+             return true;
+         }
+@@ -3966,7 +3966,7 @@ void BotManager::onBotSocketError(QPointer<Bot> bot, const QAbstractSocket::Sock
+     // 检测是否发生短时间内大量断开或空闲机器人全军覆没
+     qint64 now = QDateTime::currentMSecsSinceEpoch();
+     const qint64 TIME_WINDOW_MS = 3000;         // 3 秒时间窗口
+-    const qint64 ALERT_COOLDOWN_MS = 20000;     // 告警抑制期 20 秒 (防止一秒内弹窗十次)
++    const qint64 ALERT_COOLDOWN_MS = BotTimeouts::MASS_DISCONNECT_ALERT_COOLDOWN_MS;     // 告警抑制期 20 秒 (防止一秒内弹窗十次)
+     const int DISCONNECT_THRESHOLD = 3;         // 3 秒内断开 >= 3 台即视为异常突发
+ 
+     // 只有"原本在线（已连上战网）"的 Bot 掉线才计入：bnetd 宕机期间的重连失败（Connecting/Disconnected）不重复计数，
+@@ -4784,10 +4784,10 @@ void BotManager::onBotCommandReceived(const QString &clientId, const QString &us
+ void BotManager::onBotPeriodicCheck()
+ {
+     quint64 now = QDateTime::currentMSecsSinceEpoch();
+-    const quint64 TASK_TIMEOUT_MS      = 12000; // 12秒创建超时
+-    const quint64 HOST_JOIN_TIMEOUT_MS = 10000; // 10秒进房超时
+-    const quint64 COOLING_DOWN_MS      = 10000; // 10秒入池缓冲
+-    const quint64 KEEP_ALIVE_INTERVAL  = 60000; // 60秒保活周期
++    const quint64 TASK_TIMEOUT_MS      = Protocol::TASK_CREATE_TIMEOUT_MS; // 12秒创建超时
++    const quint64 HOST_JOIN_TIMEOUT_MS = Protocol::HOST_JOIN_TIMEOUT_MS;   // 10秒进房超时
++    const quint64 COOLING_DOWN_MS      = BotTimeouts::BOT_COOLING_DOWN_MS; // 10秒入池缓冲
++    const quint64 KEEP_ALIVE_INTERVAL  = BotTimeouts::BNET_KEEP_ALIVE_INTERVAL_MS; // 60秒保活周期
+ 
+     // 每 6 秒依次从活跃房间映射中选择 1 个机器人刷新游戏列表
+     static int s_fetchListIntervalCounter = 0;
+@@ -5460,7 +5460,7 @@ void BotManager::processNextRegistration()
+     });
+ 
+     // 超时保护 (5秒)
+-    QTimer::singleShot(5000, m_tempRegistrationClient, [finishStep, isFinished]() {
++    QTimer::singleShot(BotTimeouts::TEMP_REGISTER_TIMEOUT_MS, m_tempRegistrationClient, [finishStep, isFinished]() {
+         LOG_INFO(QString("⚠ 注册超时！"));
+         if (!*isFinished) {
+             finishStep(false, "Timeout (超时)");
+diff --git a/src/client.cpp b/src/client.cpp
+index 8a35e53..8e36aab 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -1,5 +1,6 @@
+ #include "client.h"
+ #include "botconfig.h"
++#include "timeouts.h"
+ #include "netaddress.h"
+ #include "war3bot.h"
+ #include "bnethash.h"
+@@ -54,9 +55,9 @@ const QString COLOR_END         = "|r";
+ const quint32 FONT_SIZE         = 20;
+ 
+ namespace {
+-constexpr int GAME_PING_INTERVAL_MS = 2000;
+-constexpr qint64 GAME_PING_PROBE_TIMEOUT_MS = 10000;
+-constexpr qint64 GAME_PING_STALE_TIMEOUT_MS = 10000;
++constexpr int GAME_PING_INTERVAL_MS = BotTimeouts::GAME_PING_INTERVAL_MS;
++constexpr qint64 GAME_PING_PROBE_TIMEOUT_MS = BotTimeouts::GAME_PING_PROBE_TIMEOUT_MS;
++constexpr qint64 GAME_PING_STALE_TIMEOUT_MS = BotTimeouts::GAME_PING_STALE_TIMEOUT_MS;
+ constexpr int MAX_PENDING_GAME_PING_PROBES = 8;
+ 
+ qint64 monotonicMilliseconds()
+@@ -114,13 +115,13 @@ Client::Client(QObject *parent, const quint32 id, const QString &userName, const
+     m_tcpSocket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+ 
+     m_disbandTickTimer = new QTimer(this);
+-    m_disbandTickTimer->setInterval(1000);
++    m_disbandTickTimer->setInterval(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
+ 
+     m_protectionTickTimer = new QTimer(this);
+-    m_protectionTickTimer->setInterval(1000);
++    m_protectionTickTimer->setInterval(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
+ 
+     m_gameStartCutdownTimer = new QTimer(this);
+-    m_gameStartCutdownTimer->setInterval(1000);
++    m_gameStartCutdownTimer->setInterval(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
+ 
+     m_startLagFinishedTimer = new QTimer(this);
+     m_startLagFinishedTimer->setSingleShot(true);
+@@ -625,7 +626,7 @@ void Client::sendNextMapPart(quint8 toPid, quint8 fromPid)
+     }
+ 
+     if (playerData.bytesSentThisSecond >= maxBytesPerSecond) {
+-        QTimer::singleShot(300, this, [this, toPid, fromPid](){ sendNextMapPart(toPid, fromPid); });
++        QTimer::singleShot(BotTimeouts::MAP_PART_RETRY_DELAY_MS, this, [this, toPid, fromPid](){ sendNextMapPart(toPid, fromPid); });
+         return;
+     }
+ 
+@@ -887,7 +888,7 @@ void Client::handleW3GSPacket(QTcpSocket *socket, quint8 id, const QByteArray &p
+             qint64 elapsed = now - playerRejoin.leaveTime;
+ 
+             // 房主限制 1500ms，普通玩家 500ms
+-            int cooldownLimit = playerRejoin.isVisualHost ? 1500 : 500;
++            int cooldownLimit = playerRejoin.isVisualHost ? BotTimeouts::HOST_REJOIN_COOLDOWN_MS : BotTimeouts::PLAYER_REJOIN_COOLDOWN_MS;
+ 
+             if (elapsed < cooldownLimit) {
+                 quint32 remaining = static_cast<quint32>(cooldownLimit - elapsed);
+@@ -1384,7 +1385,7 @@ void Client::handleW3GSPacket(QTcpSocket *socket, quint8 id, const QByteArray &p
+                     LOG_CMD_MAP(QString("│   ├─ 📌 当前挂起的激活指令: [%1]").arg(m_receivedMapCommand.isEmpty() ? "(空)" : m_receivedMapCommand));
+ 
+                     if (isVisualHostSend(currentPid) && !m_receivedMapCommand.isEmpty()) {
+-                        if (m_mapCommandStartTime > 0 && (currentTime - m_mapCommandStartTime < 30000)) {
++                        if (m_mapCommandStartTime > 0 && (currentTime - m_mapCommandStartTime < BotTimeouts::MAP_COMMAND_GRACE_WINDOW_MS)) {
+                             quint32 interval = static_cast<quint32>(currentTime - m_mapCommandStartTime);
+ 
+                             LOG_CMD_MAP(QString("│   └─ 🏁 [测时完成] 地图指令 [%1] 耗时: %2 ms，发射回执信号")
+@@ -2443,7 +2444,7 @@ void Client::onPingLoop()
+         return;
+     }
+ 
+-    const int interval = m_gameStarted ? GAME_PING_INTERVAL_MS : 1000;
++    const int interval = m_gameStarted ? GAME_PING_INTERVAL_MS : BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS;
+     if (m_pingLoopTimer->interval() != interval) {
+         m_pingLoopTimer->setInterval(interval);
+     }
+@@ -2600,7 +2601,7 @@ void Client::onProtectionTick()
+         if (!m_gameStarted) {
+             m_disbandRemaining = m_configDisbandTime;
+             if (m_disbandTickTimer && !m_disbandTickTimer->isActive()) {
+-                m_disbandTickTimer->start(1000);
++                m_disbandTickTimer->start(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
+                 LOG_BOT_TIME(QString("⏳ [解散倒计时] 已启动，%1 秒后将强制解散房间").arg(m_disbandRemaining));
+             }
+         }
+@@ -3883,7 +3884,7 @@ void Client::startGameCountdown()
+     LOG_BOT_TIME(QString("📢 游戏即将开始倒计时: %1").arg(m_gameStartCutdownValue));
+ 
+     m_gameStartCutdownValue--;
+-    m_gameStartCutdownTimer->start(1000);
++    m_gameStartCutdownTimer->start(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
+ }
+ 
+ void Client::abortGame()
+@@ -4085,7 +4086,7 @@ void Client::startProtectionTick(const QString &startFrom)
+     LOG_BOT_TIME(QString("🛡 [启动保护] 开启倒计时 | 来源: %1").arg(startFrom));
+     LOG_BOT_TIME(QString("│   ├─ ⏱ 保护时长: %1 秒").arg(m_configProtectionTime));
+ 
+-    m_protectionTickTimer->start(1000);
++    m_protectionTickTimer->start(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
+ }
+ 
+ void Client::restartProtectionTick(const QString &startFrom)
+@@ -4102,7 +4103,7 @@ void Client::restartProtectionTick(const QString &startFrom)
+     LOG_BOT_TIME(QString("🔄 [启动保护] 刷新保护倒计时: %1s -> %2s | 来源: %3")
+                  .arg(prevRemaining).arg(m_configProtectionTime).arg(startFrom));
+ 
+-    m_protectionTickTimer->start(1000);
++    m_protectionTickTimer->start(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
+ }
+ 
+ void Client::stopProtectionTick(const QString &stopFrom)
+@@ -4282,7 +4283,7 @@ void Client::onMapLoad(const bool success, const QString &mapPath, const QString
+ 
+     // 7. 启动 Ping 循环
+     if (!m_pingLoopTimer->isActive()) {
+-        m_pingLoopTimer->start(1000);
++        m_pingLoopTimer->start(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
+         LOG_CMD_HOST("├─ ⏱ [心跳检测] 房间定时器已开启，检测频率为 1 次/秒");
+     }
+ 
+@@ -6277,7 +6278,7 @@ void Client::getListenAddr(bool needLog)
+ 
+     QTimer *timeoutTimer = new QTimer(manager);
+     timeoutTimer->setSingleShot(true);
+-    timeoutTimer->start(5000);
++    timeoutTimer->start(BotTimeouts::PUBLIC_IP_PROBE_CLIENT_TIMEOUT_MS);
+ 
+     // 超时兜底回退
+     connect(timeoutTimer, &QTimer::timeout, manager, [this, needLog, manager, hasFinished]() {
+@@ -6457,7 +6458,7 @@ void Client::syncPingsToLauncher()
+     qint64 now = QDateTime::currentMSecsSinceEpoch();
+     static qint64 s_lastPingLogTime = 0;
+ 
+-    if (now - s_lastPingLogTime >= 5000) {
++    if (now - s_lastPingLogTime >= BotTimeouts::PING_LOG_THROTTLE_MS) {
+         s_lastPingLogTime = now;
+ 
+         if (pingMap.isEmpty()) {
+@@ -6696,9 +6697,9 @@ void Client::checkPlayerTimeout()
+     qint64 now = QDateTime::currentMSecsSinceEpoch();
+ 
+     const double MIN_DOWNLOAD_SPEED     = 20.0;
+-    const qint64 GRACE_PERIOD           = 10000;
+-    const qint64 TIMEOUT_DOWNLOADING    = 60000; // 60秒
+-    const qint64 TIMEOUT_LOBBY_IDLE     = 10000; // 10秒
++    const qint64 GRACE_PERIOD           = BotTimeouts::PLAYER_JOIN_GRACE_PERIOD_MS;
++    const qint64 TIMEOUT_DOWNLOADING    = BotTimeouts::PLAYER_DOWNLOAD_TIMEOUT_MS; // 60秒
++    const qint64 TIMEOUT_LOBBY_IDLE     = BotTimeouts::PLAYER_LOBBY_IDLE_TIMEOUT_MS; // 10秒
+ 
+     QList<quint8> pidsToKick;
+ 
+@@ -6771,7 +6772,7 @@ void Client::checkPlayerTimeout()
+             } else {
+                 // 未准备玩家由 updateCountdowns() 中的 readyCountdown 统一倒计时处理
+                 // 这里的网络静默阈值至少应为 5 分钟以上，防止挂机
+-                const qint64 TIMEOUT_REAL_AFK = 300000;
++                const qint64 TIMEOUT_REAL_AFK = BotTimeouts::PLAYER_REAL_AFK_TIMEOUT_MS;
+                 if (timeSinceLastResponse > TIMEOUT_REAL_AFK) {
+                     kick = true;
+                     reasonCategory = QString("房间大厅长时间挂机无响应 (距上次数据包: %1 ms)")
+@@ -7288,7 +7289,7 @@ void Client::publishGameTickInterval(quint16 interval)
+     setGameTickInterval(interval);
+ 
+     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+-    if (before == m_gameTickInterval && now - m_lastLatencyNoticeMs < 1500) {
++    if (before == m_gameTickInterval && now - m_lastLatencyNoticeMs < BotTimeouts::LATENCY_NOTICE_DEBOUNCE_MS) {
+         LOG_CMD_LAT(QString("💬 [延迟通知] 间隔已是 %1 ms，跳过重复广播").arg(m_gameTickInterval));
+         return;
+     }
+@@ -7305,7 +7306,7 @@ void Client::publishGameTickInterval(quint16 interval)
+ void Client::announceCurrentGameTickInterval()
+ {
+     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+-    if (now - m_lastLatencyNoticeMs < 1500) {
++    if (now - m_lastLatencyNoticeMs < BotTimeouts::LATENCY_NOTICE_DEBOUNCE_MS) {
+         LOG_CMD_LAT(QString("💬 [延迟通知] 刚刚已广播过 %1 ms，跳过重复查询").arg(m_gameTickInterval));
+         return;
+     }
+@@ -8068,7 +8069,7 @@ void Client::updateDotaLiveSyncData(const QString &missionKey, const QString &ke
+         const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+         const QString dedupKey = QString("%1=%2").arg(eventKey).arg(eventVal);
+         const qint64 prevMs = m_dotaEventDedupMap.value(dedupKey, 0);
+-        if (prevMs > 0 && (nowMs - prevMs) < 1500) {
++        if (prevMs > 0 && (nowMs - prevMs) < BotTimeouts::DOTA_EVENT_DEDUP_WINDOW_MS) {
+             return true;
+         }
+         m_dotaEventDedupMap.insert(dedupKey, nowMs);
+diff --git a/src/client_slots.cpp b/src/client_slots.cpp
+index 9d2dbed..3aa7444 100644
+--- a/src/client_slots.cpp
++++ b/src/client_slots.cpp
+@@ -1,4 +1,5 @@
+ #include "client.h"
++#include "timeouts.h"
+ #include "netmanager.h"
+ #include "botmanager.h"
+ #include "dbmanager.h"
+@@ -13,7 +14,7 @@
+ #include <QThread>
+ #include <QtEndian>
+ 
+-const quint64 DEFAULT_COOLDOWN  = 1000;
++const quint64 DEFAULT_COOLDOWN  = BotTimeouts::DEFAULT_COMMAND_COOLDOWN_MS;
+ 
+ void Client::onClientSwapSlots(const QString &clientId, const QString &userName, const int s1, const int s2)
+ {
+diff --git a/src/main.cpp b/src/main.cpp
+index 96c4597..2066c1d 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -2,6 +2,7 @@
+ #include "client.h"
+ #include "war3bot.h"
+ #include "botconfig.h"
++#include "timeouts.h"
+ #include "netaddress.h"
+ #include "uiremoteops.h"
+ #include "dbadminprovider.h"
+@@ -231,7 +232,7 @@ void resolveAndSyncControlAddr(const QString &iniPath) {
+     int pendingCount = apiUrls.size();
+ 
+     QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+-    timer.start(3500); // 整体超时限制：最多等待 3.5 秒
++    timer.start(BotTimeouts::PUBLIC_IP_PROBE_STARTUP_TIMEOUT_MS); // 整体超时限制：最多等待 3.5 秒
+ 
+     for (const QString &url : apiUrls) {
+         QNetworkRequest request((QUrl(url)));
+@@ -283,7 +284,7 @@ bool killProcessOnPort(quint16 port) {
+     // Windows 方法
+     QProcess process;
+     process.start("cmd", QStringList() << "/c" << QString("for /f \"tokens=5\" %a in ('netstat -aon ^| findstr :%1') do taskkill /f /pid %a").arg(port));
+-    process.waitForFinished(5000);
++    process.waitForFinished(BotTimeouts::PORT_KILL_WAIT_TIMEOUT_MS);
+     return true;
+ #else
+     // Linux 方法
+diff --git a/src/matchmanager.cpp b/src/matchmanager.cpp
+index a15aa55..3b15ea6 100644
+--- a/src/matchmanager.cpp
++++ b/src/matchmanager.cpp
+@@ -1,4 +1,5 @@
+ #include "matchmanager.h"
++#include "timeouts.h"
+ 
+ #include "botmanager.h"
+ #include "dbmanager.h"
+@@ -18,8 +19,8 @@ namespace {
+ const int kPlayersPerMatch = 10;
+ const int kPartyMax = 5;
+ const int kAcceptSeconds = 20;
+-const int kCooldownMs = 30000;
+-const int kJoinTimeoutMs = 60000;
++const int kCooldownMs = Protocol::MATCH_DECLINE_COOLDOWN_MS;
++const int kJoinTimeoutMs = Protocol::MATCH_JOIN_TIMEOUT_MS;
+ const int kRadiusStart = 50;
+ const int kRadiusStep = 50;
+ const int kRadiusCap = 400;
+@@ -50,7 +51,7 @@ MatchManager *MatchManager::instance()
+ MatchManager::MatchManager(QObject *parent)
+     : QObject(parent)
+ {
+-    m_timer.setInterval(1000);
++    m_timer.setInterval(BotTimeouts::MATCH_TICK_INTERVAL_MS);
+     connect(&m_timer, &QTimer::timeout, this, &MatchManager::onTick);
+ }
+ 
+diff --git a/src/netmanager.cpp b/src/netmanager.cpp
+index f34ecc2..9edb4e7 100644
+--- a/src/netmanager.cpp
++++ b/src/netmanager.cpp
+@@ -1,5 +1,6 @@
+ #include "dbmanager.h"
+ #include "botconfig.h"
++#include "timeouts.h"
+ #include "botmanager.h"
+ #include "matchmanager.h"
+ #include "netmanager.h"
+@@ -1590,7 +1591,7 @@ void NetManager::handleRoomPing(const PacketHeader *header, const char *payload,
+     const qint64 nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch()).count();
+     for (auto it = rateBySourceIp.begin(); it != rateBySourceIp.end();) {
+-        if (nowMs - it->lastUpdateMs > 60000) {
++        if (nowMs - it->lastUpdateMs > BotTimeouts::GAME_DATA_CACHE_STALE_MS) {
+             it = rateBySourceIp.erase(it);
+         } else {
+             ++it;
+diff --git a/src/testresultsprovider.cpp b/src/testresultsprovider.cpp
+index 1c0e514..1103792 100644
+--- a/src/testresultsprovider.cpp
++++ b/src/testresultsprovider.cpp
+@@ -1,5 +1,6 @@
+ #include "testresultsprovider.h"
+ #include "botconfig.h"
++#include "timeouts.h"
+ 
+ #include <QCoreApplication>
+ #include <QDesktopServices>
+@@ -172,7 +173,7 @@ TestResultsProvider::TestResultsProvider(QObject *parent)
+ 
+     // 脚本写文件时会连续触发多次变化，合并成一次刷新
+     m_debounce.setSingleShot(true);
+-    m_debounce.setInterval(500);
++    m_debounce.setInterval(BotTimeouts::TEST_RESULTS_DEBOUNCE_MS);
+     connect(&m_debounce, &QTimer::timeout, this, [this]() {
+         rewatch();
+         scanRuns();
+diff --git a/src/war3bot.cpp b/src/war3bot.cpp
+index 525ae2a..3632612 100644
+--- a/src/war3bot.cpp
++++ b/src/war3bot.cpp
+@@ -1,5 +1,6 @@
+ #include "war3bot.h"
+ #include "botconfig.h"
++#include "timeouts.h"
+ #include "bot.h"
+ #include "logger.h"
+ #include "netmanager.h"
+@@ -196,7 +197,7 @@ War3Bot::War3Bot(QObject *parent)
+     // 启动数据自动刷新定时器（1 秒一次）
+     m_refreshTimer = new QTimer(this);
+     connect(m_refreshTimer, &QTimer::timeout, this, &War3Bot::updateData);
+-    m_refreshTimer->start(1000);
++    m_refreshTimer->start(BotTimeouts::PERIODIC_CHECK_INTERVAL_MS);
+ 
+     // 停止服务倒计时定时器
+     m_stopTimer = new QTimer(this);
+@@ -513,7 +514,7 @@ void War3Bot::resolvePublicAddressAsync()
+ 
+     QTimer *timeoutTimer = new QTimer(manager);
+     timeoutTimer->setSingleShot(true);
+-    timeoutTimer->start(4000); // 最长等待 4 秒
++    timeoutTimer->start(BotTimeouts::PUBLIC_IP_PROBE_UI_TIMEOUT_MS); // 最长等待 4 秒
+ 
+     // 超时兜底处理
+     connect(timeoutTimer, &QTimer::timeout, manager, [this, manager, hasFinished]() {
+@@ -705,7 +706,7 @@ void War3Bot::initiateStopSequence() {
+ 
+     m_isStopping = true;
+     m_stopCountdown = 60;
+-    m_stopTimer->start(1000);
++    m_stopTimer->start(BotTimeouts::PERIODIC_CHECK_INTERVAL_MS);
+ 
+     LOG_INFO("⚠ [System] 停止序列已发起，将在 60 秒后关闭服务。按取消键中止。");
+     emit dataChanged();
+@@ -861,7 +862,7 @@ bool War3Bot::startServer(quint16 port, const QString &configFile)
+     }
+ 
+     if (m_refreshTimer && !m_refreshTimer->isActive()) {
+-        m_refreshTimer->start(1000);
++        m_refreshTimer->start(BotTimeouts::PERIODIC_CHECK_INTERVAL_MS);
+     }
+ 
+     emit dataChanged();

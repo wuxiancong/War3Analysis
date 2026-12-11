@@ -1,0 +1,346 @@
+diff --git a/Protocol.h b/Protocol.h
+index 5c7ffc7..42f25f6 100644
+--- a/Protocol.h
++++ b/Protocol.h
+@@ -565,6 +565,18 @@ constexpr quint16 DEFAULT_BOT_HOST_PORT_START = 6113; // War3Bot 建房随机监
+ constexpr quint16 DEFAULT_BOT_CONTROL_PORT    = 6116; // War3Bot 控制服务默认 TCP/UDP 端口
+ constexpr quint16 DEFAULT_REMOTE_CONTROL_PORT = 6120; // War3Launcher RemoteControl 本地默认端口
+ 
++// ==================== 协议级超时与心跳常量 (ms) ====================
++constexpr quint64 DEFAULT_PEER_TIMEOUT_MS         = 60000; // 会话无心跳超时清理阈值
++constexpr int     DEFAULT_CLEANUP_INTERVAL_MS     = 20000; // 僵尸会话清理定时周期
++constexpr int     DEFAULT_BROADCAST_INTERVAL_MS   = 10000; // 局域网服务器发现广播周期
++constexpr int     UDP_HEARTBEAT_INTERVAL_MS       = 5000;  // 客户端 UDP 心跳周期
++constexpr int     TCP_HEARTBEAT_INTERVAL_MS       = 15000; // 客户端 TCP 心跳周期
++constexpr quint64 TASK_CREATE_TIMEOUT_MS          = 12000; // 建房任务 / 建房锁超时上限
++constexpr quint64 HOST_JOIN_TIMEOUT_MS            = 10000; // 房主进房 / 建房前端安全超时
++constexpr quint64 HOST_CREATE_COOLDOWN_MS         = 2000;  // 玩家连续建房防抖冷却
++constexpr int     MATCH_JOIN_TIMEOUT_MS           = 60000; // 匹配分配后进房超时
++constexpr int     MATCH_DECLINE_COOLDOWN_MS       = 30000; // 匹配拒绝/超时冷却
++
+ }
+ 
+ using namespace Protocol;
+diff --git a/hooker/war3hook.cpp b/hooker/war3hook.cpp
+index 892c77d..fb0ed8c 100644
+--- a/hooker/war3hook.cpp
++++ b/hooker/war3hook.cpp
+@@ -765,7 +765,7 @@ void hookPerformanceStopAndFlush()
+         store.thread = nullptr;
+     }
+     if (thread) {
+-        WaitForSingleObject(thread, 5000);
++        WaitForSingleObject(thread, LauncherTimeouts::HOOK_THREAD_JOIN_TIMEOUT_MS);
+         CloseHandle(thread);
+     }
+     hookPerformanceFlush();
+@@ -1900,7 +1900,7 @@ void startupHookWindow(HWND hWnd)
+             enforceWindowAntiMinimizeState(hWnd);
+         }
+         
+-        uint32_t interval = 5000;
++        uint32_t interval = LauncherTimeouts::HOOK_CHAT_SEND_DEFAULT_INTERVAL_MS;
+         if (g_pSharedData && g_pSharedData->translate_send_interval > 0) {
+             interval = g_pSharedData->translate_send_interval;
+             if (interval < MIN_SEND_INTERVAL) interval = MIN_SEND_INTERVAL;
+diff --git a/hooker/war3hook_game.cpp b/hooker/war3hook_game.cpp
+index ca28360..03f486a 100644
+--- a/hooker/war3hook_game.cpp
++++ b/hooker/war3hook_game.cpp
+@@ -21,7 +21,7 @@ void setAutoRefresh(bool enabled, int intervalSeconds)
+     } else {
+         g_autoRefreshEnabled.store(false);
+         if (g_hRefreshThread) {
+-            WaitForSingleObject(g_hRefreshThread, 2000);
++            WaitForSingleObject(g_hRefreshThread, LauncherTimeouts::HOOK_REFRESH_THREAD_JOIN_MS);
+             CloseHandle(g_hRefreshThread);
+             g_hRefreshThread = NULL;
+         }
+@@ -32,7 +32,7 @@ void setAutoRefresh(bool enabled, int intervalSeconds)
+ unsigned __stdcall refreshThread(void *lpParam)
+ {
+     PERF_FUNCTION();
+-    Sleep(3000);
++    Sleep(LauncherTimeouts::HOOK_REFRESH_STARTUP_DELAY_MS);
+ 
+     while (g_autoRefreshEnabled.load() && !g_isExiting.load()) {
+         if (g_bnetSocket.load() != INVALID_SOCKET &&
+diff --git a/hooker/war3hook_gfx.cpp b/hooker/war3hook_gfx.cpp
+index ed1cbe5..212db97 100644
+--- a/hooker/war3hook_gfx.cpp
++++ b/hooker/war3hook_gfx.cpp
+@@ -1117,7 +1117,7 @@ int __stdcall doSomeThingsBeforeCallGameRenderSpriteBatching(float offsetX, floa
+     // 1. 使用静态变量控制采样频率
+     static DWORD lastPrintTick = 0;
+     DWORD currentTick = GetTickCount();
+-    const DWORD LOG_INTERVAL = 3000;
++    const DWORD LOG_INTERVAL = LauncherTimeouts::HOOK_GFX_LOG_THROTTLE_MS;
+ 
+     if (currentTick < lastPrintTick || (currentTick - lastPrintTick >= LOG_INTERVAL))
+     {
+diff --git a/hooker/war3hook_globals.cpp b/hooker/war3hook_globals.cpp
+index 491b7ea..8300fb1 100644
+--- a/hooker/war3hook_globals.cpp
++++ b/hooker/war3hook_globals.cpp
+@@ -587,7 +587,7 @@ uint32_t g_isPlayerPickCompleted[MAX_SLOT] = { 0 };
+ 
+ // --- 游戏列表刷新 ---
+ HANDLE g_hRefreshThread = NULL;
+-std::atomic<int> g_refreshIntervalMs(5000);
++std::atomic<int> g_refreshIntervalMs(LauncherTimeouts::HOOK_REFRESH_DEFAULT_INTERVAL_MS);
+ std::atomic<bool> g_autoRefreshEnabled(false);
+ std::atomic<SOCKET> g_bnetSocket(INVALID_SOCKET);
+ std::atomic<uint32_t> g_gameListRequestLimit(20);
+diff --git a/hooker/war3hook_internal.h b/hooker/war3hook_internal.h
+index 2364096..6e21729 100644
+--- a/hooker/war3hook_internal.h
++++ b/hooker/war3hook_internal.h
+@@ -4210,8 +4210,10 @@ size_t getContainerMemoryUsage(const T *t) {
+ }
+ #endif
+ 
++#include "../shared/Timeouts.h"
++
+ // ---- 启动单阶段看门狗（war3hook_watchdog.cpp）----
+-constexpr uint64_t kLaunchWatchdogStageTimeoutMs = 15000ULL; // 单阶段停留超时阈值（15 秒）
++constexpr uint64_t kLaunchWatchdogStageTimeoutMs = LauncherTimeouts::LAUNCH_WATCHDOG_STAGE_TIMEOUT_MS; // 单阶段停留超时阈值（15 秒）
+ constexpr DWORD    kLaunchWatchdogPollMs         = 500U;     // 看门狗轮询间隔
+ constexpr uint8_t  kLaunchWatchdogArmProgress    = 120U;     // 上膛进度（Code:305 ConnectDialog ret4）
+ constexpr uint16_t kLaunchWatchdogArmStateCode   = 305U;     // 上膛状态码：只有静默自动登录才会上报，手动模式不上膛
+diff --git a/hooker/war3hook_ipc.cpp b/hooker/war3hook_ipc.cpp
+index 15911f1..b955d74 100644
+--- a/hooker/war3hook_ipc.cpp
++++ b/hooker/war3hook_ipc.cpp
+@@ -448,7 +448,7 @@ void ipcMessageThread()
+ 
+     while (!g_isExiting.load()) {
+         // 1. 等待信号
+-        DWORD waitResult = WaitForSingleObject(g_hIpcEvent, 100);
++        DWORD waitResult = WaitForSingleObject(g_hIpcEvent, LauncherTimeouts::HOOK_IPC_WAIT_TIMEOUT_MS);
+ 
+         if (waitResult == WAIT_OBJECT_0) {
+             // 信号触发
+@@ -467,7 +467,7 @@ void ipcMessageThread()
+         }
+         else if (waitResult == WAIT_FAILED) {
+             WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [IPC] WaitForSingleObject 失败! 错误码: %d", GetLastError());
+-            Sleep(1000);
++            Sleep(LauncherTimeouts::HOOK_IPC_ERROR_BACKOFF_MS);
+         }
+     }
+ 
+diff --git a/hooker/war3hook_watchdog.cpp b/hooker/war3hook_watchdog.cpp
+index d3f58d9..eaba2e3 100644
+--- a/hooker/war3hook_watchdog.cpp
++++ b/hooker/war3hook_watchdog.cpp
+@@ -101,7 +101,7 @@ void stopLaunchWatchdog(bool waitThread)
+ 
+     if (g_watchdogThread != nullptr) {
+         if (waitThread) {
+-            WaitForSingleObject(g_watchdogThread, 2000);
++            WaitForSingleObject(g_watchdogThread, LauncherTimeouts::LAUNCH_WATCHDOG_JOIN_TIMEOUT_MS);
+         }
+         CloseHandle(g_watchdogThread);
+         g_watchdogThread = nullptr;
+diff --git a/managers/GameManager.cpp b/managers/GameManager.cpp
+index 662abb0..4e218dd 100644
+--- a/managers/GameManager.cpp
++++ b/managers/GameManager.cpp
+@@ -1,6 +1,7 @@
+ #include "../managers/ThreadManager.h"
+ #include "../PerformanceProbe.h"
+ #include "../managers/GameManager.h"
++#include "../shared/Timeouts.h"
+ #include "../managers/RoomManager.h"
+ #include "../managers/IpcManager.h"
+ #include "../helpers/StringHelper.h"
+@@ -51,12 +52,12 @@ GameManager::GameManager(QObject *parent)
+ {
+     ensureDirectoriesExist();
+     m_refreshTimer = new QTimer(this);
+-    m_refreshTimer->setInterval(100);
++    m_refreshTimer->setInterval(LauncherTimeouts::GAME_REFRESH_INTERVAL_MS);
+     connect(m_refreshTimer, &QTimer::timeout, this, &GameManager::onRefreshTimeout);
+     m_refreshTimer->start();
+ 
+     m_waitingHeroTimer = new QTimer(this);
+-    m_waitingHeroTimer->setInterval(1000);
++    m_waitingHeroTimer->setInterval(LauncherTimeouts::WAITING_HERO_TICK_INTERVAL_MS);
+     connect(m_waitingHeroTimer, &QTimer::timeout, this, &GameManager::onWaitingHeroTimerTimeout);
+ 
+     connect(&RoomManager::instance(), &RoomManager::slotUpdated, this, &GameManager::localPlayerSlotChanged);
+@@ -319,7 +320,7 @@ void GameManager::notifyXlDraftChanged()
+     }
+     if (sharedData && (sharedData->xlPhase == 1 || sharedData->xlPhase == 2)
+             && m_waitingHeroTimer && !m_waitingHeroTimer->isActive()) {
+-        m_waitingHeroTimer->start(1000);
++        m_waitingHeroTimer->start(LauncherTimeouts::WAITING_HERO_TICK_INTERVAL_MS);
+     }
+     m_cmDraftUiTrigger.ref();
+     emit cmDraftUiTriggerChanged();
+@@ -461,7 +462,7 @@ void GameManager::notifyHeroWaitTimerStart()
+ 
+     if (m_waitingHeroTimer) {
+         m_waitingHeroTimer->stop();
+-        m_waitingHeroTimer->start(1000);
++        m_waitingHeroTimer->start(LauncherTimeouts::WAITING_HERO_TICK_INTERVAL_MS);
+     }
+ 
+     DebugHelper::recordTreeLog(logFile, "▶️ [GameManager] 选人准备倒计时启动: 激活 1s 周期递减定时器并派发 UI 信号", 0, true);
+diff --git a/managers/NetworkManager.cpp b/managers/NetworkManager.cpp
+index 29e6306..cc35461 100644
+--- a/managers/NetworkManager.cpp
++++ b/managers/NetworkManager.cpp
+@@ -10,6 +10,7 @@
+ #include "../managers/IpcManager.h"
+ #include "../managers/ReplayManager.h"
+ #include "../managers/SettingsManager.h"
++#include "../shared/Timeouts.h"
+ #include "../managers/ThreadManager.h"
+ #include "../managers/TranslateManager.h"
+ #include "../shared/SharedMemory.h"
+@@ -179,18 +180,18 @@ void NetworkManager::initializeServer() {
+ void NetworkManager::initializeTimers() {
+   m_udpHeartbeatTimer = new QTimer(this);
+   m_udpHeartbeatTimer->setSingleShot(false);
+-  m_udpHeartbeatTimer->setInterval(5000); // 5秒
++  m_udpHeartbeatTimer->setInterval(Protocol::UDP_HEARTBEAT_INTERVAL_MS); // 5秒
+   m_tcpHeartbeatTimer = new QTimer(this);
+   m_tcpHeartbeatTimer->setSingleShot(false);
+-  m_tcpHeartbeatTimer->setInterval(15000); // 15秒
++  m_tcpHeartbeatTimer->setInterval(Protocol::TCP_HEARTBEAT_INTERVAL_MS); // 15秒
+   m_tcpReconnectTimer = new QTimer(this);
+   m_tcpReconnectTimer->setSingleShot(true);
+   m_registrationTimer = new QTimer(this);
+   m_registrationTimer->setSingleShot(true);
+   m_networkCheckTimer = new QTimer(this);
+-  m_networkCheckTimer->setInterval(60000); // 60秒
++  m_networkCheckTimer->setInterval(LauncherTimeouts::NETWORK_CHECK_INTERVAL_MS); // 60秒
+   m_globalConstStringDumpTimer = new QTimer(this);
+-  m_globalConstStringDumpTimer->setInterval(60000);
++  m_globalConstStringDumpTimer->setInterval(LauncherTimeouts::CONST_STRING_DUMP_INTERVAL_MS);
+   m_globalConstStringDumpTimer->start();
+ }
+ 
+@@ -1896,7 +1897,7 @@ void NetworkManager::registerToServer() {
+         "└─ ✅ 发送成功: 注册报文已推送至 TCP 链路，启动 15s 超时定时器", 0,
+         true);
+     if (m_registrationTimer) {
+-      m_registrationTimer->start(15000);
++      m_registrationTimer->start(LauncherTimeouts::REGISTRATION_TIMEOUT_MS);
+     }
+   } else {
+     DebugHelper::recordTreeLog(
+@@ -3363,7 +3364,7 @@ void NetworkManager::onTcpDisconnected() {
+ 
+   // QTimer::singleShot(3000, this, &NetworkManager::connectToTcpServer);
+   if (m_tcpReconnectTimer && !m_tcpReconnectTimer->isActive()) {
+-    m_tcpReconnectTimer->start(3000);
++    m_tcpReconnectTimer->start(LauncherTimeouts::TCP_RECONNECT_RETRY_MS);
+   }
+   DebugHelper::recordTreeLog(
+       logFile, "└─ ❌ TCP 链路断开，安排 3 秒后发起静默重连", 0, true);
+@@ -3393,13 +3394,13 @@ void NetworkManager::onTcpError(QAbstractSocket::SocketError socketError) {
+ 
+   if (m_tcpReconnectTimer) {
+     if (socketError == QAbstractSocket::ConnectionRefusedError) {
+-      m_tcpReconnectTimer->start(1000);
++      m_tcpReconnectTimer->start(LauncherTimeouts::TCP_RECONNECT_FAST_MS);
+       DebugHelper::recordTreeLog(logFile,
+                                  "🔄 [TCP自动恢复] 目标拒绝连接，安排 1 "
+                                  "秒后重试；服务恢复后将自动重新连接",
+                                  0, true);
+     } else if (!m_tcpReconnectTimer->isActive()) {
+-      m_tcpReconnectTimer->start(3000);
++      m_tcpReconnectTimer->start(LauncherTimeouts::TCP_RECONNECT_RETRY_MS);
+       DebugHelper::recordTreeLog(
+           logFile, "🔄 [TCP自动恢复] 连接异常，安排 3 秒后重试", 0, true);
+     }
+@@ -5551,7 +5552,7 @@ void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
+       }
+     } else {
+       const quint64 validationToken = m_hostCreateValidationToken;
+-      QTimer::singleShot(10000, this, [this, validationToken]() {
++      QTimer::singleShot(LauncherTimeouts::HOST_CREATE_VALIDATION_TIMEOUT_MS, this, [this, validationToken]() {
+         if (m_hostCreateValidationToken != validationToken ||
+             m_hostCreateValidation != HostCreateValidation::Passed) {
+           return;
+@@ -6803,7 +6804,7 @@ void NetworkManager::handleServerCommand(const QString &type,
+             .arg(m_lastHostCommand, m_lastHostUserName),
+         0, true);
+ 
+-    QTimer::singleShot(1000, this, [this]() {
++    QTimer::singleShot(LauncherTimeouts::SERVER_CMD_DELAY_MS, this, [this]() {
+       // 来源：服务端要求重新建房
+       handleChatCommand(m_lastHostCommand, m_lastHostUserName,
+                         "Server Triggered Retry Host");
+diff --git a/managers/RoomManager.cpp b/managers/RoomManager.cpp
+index 5d313d6..1910f96 100644
+--- a/managers/RoomManager.cpp
++++ b/managers/RoomManager.cpp
+@@ -1,5 +1,6 @@
+ #include "../functions/MainUIFunction.h"
+ #include "../managers/SettingsManager.h"
++#include "../shared/Timeouts.h"
+ #include "../managers/NetworkManager.h"
+ #include "../managers/VersionManager.h"
+ #include "../managers/ThreadManager.h"
+@@ -47,7 +48,7 @@ RoomManager::RoomManager(QObject *parent)
+ 
+     // 1. 定时器与网络资源初始化（必须在 moveToThread 之前创建子对象，否则跨线程设父对象会失败）
+     m_mapCheckTimer = new QTimer(this);
+-    m_mapCheckTimer->setInterval(1000);
++    m_mapCheckTimer->setInterval(LauncherTimeouts::MAP_CHECK_INTERVAL_MS);
+     connect(m_mapCheckTimer, &QTimer::timeout, this, &RoomManager::onMapCheckTimeout);
+ 
+     m_swapSelfTimer = new QTimer(this);
+@@ -1845,7 +1846,7 @@ void RoomManager::onRoomReadyStatesReceived(const QVariantMap &readyStates)
+         // 这里的 /swapself 是为了触发机器人重新广播 SlotInfo，确保界面同步
+         DebugHelper::recordTreeLog(LOG_TAG, "└─ 执行动作: 压入防抖队列 (500ms后发送 /swapself)", 1, true);
+         if (!isLaunching() && !isInGame()) {
+-            m_swapSelfTimer->start(500);
++            m_swapSelfTimer->start(LauncherTimeouts::SWAP_SELF_DEBOUNCE_MS);
+         }
+ 
+         // 打印树状列表
+diff --git a/shared/Timeouts.h b/shared/Timeouts.h
+new file mode 100644
+index 0000000..b5fa594
+--- /dev/null
++++ b/shared/Timeouts.h
+@@ -0,0 +1,35 @@
++#ifndef LAUNCHER_TIMEOUTS_H
++#define LAUNCHER_TIMEOUTS_H
++
++#include <cstdint>
++
++namespace LauncherTimeouts {
++
++// ==================== Launcher 网络与管理器定时常量 (ms) ====================
++constexpr int NETWORK_CHECK_INTERVAL_MS          = 60000; // NetworkManager 网络状态定时巡检
++constexpr int CONST_STRING_DUMP_INTERVAL_MS      = 60000; // NetworkManager 常量串监控转储周期
++constexpr int REGISTRATION_TIMEOUT_MS            = 15000; // NetworkManager C_S_REGISTER 注册超时
++constexpr int TCP_RECONNECT_FAST_MS              = 1000;  // NetworkManager 快速重连延迟
++constexpr int TCP_RECONNECT_RETRY_MS             = 3000;  // NetworkManager 常规重连延迟
++constexpr int HOST_CREATE_VALIDATION_TIMEOUT_MS  = 10000; // NetworkManager 建房验证超时
++constexpr int SERVER_CMD_DELAY_MS                = 1000;  // NetworkManager 服务端指令延迟执行
++constexpr int MAP_CHECK_INTERVAL_MS              = 1000;  // RoomManager 地图存在性定时检查
++constexpr int SWAP_SELF_DEBOUNCE_MS              = 500;   // RoomManager 切位防抖间隔
++constexpr int GAME_REFRESH_INTERVAL_MS           = 100;   // GameManager 状态刷新间隔
++constexpr int WAITING_HERO_TICK_INTERVAL_MS      = 1000;  // GameManager 等待选英雄倒计时周期
++
++// ==================== Hooker（非 AI 模块）超时与轮询常量 (ms) ====================
++constexpr uint32_t HOOK_THREAD_JOIN_TIMEOUT_MS        = 5000U;  // war3hook 线程退出等待上限
++constexpr uint32_t HOOK_CHAT_SEND_DEFAULT_INTERVAL_MS = 5000U;  // war3hook 翻译聊天默认发送间隔
++constexpr uint32_t HOOK_REFRESH_THREAD_JOIN_MS        = 2000U;  // war3hook_game 自动刷新线程退出等待
++constexpr uint32_t HOOK_REFRESH_STARTUP_DELAY_MS      = 3000U;  // war3hook_game 自动刷新线程启动延迟
++constexpr int      HOOK_REFRESH_DEFAULT_INTERVAL_MS   = 5000;   // war3hook_globals 自动刷新默认间隔
++constexpr uint32_t HOOK_GFX_LOG_THROTTLE_MS           = 3000U;  // war3hook_gfx 日志节流周期
++constexpr uint32_t HOOK_IPC_WAIT_TIMEOUT_MS           = 100U;   // war3hook_ipc 事件等待超时
++constexpr uint32_t HOOK_IPC_ERROR_BACKOFF_MS          = 1000U;  // war3hook_ipc 异常退避睡眠
++constexpr uint64_t LAUNCH_WATCHDOG_STAGE_TIMEOUT_MS   = 15000ULL; // war3hook_watchdog 启动单阶段超时
++constexpr uint32_t LAUNCH_WATCHDOG_JOIN_TIMEOUT_MS    = 2000U;  // war3hook_watchdog 线程退出等待
++
++} // namespace LauncherTimeouts
++
++#endif // LAUNCHER_TIMEOUTS_H
