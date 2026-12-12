@@ -1,0 +1,3608 @@
+diff --git a/hooker/war3hook_lobby.cpp b/hooker/war3hook_lobby.cpp
+index 4849269..6d92320 100644
+--- a/hooker/war3hook_lobby.cpp
++++ b/hooker/war3hook_lobby.cpp
+@@ -2,79 +2,190 @@
+ // 由 war3hook.cpp 按子系统拆分；共享声明见 war3hook_internal.h
+ #include "war3hook_internal.h"
+ 
+-
+-// ============================================================================
+-// GameEventDispatchInGame_ Hook 实现
+-// ============================================================================
+-
+-bool hookGameEventDispatchInGame_()
++namespace {
++
++struct LobbyInlineHookDesc {
++    const wchar_t *displayName;
++    const char *jumpName;
++    void *jumpFunc;
++    DWORD *offset0;
++    const VersionOffsetTable *offsets0;
++    DWORD *offset1;
++    const VersionOffsetTable *offsets1;
++    const std::vector<std::string> *signVec;
++    const std::string *signStr;
++    bool secondIsSubFunc;
++    BYTE *originalBytes;
++    BYTE *currentBytes;
++    size_t patchLen;
++    HookType hookType;
++    Trampoline *trampolines;
++    size_t trampolineCount;
++    void **outOriginal;
++    void **outReturnAddress;
++    void **outOriginalEx;
++    bool clearOriginalExOnFail;
++    void **outReviseAddress;
++    bool checkTrampolineReadable;
++    size_t (*perVersionPatchLen)(DWORD siteAddress);
++};
++
++bool installLobbyInlineHook(const LobbyInlineHookDesc &d)
+ {
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameEventDispatchInGame_ Hook...");
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll %ls Hook...", d.displayName);
+ 
+     if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameEventDispatchInGame_ == 0) g_offsetForGameEventDispatchInGame_ = findVersionOffset(g_offsetsForGameEventDispatchInGame_, g_detectedWar3Version, g_signForGameEventDispatchInGame_);
+ 
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameEventDispatchInGame_ == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameEventDispatchInGame_ = nullptr; // 确保在失败时置空
++    auto resolveOne = [&](DWORD &slot, const VersionOffsetTable &tbl, bool resolveOpcode) {
++        if (slot != 0) return;
++        if (d.signStr) {
++            slot = findVersionOffset(tbl, g_detectedWar3Version, *d.signStr, resolveOpcode);
++        } else if (d.signVec) {
++            slot = findVersionOffset(tbl, g_detectedWar3Version, *d.signVec, resolveOpcode);
++        } else {
++            slot = findVersionOffset(tbl, g_detectedWar3Version);
++        }
++    };
++
++    resolveOne(*d.offset0, *d.offsets0, false);
++    if (d.offset1 && d.offsets1) {
++        resolveOne(*d.offset1, *d.offsets1, d.secondIsSubFunc);
++    }
++
++    const bool missingOffset = (*d.offset0 == 0) || (d.offset1 && *d.offset1 == 0);
++    if (g_gameDllBaseAddress == 0 || missingOffset || !detectAndSetWar3Version()) {
++        if (d.outOriginal) *d.outOriginal = nullptr;
++        if (d.clearOriginalExOnFail && d.outOriginalEx) *d.outOriginalEx = nullptr;
+         return false;
+     }
+ 
+-    DWORD gameEventDispatchInGame_Address = g_gameDllBaseAddress + g_offsetForGameEventDispatchInGame_;
+-    if (!isReadable((void*)gameEventDispatchInGame_Address)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameEventDispatchInGame_Address, g_gameDllBaseAddress, g_offsetForGameEventDispatchInGame_);
+-        g_originalGameEventDispatchInGame_ = nullptr;
++    const DWORD addr0 = g_gameDllBaseAddress + *d.offset0;
++    if (!isReadable((void*)addr0)) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", addr0, g_gameDllBaseAddress, *d.offset0);
++        if (d.outOriginal) *d.outOriginal = nullptr;
++        if (d.clearOriginalExOnFail && d.outOriginalEx) *d.outOriginalEx = nullptr;
+         return false;
+     }
+ 
+-    // 调用 installInlineHook 安装钩子
++    DWORD addr1 = 0;
++    if (d.offset1) {
++        addr1 = g_gameDllBaseAddress + *d.offset1;
++        if (!isReadable((void*)addr1)) {
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", addr1, g_gameDllBaseAddress, *d.offset1);
++            if (d.outOriginal) *d.outOriginal = nullptr;
++            if (d.clearOriginalExOnFail && d.outOriginalEx) *d.outOriginalEx = nullptr;
++            return false;
++        }
++    }
++
++    const size_t effectivePatchLen = d.perVersionPatchLen ? d.perVersionPatchLen(addr0) : d.patchLen;
++
+     InlineHookResult inlineHookResult;
+-    DWORD rva = g_offsetForGameEventDispatchInGame_;
++    const DWORD rva0 = *d.offset0;
++    const DWORD rva1 = d.offset1 ? *d.offset1 : 0;
+     bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameEventDispatchInGame_",
+-                (void*)jumpWhenCallGameEventDispatchInGame_,
+-                rva,
+-                rva + 7,
+-                0,
+-                g_originalBytesForCallGameEventDispatchInGame_,
+-                g_currentBytesForCallGameEventDispatchInGame_,
+-                7,
+-                HookType::Other,
+-                g_trampolinesForCallGameEventDispatchInGame_,
+-                sizeof(g_trampolinesForCallGameEventDispatchInGame_) / sizeof(g_trampolinesForCallGameEventDispatchInGame_[0]),
+-                inlineHookResult
+-                );
+-
++        "game.dll",
++        "game.dll",
++        d.jumpName,
++        d.jumpFunc,
++        rva0,
++        rva0 + static_cast<DWORD>(effectivePatchLen),
++        rva1,
++        d.originalBytes,
++        d.currentBytes,
++        effectivePatchLen,
++        d.hookType,
++        d.trampolines,
++        d.trampolineCount,
++        inlineHookResult
++    );
+ 
+     if (success) {
+-        if (inlineHookResult.trampolineAddress) {
+-            g_originalGameEventDispatchInGame_ = (GameEventDispatchInGame_Func)(inlineHookResult.trampolineAddress);
++        if (d.outOriginal) {
++            if (d.checkTrampolineReadable) {
++                if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++                    *d.outOriginal = inlineHookResult.trampolineAddress;
++                }
++            } else if (inlineHookResult.trampolineAddress) {
++                *d.outOriginal = inlineHookResult.trampolineAddress;
++            }
+         }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameEventDispatchInGame_ReturnAddress = (void*)inlineHookResult.returnAddress;
++        if (d.outOriginalEx && inlineHookResult.originalCallAddress) {
++            *d.outOriginalEx = reinterpret_cast<void*>(static_cast<uintptr_t>(inlineHookResult.originalCallAddress));
++        }
++        if (d.outReviseAddress) {
++            *d.outReviseAddress = reinterpret_cast<void*>(static_cast<uintptr_t>(inlineHookResult.reviseAddress));
++        }
++        if (d.outReturnAddress && isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            *d.outReturnAddress = (void*)inlineHookResult.returnAddress;
+         }
+ 
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameEventDispatchInGame_ 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameEventDispatchInGame_Address);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] %ls 钩子安装成功。", d.displayName);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", addr0);
++        if (d.offset1) {
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", addr1);
++        }
+         WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+         WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+     } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameEventDispatchInGame_ = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameEventDispatchInGame_ 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameEventDispatchInGame_");
++        if (d.outOriginal) *d.outOriginal = nullptr;
++        if (d.clearOriginalExOnFail && d.outOriginalEx) *d.outOriginalEx = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] %ls 钩子安装失败！", d.displayName);
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, d.displayName);
+     }
+ 
+     return success;
+ }
+ 
++bool uninstallLobbyInlineHook(const LobbyInlineHookDesc &d)
++{
++    return uninstallInlineHook(DWORD(*d.outReturnAddress) - static_cast<DWORD>(d.patchLen), d.originalBytes, d.patchLen);
++}
++
++} // namespace
++
++
++
++// ============================================================================
++// GameEventDispatchInGame_ Hook 实现
++// ============================================================================
++
++static const LobbyInlineHookDesc kHookDesc_GameEventDispatchInGame_ = {
++    L"GameEventDispatchInGame_",
++    "jumpWhenCallGameEventDispatchInGame_",
++    (void*)jumpWhenCallGameEventDispatchInGame_,
++    &g_offsetForGameEventDispatchInGame_,
++    &g_offsetsForGameEventDispatchInGame_,
++    nullptr,
++    nullptr,
++    &g_signForGameEventDispatchInGame_,
++    nullptr,
++    false,
++    g_originalBytesForCallGameEventDispatchInGame_,
++    g_currentBytesForCallGameEventDispatchInGame_,
++    7,
++    HookType::Other,
++    g_trampolinesForCallGameEventDispatchInGame_,
++    sizeof(g_trampolinesForCallGameEventDispatchInGame_) / sizeof(g_trampolinesForCallGameEventDispatchInGame_[0]),
++    reinterpret_cast<void**>(&g_originalGameEventDispatchInGame_),
++    &g_gameEventDispatchInGame_ReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    false,
++    nullptr
++};
++
++bool hookGameEventDispatchInGame_()
++{
++    PERF_FUNCTION();
++    return installLobbyInlineHook(kHookDesc_GameEventDispatchInGame_);
++}
++
+ bool unhookGameEventDispatchInGame_()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameEventDispatchInGame_ReturnAddress) - 7, g_originalBytesForCallGameEventDispatchInGame_, 7);
++    return uninstallLobbyInlineHook(kHookDesc_GameEventDispatchInGame_);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -160,87 +271,42 @@ int __stdcall doSomeThingsBeforeCallGameEventDispatchInGame_(void *eventObject)
+ // GameEnqueuePlayerAction_ Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameEnqueuePlayerAction_ = {
++    L"GameEnqueuePlayerAction_",
++    "jumpWhenCallGameEnqueuePlayerAction_",
++    (void*)jumpWhenCallGameEnqueuePlayerAction_,
++    &g_offsetForGameEnqueuePlayerAction_[0],
++    &g_offsetsForGameEnqueuePlayerAction_[0],
++    &g_offsetForGameEnqueuePlayerAction_[1],
++    &g_offsetsForGameEnqueuePlayerAction_[1],
++    &g_signForGameEnqueuePlayerAction_,
++    nullptr,
++    true,
++    g_originalBytesForCallGameEnqueuePlayerAction_,
++    g_currentBytesForCallGameEnqueuePlayerAction_,
++    5,
++    HookType::Other,
++    g_trampolinesForCallGameEnqueuePlayerAction_,
++    sizeof(g_trampolinesForCallGameEnqueuePlayerAction_) / sizeof(g_trampolinesForCallGameEnqueuePlayerAction_[0]),
++    reinterpret_cast<void**>(&g_originalGameEnqueuePlayerAction_),
++    &g_gameEnqueuePlayerAction_ReturnAddress,
++    reinterpret_cast<void**>(&g_originalGameEnqueuePlayerAction_Ex),
++    false,
++    nullptr,
++    false,
++    nullptr
++};
++
+ bool hookGameEnqueuePlayerAction_()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameEnqueuePlayerAction_ Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameEnqueuePlayerAction_[0] == 0) g_offsetForGameEnqueuePlayerAction_[0] = findVersionOffset(g_offsetsForGameEnqueuePlayerAction_[0], g_detectedWar3Version, g_signForGameEnqueuePlayerAction_);
+-    if (g_offsetForGameEnqueuePlayerAction_[1] == 0) g_offsetForGameEnqueuePlayerAction_[1] = findVersionOffset(g_offsetsForGameEnqueuePlayerAction_[1], g_detectedWar3Version, g_signForGameEnqueuePlayerAction_, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameEnqueuePlayerAction_[0] == 0 || g_offsetForGameEnqueuePlayerAction_[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameEnqueuePlayerAction_ = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameEnqueuePlayerAction_Address1 = g_gameDllBaseAddress + g_offsetForGameEnqueuePlayerAction_[0];
+-    if (!isReadable((void*)gameEnqueuePlayerAction_Address1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameEnqueuePlayerAction_Address1, g_gameDllBaseAddress, g_offsetForGameEnqueuePlayerAction_[0]);
+-        g_originalGameEnqueuePlayerAction_ = nullptr;
+-        return false;
+-    }
+-
+-    DWORD gameEnqueuePlayerAction_Address2 = g_gameDllBaseAddress + g_offsetForGameEnqueuePlayerAction_[1];
+-    if (!isReadable((void*)gameEnqueuePlayerAction_Address2)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameEnqueuePlayerAction_Address2, g_gameDllBaseAddress, g_offsetForGameEnqueuePlayerAction_[1]);
+-        g_originalGameEnqueuePlayerAction_ = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameEnqueuePlayerAction_[0];
+-    DWORD rva1 = g_offsetForGameEnqueuePlayerAction_[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameEnqueuePlayerAction_",
+-                (void*)jumpWhenCallGameEnqueuePlayerAction_,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameEnqueuePlayerAction_,
+-                g_currentBytesForCallGameEnqueuePlayerAction_,
+-                5,
+-                HookType::Other,
+-                g_trampolinesForCallGameEnqueuePlayerAction_,
+-                sizeof(g_trampolinesForCallGameEnqueuePlayerAction_) / sizeof(g_trampolinesForCallGameEnqueuePlayerAction_[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (inlineHookResult.trampolineAddress) {
+-            g_originalGameEnqueuePlayerAction_ = (GameEnqueuePlayerAction_Func)(inlineHookResult.trampolineAddress);
+-        }
+-        if (inlineHookResult.originalCallAddress) {
+-            g_originalGameEnqueuePlayerAction_Ex = (GameEnqueuePlayerAction_Func)(inlineHookResult.originalCallAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameEnqueuePlayerAction_ReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameEnqueuePlayerAction_ 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameEnqueuePlayerAction_Address1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameEnqueuePlayerAction_Address2);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameEnqueuePlayerAction_ = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameEnqueuePlayerAction_ 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameEnqueuePlayerAction_");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameEnqueuePlayerAction_);
+ }
+ 
+ bool unhookGameEnqueuePlayerAction_()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameEnqueuePlayerAction_ReturnAddress) - 5, g_originalBytesForCallGameEnqueuePlayerAction_, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameEnqueuePlayerAction_);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -456,89 +522,42 @@ int __stdcall doSomeThingsBeforeCallGameEnqueuePlayerAction_(void *netProviderBN
+ // GameChatRecipientInGame_ Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameChatRecipientInGame_ = {
++    L"GameChatRecipientInGame_",
++    "jumpWhenCallGameChatRecipientInGame_",
++    (void*)jumpWhenCallGameChatRecipientInGame_,
++    &g_offsetForGameChatRecipientInGame_[0],
++    &g_offsetsForGameChatRecipientInGame_[0],
++    &g_offsetForGameChatRecipientInGame_[1],
++    &g_offsetsForGameChatRecipientInGame_[1],
++    &g_signForGameChatRecipientInGame_,
++    nullptr,
++    false,
++    g_originalBytesForCallGameChatRecipientInGame_,
++    g_currentBytesForCallGameChatRecipientInGame_,
++    5,
++    HookType::Other,
++    g_trampolinesForCallGameChatRecipientInGame_,
++    sizeof(g_trampolinesForCallGameChatRecipientInGame_) / sizeof(g_trampolinesForCallGameChatRecipientInGame_[0]),
++    reinterpret_cast<void**>(&g_originalGameChatRecipientInGame_),
++    &g_gameChatRecipientInGame_ReturnAddress,
++    reinterpret_cast<void**>(&g_originalGameChatRecipientInGame_Ex),
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameChatRecipientInGame_()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameChatRecipientInGame_ Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameChatRecipientInGame_[0] == 0) g_offsetForGameChatRecipientInGame_[0] = findVersionOffset(g_offsetsForGameChatRecipientInGame_[0], g_detectedWar3Version, g_signForGameChatRecipientInGame_);
+-    if (g_offsetForGameChatRecipientInGame_[1] == 0) g_offsetForGameChatRecipientInGame_[1] = findVersionOffset(g_offsetsForGameChatRecipientInGame_[1], g_detectedWar3Version, g_signForGameChatRecipientInGame_);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameChatRecipientInGame_[0] == 0 || g_offsetForGameChatRecipientInGame_[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameChatRecipientInGame_ = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameChatRecipientInGame_Address0 = g_gameDllBaseAddress + g_offsetForGameChatRecipientInGame_[0];
+-    DWORD gameChatRecipientInGame_Address1 = g_gameDllBaseAddress + g_offsetForGameChatRecipientInGame_[1];
+-
+-    if (!isReadable((void*)gameChatRecipientInGame_Address0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameChatRecipientInGame_Address0, g_gameDllBaseAddress, g_offsetForGameChatRecipientInGame_[0]);
+-        g_originalGameChatRecipientInGame_ = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameChatRecipientInGame_Address1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameChatRecipientInGame_Address1, g_gameDllBaseAddress, g_offsetForGameChatRecipientInGame_[1]);
+-        g_originalGameChatRecipientInGame_ = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameChatRecipientInGame_[0];
+-    DWORD rva1 = g_offsetForGameChatRecipientInGame_[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameChatRecipientInGame_",
+-                (void*)jumpWhenCallGameChatRecipientInGame_,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameChatRecipientInGame_,
+-                g_currentBytesForCallGameChatRecipientInGame_,
+-                5,
+-                HookType::Other,
+-                g_trampolinesForCallGameChatRecipientInGame_,
+-                sizeof(g_trampolinesForCallGameChatRecipientInGame_) / sizeof(g_trampolinesForCallGameChatRecipientInGame_[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameChatRecipientInGame_ = (GameChatRecipientInGame_Func)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (inlineHookResult.originalCallAddress) {
+-            g_originalGameChatRecipientInGame_Ex = (GameChatRecipientInGame_Func)(inlineHookResult.originalCallAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameChatRecipientInGame_ReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameChatRecipientInGame_ 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameChatRecipientInGame_Address0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameChatRecipientInGame_Address1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameChatRecipientInGame_ = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameChatRecipientInGame_ 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameChatRecipientInGame_");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameChatRecipientInGame_);
+ }
+ 
+ bool unhookGameChatRecipientInGame_()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameChatRecipientInGame_ReturnAddress) - 5, g_originalBytesForCallGameChatRecipientInGame_, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameChatRecipientInGame_);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -1221,85 +1240,42 @@ void logAutoLoginPasswordBoxState(const wchar_t *stage)
+ // GameLobbyNewsInformation Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameLobbyNewsInformation = {
++    L"GameLobbyNewsInformation",
++    "jumpWhenCallGameLobbyNewsInformation",
++    (void*)jumpWhenCallGameLobbyNewsInformation,
++    &g_offsetForGameLobbyNewsInformation[0],
++    &g_offsetsForGameLobbyNewsInformation[0],
++    &g_offsetForGameLobbyNewsInformation[1],
++    &g_offsetsForGameLobbyNewsInformation[1],
++    &g_signForGameLobbyNewsInformation,
++    nullptr,
++    true,
++    g_originalBytesForCallGameLobbyNewsInformation,
++    g_currentBytesForCallGameLobbyNewsInformation,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameLobbyNewsInformation,
++    sizeof(g_trampolinesForCallGameLobbyNewsInformation) / sizeof(g_trampolinesForCallGameLobbyNewsInformation[0]),
++    reinterpret_cast<void**>(&g_originalGameLobbyNewsInformation),
++    &g_gameLobbyNewsInformationReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameLobbyNewsInformation()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameLobbyNewsInformation Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameLobbyNewsInformation[0] == 0) g_offsetForGameLobbyNewsInformation[0] = findVersionOffset(g_offsetsForGameLobbyNewsInformation[0], g_detectedWar3Version, g_signForGameLobbyNewsInformation);
+-    if (g_offsetForGameLobbyNewsInformation[1] == 0) g_offsetForGameLobbyNewsInformation[1] = findVersionOffset(g_offsetsForGameLobbyNewsInformation[1], g_detectedWar3Version, g_signForGameLobbyNewsInformation, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameLobbyNewsInformation[0] == 0 || g_offsetForGameLobbyNewsInformation[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameLobbyNewsInformation = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameLobbyNewsInformationAddress0 = g_gameDllBaseAddress + g_offsetForGameLobbyNewsInformation[0];
+-    DWORD gameLobbyNewsInformationAddress1 = g_gameDllBaseAddress + g_offsetForGameLobbyNewsInformation[1];
+-
+-    if (!isReadable((void*)gameLobbyNewsInformationAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameLobbyNewsInformationAddress0, g_gameDllBaseAddress, g_offsetForGameLobbyNewsInformation[0]);
+-        g_originalGameLobbyNewsInformation = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameLobbyNewsInformationAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameLobbyNewsInformationAddress1, g_gameDllBaseAddress, g_offsetForGameLobbyNewsInformation[1]);
+-        g_originalGameLobbyNewsInformation = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameLobbyNewsInformation[0];
+-    DWORD rva1 = g_offsetForGameLobbyNewsInformation[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameLobbyNewsInformation",
+-                (void*)jumpWhenCallGameLobbyNewsInformation,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameLobbyNewsInformation,
+-                g_currentBytesForCallGameLobbyNewsInformation,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameLobbyNewsInformation,
+-                sizeof(g_trampolinesForCallGameLobbyNewsInformation) / sizeof(g_trampolinesForCallGameLobbyNewsInformation[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameLobbyNewsInformation = (GameLobbyNewsInformationFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameLobbyNewsInformationReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameLobbyNewsInformation 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameLobbyNewsInformationAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameLobbyNewsInformationAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameLobbyNewsInformation = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameLobbyNewsInformation 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameLobbyNewsInformation");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameLobbyNewsInformation);
+ }
+ 
+ bool unhookGameLobbyNewsInformation()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameLobbyNewsInformationReturnAddress) - 5, g_originalBytesForCallGameLobbyNewsInformation, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameLobbyNewsInformation);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -1445,85 +1421,42 @@ int __stdcall doSomeThingsBeforeCallGameLobbyNewsInformation(void *battleNetChat
+ // GameLobbyHotkeyRebinding Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameLobbyHotkeyRebinding = {
++    L"GameLobbyHotkeyRebinding",
++    "jumpWhenCallGameLobbyHotkeyRebinding",
++    (void*)jumpWhenCallGameLobbyHotkeyRebinding,
++    &g_offsetForGameLobbyHotkeyRebinding[0],
++    &g_offsetsForGameLobbyHotkeyRebinding[0],
++    &g_offsetForGameLobbyHotkeyRebinding[1],
++    &g_offsetsForGameLobbyHotkeyRebinding[1],
++    &g_signForGameLobbyHotkeyRebinding,
++    nullptr,
++    true,
++    g_originalBytesForCallGameLobbyHotkeyRebinding,
++    g_currentBytesForCallGameLobbyHotkeyRebinding,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameLobbyHotkeyRebinding,
++    sizeof(g_trampolinesForCallGameLobbyHotkeyRebinding) / sizeof(g_trampolinesForCallGameLobbyHotkeyRebinding[0]),
++    reinterpret_cast<void**>(&g_originalGameLobbyHotkeyRebinding),
++    &g_gameLobbyHotkeyRebindingReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameLobbyHotkeyRebinding()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameLobbyHotkeyRebinding Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameLobbyHotkeyRebinding[0] == 0) g_offsetForGameLobbyHotkeyRebinding[0] = findVersionOffset(g_offsetsForGameLobbyHotkeyRebinding[0], g_detectedWar3Version, g_signForGameLobbyHotkeyRebinding);
+-    if (g_offsetForGameLobbyHotkeyRebinding[1] == 0) g_offsetForGameLobbyHotkeyRebinding[1] = findVersionOffset(g_offsetsForGameLobbyHotkeyRebinding[1], g_detectedWar3Version, g_signForGameLobbyHotkeyRebinding, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameLobbyHotkeyRebinding[0] == 0 || g_offsetForGameLobbyHotkeyRebinding[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameLobbyHotkeyRebinding = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameLobbyHotkeyRebindingAddress0 = g_gameDllBaseAddress + g_offsetForGameLobbyHotkeyRebinding[0];
+-    DWORD gameLobbyHotkeyRebindingAddress1 = g_gameDllBaseAddress + g_offsetForGameLobbyHotkeyRebinding[1];
+-
+-    if (!isReadable((void*)gameLobbyHotkeyRebindingAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameLobbyHotkeyRebindingAddress0, g_gameDllBaseAddress, g_offsetForGameLobbyHotkeyRebinding[0]);
+-        g_originalGameLobbyHotkeyRebinding = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameLobbyHotkeyRebindingAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameLobbyHotkeyRebindingAddress1, g_gameDllBaseAddress, g_offsetForGameLobbyHotkeyRebinding[1]);
+-        g_originalGameLobbyHotkeyRebinding = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameLobbyHotkeyRebinding[0];
+-    DWORD rva1 = g_offsetForGameLobbyHotkeyRebinding[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameLobbyHotkeyRebinding",
+-                (void*)jumpWhenCallGameLobbyHotkeyRebinding,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameLobbyHotkeyRebinding,
+-                g_currentBytesForCallGameLobbyHotkeyRebinding,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameLobbyHotkeyRebinding,
+-                sizeof(g_trampolinesForCallGameLobbyHotkeyRebinding) / sizeof(g_trampolinesForCallGameLobbyHotkeyRebinding[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameLobbyHotkeyRebinding = (GameLobbyHotkeyRebindingFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameLobbyHotkeyRebindingReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameLobbyHotkeyRebinding 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameLobbyHotkeyRebindingAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameLobbyHotkeyRebindingAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameLobbyHotkeyRebinding = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameLobbyHotkeyRebinding 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameLobbyHotkeyRebinding");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameLobbyHotkeyRebinding);
+ }
+ 
+ bool unhookGameLobbyHotkeyRebinding()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameLobbyHotkeyRebindingReturnAddress) - 5, g_originalBytesForCallGameLobbyHotkeyRebinding, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameLobbyHotkeyRebinding);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -1641,101 +1574,58 @@ int __stdcall doSomeThingsBeforeCallGameLobbyHotkeyRebinding(void *battleNetChat
+ // GameLobbySendChatMessage Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameLobbySendChatMessage = {
++    L"GameLobbySendChatMessage",
++    "jumpWhenCallGameLobbySendChatMessage",
++    (void*)jumpWhenCallGameLobbySendChatMessage,
++    &g_offsetForGameLobbySendChatMessage[0],
++    &g_offsetsForGameLobbySendChatMessage[0],
++    &g_offsetForGameLobbySendChatMessage[1],
++    &g_offsetsForGameLobbySendChatMessage[1],
++    &g_signForGameLobbySendChatMessage,
++    nullptr,
++    true,
++    g_originalBytesForCallGameLobbySendChatMessage,
++    g_currentBytesForCallGameLobbySendChatMessage,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameLobbySendChatMessage,
++    sizeof(g_trampolinesForCallGameLobbySendChatMessage) / sizeof(g_trampolinesForCallGameLobbySendChatMessage[0]),
++    reinterpret_cast<void**>(&g_originalGameLobbySendChatMessage),
++    &g_gameLobbySendChatMessageReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameLobbySendChatMessage()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameLobbySendChatMessage Hook...");
++    return installLobbyInlineHook(kHookDesc_GameLobbySendChatMessage);
++}
+ 
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameLobbySendChatMessage[0] == 0) g_offsetForGameLobbySendChatMessage[0] = findVersionOffset(g_offsetsForGameLobbySendChatMessage[0], g_detectedWar3Version, g_signForGameLobbySendChatMessage);
+-    if (g_offsetForGameLobbySendChatMessage[1] == 0) g_offsetForGameLobbySendChatMessage[1] = findVersionOffset(g_offsetsForGameLobbySendChatMessage[1], g_detectedWar3Version, g_signForGameLobbySendChatMessage, true);
++bool unhookGameLobbySendChatMessage()
++{
++    PERF_FUNCTION();
++    return uninstallLobbyInlineHook(kHookDesc_GameLobbySendChatMessage);
++}
+ 
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameLobbySendChatMessage[0] == 0 || g_offsetForGameLobbySendChatMessage[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameLobbySendChatMessage = nullptr; // 确保在失败时置空
+-        return false;
+-    }
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameLobbySendChatMessage() {
++    __asm {
++        pushad
++                pushfd
+ 
+-    DWORD gameLobbySendChatMessageAddress0 = g_gameDllBaseAddress + g_offsetForGameLobbySendChatMessage[0];
+-    DWORD gameLobbySendChatMessageAddress1 = g_gameDllBaseAddress + g_offsetForGameLobbySendChatMessage[1];
++                push dword ptr [esp + 0x1C]
+ 
+-    if (!isReadable((void*)gameLobbySendChatMessageAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameLobbySendChatMessageAddress0, g_gameDllBaseAddress, g_offsetForGameLobbySendChatMessage[0]);
+-        g_originalGameLobbySendChatMessage = nullptr;
+-        return false;
+-    }
++                call doSomeThingsBeforeCallGameLobbySendChatMessage
+ 
+-    if (!isReadable((void*)gameLobbySendChatMessageAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameLobbySendChatMessageAddress1, g_gameDllBaseAddress, g_offsetForGameLobbySendChatMessage[1]);
+-        g_originalGameLobbySendChatMessage = nullptr;
+-        return false;
+-    }
++                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
+ 
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameLobbySendChatMessage[0];
+-    DWORD rva1 = g_offsetForGameLobbySendChatMessage[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameLobbySendChatMessage",
+-                (void*)jumpWhenCallGameLobbySendChatMessage,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameLobbySendChatMessage,
+-                g_currentBytesForCallGameLobbySendChatMessage,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameLobbySendChatMessage,
+-                sizeof(g_trampolinesForCallGameLobbySendChatMessage) / sizeof(g_trampolinesForCallGameLobbySendChatMessage[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameLobbySendChatMessage = (GameLobbySendChatMessageFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameLobbySendChatMessageReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameLobbySendChatMessage 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameLobbySendChatMessageAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameLobbySendChatMessageAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameLobbySendChatMessage = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameLobbySendChatMessage 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameLobbySendChatMessage");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameLobbySendChatMessage()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameLobbySendChatMessageReturnAddress) - 5, g_originalBytesForCallGameLobbySendChatMessage, 5);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameLobbySendChatMessage() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                push dword ptr [esp + 0x1C]
+-
+-                call doSomeThingsBeforeCallGameLobbySendChatMessage
+-
+-                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
+-
+-                popfd
+-                popad
++                popfd
++                popad
+ 
+ 
+                 cmp eax, 1
+@@ -1833,85 +1723,42 @@ int __stdcall doSomeThingsBeforeCallGameLobbySendChatMessage(void *battleNetChat
+ // GameLobbyEnterCustomGame Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameLobbyEnterCustomGame = {
++    L"GameLobbyEnterCustomGame",
++    "jumpWhenCallGameLobbyEnterCustomGame",
++    (void*)jumpWhenCallGameLobbyEnterCustomGame,
++    &g_offsetForGameLobbyEnterCustomGame[0],
++    &g_offsetsForGameLobbyEnterCustomGame[0],
++    &g_offsetForGameLobbyEnterCustomGame[1],
++    &g_offsetsForGameLobbyEnterCustomGame[1],
++    &g_signForGameLobbyEnterCustomGame,
++    nullptr,
++    true,
++    g_originalBytesForCallGameLobbyEnterCustomGame,
++    g_currentBytesForCallGameLobbyEnterCustomGame,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameLobbyEnterCustomGame,
++    sizeof(g_trampolinesForCallGameLobbyEnterCustomGame) / sizeof(g_trampolinesForCallGameLobbyEnterCustomGame[0]),
++    reinterpret_cast<void**>(&g_originalGameLobbyEnterCustomGame),
++    &g_gameLobbyEnterCustomGameReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameLobbyEnterCustomGame()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameLobbyEnterCustomGame Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameLobbyEnterCustomGame[0] == 0) g_offsetForGameLobbyEnterCustomGame[0] = findVersionOffset(g_offsetsForGameLobbyEnterCustomGame[0], g_detectedWar3Version, g_signForGameLobbyEnterCustomGame);
+-    if (g_offsetForGameLobbyEnterCustomGame[1] == 0) g_offsetForGameLobbyEnterCustomGame[1] = findVersionOffset(g_offsetsForGameLobbyEnterCustomGame[1], g_detectedWar3Version, g_signForGameLobbyEnterCustomGame, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameLobbyEnterCustomGame[0] == 0 || g_offsetForGameLobbyEnterCustomGame[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameLobbyEnterCustomGame = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameLobbyEnterCustomGameAddress0 = g_gameDllBaseAddress + g_offsetForGameLobbyEnterCustomGame[0];
+-    DWORD gameLobbyEnterCustomGameAddress1 = g_gameDllBaseAddress + g_offsetForGameLobbyEnterCustomGame[1];
+-
+-    if (!isReadable((void*)gameLobbyEnterCustomGameAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameLobbyEnterCustomGameAddress0, g_gameDllBaseAddress, g_offsetForGameLobbyEnterCustomGame[0]);
+-        g_originalGameLobbyEnterCustomGame = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameLobbyEnterCustomGameAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameLobbyEnterCustomGameAddress1, g_gameDllBaseAddress, g_offsetForGameLobbyEnterCustomGame[1]);
+-        g_originalGameLobbyEnterCustomGame = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameLobbyEnterCustomGame[0];
+-    DWORD rva1 = g_offsetForGameLobbyEnterCustomGame[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameLobbyEnterCustomGame",
+-                (void*)jumpWhenCallGameLobbyEnterCustomGame,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameLobbyEnterCustomGame,
+-                g_currentBytesForCallGameLobbyEnterCustomGame,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameLobbyEnterCustomGame,
+-                sizeof(g_trampolinesForCallGameLobbyEnterCustomGame) / sizeof(g_trampolinesForCallGameLobbyEnterCustomGame[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameLobbyEnterCustomGame = (GameLobbyEnterCustomGameFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameLobbyEnterCustomGameReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameLobbyEnterCustomGame 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameLobbyEnterCustomGameAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameLobbyEnterCustomGameAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameLobbyEnterCustomGame = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameLobbyEnterCustomGame 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameLobbyEnterCustomGame");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameLobbyEnterCustomGame);
+ }
+ 
+ bool unhookGameLobbyEnterCustomGame()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameLobbyEnterCustomGameReturnAddress) - 5, g_originalBytesForCallGameLobbyEnterCustomGame, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameLobbyEnterCustomGame);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -1975,90 +1822,42 @@ int __stdcall doSomeThingsBeforeCallGameLobbyEnterCustomGame(void *battleNetChat
+ // GameCustomGameJoinMyRoom Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameCustomGameJoinMyRoom = {
++    L"GameCustomGameJoinMyRoom",
++    "jumpWhenCallGameCustomGameJoinMyRoom",
++    (void*)jumpWhenCallGameCustomGameJoinMyRoom,
++    &g_offsetForGameCustomGameJoinMyRoom[0],
++    &g_offsetsForGameCustomGameJoinMyRoom[0],
++    &g_offsetForGameCustomGameJoinMyRoom[1],
++    &g_offsetsForGameCustomGameJoinMyRoom[1],
++    &g_signForGameCustomGameJoinMyRoom,
++    nullptr,
++    true,
++    g_originalBytesForCallGameCustomGameJoinMyRoom,
++    g_currentBytesForCallGameCustomGameJoinMyRoom,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameCustomGameJoinMyRoom,
++    sizeof(g_trampolinesForCallGameCustomGameJoinMyRoom) / sizeof(g_trampolinesForCallGameCustomGameJoinMyRoom[0]),
++    reinterpret_cast<void**>(&g_originalGameCustomGameJoinMyRoom),
++    &g_gameCustomGameJoinMyRoomReturnAddress,
++    reinterpret_cast<void**>(&g_originalGameCustomGameJoinMyRoomEx),
++    true,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameCustomGameJoinMyRoom()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameCustomGameJoinMyRoom Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameCustomGameJoinMyRoom[0] == 0) g_offsetForGameCustomGameJoinMyRoom[0] = findVersionOffset(g_offsetsForGameCustomGameJoinMyRoom[0], g_detectedWar3Version, g_signForGameCustomGameJoinMyRoom);
+-    if (g_offsetForGameCustomGameJoinMyRoom[1] == 0) g_offsetForGameCustomGameJoinMyRoom[1] = findVersionOffset(g_offsetsForGameCustomGameJoinMyRoom[1], g_detectedWar3Version, g_signForGameCustomGameJoinMyRoom, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameCustomGameJoinMyRoom[0] == 0 || g_offsetForGameCustomGameJoinMyRoom[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameCustomGameJoinMyRoom = nullptr; // 确保在失败时置空
+-        g_originalGameCustomGameJoinMyRoomEx = nullptr;
+-        return false;
+-    }
+-
+-    DWORD gameCustomGameJoinMyRoomAddress0 = g_gameDllBaseAddress + g_offsetForGameCustomGameJoinMyRoom[0];
+-    DWORD gameCustomGameJoinMyRoomAddress1 = g_gameDllBaseAddress + g_offsetForGameCustomGameJoinMyRoom[1];
+-
+-    if (!isReadable((void*)gameCustomGameJoinMyRoomAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameCustomGameJoinMyRoomAddress0, g_gameDllBaseAddress, g_offsetForGameCustomGameJoinMyRoom[0]);
+-        g_originalGameCustomGameJoinMyRoom = nullptr;
+-        g_originalGameCustomGameJoinMyRoomEx = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameCustomGameJoinMyRoomAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameCustomGameJoinMyRoomAddress1, g_gameDllBaseAddress, g_offsetForGameCustomGameJoinMyRoom[1]);
+-        g_originalGameCustomGameJoinMyRoom = nullptr;
+-        g_originalGameCustomGameJoinMyRoomEx = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameCustomGameJoinMyRoom[0];
+-    DWORD rva1 = g_offsetForGameCustomGameJoinMyRoom[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameCustomGameJoinMyRoom",
+-                (void*)jumpWhenCallGameCustomGameJoinMyRoom,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameCustomGameJoinMyRoom,
+-                g_currentBytesForCallGameCustomGameJoinMyRoom,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameCustomGameJoinMyRoom,
+-                sizeof(g_trampolinesForCallGameCustomGameJoinMyRoom) / sizeof(g_trampolinesForCallGameCustomGameJoinMyRoom[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameCustomGameJoinMyRoom = (GameCustomGameJoinMyRoomFunc)(inlineHookResult.trampolineAddress);
+-            g_originalGameCustomGameJoinMyRoomEx = (GameCustomGameJoinMyRoomFunc)(inlineHookResult.originalCallAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameCustomGameJoinMyRoomReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameCustomGameJoinMyRoom 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameCustomGameJoinMyRoomAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameCustomGameJoinMyRoomAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameCustomGameJoinMyRoom = nullptr;
+-        g_originalGameCustomGameJoinMyRoomEx = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameCustomGameJoinMyRoom 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameCustomGameJoinMyRoom");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameCustomGameJoinMyRoom);
+ }
+ 
+ bool unhookGameCustomGameJoinMyRoom()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameCustomGameJoinMyRoomReturnAddress) - 5, g_originalBytesForCallGameCustomGameJoinMyRoom, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameCustomGameJoinMyRoom);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -2210,85 +2009,42 @@ int __stdcall doSomeThingsBeforeCallGameCustomGameJoinMyRoom(bool unknownParam)
+ // GameCustomGameFillMyList Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameCustomGameFillMyList = {
++    L"GameCustomGameFillMyList",
++    "jumpWhenCallGameCustomGameFillMyList",
++    (void*)jumpWhenCallGameCustomGameFillMyList,
++    &g_offsetForGameCustomGameFillMyList[0],
++    &g_offsetsForGameCustomGameFillMyList[0],
++    &g_offsetForGameCustomGameFillMyList[1],
++    &g_offsetsForGameCustomGameFillMyList[1],
++    &g_signForGameCustomGameFillMyList,
++    nullptr,
++    true,
++    g_originalBytesForCallGameCustomGameFillMyList,
++    g_currentBytesForCallGameCustomGameFillMyList,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameCustomGameFillMyList,
++    sizeof(g_trampolinesForCallGameCustomGameFillMyList) / sizeof(g_trampolinesForCallGameCustomGameFillMyList[0]),
++    reinterpret_cast<void**>(&g_originalGameCustomGameFillMyList),
++    &g_gameCustomGameFillMyListReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameCustomGameFillMyList()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameCustomGameFillMyList Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameCustomGameFillMyList[0] == 0) g_offsetForGameCustomGameFillMyList[0] = findVersionOffset(g_offsetsForGameCustomGameFillMyList[0], g_detectedWar3Version, g_signForGameCustomGameFillMyList);
+-    if (g_offsetForGameCustomGameFillMyList[1] == 0) g_offsetForGameCustomGameFillMyList[1] = findVersionOffset(g_offsetsForGameCustomGameFillMyList[1], g_detectedWar3Version, g_signForGameCustomGameFillMyList, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameCustomGameFillMyList[0] == 0 || g_offsetForGameCustomGameFillMyList[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameCustomGameFillMyList = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameCustomGameFillMyListAddress0 = g_gameDllBaseAddress + g_offsetForGameCustomGameFillMyList[0];
+-    DWORD gameCustomGameFillMyListAddress1 = g_gameDllBaseAddress + g_offsetForGameCustomGameFillMyList[1];
+-
+-    if (!isReadable((void*)gameCustomGameFillMyListAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameCustomGameFillMyListAddress0, g_gameDllBaseAddress, g_offsetForGameCustomGameFillMyList[0]);
+-        g_originalGameCustomGameFillMyList = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameCustomGameFillMyListAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameCustomGameFillMyListAddress1, g_gameDllBaseAddress, g_offsetForGameCustomGameFillMyList[1]);
+-        g_originalGameCustomGameFillMyList = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameCustomGameFillMyList[0];
+-    DWORD rva1 = g_offsetForGameCustomGameFillMyList[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameCustomGameFillMyList",
+-                (void*)jumpWhenCallGameCustomGameFillMyList,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameCustomGameFillMyList,
+-                g_currentBytesForCallGameCustomGameFillMyList,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameCustomGameFillMyList,
+-                sizeof(g_trampolinesForCallGameCustomGameFillMyList) / sizeof(g_trampolinesForCallGameCustomGameFillMyList[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameCustomGameFillMyList = (GameCustomGameFillMyListFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameCustomGameFillMyListReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameCustomGameFillMyList 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameCustomGameFillMyListAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameCustomGameFillMyListAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameCustomGameFillMyList = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameCustomGameFillMyList 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameCustomGameFillMyList");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameCustomGameFillMyList);
+ }
+ 
+ bool unhookGameCustomGameFillMyList()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameCustomGameFillMyListReturnAddress) - 5, g_originalBytesForCallGameCustomGameFillMyList, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameCustomGameFillMyList);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -2443,85 +2199,42 @@ int __stdcall doSomeThingsBeforeCallGameCustomGameFillMyList(void *roomDetail)
+ // GameGetFirstVisibleIndex Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameGetFirstVisibleIndex = {
++    L"GameGetFirstVisibleIndex",
++    "jumpWhenCallGameGetFirstVisibleIndex",
++    (void*)jumpWhenCallGameGetFirstVisibleIndex,
++    &g_offsetForGameGetFirstVisibleIndex[0],
++    &g_offsetsForGameGetFirstVisibleIndex[0],
++    &g_offsetForGameGetFirstVisibleIndex[1],
++    &g_offsetsForGameGetFirstVisibleIndex[1],
++    &g_signForGameGetFirstVisibleIndex,
++    nullptr,
++    true,
++    g_originalBytesForCallGameGetFirstVisibleIndex,
++    g_currentBytesForCallGameGetFirstVisibleIndex,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameGetFirstVisibleIndex,
++    sizeof(g_trampolinesForCallGameGetFirstVisibleIndex) / sizeof(g_trampolinesForCallGameGetFirstVisibleIndex[0]),
++    reinterpret_cast<void**>(&g_originalGameGetFirstVisibleIndex),
++    &g_gameGetFirstVisibleIndexReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameGetFirstVisibleIndex()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameGetFirstVisibleIndex Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameGetFirstVisibleIndex[0] == 0) g_offsetForGameGetFirstVisibleIndex[0] = findVersionOffset(g_offsetsForGameGetFirstVisibleIndex[0], g_detectedWar3Version, g_signForGameGetFirstVisibleIndex);
+-    if (g_offsetForGameGetFirstVisibleIndex[1] == 0) g_offsetForGameGetFirstVisibleIndex[1] = findVersionOffset(g_offsetsForGameGetFirstVisibleIndex[1], g_detectedWar3Version, g_signForGameGetFirstVisibleIndex, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameGetFirstVisibleIndex[0] == 0 || g_offsetForGameGetFirstVisibleIndex[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameGetFirstVisibleIndex = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameGetFirstVisibleIndexAddress0 = g_gameDllBaseAddress + g_offsetForGameGetFirstVisibleIndex[0];
+-    DWORD gameGetFirstVisibleIndexAddress1 = g_gameDllBaseAddress + g_offsetForGameGetFirstVisibleIndex[1];
+-
+-    if (!isReadable((void*)gameGetFirstVisibleIndexAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameGetFirstVisibleIndexAddress0, g_gameDllBaseAddress, g_offsetForGameGetFirstVisibleIndex[0]);
+-        g_originalGameGetFirstVisibleIndex = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameGetFirstVisibleIndexAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameGetFirstVisibleIndexAddress1, g_gameDllBaseAddress, g_offsetForGameGetFirstVisibleIndex[1]);
+-        g_originalGameGetFirstVisibleIndex = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameGetFirstVisibleIndex[0];
+-    DWORD rva1 = g_offsetForGameGetFirstVisibleIndex[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameGetFirstVisibleIndex",
+-                (void*)jumpWhenCallGameGetFirstVisibleIndex,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameGetFirstVisibleIndex,
+-                g_currentBytesForCallGameGetFirstVisibleIndex,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameGetFirstVisibleIndex,
+-                sizeof(g_trampolinesForCallGameGetFirstVisibleIndex) / sizeof(g_trampolinesForCallGameGetFirstVisibleIndex[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameGetFirstVisibleIndex = (GameGetFirstVisibleIndexFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameGetFirstVisibleIndexReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameGetFirstVisibleIndex 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameGetFirstVisibleIndexAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameGetFirstVisibleIndexAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameGetFirstVisibleIndex = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameGetFirstVisibleIndex 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameGetFirstVisibleIndex");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameGetFirstVisibleIndex);
+ }
+ 
+ bool unhookGameGetFirstVisibleIndex()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameGetFirstVisibleIndexReturnAddress) - 5, g_originalBytesForCallGameGetFirstVisibleIndex, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameGetFirstVisibleIndex);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -2716,85 +2429,42 @@ int __stdcall doSomeThingsBeforeCallGameGetFirstVisibleIndex()
+ // GameRoom_SendChatMessage Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameRoom_SendChatMessage = {
++    L"GameRoom_SendChatMessage",
++    "jumpWhenCallGameRoom_SendChatMessage",
++    (void*)jumpWhenCallGameRoom_SendChatMessage,
++    &g_offsetForGameRoom_SendChatMessage[0],
++    &g_offsetsForGameRoom_SendChatMessage[0],
++    &g_offsetForGameRoom_SendChatMessage[1],
++    &g_offsetsForGameRoom_SendChatMessage[1],
++    &g_signForGameRoom_SendChatMessage,
++    nullptr,
++    true,
++    g_originalBytesForCallGameRoom_SendChatMessage,
++    g_currentBytesForCallGameRoom_SendChatMessage,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameRoom_SendChatMessage,
++    sizeof(g_trampolinesForCallGameRoom_SendChatMessage) / sizeof(g_trampolinesForCallGameRoom_SendChatMessage[0]),
++    reinterpret_cast<void**>(&g_originalGameRoom_SendChatMessage),
++    &g_gameRoom_SendChatMessageReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameRoom_SendChatMessage()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameRoom_SendChatMessage Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameRoom_SendChatMessage[0] == 0) g_offsetForGameRoom_SendChatMessage[0] = findVersionOffset(g_offsetsForGameRoom_SendChatMessage[0], g_detectedWar3Version, g_signForGameRoom_SendChatMessage);
+-    if (g_offsetForGameRoom_SendChatMessage[1] == 0) g_offsetForGameRoom_SendChatMessage[1] = findVersionOffset(g_offsetsForGameRoom_SendChatMessage[1], g_detectedWar3Version, g_signForGameRoom_SendChatMessage, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameRoom_SendChatMessage[0] == 0 || g_offsetForGameRoom_SendChatMessage[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameRoom_SendChatMessage = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameRoom_SendChatMessageAddress0 = g_gameDllBaseAddress + g_offsetForGameRoom_SendChatMessage[0];
+-    DWORD gameRoom_SendChatMessageAddress1 = g_gameDllBaseAddress + g_offsetForGameRoom_SendChatMessage[1];
+-
+-    if (!isReadable((void*)gameRoom_SendChatMessageAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameRoom_SendChatMessageAddress0, g_gameDllBaseAddress, g_offsetForGameRoom_SendChatMessage[0]);
+-        g_originalGameRoom_SendChatMessage = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameRoom_SendChatMessageAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameRoom_SendChatMessageAddress1, g_gameDllBaseAddress, g_offsetForGameRoom_SendChatMessage[1]);
+-        g_originalGameRoom_SendChatMessage = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameRoom_SendChatMessage[0];
+-    DWORD rva1 = g_offsetForGameRoom_SendChatMessage[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameRoom_SendChatMessage",
+-                (void*)jumpWhenCallGameRoom_SendChatMessage,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameRoom_SendChatMessage,
+-                g_currentBytesForCallGameRoom_SendChatMessage,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameRoom_SendChatMessage,
+-                sizeof(g_trampolinesForCallGameRoom_SendChatMessage) / sizeof(g_trampolinesForCallGameRoom_SendChatMessage[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameRoom_SendChatMessage = (GameRoom_SendChatMessageFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameRoom_SendChatMessageReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameRoom_SendChatMessage 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameRoom_SendChatMessageAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameRoom_SendChatMessageAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameRoom_SendChatMessage = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameRoom_SendChatMessage 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameRoom_SendChatMessage");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameRoom_SendChatMessage);
+ }
+ 
+ bool unhookGameRoom_SendChatMessage()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameRoom_SendChatMessageReturnAddress) - 5, g_originalBytesForCallGameRoom_SendChatMessage, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameRoom_SendChatMessage);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -2939,86 +2609,43 @@ int __stdcall doSomeThingsBeforeCallGameRoom_SendChatMessage(void *eventObject)
+ // GameRoomPlayerJoinNotify Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameRoomPlayerJoinNotify = {
++    L"GameRoomPlayerJoinNotify",
++    "jumpWhenCallGameRoomPlayerJoinNotify",
++    (void*)jumpWhenCallGameRoomPlayerJoinNotify,
++    &g_offsetForGameRoomPlayerJoinNotify[0],
++    &g_offsetsForGameRoomPlayerJoinNotify[0],
++    &g_offsetForGameRoomPlayerJoinNotify[1],
++    &g_offsetsForGameRoomPlayerJoinNotify[1],
++    &g_signForGameRoomPlayerJoinNotify,
++    nullptr,
++    true,
++    g_originalBytesForCallGameRoomPlayerJoinNotify,
++    g_currentBytesForCallGameRoomPlayerJoinNotify,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameRoomPlayerJoinNotify,
++    sizeof(g_trampolinesForCallGameRoomPlayerJoinNotify) / sizeof(g_trampolinesForCallGameRoomPlayerJoinNotify[0]),
++    reinterpret_cast<void**>(&g_originalGameRoomPlayerJoinNotify),
++    &g_gameRoomPlayerJoinNotifyReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameRoomPlayerJoinNotify()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameRoomPlayerJoinNotify Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameRoomPlayerJoinNotify[0] == 0) g_offsetForGameRoomPlayerJoinNotify[0] = findVersionOffset(g_offsetsForGameRoomPlayerJoinNotify[0], g_detectedWar3Version, g_signForGameRoomPlayerJoinNotify);
+-    if (g_offsetForGameRoomPlayerJoinNotify[1] == 0) g_offsetForGameRoomPlayerJoinNotify[1] = findVersionOffset(g_offsetsForGameRoomPlayerJoinNotify[1], g_detectedWar3Version, g_signForGameRoomPlayerJoinNotify, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameRoomPlayerJoinNotify[0] == 0 || g_offsetForGameRoomPlayerJoinNotify[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameRoomPlayerJoinNotify = nullptr; // 确保在失败时置空
+-        return false;
+-    }
++    return installLobbyInlineHook(kHookDesc_GameRoomPlayerJoinNotify);
++}
+ 
+-    DWORD gameRoomPlayerJoinNotifyAddress0 = g_gameDllBaseAddress + g_offsetForGameRoomPlayerJoinNotify[0];
+-    DWORD gameRoomPlayerJoinNotifyAddress1 = g_gameDllBaseAddress + g_offsetForGameRoomPlayerJoinNotify[1];
+-
+-    if (!isReadable((void*)gameRoomPlayerJoinNotifyAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameRoomPlayerJoinNotifyAddress0, g_gameDllBaseAddress, g_offsetForGameRoomPlayerJoinNotify[0]);
+-        g_originalGameRoomPlayerJoinNotify = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameRoomPlayerJoinNotifyAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameRoomPlayerJoinNotifyAddress1, g_gameDllBaseAddress, g_offsetForGameRoomPlayerJoinNotify[1]);
+-        g_originalGameRoomPlayerJoinNotify = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameRoomPlayerJoinNotify[0];
+-    DWORD rva1 = g_offsetForGameRoomPlayerJoinNotify[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameRoomPlayerJoinNotify",
+-                (void*)jumpWhenCallGameRoomPlayerJoinNotify,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameRoomPlayerJoinNotify,
+-                g_currentBytesForCallGameRoomPlayerJoinNotify,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameRoomPlayerJoinNotify,
+-                sizeof(g_trampolinesForCallGameRoomPlayerJoinNotify) / sizeof(g_trampolinesForCallGameRoomPlayerJoinNotify[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameRoomPlayerJoinNotify = (GameRoomPlayerJoinNotifyFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameRoomPlayerJoinNotifyReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameRoomPlayerJoinNotify 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameRoomPlayerJoinNotifyAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameRoomPlayerJoinNotifyAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameRoomPlayerJoinNotify = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameRoomPlayerJoinNotify 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameRoomPlayerJoinNotify");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameRoomPlayerJoinNotify()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameRoomPlayerJoinNotifyReturnAddress) - 5, g_originalBytesForCallGameRoomPlayerJoinNotify, 5);
+-}
++bool unhookGameRoomPlayerJoinNotify()
++{
++    PERF_FUNCTION();
++    return uninstallLobbyInlineHook(kHookDesc_GameRoomPlayerJoinNotify);
++}
+ 
+ #if defined(_MSC_VER)
+ __declspec(naked) void __stdcall jumpWhenCallGameRoomPlayerJoinNotify() {
+@@ -3134,85 +2761,42 @@ int __stdcall doSomeThingsBeforeCallGameRoomPlayerJoinNotify(void *eventObject)
+ // GameRoomPlayerLeftNotify Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameRoomPlayerLeftNotify = {
++    L"GameRoomPlayerLeftNotify",
++    "jumpWhenCallGameRoomPlayerLeftNotify",
++    (void*)jumpWhenCallGameRoomPlayerLeftNotify,
++    &g_offsetForGameRoomPlayerLeftNotify[0],
++    &g_offsetsForGameRoomPlayerLeftNotify[0],
++    &g_offsetForGameRoomPlayerLeftNotify[1],
++    &g_offsetsForGameRoomPlayerLeftNotify[1],
++    &g_signForGameRoomPlayerLeftNotify,
++    nullptr,
++    true,
++    g_originalBytesForCallGameRoomPlayerLeftNotify,
++    g_currentBytesForCallGameRoomPlayerLeftNotify,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameRoomPlayerLeftNotify,
++    sizeof(g_trampolinesForCallGameRoomPlayerLeftNotify) / sizeof(g_trampolinesForCallGameRoomPlayerLeftNotify[0]),
++    reinterpret_cast<void**>(&g_originalGameRoomPlayerLeftNotify),
++    &g_gameRoomPlayerLeftNotifyReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameRoomPlayerLeftNotify()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameRoomPlayerLeftNotify Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameRoomPlayerLeftNotify[0] == 0) g_offsetForGameRoomPlayerLeftNotify[0] = findVersionOffset(g_offsetsForGameRoomPlayerLeftNotify[0], g_detectedWar3Version, g_signForGameRoomPlayerLeftNotify);
+-    if (g_offsetForGameRoomPlayerLeftNotify[1] == 0) g_offsetForGameRoomPlayerLeftNotify[1] = findVersionOffset(g_offsetsForGameRoomPlayerLeftNotify[1], g_detectedWar3Version, g_signForGameRoomPlayerLeftNotify, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameRoomPlayerLeftNotify[0] == 0 || g_offsetForGameRoomPlayerLeftNotify[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameRoomPlayerLeftNotify = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameRoomPlayerLeftNotifyAddress0 = g_gameDllBaseAddress + g_offsetForGameRoomPlayerLeftNotify[0];
+-    DWORD gameRoomPlayerLeftNotifyAddress1 = g_gameDllBaseAddress + g_offsetForGameRoomPlayerLeftNotify[1];
+-
+-    if (!isReadable((void*)gameRoomPlayerLeftNotifyAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameRoomPlayerLeftNotifyAddress0, g_gameDllBaseAddress, g_offsetForGameRoomPlayerLeftNotify[0]);
+-        g_originalGameRoomPlayerLeftNotify = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameRoomPlayerLeftNotifyAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameRoomPlayerLeftNotifyAddress1, g_gameDllBaseAddress, g_offsetForGameRoomPlayerLeftNotify[1]);
+-        g_originalGameRoomPlayerLeftNotify = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameRoomPlayerLeftNotify[0];
+-    DWORD rva1 = g_offsetForGameRoomPlayerLeftNotify[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameRoomPlayerLeftNotify",
+-                (void*)jumpWhenCallGameRoomPlayerLeftNotify,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameRoomPlayerLeftNotify,
+-                g_currentBytesForCallGameRoomPlayerLeftNotify,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameRoomPlayerLeftNotify,
+-                sizeof(g_trampolinesForCallGameRoomPlayerLeftNotify) / sizeof(g_trampolinesForCallGameRoomPlayerLeftNotify[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameRoomPlayerLeftNotify = (GameRoomPlayerLeftNotifyFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameRoomPlayerLeftNotifyReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameRoomPlayerLeftNotify 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameRoomPlayerLeftNotifyAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameRoomPlayerLeftNotifyAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameRoomPlayerLeftNotify = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameRoomPlayerLeftNotify 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameRoomPlayerLeftNotify");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameRoomPlayerLeftNotify);
+ }
+ 
+ bool unhookGameRoomPlayerLeftNotify()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameRoomPlayerLeftNotifyReturnAddress) - 5, g_originalBytesForCallGameRoomPlayerLeftNotify, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameRoomPlayerLeftNotify);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -3443,85 +3027,42 @@ int __stdcall doSomeThingsBeforeCallGameNetEventSlotInfoJoin(void *netClient, vo
+ // GameNetEvent__PlayerInfo Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameNetEvent__PlayerInfo = {
++    L"GameNetEvent__PlayerInfo",
++    "jumpWhenCallGameNetEvent__PlayerInfo",
++    (void*)jumpWhenCallGameNetEvent__PlayerInfo,
++    &g_offsetForGameNetEvent__PlayerInfo[0],
++    &g_offsetsForGameNetEvent__PlayerInfo[0],
++    &g_offsetForGameNetEvent__PlayerInfo[1],
++    &g_offsetsForGameNetEvent__PlayerInfo[1],
++    &g_signForGameNetEvent__PlayerInfo,
++    nullptr,
++    true,
++    g_originalBytesForCallGameNetEvent__PlayerInfo,
++    g_currentBytesForCallGameNetEvent__PlayerInfo,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameNetEvent__PlayerInfo,
++    sizeof(g_trampolinesForCallGameNetEvent__PlayerInfo) / sizeof(g_trampolinesForCallGameNetEvent__PlayerInfo[0]),
++    reinterpret_cast<void**>(&g_originalGameNetEvent__PlayerInfo),
++    &g_gameNetEvent__PlayerInfoReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameNetEvent__PlayerInfo()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameNetEvent__PlayerInfo Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameNetEvent__PlayerInfo[0] == 0) g_offsetForGameNetEvent__PlayerInfo[0] = findVersionOffset(g_offsetsForGameNetEvent__PlayerInfo[0], g_detectedWar3Version, g_signForGameNetEvent__PlayerInfo);
+-    if (g_offsetForGameNetEvent__PlayerInfo[1] == 0) g_offsetForGameNetEvent__PlayerInfo[1] = findVersionOffset(g_offsetsForGameNetEvent__PlayerInfo[1], g_detectedWar3Version, g_signForGameNetEvent__PlayerInfo, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameNetEvent__PlayerInfo[0] == 0 || g_offsetForGameNetEvent__PlayerInfo[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameNetEvent__PlayerInfo = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameNetEvent__PlayerInfoAddress0 = g_gameDllBaseAddress + g_offsetForGameNetEvent__PlayerInfo[0];
+-    DWORD gameNetEvent__PlayerInfoAddress1 = g_gameDllBaseAddress + g_offsetForGameNetEvent__PlayerInfo[1];
+-
+-    if (!isReadable((void*)gameNetEvent__PlayerInfoAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEvent__PlayerInfoAddress0, g_gameDllBaseAddress, g_offsetForGameNetEvent__PlayerInfo[0]);
+-        g_originalGameNetEvent__PlayerInfo = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameNetEvent__PlayerInfoAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEvent__PlayerInfoAddress1, g_gameDllBaseAddress, g_offsetForGameNetEvent__PlayerInfo[1]);
+-        g_originalGameNetEvent__PlayerInfo = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameNetEvent__PlayerInfo[0];
+-    DWORD rva1 = g_offsetForGameNetEvent__PlayerInfo[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameNetEvent__PlayerInfo",
+-                (void*)jumpWhenCallGameNetEvent__PlayerInfo,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameNetEvent__PlayerInfo,
+-                g_currentBytesForCallGameNetEvent__PlayerInfo,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameNetEvent__PlayerInfo,
+-                sizeof(g_trampolinesForCallGameNetEvent__PlayerInfo) / sizeof(g_trampolinesForCallGameNetEvent__PlayerInfo[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameNetEvent__PlayerInfo = (GameNetEvent__PlayerInfoFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameNetEvent__PlayerInfoReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEvent__PlayerInfo 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameNetEvent__PlayerInfoAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameNetEvent__PlayerInfoAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameNetEvent__PlayerInfo = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEvent__PlayerInfo 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameNetEvent__PlayerInfo");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameNetEvent__PlayerInfo);
+ }
+ 
+ bool unhookGameNetEvent__PlayerInfo()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameNetEvent__PlayerInfoReturnAddress) - 5, g_originalBytesForCallGameNetEvent__PlayerInfo, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameNetEvent__PlayerInfo);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -3621,85 +3162,42 @@ int __stdcall doSomeThingsBeforeCallGameNetEvent__PlayerInfo(void *netClient, vo
+ // GameNetEventPlayerLoaded Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameNetEventPlayerLoaded = {
++    L"GameNetEventPlayerLoaded",
++    "jumpWhenCallGameNetEventPlayerLoaded",
++    (void*)jumpWhenCallGameNetEventPlayerLoaded,
++    &g_offsetForGameNetEventPlayerLoaded[0],
++    &g_offsetsForGameNetEventPlayerLoaded[0],
++    &g_offsetForGameNetEventPlayerLoaded[1],
++    &g_offsetsForGameNetEventPlayerLoaded[1],
++    &g_signForGameNetEventPlayerLoaded,
++    nullptr,
++    true,
++    g_originalBytesForCallGameNetEventPlayerLoaded,
++    g_currentBytesForCallGameNetEventPlayerLoaded,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameNetEventPlayerLoaded,
++    sizeof(g_trampolinesForCallGameNetEventPlayerLoaded) / sizeof(g_trampolinesForCallGameNetEventPlayerLoaded[0]),
++    reinterpret_cast<void**>(&g_originalGameNetEventPlayerLoaded),
++    &g_gameNetEventPlayerLoadedReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameNetEventPlayerLoaded()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameNetEventPlayerLoaded Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameNetEventPlayerLoaded[0] == 0) g_offsetForGameNetEventPlayerLoaded[0] = findVersionOffset(g_offsetsForGameNetEventPlayerLoaded[0], g_detectedWar3Version, g_signForGameNetEventPlayerLoaded);
+-    if (g_offsetForGameNetEventPlayerLoaded[1] == 0) g_offsetForGameNetEventPlayerLoaded[1] = findVersionOffset(g_offsetsForGameNetEventPlayerLoaded[1], g_detectedWar3Version, g_signForGameNetEventPlayerLoaded, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameNetEventPlayerLoaded[0] == 0 || g_offsetForGameNetEventPlayerLoaded[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameNetEventPlayerLoaded = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameNetEventPlayerLoadedAddress0 = g_gameDllBaseAddress + g_offsetForGameNetEventPlayerLoaded[0];
+-    DWORD gameNetEventPlayerLoadedAddress1 = g_gameDllBaseAddress + g_offsetForGameNetEventPlayerLoaded[1];
+-
+-    if (!isReadable((void*)gameNetEventPlayerLoadedAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventPlayerLoadedAddress0, g_gameDllBaseAddress, g_offsetForGameNetEventPlayerLoaded[0]);
+-        g_originalGameNetEventPlayerLoaded = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameNetEventPlayerLoadedAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventPlayerLoadedAddress1, g_gameDllBaseAddress, g_offsetForGameNetEventPlayerLoaded[1]);
+-        g_originalGameNetEventPlayerLoaded = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameNetEventPlayerLoaded[0];
+-    DWORD rva1 = g_offsetForGameNetEventPlayerLoaded[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameNetEventPlayerLoaded",
+-                (void*)jumpWhenCallGameNetEventPlayerLoaded,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameNetEventPlayerLoaded,
+-                g_currentBytesForCallGameNetEventPlayerLoaded,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameNetEventPlayerLoaded,
+-                sizeof(g_trampolinesForCallGameNetEventPlayerLoaded) / sizeof(g_trampolinesForCallGameNetEventPlayerLoaded[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameNetEventPlayerLoaded = (GameNetEventPlayerLoadedFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameNetEventPlayerLoadedReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventPlayerLoaded 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameNetEventPlayerLoadedAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameNetEventPlayerLoadedAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameNetEventPlayerLoaded = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventPlayerLoaded 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameNetEventPlayerLoaded");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameNetEventPlayerLoaded);
+ }
+ 
+ bool unhookGameNetEventPlayerLoaded()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameNetEventPlayerLoadedReturnAddress) - 5, g_originalBytesForCallGameNetEventPlayerLoaded, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameNetEventPlayerLoaded);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -3801,85 +3299,42 @@ int __stdcall doSomeThingsBeforeCallGameNetEventPlayerLoaded(void *netClient, vo
+ // GameNetEvent____SlotInfo Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameNetEvent____SlotInfo = {
++    L"GameNetEvent____SlotInfo",
++    "jumpWhenCallGameNetEvent____SlotInfo",
++    (void*)jumpWhenCallGameNetEvent____SlotInfo,
++    &g_offsetForGameNetEvent____SlotInfo[0],
++    &g_offsetsForGameNetEvent____SlotInfo[0],
++    &g_offsetForGameNetEvent____SlotInfo[1],
++    &g_offsetsForGameNetEvent____SlotInfo[1],
++    &g_signForGameNetEvent____SlotInfo,
++    nullptr,
++    true,
++    g_originalBytesForCallGameNetEvent____SlotInfo,
++    g_currentBytesForCallGameNetEvent____SlotInfo,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameNetEvent____SlotInfo,
++    sizeof(g_trampolinesForCallGameNetEvent____SlotInfo) / sizeof(g_trampolinesForCallGameNetEvent____SlotInfo[0]),
++    reinterpret_cast<void**>(&g_originalGameNetEvent____SlotInfo),
++    &g_gameNetEvent____SlotInfoReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameNetEvent____SlotInfo()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameNetEvent____SlotInfo Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameNetEvent____SlotInfo[0] == 0) g_offsetForGameNetEvent____SlotInfo[0] = findVersionOffset(g_offsetsForGameNetEvent____SlotInfo[0], g_detectedWar3Version, g_signForGameNetEvent____SlotInfo);
+-    if (g_offsetForGameNetEvent____SlotInfo[1] == 0) g_offsetForGameNetEvent____SlotInfo[1] = findVersionOffset(g_offsetsForGameNetEvent____SlotInfo[1], g_detectedWar3Version, g_signForGameNetEvent____SlotInfo, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameNetEvent____SlotInfo[0] == 0 || g_offsetForGameNetEvent____SlotInfo[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameNetEvent____SlotInfo = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameNetEvent____SlotInfoAddress0 = g_gameDllBaseAddress + g_offsetForGameNetEvent____SlotInfo[0];
+-    DWORD gameNetEvent____SlotInfoAddress1 = g_gameDllBaseAddress + g_offsetForGameNetEvent____SlotInfo[1];
+-
+-    if (!isReadable((void*)gameNetEvent____SlotInfoAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEvent____SlotInfoAddress0, g_gameDllBaseAddress, g_offsetForGameNetEvent____SlotInfo[0]);
+-        g_originalGameNetEvent____SlotInfo = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameNetEvent____SlotInfoAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEvent____SlotInfoAddress1, g_gameDllBaseAddress, g_offsetForGameNetEvent____SlotInfo[1]);
+-        g_originalGameNetEvent____SlotInfo = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameNetEvent____SlotInfo[0];
+-    DWORD rva1 = g_offsetForGameNetEvent____SlotInfo[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameNetEvent____SlotInfo",
+-                (void*)jumpWhenCallGameNetEvent____SlotInfo,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameNetEvent____SlotInfo,
+-                g_currentBytesForCallGameNetEvent____SlotInfo,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameNetEvent____SlotInfo,
+-                sizeof(g_trampolinesForCallGameNetEvent____SlotInfo) / sizeof(g_trampolinesForCallGameNetEvent____SlotInfo[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameNetEvent____SlotInfo = (GameNetEvent____SlotInfoFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameNetEvent____SlotInfoReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEvent____SlotInfo 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameNetEvent____SlotInfoAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameNetEvent____SlotInfoAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameNetEvent____SlotInfo = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEvent____SlotInfo 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameNetEvent____SlotInfo");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameNetEvent____SlotInfo);
+ }
+ 
+ bool unhookGameNetEvent____SlotInfo()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameNetEvent____SlotInfoReturnAddress) - 5, g_originalBytesForCallGameNetEvent____SlotInfo, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameNetEvent____SlotInfo);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -3943,85 +3398,42 @@ int __stdcall doSomeThingsBeforeCallGameNetEvent____SlotInfo(void *netClient, vo
+ // GameNetEventCountdownStart Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameNetEventCountdownStart = {
++    L"GameNetEventCountdownStart",
++    "jumpWhenCallGameNetEventCountdownStart",
++    (void*)jumpWhenCallGameNetEventCountdownStart,
++    &g_offsetForGameNetEventCountdownStart[0],
++    &g_offsetsForGameNetEventCountdownStart[0],
++    &g_offsetForGameNetEventCountdownStart[1],
++    &g_offsetsForGameNetEventCountdownStart[1],
++    &g_signForGameNetEventCountdownStart,
++    nullptr,
++    true,
++    g_originalBytesForCallGameNetEventCountdownStart,
++    g_currentBytesForCallGameNetEventCountdownStart,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameNetEventCountdownStart,
++    sizeof(g_trampolinesForCallGameNetEventCountdownStart) / sizeof(g_trampolinesForCallGameNetEventCountdownStart[0]),
++    reinterpret_cast<void**>(&g_originalGameNetEventCountdownStart),
++    &g_gameNetEventCountdownStartReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameNetEventCountdownStart()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameNetEventCountdownStart Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameNetEventCountdownStart[0] == 0) g_offsetForGameNetEventCountdownStart[0] = findVersionOffset(g_offsetsForGameNetEventCountdownStart[0], g_detectedWar3Version, g_signForGameNetEventCountdownStart);
+-    if (g_offsetForGameNetEventCountdownStart[1] == 0) g_offsetForGameNetEventCountdownStart[1] = findVersionOffset(g_offsetsForGameNetEventCountdownStart[1], g_detectedWar3Version, g_signForGameNetEventCountdownStart, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameNetEventCountdownStart[0] == 0 || g_offsetForGameNetEventCountdownStart[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameNetEventCountdownStart = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameNetEventCountdownStartAddress0 = g_gameDllBaseAddress + g_offsetForGameNetEventCountdownStart[0];
+-    DWORD gameNetEventCountdownStartAddress1 = g_gameDllBaseAddress + g_offsetForGameNetEventCountdownStart[1];
+-
+-    if (!isReadable((void*)gameNetEventCountdownStartAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventCountdownStartAddress0, g_gameDllBaseAddress, g_offsetForGameNetEventCountdownStart[0]);
+-        g_originalGameNetEventCountdownStart = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameNetEventCountdownStartAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventCountdownStartAddress1, g_gameDllBaseAddress, g_offsetForGameNetEventCountdownStart[1]);
+-        g_originalGameNetEventCountdownStart = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameNetEventCountdownStart[0];
+-    DWORD rva1 = g_offsetForGameNetEventCountdownStart[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameNetEventCountdownStart",
+-                (void*)jumpWhenCallGameNetEventCountdownStart,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameNetEventCountdownStart,
+-                g_currentBytesForCallGameNetEventCountdownStart,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameNetEventCountdownStart,
+-                sizeof(g_trampolinesForCallGameNetEventCountdownStart) / sizeof(g_trampolinesForCallGameNetEventCountdownStart[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameNetEventCountdownStart = (GameNetEventCountdownStartFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameNetEventCountdownStartReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventCountdownStart 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameNetEventCountdownStartAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameNetEventCountdownStartAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameNetEventCountdownStart = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventCountdownStart 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameNetEventCountdownStart");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameNetEventCountdownStart);
+ }
+ 
+ bool unhookGameNetEventCountdownStart()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameNetEventCountdownStartReturnAddress) - 5, g_originalBytesForCallGameNetEventCountdownStart, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameNetEventCountdownStart);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -4105,85 +3517,42 @@ int __stdcall doSomeThingsBeforeCallGameNetEventCountdownStart(void *netClient,
+ // GameNetEventCountdownEnd Hook 实现
+ // ============================================================================
+ 
+-bool hookGameNetEventCountdownEnd()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameNetEventCountdownEnd Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameNetEventCountdownEnd[0] == 0) g_offsetForGameNetEventCountdownEnd[0] = findVersionOffset(g_offsetsForGameNetEventCountdownEnd[0], g_detectedWar3Version, g_signForGameNetEventCountdownEnd);
+-    if (g_offsetForGameNetEventCountdownEnd[1] == 0) g_offsetForGameNetEventCountdownEnd[1] = findVersionOffset(g_offsetsForGameNetEventCountdownEnd[1], g_detectedWar3Version, g_signForGameNetEventCountdownEnd, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameNetEventCountdownEnd[0] == 0 || g_offsetForGameNetEventCountdownEnd[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameNetEventCountdownEnd = nullptr; // 确保在失败时置空
+-        return false;
+-    }
++static const LobbyInlineHookDesc kHookDesc_GameNetEventCountdownEnd = {
++    L"GameNetEventCountdownEnd",
++    "jumpWhenCallGameNetEventCountdownEnd",
++    (void*)jumpWhenCallGameNetEventCountdownEnd,
++    &g_offsetForGameNetEventCountdownEnd[0],
++    &g_offsetsForGameNetEventCountdownEnd[0],
++    &g_offsetForGameNetEventCountdownEnd[1],
++    &g_offsetsForGameNetEventCountdownEnd[1],
++    &g_signForGameNetEventCountdownEnd,
++    nullptr,
++    true,
++    g_originalBytesForCallGameNetEventCountdownEnd,
++    g_currentBytesForCallGameNetEventCountdownEnd,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameNetEventCountdownEnd,
++    sizeof(g_trampolinesForCallGameNetEventCountdownEnd) / sizeof(g_trampolinesForCallGameNetEventCountdownEnd[0]),
++    reinterpret_cast<void**>(&g_originalGameNetEventCountdownEnd),
++    &g_gameNetEventCountdownEndReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
+ 
+-    DWORD gameNetEventCountdownEndAddress0 = g_gameDllBaseAddress + g_offsetForGameNetEventCountdownEnd[0];
+-    DWORD gameNetEventCountdownEndAddress1 = g_gameDllBaseAddress + g_offsetForGameNetEventCountdownEnd[1];
+-
+-    if (!isReadable((void*)gameNetEventCountdownEndAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventCountdownEndAddress0, g_gameDllBaseAddress, g_offsetForGameNetEventCountdownEnd[0]);
+-        g_originalGameNetEventCountdownEnd = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameNetEventCountdownEndAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventCountdownEndAddress1, g_gameDllBaseAddress, g_offsetForGameNetEventCountdownEnd[1]);
+-        g_originalGameNetEventCountdownEnd = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameNetEventCountdownEnd[0];
+-    DWORD rva1 = g_offsetForGameNetEventCountdownEnd[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameNetEventCountdownEnd",
+-                (void*)jumpWhenCallGameNetEventCountdownEnd,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameNetEventCountdownEnd,
+-                g_currentBytesForCallGameNetEventCountdownEnd,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameNetEventCountdownEnd,
+-                sizeof(g_trampolinesForCallGameNetEventCountdownEnd) / sizeof(g_trampolinesForCallGameNetEventCountdownEnd[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameNetEventCountdownEnd = (GameNetEventCountdownEndFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameNetEventCountdownEndReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventCountdownEnd 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameNetEventCountdownEndAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameNetEventCountdownEndAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameNetEventCountdownEnd = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventCountdownEnd 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameNetEventCountdownEnd");
+-    }
+-
+-    return success;
++bool hookGameNetEventCountdownEnd()
++{
++    PERF_FUNCTION();
++    return installLobbyInlineHook(kHookDesc_GameNetEventCountdownEnd);
+ }
+ 
+ bool unhookGameNetEventCountdownEnd()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameNetEventCountdownEndReturnAddress) - 5, g_originalBytesForCallGameNetEventCountdownEnd, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameNetEventCountdownEnd);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -4284,85 +3653,42 @@ int __stdcall doSomeThingsBeforeCallGameNetEventCountdownEnd(void *netClient, vo
+ // GameNetEventInGameAction Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameNetEventInGameAction = {
++    L"GameNetEventInGameAction",
++    "jumpWhenCallGameNetEventInGameAction",
++    (void*)jumpWhenCallGameNetEventInGameAction,
++    &g_offsetForGameNetEventInGameAction[0],
++    &g_offsetsForGameNetEventInGameAction[0],
++    &g_offsetForGameNetEventInGameAction[1],
++    &g_offsetsForGameNetEventInGameAction[1],
++    &g_signForGameNetEventInGameAction,
++    nullptr,
++    true,
++    g_originalBytesForCallGameNetEventInGameAction,
++    g_currentBytesForCallGameNetEventInGameAction,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameNetEventInGameAction,
++    sizeof(g_trampolinesForCallGameNetEventInGameAction) / sizeof(g_trampolinesForCallGameNetEventInGameAction[0]),
++    reinterpret_cast<void**>(&g_originalGameNetEventInGameAction),
++    &g_gameNetEventInGameActionReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameNetEventInGameAction()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameNetEventInGameAction Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameNetEventInGameAction[0] == 0) g_offsetForGameNetEventInGameAction[0] = findVersionOffset(g_offsetsForGameNetEventInGameAction[0], g_detectedWar3Version, g_signForGameNetEventInGameAction);
+-    if (g_offsetForGameNetEventInGameAction[1] == 0) g_offsetForGameNetEventInGameAction[1] = findVersionOffset(g_offsetsForGameNetEventInGameAction[1], g_detectedWar3Version, g_signForGameNetEventInGameAction, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameNetEventInGameAction[0] == 0 || g_offsetForGameNetEventInGameAction[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameNetEventInGameAction = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameNetEventInGameActionAddress0 = g_gameDllBaseAddress + g_offsetForGameNetEventInGameAction[0];
+-    DWORD gameNetEventInGameActionAddress1 = g_gameDllBaseAddress + g_offsetForGameNetEventInGameAction[1];
+-
+-    if (!isReadable((void*)gameNetEventInGameActionAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventInGameActionAddress0, g_gameDllBaseAddress, g_offsetForGameNetEventInGameAction[0]);
+-        g_originalGameNetEventInGameAction = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameNetEventInGameActionAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventInGameActionAddress1, g_gameDllBaseAddress, g_offsetForGameNetEventInGameAction[1]);
+-        g_originalGameNetEventInGameAction = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameNetEventInGameAction[0];
+-    DWORD rva1 = g_offsetForGameNetEventInGameAction[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameNetEventInGameAction",
+-                (void*)jumpWhenCallGameNetEventInGameAction,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameNetEventInGameAction,
+-                g_currentBytesForCallGameNetEventInGameAction,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameNetEventInGameAction,
+-                sizeof(g_trampolinesForCallGameNetEventInGameAction) / sizeof(g_trampolinesForCallGameNetEventInGameAction[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameNetEventInGameAction = (GameNetEventInGameActionFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameNetEventInGameActionReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventInGameAction 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameNetEventInGameActionAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameNetEventInGameActionAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameNetEventInGameAction = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventInGameAction 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameNetEventInGameAction");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameNetEventInGameAction);
+ }
+ 
+ bool unhookGameNetEventInGameAction()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameNetEventInGameActionReturnAddress) - 5, g_originalBytesForCallGameNetEventInGameAction, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameNetEventInGameAction);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -4707,86 +4033,42 @@ int __stdcall doSomeThingsBeforeCallGameNetEventInGameAction(void *netClient, vo
+ // GameNetEventGetAdvListEx Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameNetEventGetAdvListEx = {
++    L"GameNetEventGetAdvListEx",
++    "jumpWhenCallGameNetEventGetAdvListEx",
++    (void*)jumpWhenCallGameNetEventGetAdvListEx,
++    &g_offsetForGameNetEventGetAdvListEx[0],
++    &g_offsetsForGameNetEventGetAdvListEx[0],
++    &g_offsetForGameNetEventGetAdvListEx[1],
++    &g_offsetsForGameNetEventGetAdvListEx[1],
++    &g_signForGameNetEventGetAdvListEx,
++    nullptr,
++    true,
++    g_originalBytesForCallGameNetEventGetAdvListEx,
++    g_currentBytesForCallGameNetEventGetAdvListEx,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameNetEventGetAdvListEx,
++    sizeof(g_trampolinesForCallGameNetEventGetAdvListEx) / sizeof(g_trampolinesForCallGameNetEventGetAdvListEx[0]),
++    reinterpret_cast<void**>(&g_originalGameNetEventGetAdvListEx),
++    &g_gameNetEventGetAdvListExReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameNetEventGetAdvListEx()
+ {
+     PERF_FUNCTION();
+-    if (!detectAndSetWar3Version()) return false;
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameNetEventGetAdvListEx Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameNetEventGetAdvListEx[0] == 0) g_offsetForGameNetEventGetAdvListEx[0] = findVersionOffset(g_offsetsForGameNetEventGetAdvListEx[0], g_detectedWar3Version, g_signForGameNetEventGetAdvListEx);
+-    if (g_offsetForGameNetEventGetAdvListEx[1] == 0) g_offsetForGameNetEventGetAdvListEx[1] = findVersionOffset(g_offsetsForGameNetEventGetAdvListEx[1], g_detectedWar3Version, g_signForGameNetEventGetAdvListEx, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameNetEventGetAdvListEx[0] == 0 || g_offsetForGameNetEventGetAdvListEx[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameNetEventGetAdvListEx = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameNetEventGetAdvListExAddress0 = g_gameDllBaseAddress + g_offsetForGameNetEventGetAdvListEx[0];
+-    DWORD gameNetEventGetAdvListExAddress1 = g_gameDllBaseAddress + g_offsetForGameNetEventGetAdvListEx[1];
+-
+-    if (!isReadable((void*)gameNetEventGetAdvListExAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventGetAdvListExAddress0, g_gameDllBaseAddress, g_offsetForGameNetEventGetAdvListEx[0]);
+-        g_originalGameNetEventGetAdvListEx = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameNetEventGetAdvListExAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventGetAdvListExAddress1, g_gameDllBaseAddress, g_offsetForGameNetEventGetAdvListEx[1]);
+-        g_originalGameNetEventGetAdvListEx = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameNetEventGetAdvListEx[0];
+-    DWORD rva1 = g_offsetForGameNetEventGetAdvListEx[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameNetEventGetAdvListEx",
+-                (void*)jumpWhenCallGameNetEventGetAdvListEx,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameNetEventGetAdvListEx,
+-                g_currentBytesForCallGameNetEventGetAdvListEx,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameNetEventGetAdvListEx,
+-                sizeof(g_trampolinesForCallGameNetEventGetAdvListEx) / sizeof(g_trampolinesForCallGameNetEventGetAdvListEx[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameNetEventGetAdvListEx = (GameNetEventGetAdvListExFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameNetEventGetAdvListExReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventGetAdvListEx 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameNetEventGetAdvListExAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameNetEventGetAdvListExAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameNetEventGetAdvListEx = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventGetAdvListEx 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameNetEventGetAdvListEx");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameNetEventGetAdvListEx);
+ }
+ 
+ bool unhookGameNetEventGetAdvListEx()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameNetEventGetAdvListExReturnAddress) - 5, g_originalBytesForCallGameNetEventGetAdvListEx, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameNetEventGetAdvListEx);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -4932,89 +4214,42 @@ int __stdcall doSomeThingsBeforeCallGameNetEventGetAdvListEx(void *osTcp, void *
+ // GameNetEventChatFromHost Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameNetEventChatFromHost = {
++    L"GameNetEventChatFromHost",
++    "jumpWhenCallGameNetEventChatFromHost",
++    (void*)jumpWhenCallGameNetEventChatFromHost,
++    &g_offsetForGameNetEventChatFromHost[0],
++    &g_offsetsForGameNetEventChatFromHost[0],
++    &g_offsetForGameNetEventChatFromHost[1],
++    &g_offsetsForGameNetEventChatFromHost[1],
++    &g_signForGameNetEventChatFromHost,
++    nullptr,
++    true,
++    g_originalBytesForCallGameNetEventChatFromHost,
++    g_currentBytesForCallGameNetEventChatFromHost,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameNetEventChatFromHost,
++    sizeof(g_trampolinesForCallGameNetEventChatFromHost) / sizeof(g_trampolinesForCallGameNetEventChatFromHost[0]),
++    reinterpret_cast<void**>(&g_originalGameNetEventChatFromHost),
++    &g_gameNetEventChatFromHostReturnAddress,
++    nullptr,
++    false,
++    &g_gameNetEventChatFromHostReviseAddress,
++    true,
++    nullptr
++};
++
+ bool hookGameNetEventChatFromHost()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameNetEventChatFromHost Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameNetEventChatFromHost[0] == 0) g_offsetForGameNetEventChatFromHost[0] = findVersionOffset(g_offsetsForGameNetEventChatFromHost[0], g_detectedWar3Version, g_signForGameNetEventChatFromHost);
+-    if (g_offsetForGameNetEventChatFromHost[1] == 0) g_offsetForGameNetEventChatFromHost[1] = findVersionOffset(g_offsetsForGameNetEventChatFromHost[1], g_detectedWar3Version, g_signForGameNetEventChatFromHost, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameNetEventChatFromHost[0] == 0 || g_offsetForGameNetEventChatFromHost[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameNetEventChatFromHost = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameNetEventChatFromHostAddress0 = g_gameDllBaseAddress + g_offsetForGameNetEventChatFromHost[0];
+-    DWORD gameNetEventChatFromHostAddress1 = g_gameDllBaseAddress + g_offsetForGameNetEventChatFromHost[1];
+-
+-    if (!isReadable((void*)gameNetEventChatFromHostAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventChatFromHostAddress0, g_gameDllBaseAddress, g_offsetForGameNetEventChatFromHost[0]);
+-        g_originalGameNetEventChatFromHost = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameNetEventChatFromHostAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventChatFromHostAddress1, g_gameDllBaseAddress, g_offsetForGameNetEventChatFromHost[1]);
+-        g_originalGameNetEventChatFromHost = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameNetEventChatFromHost[0];
+-    DWORD rva1 = g_offsetForGameNetEventChatFromHost[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameNetEventChatFromHost",
+-                (void*)jumpWhenCallGameNetEventChatFromHost,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameNetEventChatFromHost,
+-                g_currentBytesForCallGameNetEventChatFromHost,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameNetEventChatFromHost,
+-                sizeof(g_trampolinesForCallGameNetEventChatFromHost) / sizeof(g_trampolinesForCallGameNetEventChatFromHost[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameNetEventChatFromHost = (GameNetEventChatFromHostFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.reviseAddress, sizeof(void*))) {
+-            g_gameNetEventChatFromHostReviseAddress = (void*)inlineHookResult.reviseAddress;
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameNetEventChatFromHostReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventChatFromHost 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameNetEventChatFromHostAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameNetEventChatFromHostAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameNetEventChatFromHost = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventChatFromHost 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameNetEventChatFromHost");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameNetEventChatFromHost);
+ }
+ 
+ bool unhookGameNetEventChatFromHost()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameNetEventChatFromHostReturnAddress) - 5, g_originalBytesForCallGameNetEventChatFromHost, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameNetEventChatFromHost);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -5218,85 +4453,42 @@ int __stdcall doSomeThingsBeforeCallGameNetEventChatFromHost(int fromPid, void *
+ // GameLogPasswordMixedCase Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameLogPasswordMixedCase = {
++    L"GameLogPasswordMixedCase",
++    "jumpWhenCallGameLogPasswordMixedCase",
++    (void*)jumpWhenCallGameLogPasswordMixedCase,
++    &g_offsetForGameLogPasswordMixedCase[0],
++    &g_offsetsForGameLogPasswordMixedCase[0],
++    &g_offsetForGameLogPasswordMixedCase[1],
++    &g_offsetsForGameLogPasswordMixedCase[1],
++    &g_signForGameLogPasswordMixedCase,
++    nullptr,
++    true,
++    g_originalBytesForCallGameLogPasswordMixedCase,
++    g_currentBytesForCallGameLogPasswordMixedCase,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameLogPasswordMixedCase,
++    sizeof(g_trampolinesForCallGameLogPasswordMixedCase) / sizeof(g_trampolinesForCallGameLogPasswordMixedCase[0]),
++    reinterpret_cast<void**>(&g_originalGameLogPasswordMixedCase),
++    &g_gameLogPasswordMixedCaseReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameLogPasswordMixedCase()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameLogPasswordMixedCase Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameLogPasswordMixedCase[0] == 0) g_offsetForGameLogPasswordMixedCase[0] = findVersionOffset(g_offsetsForGameLogPasswordMixedCase[0], g_detectedWar3Version, g_signForGameLogPasswordMixedCase);
+-    if (g_offsetForGameLogPasswordMixedCase[1] == 0) g_offsetForGameLogPasswordMixedCase[1] = findVersionOffset(g_offsetsForGameLogPasswordMixedCase[1], g_detectedWar3Version, g_signForGameLogPasswordMixedCase, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameLogPasswordMixedCase[0] == 0 || g_offsetForGameLogPasswordMixedCase[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameLogPasswordMixedCase = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameLogPasswordMixedCaseAddress0 = g_gameDllBaseAddress + g_offsetForGameLogPasswordMixedCase[0];
+-    DWORD gameLogPasswordMixedCaseAddress1 = g_gameDllBaseAddress + g_offsetForGameLogPasswordMixedCase[1];
+-
+-    if (!isReadable((void*)gameLogPasswordMixedCaseAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameLogPasswordMixedCaseAddress0, g_gameDllBaseAddress, g_offsetForGameLogPasswordMixedCase[0]);
+-        g_originalGameLogPasswordMixedCase = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameLogPasswordMixedCaseAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameLogPasswordMixedCaseAddress1, g_gameDllBaseAddress, g_offsetForGameLogPasswordMixedCase[1]);
+-        g_originalGameLogPasswordMixedCase = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameLogPasswordMixedCase[0];
+-    DWORD rva1 = g_offsetForGameLogPasswordMixedCase[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameLogPasswordMixedCase",
+-                (void*)jumpWhenCallGameLogPasswordMixedCase,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameLogPasswordMixedCase,
+-                g_currentBytesForCallGameLogPasswordMixedCase,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameLogPasswordMixedCase,
+-                sizeof(g_trampolinesForCallGameLogPasswordMixedCase) / sizeof(g_trampolinesForCallGameLogPasswordMixedCase[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameLogPasswordMixedCase = (GameJmpStormDllUpperCaseFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameLogPasswordMixedCaseReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameLogPasswordMixedCase 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameLogPasswordMixedCaseAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameLogPasswordMixedCaseAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameLogPasswordMixedCase = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameLogPasswordMixedCase 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameLogPasswordMixedCase");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameLogPasswordMixedCase);
+ }
+ 
+ bool unhookGameLogPasswordMixedCase()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameLogPasswordMixedCaseReturnAddress) - 5, g_originalBytesForCallGameLogPasswordMixedCase, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameLogPasswordMixedCase);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -5358,85 +4550,42 @@ void *__stdcall doSomeThingsBeforeCallGameLogPasswordMixedCase(void *passwordPtr
+ // GameRegPasswordMixedCase Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameRegPasswordMixedCase = {
++    L"GameRegPasswordMixedCase",
++    "jumpWhenCallGameRegPasswordMixedCase",
++    (void*)jumpWhenCallGameRegPasswordMixedCase,
++    &g_offsetForGameRegPasswordMixedCase[0],
++    &g_offsetsForGameRegPasswordMixedCase[0],
++    &g_offsetForGameRegPasswordMixedCase[1],
++    &g_offsetsForGameRegPasswordMixedCase[1],
++    &g_signForGameRegPasswordMixedCase,
++    nullptr,
++    true,
++    g_originalBytesForCallGameRegPasswordMixedCase,
++    g_currentBytesForCallGameRegPasswordMixedCase,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameRegPasswordMixedCase,
++    sizeof(g_trampolinesForCallGameRegPasswordMixedCase) / sizeof(g_trampolinesForCallGameRegPasswordMixedCase[0]),
++    reinterpret_cast<void**>(&g_originalGameRegPasswordMixedCase),
++    &g_gameRegPasswordMixedCaseReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameRegPasswordMixedCase()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameRegPasswordMixedCase Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameRegPasswordMixedCase[0] == 0) g_offsetForGameRegPasswordMixedCase[0] = findVersionOffset(g_offsetsForGameRegPasswordMixedCase[0], g_detectedWar3Version, g_signForGameRegPasswordMixedCase);
+-    if (g_offsetForGameRegPasswordMixedCase[1] == 0) g_offsetForGameRegPasswordMixedCase[1] = findVersionOffset(g_offsetsForGameRegPasswordMixedCase[1], g_detectedWar3Version, g_signForGameRegPasswordMixedCase, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameRegPasswordMixedCase[0] == 0 || g_offsetForGameRegPasswordMixedCase[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameRegPasswordMixedCase = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameRegPasswordMixedCaseAddress0 = g_gameDllBaseAddress + g_offsetForGameRegPasswordMixedCase[0];
+-    DWORD gameRegPasswordMixedCaseAddress1 = g_gameDllBaseAddress + g_offsetForGameRegPasswordMixedCase[1];
+-
+-    if (!isReadable((void*)gameRegPasswordMixedCaseAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameRegPasswordMixedCaseAddress0, g_gameDllBaseAddress, g_offsetForGameRegPasswordMixedCase[0]);
+-        g_originalGameRegPasswordMixedCase = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameRegPasswordMixedCaseAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameRegPasswordMixedCaseAddress1, g_gameDllBaseAddress, g_offsetForGameRegPasswordMixedCase[1]);
+-        g_originalGameRegPasswordMixedCase = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameRegPasswordMixedCase[0];
+-    DWORD rva1 = g_offsetForGameRegPasswordMixedCase[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameRegPasswordMixedCase",
+-                (void*)jumpWhenCallGameRegPasswordMixedCase,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameRegPasswordMixedCase,
+-                g_currentBytesForCallGameRegPasswordMixedCase,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameRegPasswordMixedCase,
+-                sizeof(g_trampolinesForCallGameRegPasswordMixedCase) / sizeof(g_trampolinesForCallGameRegPasswordMixedCase[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameRegPasswordMixedCase = (GameJmpStormDllUpperCaseFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameRegPasswordMixedCaseReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameRegPasswordMixedCase 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameRegPasswordMixedCaseAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameRegPasswordMixedCaseAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameRegPasswordMixedCase = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameRegPasswordMixedCase 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameRegPasswordMixedCase");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameRegPasswordMixedCase);
+ }
+ 
+ bool unhookGameRegPasswordMixedCase()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameRegPasswordMixedCaseReturnAddress) - 5, g_originalBytesForCallGameRegPasswordMixedCase, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameRegPasswordMixedCase);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -5500,85 +4649,42 @@ void *__stdcall doSomeThingsBeforeCallGameRegPasswordMixedCase(void *passwordPtr
+ // GameUpdateSlotTextFrames Hook 实现
+ // ============================================================================
+ 
+-bool hookGameUpdateSlotTextFrames()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameUpdateSlotTextFrames Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameUpdateSlotTextFrames[0] == 0) g_offsetForGameUpdateSlotTextFrames[0] = findVersionOffset(g_offsetsForGameUpdateSlotTextFrames[0], g_detectedWar3Version, g_signForGameUpdateSlotTextFrames);
+-    if (g_offsetForGameUpdateSlotTextFrames[1] == 0) g_offsetForGameUpdateSlotTextFrames[1] = findVersionOffset(g_offsetsForGameUpdateSlotTextFrames[1], g_detectedWar3Version, g_signForGameUpdateSlotTextFrames, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameUpdateSlotTextFrames[0] == 0 || g_offsetForGameUpdateSlotTextFrames[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameUpdateSlotTextFrames = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameUpdateSlotTextFramesAddress0 = g_gameDllBaseAddress + g_offsetForGameUpdateSlotTextFrames[0];
+-    DWORD gameUpdateSlotTextFramesAddress1 = g_gameDllBaseAddress + g_offsetForGameUpdateSlotTextFrames[1];
+-
+-    if (!isReadable((void*)gameUpdateSlotTextFramesAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameUpdateSlotTextFramesAddress0, g_gameDllBaseAddress, g_offsetForGameUpdateSlotTextFrames[0]);
+-        g_originalGameUpdateSlotTextFrames = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameUpdateSlotTextFramesAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameUpdateSlotTextFramesAddress1, g_gameDllBaseAddress, g_offsetForGameUpdateSlotTextFrames[1]);
+-        g_originalGameUpdateSlotTextFrames = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameUpdateSlotTextFrames[0];
+-    DWORD rva1 = g_offsetForGameUpdateSlotTextFrames[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameUpdateSlotTextFrames",
+-                (void*)jumpWhenCallGameUpdateSlotTextFrames,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameUpdateSlotTextFrames,
+-                g_currentBytesForCallGameUpdateSlotTextFrames,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameUpdateSlotTextFrames,
+-                sizeof(g_trampolinesForCallGameUpdateSlotTextFrames) / sizeof(g_trampolinesForCallGameUpdateSlotTextFrames[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameUpdateSlotTextFrames = (GameUpdateSlotTextFramesFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameUpdateSlotTextFramesReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameUpdateSlotTextFrames 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameUpdateSlotTextFramesAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameUpdateSlotTextFramesAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameUpdateSlotTextFrames = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameUpdateSlotTextFrames 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameUpdateSlotTextFrames");
+-    }
++static const LobbyInlineHookDesc kHookDesc_GameUpdateSlotTextFrames = {
++    L"GameUpdateSlotTextFrames",
++    "jumpWhenCallGameUpdateSlotTextFrames",
++    (void*)jumpWhenCallGameUpdateSlotTextFrames,
++    &g_offsetForGameUpdateSlotTextFrames[0],
++    &g_offsetsForGameUpdateSlotTextFrames[0],
++    &g_offsetForGameUpdateSlotTextFrames[1],
++    &g_offsetsForGameUpdateSlotTextFrames[1],
++    &g_signForGameUpdateSlotTextFrames,
++    nullptr,
++    true,
++    g_originalBytesForCallGameUpdateSlotTextFrames,
++    g_currentBytesForCallGameUpdateSlotTextFrames,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameUpdateSlotTextFrames,
++    sizeof(g_trampolinesForCallGameUpdateSlotTextFrames) / sizeof(g_trampolinesForCallGameUpdateSlotTextFrames[0]),
++    reinterpret_cast<void**>(&g_originalGameUpdateSlotTextFrames),
++    &g_gameUpdateSlotTextFramesReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
+ 
+-    return success;
++bool hookGameUpdateSlotTextFrames()
++{
++    PERF_FUNCTION();
++    return installLobbyInlineHook(kHookDesc_GameUpdateSlotTextFrames);
+ }
+ 
+ bool unhookGameUpdateSlotTextFrames()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameUpdateSlotTextFramesReturnAddress) - 5, g_originalBytesForCallGameUpdateSlotTextFrames, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameUpdateSlotTextFrames);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -5700,85 +4806,42 @@ char *__stdcall doSomeThingsBeforeCallGameUpdateSlotTextFrames(void** ppName)
+ // GameValidateIllegalChars Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameValidateIllegalChars = {
++    L"GameValidateIllegalChars",
++    "jumpWhenCallGameValidateIllegalChars",
++    (void*)jumpWhenCallGameValidateIllegalChars,
++    &g_offsetForGameValidateIllegalChars[0],
++    &g_offsetsForGameValidateIllegalChars[0],
++    &g_offsetForGameValidateIllegalChars[1],
++    &g_offsetsForGameValidateIllegalChars[1],
++    &g_signForGameValidateIllegalChars,
++    nullptr,
++    true,
++    g_originalBytesForCallGameValidateIllegalChars,
++    g_currentBytesForCallGameValidateIllegalChars,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameValidateIllegalChars,
++    sizeof(g_trampolinesForCallGameValidateIllegalChars) / sizeof(g_trampolinesForCallGameValidateIllegalChars[0]),
++    reinterpret_cast<void**>(&g_originalGameValidateIllegalChars),
++    &g_gameValidateIllegalCharsReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameValidateIllegalChars()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameValidateIllegalChars Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameValidateIllegalChars[0] == 0) g_offsetForGameValidateIllegalChars[0] = findVersionOffset(g_offsetsForGameValidateIllegalChars[0], g_detectedWar3Version, g_signForGameValidateIllegalChars);
+-    if (g_offsetForGameValidateIllegalChars[1] == 0) g_offsetForGameValidateIllegalChars[1] = findVersionOffset(g_offsetsForGameValidateIllegalChars[1], g_detectedWar3Version, g_signForGameValidateIllegalChars, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameValidateIllegalChars[0] == 0 || g_offsetForGameValidateIllegalChars[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameValidateIllegalChars = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameValidateIllegalCharsAddress0 = g_gameDllBaseAddress + g_offsetForGameValidateIllegalChars[0];
+-    DWORD gameValidateIllegalCharsAddress1 = g_gameDllBaseAddress + g_offsetForGameValidateIllegalChars[1];
+-
+-    if (!isReadable((void*)gameValidateIllegalCharsAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameValidateIllegalCharsAddress0, g_gameDllBaseAddress, g_offsetForGameValidateIllegalChars[0]);
+-        g_originalGameValidateIllegalChars = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameValidateIllegalCharsAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameValidateIllegalCharsAddress1, g_gameDllBaseAddress, g_offsetForGameValidateIllegalChars[1]);
+-        g_originalGameValidateIllegalChars = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameValidateIllegalChars[0];
+-    DWORD rva1 = g_offsetForGameValidateIllegalChars[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameValidateIllegalChars",
+-                (void*)jumpWhenCallGameValidateIllegalChars,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameValidateIllegalChars,
+-                g_currentBytesForCallGameValidateIllegalChars,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameValidateIllegalChars,
+-                sizeof(g_trampolinesForCallGameValidateIllegalChars) / sizeof(g_trampolinesForCallGameValidateIllegalChars[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameValidateIllegalChars = (GameValidateIllegalCharsFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameValidateIllegalCharsReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameValidateIllegalChars 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameValidateIllegalCharsAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameValidateIllegalCharsAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameValidateIllegalChars = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameValidateIllegalChars 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameValidateIllegalChars");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameValidateIllegalChars);
+ }
+ 
+ bool unhookGameValidateIllegalChars()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameValidateIllegalCharsReturnAddress) - 5, g_originalBytesForCallGameValidateIllegalChars, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameValidateIllegalChars);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -5886,90 +4949,42 @@ void *__stdcall doSomeThingsBeforeCallGameValidateIllegalChars(void *flagsPtr, v
+ // GameCustomGameCreateRoom Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameCustomGameCreateRoom = {
++    L"GameCustomGameCreateRoom",
++    "jumpWhenCallGameCustomGameCreateRoom",
++    (void*)jumpWhenCallGameCustomGameCreateRoom,
++    &g_offsetForGameCustomGameCreateRoom[0],
++    &g_offsetsForGameCustomGameCreateRoom[0],
++    &g_offsetForGameCustomGameCreateRoom[1],
++    &g_offsetsForGameCustomGameCreateRoom[1],
++    &g_signForGameCustomGameCreateRoom,
++    nullptr,
++    true,
++    g_originalBytesForCallGameCustomGameCreateRoom,
++    g_currentBytesForCallGameCustomGameCreateRoom,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameCustomGameCreateRoom,
++    sizeof(g_trampolinesForCallGameCustomGameCreateRoom) / sizeof(g_trampolinesForCallGameCustomGameCreateRoom[0]),
++    reinterpret_cast<void**>(&g_originalGameCustomGameCreateRoom),
++    &g_gameCustomGameCreateRoomReturnAddress,
++    reinterpret_cast<void**>(&g_originalGameCustomGameCreateRoomEx),
++    true,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameCustomGameCreateRoom()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameCustomGameCreateRoom Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameCustomGameCreateRoom[0] == 0) g_offsetForGameCustomGameCreateRoom[0] = findVersionOffset(g_offsetsForGameCustomGameCreateRoom[0], g_detectedWar3Version, g_signForGameCustomGameCreateRoom);
+-    if (g_offsetForGameCustomGameCreateRoom[1] == 0) g_offsetForGameCustomGameCreateRoom[1] = findVersionOffset(g_offsetsForGameCustomGameCreateRoom[1], g_detectedWar3Version, g_signForGameCustomGameCreateRoom, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameCustomGameCreateRoom[0] == 0 || g_offsetForGameCustomGameCreateRoom[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameCustomGameCreateRoom = nullptr; // 确保在失败时置空
+-        g_originalGameCustomGameCreateRoomEx = nullptr;
+-        return false;
+-    }
+-
+-    DWORD gameCustomGameCreateRoomAddress0 = g_gameDllBaseAddress + g_offsetForGameCustomGameCreateRoom[0];
+-    DWORD gameCustomGameCreateRoomAddress1 = g_gameDllBaseAddress + g_offsetForGameCustomGameCreateRoom[1];
+-
+-    if (!isReadable((void*)gameCustomGameCreateRoomAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameCustomGameCreateRoomAddress0, g_gameDllBaseAddress, g_offsetForGameCustomGameCreateRoom[0]);
+-        g_originalGameCustomGameCreateRoom = nullptr;
+-        g_originalGameCustomGameCreateRoomEx = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameCustomGameCreateRoomAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameCustomGameCreateRoomAddress1, g_gameDllBaseAddress, g_offsetForGameCustomGameCreateRoom[1]);
+-        g_originalGameCustomGameCreateRoom = nullptr;
+-        g_originalGameCustomGameCreateRoomEx = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameCustomGameCreateRoom[0];
+-    DWORD rva1 = g_offsetForGameCustomGameCreateRoom[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameCustomGameCreateRoom",
+-                (void*)jumpWhenCallGameCustomGameCreateRoom,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameCustomGameCreateRoom,
+-                g_currentBytesForCallGameCustomGameCreateRoom,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameCustomGameCreateRoom,
+-                sizeof(g_trampolinesForCallGameCustomGameCreateRoom) / sizeof(g_trampolinesForCallGameCustomGameCreateRoom[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameCustomGameCreateRoom = (GameCustomGameCreateRoomFunc)(inlineHookResult.trampolineAddress);
+-            g_originalGameCustomGameCreateRoomEx = (GameCustomGameCreateRoomFunc)(inlineHookResult.originalCallAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameCustomGameCreateRoomReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameCustomGameCreateRoom 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameCustomGameCreateRoomAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameCustomGameCreateRoomAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameCustomGameCreateRoom = nullptr;
+-        g_originalGameCustomGameCreateRoomEx = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameCustomGameCreateRoom 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameCustomGameCreateRoom");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameCustomGameCreateRoom);
+ }
+ 
+ bool unhookGameCustomGameCreateRoom()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameCustomGameCreateRoomReturnAddress) - 5, g_originalBytesForCallGameCustomGameCreateRoom, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameCustomGameCreateRoom);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -6023,85 +5038,42 @@ int __stdcall doSomeThingsBeforeCallGameCustomGameCreateRoom()
+ // GameCustomGameEnableHost Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameCustomGameEnableHost = {
++    L"GameCustomGameEnableHost",
++    "jumpWhenCallGameCustomGameEnableHost",
++    (void*)jumpWhenCallGameCustomGameEnableHost,
++    &g_offsetForGameCustomGameEnableHost[0],
++    &g_offsetsForGameCustomGameEnableHost[0],
++    &g_offsetForGameCustomGameEnableHost[1],
++    &g_offsetsForGameCustomGameEnableHost[1],
++    &g_signForGameCustomGameEnableHost,
++    nullptr,
++    true,
++    g_originalBytesForCallGameCustomGameEnableHost,
++    g_currentBytesForCallGameCustomGameEnableHost,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameCustomGameEnableHost,
++    sizeof(g_trampolinesForCallGameCustomGameEnableHost) / sizeof(g_trampolinesForCallGameCustomGameEnableHost[0]),
++    reinterpret_cast<void**>(&g_originalGameCustomGameEnableHost),
++    &g_gameCustomGameEnableHostReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameCustomGameEnableHost()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameCustomGameEnableHost Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameCustomGameEnableHost[0] == 0) g_offsetForGameCustomGameEnableHost[0] = findVersionOffset(g_offsetsForGameCustomGameEnableHost[0], g_detectedWar3Version, g_signForGameCustomGameEnableHost);
+-    if (g_offsetForGameCustomGameEnableHost[1] == 0) g_offsetForGameCustomGameEnableHost[1] = findVersionOffset(g_offsetsForGameCustomGameEnableHost[1], g_detectedWar3Version, g_signForGameCustomGameEnableHost, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameCustomGameEnableHost[0] == 0 || g_offsetForGameCustomGameEnableHost[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameCustomGameEnableHost = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameCustomGameEnableHostAddress0 = g_gameDllBaseAddress + g_offsetForGameCustomGameEnableHost[0];
+-    DWORD gameCustomGameEnableHostAddress1 = g_gameDllBaseAddress + g_offsetForGameCustomGameEnableHost[1];
+-
+-    if (!isReadable((void*)gameCustomGameEnableHostAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameCustomGameEnableHostAddress0, g_gameDllBaseAddress, g_offsetForGameCustomGameEnableHost[0]);
+-        g_originalGameCustomGameEnableHost = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameCustomGameEnableHostAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameCustomGameEnableHostAddress1, g_gameDllBaseAddress, g_offsetForGameCustomGameEnableHost[1]);
+-        g_originalGameCustomGameEnableHost = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameCustomGameEnableHost[0];
+-    DWORD rva1 = g_offsetForGameCustomGameEnableHost[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameCustomGameEnableHost",
+-                (void*)jumpWhenCallGameCustomGameEnableHost,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameCustomGameEnableHost,
+-                g_currentBytesForCallGameCustomGameEnableHost,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameCustomGameEnableHost,
+-                sizeof(g_trampolinesForCallGameCustomGameEnableHost) / sizeof(g_trampolinesForCallGameCustomGameEnableHost[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameCustomGameEnableHost = (GameCustomGameEnableHostFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameCustomGameEnableHostReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameCustomGameEnableHost 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameCustomGameEnableHostAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameCustomGameEnableHostAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameCustomGameEnableHost = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameCustomGameEnableHost 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameCustomGameEnableHost");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameCustomGameEnableHost);
+ }
+ 
+ bool unhookGameCustomGameEnableHost()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameCustomGameEnableHostReturnAddress) - 5, g_originalBytesForCallGameCustomGameEnableHost, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameCustomGameEnableHost);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -6518,85 +5490,42 @@ int __stdcall doSomeThingsBeforeCallGameCustomGameEnableHost(void *netProviderBN
+ // GameNetEventBroadcasting Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameNetEventBroadcasting = {
++    L"GameNetEventBroadcasting",
++    "jumpWhenCallGameNetEventBroadcasting",
++    (void*)jumpWhenCallGameNetEventBroadcasting,
++    &g_offsetForGameNetEventBroadcasting[0],
++    &g_offsetsForGameNetEventBroadcasting[0],
++    &g_offsetForGameNetEventBroadcasting[1],
++    &g_offsetsForGameNetEventBroadcasting[1],
++    &g_signForGameNetEventBroadcasting,
++    nullptr,
++    true,
++    g_originalBytesForCallGameNetEventBroadcasting,
++    g_currentBytesForCallGameNetEventBroadcasting,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameNetEventBroadcasting,
++    sizeof(g_trampolinesForCallGameNetEventBroadcasting) / sizeof(g_trampolinesForCallGameNetEventBroadcasting[0]),
++    reinterpret_cast<void**>(&g_originalGameNetEventBroadcasting),
++    &g_gameNetEventBroadcastingReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameNetEventBroadcasting()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameNetEventBroadcasting Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameNetEventBroadcasting[0] == 0) g_offsetForGameNetEventBroadcasting[0] = findVersionOffset(g_offsetsForGameNetEventBroadcasting[0], g_detectedWar3Version, g_signForGameNetEventBroadcasting);
+-    if (g_offsetForGameNetEventBroadcasting[1] == 0) g_offsetForGameNetEventBroadcasting[1] = findVersionOffset(g_offsetsForGameNetEventBroadcasting[1], g_detectedWar3Version, g_signForGameNetEventBroadcasting, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameNetEventBroadcasting[0] == 0 || g_offsetForGameNetEventBroadcasting[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameNetEventBroadcasting = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameNetEventBroadcastingAddress0 = g_gameDllBaseAddress + g_offsetForGameNetEventBroadcasting[0];
+-    DWORD gameNetEventBroadcastingAddress1 = g_gameDllBaseAddress + g_offsetForGameNetEventBroadcasting[1];
+-
+-    if (!isReadable((void*)gameNetEventBroadcastingAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventBroadcastingAddress0, g_gameDllBaseAddress, g_offsetForGameNetEventBroadcasting[0]);
+-        g_originalGameNetEventBroadcasting = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameNetEventBroadcastingAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventBroadcastingAddress1, g_gameDllBaseAddress, g_offsetForGameNetEventBroadcasting[1]);
+-        g_originalGameNetEventBroadcasting = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameNetEventBroadcasting[0];
+-    DWORD rva1 = g_offsetForGameNetEventBroadcasting[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameNetEventBroadcasting",
+-                (void*)jumpWhenCallGameNetEventBroadcasting,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameNetEventBroadcasting,
+-                g_currentBytesForCallGameNetEventBroadcasting,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameNetEventBroadcasting,
+-                sizeof(g_trampolinesForCallGameNetEventBroadcasting) / sizeof(g_trampolinesForCallGameNetEventBroadcasting[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameNetEventBroadcasting = (GameNetEventBroadcastingFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameNetEventBroadcastingReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventBroadcasting 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameNetEventBroadcastingAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameNetEventBroadcastingAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameNetEventBroadcasting = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventBroadcasting 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameNetEventBroadcasting");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameNetEventBroadcasting);
+ }
+ 
+ bool unhookGameNetEventBroadcasting()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameNetEventBroadcastingReturnAddress) - 5, g_originalBytesForCallGameNetEventBroadcasting, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameNetEventBroadcasting);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -6688,85 +5617,42 @@ int __stdcall doSomeThingsBeforeCallGameNetEventBroadcasting(unsigned int curren
+ // GameNetEventCheckMapSize Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_GameNetEventCheckMapSize = {
++    L"GameNetEventCheckMapSize",
++    "jumpWhenCallGameNetEventCheckMapSize",
++    (void*)jumpWhenCallGameNetEventCheckMapSize,
++    &g_offsetForGameNetEventCheckMapSize[0],
++    &g_offsetsForGameNetEventCheckMapSize[0],
++    &g_offsetForGameNetEventCheckMapSize[1],
++    &g_offsetsForGameNetEventCheckMapSize[1],
++    &g_signForGameNetEventCheckMapSize,
++    nullptr,
++    true,
++    g_originalBytesForCallGameNetEventCheckMapSize,
++    g_currentBytesForCallGameNetEventCheckMapSize,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameNetEventCheckMapSize,
++    sizeof(g_trampolinesForCallGameNetEventCheckMapSize) / sizeof(g_trampolinesForCallGameNetEventCheckMapSize[0]),
++    reinterpret_cast<void**>(&g_originalGameNetEventCheckMapSize),
++    &g_gameNetEventCheckMapSizeReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookGameNetEventCheckMapSize()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameNetEventCheckMapSize Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameNetEventCheckMapSize[0] == 0) g_offsetForGameNetEventCheckMapSize[0] = findVersionOffset(g_offsetsForGameNetEventCheckMapSize[0], g_detectedWar3Version, g_signForGameNetEventCheckMapSize);
+-    if (g_offsetForGameNetEventCheckMapSize[1] == 0) g_offsetForGameNetEventCheckMapSize[1] = findVersionOffset(g_offsetsForGameNetEventCheckMapSize[1], g_detectedWar3Version, g_signForGameNetEventCheckMapSize, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameNetEventCheckMapSize[0] == 0 || g_offsetForGameNetEventCheckMapSize[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameNetEventCheckMapSize = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameNetEventCheckMapSizeAddress0 = g_gameDllBaseAddress + g_offsetForGameNetEventCheckMapSize[0];
+-    DWORD gameNetEventCheckMapSizeAddress1 = g_gameDllBaseAddress + g_offsetForGameNetEventCheckMapSize[1];
+-
+-    if (!isReadable((void*)gameNetEventCheckMapSizeAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventCheckMapSizeAddress0, g_gameDllBaseAddress, g_offsetForGameNetEventCheckMapSize[0]);
+-        g_originalGameNetEventCheckMapSize = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameNetEventCheckMapSizeAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameNetEventCheckMapSizeAddress1, g_gameDllBaseAddress, g_offsetForGameNetEventCheckMapSize[1]);
+-        g_originalGameNetEventCheckMapSize = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameNetEventCheckMapSize[0];
+-    DWORD rva1 = g_offsetForGameNetEventCheckMapSize[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameNetEventCheckMapSize",
+-                (void*)jumpWhenCallGameNetEventCheckMapSize,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameNetEventCheckMapSize,
+-                g_currentBytesForCallGameNetEventCheckMapSize,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameNetEventCheckMapSize,
+-                sizeof(g_trampolinesForCallGameNetEventCheckMapSize) / sizeof(g_trampolinesForCallGameNetEventCheckMapSize[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameNetEventCheckMapSize = (GameNetEventCheckMapSizeFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameNetEventCheckMapSizeReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventCheckMapSize 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameNetEventCheckMapSizeAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameNetEventCheckMapSizeAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameNetEventCheckMapSize = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameNetEventCheckMapSize 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameNetEventCheckMapSize");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_GameNetEventCheckMapSize);
+ }
+ 
+ bool unhookGameNetEventCheckMapSize()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameNetEventCheckMapSizeReturnAddress) - 5, g_originalBytesForCallGameNetEventCheckMapSize, 5);
++    return uninstallLobbyInlineHook(kHookDesc_GameNetEventCheckMapSize);
+ }
+ 
+ #if defined(_MSC_VER)
+@@ -6892,85 +5778,42 @@ int __stdcall doSomeThingsBeforeCallGameNetEventCheckMapSize(void *netClient, vo
+ // EnterCriticalSectionWrap Hook 实现
+ // ============================================================================
+ 
++static const LobbyInlineHookDesc kHookDesc_EnterCriticalSectionWrap = {
++    L"EnterCriticalSectionWrap",
++    "jumpWhenCallEnterCriticalSectionWrap",
++    (void*)jumpWhenCallEnterCriticalSectionWrap,
++    &g_offsetForEnterCriticalSectionWrap[0],
++    &g_offsetsForEnterCriticalSectionWrap[0],
++    &g_offsetForEnterCriticalSectionWrap[1],
++    &g_offsetsForEnterCriticalSectionWrap[1],
++    nullptr,
++    &g_signForEnterCriticalSectionWrap,
++    true,
++    g_originalBytesForCallEnterCriticalSectionWrap,
++    g_currentBytesForCallEnterCriticalSectionWrap,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallEnterCriticalSectionWrap,
++    sizeof(g_trampolinesForCallEnterCriticalSectionWrap) / sizeof(g_trampolinesForCallEnterCriticalSectionWrap[0]),
++    reinterpret_cast<void**>(&g_originalEnterCriticalSectionWrap),
++    &g_enterCriticalSectionWrapReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
+ bool hookEnterCriticalSectionWrap()
+ {
+     PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll EnterCriticalSectionWrap Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForEnterCriticalSectionWrap[0] == 0) g_offsetForEnterCriticalSectionWrap[0] = findVersionOffset(g_offsetsForEnterCriticalSectionWrap[0], g_detectedWar3Version, g_signForEnterCriticalSectionWrap);
+-    if (g_offsetForEnterCriticalSectionWrap[1] == 0) g_offsetForEnterCriticalSectionWrap[1] = findVersionOffset(g_offsetsForEnterCriticalSectionWrap[1], g_detectedWar3Version, g_signForEnterCriticalSectionWrap, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForEnterCriticalSectionWrap[0] == 0 || g_offsetForEnterCriticalSectionWrap[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalEnterCriticalSectionWrap = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD EnterCriticalSectionWrapAddress0 = g_gameDllBaseAddress + g_offsetForEnterCriticalSectionWrap[0];
+-    DWORD EnterCriticalSectionWrapAddress1 = g_gameDllBaseAddress + g_offsetForEnterCriticalSectionWrap[1];
+-
+-    if (!isReadable((void*)EnterCriticalSectionWrapAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", EnterCriticalSectionWrapAddress0, g_gameDllBaseAddress, g_offsetForEnterCriticalSectionWrap[0]);
+-        g_originalEnterCriticalSectionWrap = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)EnterCriticalSectionWrapAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", EnterCriticalSectionWrapAddress1, g_gameDllBaseAddress, g_offsetForEnterCriticalSectionWrap[1]);
+-        g_originalEnterCriticalSectionWrap = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForEnterCriticalSectionWrap[0];
+-    DWORD rva1 = g_offsetForEnterCriticalSectionWrap[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallEnterCriticalSectionWrap",
+-                (void*)jumpWhenCallEnterCriticalSectionWrap,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallEnterCriticalSectionWrap,
+-                g_currentBytesForCallEnterCriticalSectionWrap,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallEnterCriticalSectionWrap,
+-                sizeof(g_trampolinesForCallEnterCriticalSectionWrap) / sizeof(g_trampolinesForCallEnterCriticalSectionWrap[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalEnterCriticalSectionWrap = (EnterCriticalSectionWrapFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_enterCriticalSectionWrapReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] EnterCriticalSectionWrap 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", EnterCriticalSectionWrapAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", EnterCriticalSectionWrapAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalEnterCriticalSectionWrap = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] EnterCriticalSectionWrap 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"EnterCriticalSectionWrap");
+-    }
+-
+-    return success;
++    return installLobbyInlineHook(kHookDesc_EnterCriticalSectionWrap);
+ }
+ 
+ bool unhookEnterCriticalSectionWrap()
+ {
+     PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_enterCriticalSectionWrapReturnAddress) - 5, g_originalBytesForCallEnterCriticalSectionWrap, 5);
++    return uninstallLobbyInlineHook(kHookDesc_EnterCriticalSectionWrap);
+ }
+ 
+ #if defined(_MSC_VER)

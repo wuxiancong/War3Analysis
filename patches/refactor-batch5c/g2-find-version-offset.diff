@@ -1,0 +1,578 @@
+diff --git a/hooker/war3hook_engine.cpp b/hooker/war3hook_engine.cpp
+index 44f8c2b..35253a3 100644
+--- a/hooker/war3hook_engine.cpp
++++ b/hooker/war3hook_engine.cpp
+@@ -1402,30 +1402,238 @@ DWORD findOffsetBySigns(const std::string &pattern)
+     return 0;
+ }
+ 
+-DWORD findVersionOffsetOrAlternative(const VersionOffsetTable &versionOffsets, const std::string &version, const std::vector<std::string> &alternativeSigns)
++namespace {
++
++enum class OffsetFallbackMode {
++    None,
++    SingleString,
++    MultiChain,
++    AlternativeEach
++};
++
++enum class OffsetOpcodeMode {
++    None,
++    LegacyMovOnly,
++    Full6ByteVerbose,
++    Full6ByteQuiet
++};
++
++struct OffsetSearchOptions {
++    OffsetFallbackMode fallbackMode = OffsetFallbackMode::None;
++    OffsetOpcodeMode opcodeMode = OffsetOpcodeMode::None;
++    const std::string *singleSignature = nullptr;
++    const std::vector<std::string> *multiSignatures = nullptr;
++    bool bidirectionalFuzzy = true;
++    bool allowEmptyVersionFuzzy = true;
++    bool presetZeroSkipsFallback = true;
++    bool verboseLog = true;
++    bool reverse = false;
++    bool useExSigScan = false;
++    DWORD moduleBase = 0;
++    DWORD moduleSize = 0;
++};
++
++DWORD findVersionOffsetCore(const VersionOffsetTable &versionOffsets,
++                            const std::string &version,
++                            const OffsetSearchOptions &opts)
+ {
+-    PERF_FUNCTION();
++    DWORD offset = 0;
++    bool isFromPreset = false;
++
++    if (opts.verboseLog) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"🔍 [FindOffset] 开始搜索偏移. 目标版本: %hs", version.c_str());
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"      - DLL基址: 0x%08X", opts.moduleBase);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"      - DLL大小: %u (0x%X)", opts.moduleSize, opts.moduleSize);
++    }
++
++    // 1. 精确匹配
+     const int exactIdx = war3VersionIndexExact(version);
+-    if (exactIdx >= 0 && versionOffsets.entries[exactIdx].present && versionOffsets.entries[exactIdx].value != 0) {
+-        return versionOffsets.entries[exactIdx].value;
++    if (exactIdx >= 0 && versionOffsets.entries[exactIdx].present) {
++        const DWORD val = versionOffsets.entries[exactIdx].value;
++        if (opts.fallbackMode == OffsetFallbackMode::AlternativeEach) {
++            if (val != 0) return val;
++        } else {
++            offset = val;
++            isFromPreset = true;
++            if (opts.verboseLog) {
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ✅ 精确匹配成功: 预设偏移 0x%X", offset);
++            }
++        }
+     }
+ 
+-    if (!version.empty()) {
++    // 2. 模糊匹配
++    if (!isFromPreset && (opts.allowEmptyVersionFuzzy || !version.empty())) {
+         for (size_t i = 0; i < kWar3VersionCount; ++i) {
+             if (!versionOffsets.entries[i].present) continue;
+             const std::string key(kWar3VersionStrings[i]);
+-            if (version.find(key) != std::string::npos || key.find(version) != std::string::npos) {
+-                if (versionOffsets.entries[i].value != 0) return versionOffsets.entries[i].value;
++            const bool matched = opts.bidirectionalFuzzy
++                ? (version.find(key) != std::string::npos || key.find(version) != std::string::npos)
++                : (version.find(key) != std::string::npos);
++            if (!matched) continue;
++
++            const DWORD val = versionOffsets.entries[i].value;
++            if (opts.fallbackMode == OffsetFallbackMode::AlternativeEach) {
++                if (val != 0) return val;
++            } else {
++                offset = val;
++                isFromPreset = true;
++                if (opts.verboseLog) {
++                    WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ⚠ 模糊匹配成功: 匹配到 %hs, 偏移 0x%X", key.c_str(), offset);
++                }
++                break;
+             }
+         }
+     }
+ 
+-    for (const auto &sign : alternativeSigns) {
+-        if (sign.empty()) continue;
+-        DWORD offset = findOffsetBySigns(sign);
+-        if (offset != 0) return offset;
++    if (opts.presetZeroSkipsFallback && isFromPreset && opts.opcodeMode == OffsetOpcodeMode::None) {
++        return offset;
++    }
++
++    // 3. 兜底: 特征码搜索
++    if (offset == 0) {
++        switch (opts.fallbackMode) {
++        case OffsetFallbackMode::AlternativeEach:
++            if (opts.multiSignatures) {
++                for (const auto &sign : *opts.multiSignatures) {
++                    if (sign.empty()) continue;
++                    DWORD found = findOffsetBySigns(sign);
++                    if (found != 0) return found;
++                }
++            }
++            return 0;
++
++        case OffsetFallbackMode::SingleString:
++            if (opts.singleSignature && !opts.singleSignature->empty()) {
++                if (opts.moduleSize == 0) {
++                    WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ❌ [致命错误] g_gameDllSize 为 0，特征码搜索将立即终止！");
++                } else {
++                    WriteAsyncLogTo(g_wlogWar3HookPath, L"      - 🔄 尝试特征码搜索 (长度: %d)...", opts.singleSignature->length());
++                    offset = findOffsetBySigns(*opts.singleSignature);
++                    if (offset != 0) {
++                        WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ✅ 特征码匹配成功: 0x%X", offset);
++                    } else {
++                        WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ❌ 特征码匹配失败 (返回 0)");
++                    }
++                }
++            } else {
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ⚠ 未提供特征码，跳过兜底搜索");
++            }
++            break;
++
++        case OffsetFallbackMode::MultiChain:
++            if (opts.multiSignatures && !opts.multiSignatures->empty()) {
++                if (opts.useExSigScan) {
++                    offset = findOffsetBySignsEx(opts.moduleBase, opts.moduleSize, *opts.multiSignatures, 128, opts.reverse);
++                } else if (opts.moduleSize != 0) {
++                    WriteAsyncLogTo(g_wlogWar3HookPath, L"      - 🔄 尝试多段特征码搜索...");
++                    offset = findOffsetBySigns(*opts.multiSignatures, 128, opts.reverse);
++                    if (offset != 0) {
++                        WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ✅ 特征码链匹配成功: 0x%X", offset);
++                    }
++                }
++            }
++            break;
++
++        case OffsetFallbackMode::None:
++            break;
++        }
++    }
++
++    if (offset == 0) {
++        if (opts.fallbackMode == OffsetFallbackMode::SingleString) {
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [Version] 最终结果: 无法找到偏移");
++        }
++        return 0;
++    }
++
++    // 4. 解析 Opcode
++    if (opts.opcodeMode == OffsetOpcodeMode::None) {
++        return offset;
++    }
++
++    const DWORD address = opts.moduleBase + offset;
++    if (opts.opcodeMode == OffsetOpcodeMode::LegacyMovOnly) {
++        if (address < opts.moduleBase || address >= opts.moduleBase + opts.moduleSize) {
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ❌ [Resolve] 偏移越界！绝对地址 0x%08X 超出模块范围", address);
++            return 0;
++        }
++        if (!isReadable((void*)address, 5)) {
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ❌ [Resolve] 内存不可读: 0x%08X", address);
++            return 0;
++        }
++        BYTE *callPos = (BYTE*)address;
++        BYTE opcode = *callPos;
++        if (opcode != OPCODE_MOV_EAX_MEM && opcode != OPCODE_MOV_ECX_IMM) return offset;
++        int32_t absoluteAddress = *(int32_t*)(callPos + 1);
++        DWORD targetOffset = absoluteAddress - opts.moduleBase;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ↩ [Call] 解析成功. Op: %02X, 绝对值: 0x%X -> 目标Offset: 0x%X", opcode, absoluteAddress, targetOffset);
++        return targetOffset;
++    }
++
++    if (opts.opcodeMode == OffsetOpcodeMode::Full6ByteVerbose) {
++        if (address < opts.moduleBase || address >= opts.moduleBase + opts.moduleSize) {
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ❌ [Resolve] 偏移越界！绝对地址 0x%08X 超出模块范围", address);
++            return 0;
++        }
++        if (!isReadable((void*)address, 6)) {
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ❌ [Resolve] 内存不可读: 0x%08X", address);
++            return 0;
++        }
++    } else {
++        if (!isReadable((void*)address, 6)) return 0;
++    }
++
++    BYTE *pOpcode = (BYTE*)address;
++    if (pOpcode[0] == 0xE8 || pOpcode[0] == 0xE9) {
++        int32_t relativeAddress = *(int32_t*)(address + 1);
++        DWORD targetOffset = offset + 5 + relativeAddress;
++        if (opts.opcodeMode == OffsetOpcodeMode::Full6ByteVerbose) {
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ↩ [Relative] 解析成功. Op: %02X, 相对值: 0x%X -> 目标Offset: 0x%X", pOpcode[0], relativeAddress, targetOffset);
++        }
++        return targetOffset;
++    } else if (pOpcode[0] == 0xFF && pOpcode[1] == 0x15) {
++        DWORD iatPointer = *(DWORD*)(address + 2);
++        if (isReadable((void*)iatPointer, 4)) {
++            DWORD targetAbsAddr = *(DWORD*)iatPointer;
++            DWORD targetOffset = targetAbsAddr - opts.moduleBase;
++            if (opts.opcodeMode == OffsetOpcodeMode::Full6ByteVerbose) {
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ↩ [Indirect] 解析成功. Op: FF 15, IAT地址: 0x%X -> 目标Offset: 0x%X", iatPointer, targetOffset);
++            }
++            return targetOffset;
++        }
++        if (opts.opcodeMode == OffsetOpcodeMode::Full6ByteQuiet) return 0;
++    } else if (pOpcode[0] == 0xA1 || pOpcode[0] == 0xB9 || pOpcode[0] == 0x68) {
++        DWORD absoluteAddress = *(DWORD*)(address + 1);
++        DWORD targetOffset = absoluteAddress - opts.moduleBase;
++        if (opts.opcodeMode == OffsetOpcodeMode::Full6ByteVerbose) {
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ↩ [Absolute] 解析成功. Op: %02X, 绝对值: 0x%X -> 目标Offset: 0x%X", pOpcode[0], absoluteAddress, targetOffset);
++        }
++        return targetOffset;
++    }
++
++    if (isFromPreset) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ℹ [Resolve] 未知Opcode: 0x%02X，保留原始偏移: 0x%X", pOpcode[0], offset);
++        return offset;
++    } else {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ⚠ [Resolve] Opcode不匹配! 实际: 0x%02X (地址: 0x%08X)", pOpcode[0], address);
++        return 0;
+     }
+-    return 0;
++}
++
++} // namespace
++
++DWORD findVersionOffsetOrAlternative(const VersionOffsetTable &versionOffsets, const std::string &version, const std::vector<std::string> &alternativeSigns)
++{
++    PERF_FUNCTION();
++    OffsetSearchOptions opts;
++    opts.fallbackMode = OffsetFallbackMode::AlternativeEach;
++    opts.opcodeMode = OffsetOpcodeMode::None;
++    opts.multiSignatures = &alternativeSigns;
++    opts.bidirectionalFuzzy = true;
++    opts.allowEmptyVersionFuzzy = false;
++    opts.presetZeroSkipsFallback = false;
++    opts.verboseLog = false;
++    return findVersionOffsetCore(versionOffsets, version, opts);
+ }
+ 
+ DWORD findOffsetBySignsEx(DWORD baseAddr, DWORD imgSize, const std::vector<std::string> &patterns, DWORD maxSearchRange, bool reverse)
+@@ -1546,213 +1754,35 @@ MultiLevelRVA findVersionOffset(const VersionMultiLevelRvaTable &versionOffsets,
+ DWORD findVersionOffset(const VersionOffsetTable &versionOffsets, const std::string &version, const std::string &fallbackSignature, bool resolveOpcode)
+ {
+     PERF_FUNCTION();
+-    DWORD offset = 0;
+-    bool isFromPreset = false;
+-
+-    // [Log] 1. 打印基础环境信息
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"🔍 [FindOffset] 开始搜索偏移. 目标版本: %hs", version.c_str());
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"      - DLL基址: 0x%08X", g_gameDllBaseAddress);
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"      - DLL大小: %u (0x%X)", g_gameDllSize, g_gameDllSize);
+-
+-    // 1. 精确匹配
+-    const int exactIdx = war3VersionIndexExact(version);
+-    if (exactIdx >= 0 && versionOffsets.entries[exactIdx].present) {
+-        offset = versionOffsets.entries[exactIdx].value;
+-        isFromPreset = true;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ✅ 精确匹配成功: 预设偏移 0x%X", offset);
+-    }
+-    // 2. 模糊匹配
+-    else {
+-        for (size_t i = 0; i < kWar3VersionCount; ++i) {
+-            if (!versionOffsets.entries[i].present) continue;
+-            const std::string key(kWar3VersionStrings[i]);
+-            if (key.find(version) != std::string::npos || version.find(key) != std::string::npos) {
+-                offset = versionOffsets.entries[i].value;
+-                isFromPreset = true;
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ⚠ 模糊匹配成功: 匹配到 %hs, 偏移 0x%X", key.c_str(), offset);
+-                break;
+-            }
+-        }
+-    }
+-
+-    if (isFromPreset && !resolveOpcode) return offset;
+-
+-    // 3. 兜底: 特征码搜索
+-    if (offset == 0) {
+-        if (!fallbackSignature.empty()) {
+-            if (g_gameDllSize == 0) {
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ❌ [致命错误] g_gameDllSize 为 0，特征码搜索将立即终止！");
+-            } else {
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"      - 🔄 尝试特征码搜索 (长度: %d)...", fallbackSignature.length());
+-                offset = findOffsetBySigns(fallbackSignature);
+-
+-                if (offset != 0) {
+-                    WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ✅ 特征码匹配成功: 0x%X", offset);
+-                } else {
+-                    WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ❌ 特征码匹配失败 (返回 0)");
+-                }
+-            }
+-        } else {
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ⚠ 未提供特征码，跳过兜底搜索");
+-        }
+-    }
+-
+-    // 4. 处理 Flag 逻辑: 解析 Call 目标
+-    if (offset != 0) {
+-        if (resolveOpcode) {
+-            DWORD address = g_gameDllBaseAddress + offset;
+-
+-            // 安全检查: 确保地址在模块范围内
+-            if (address < g_gameDllBaseAddress || address >= g_gameDllBaseAddress + g_gameDllSize) {
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ❌ [Resolve] 偏移越界！绝对地址 0x%08X 超出模块范围", address);
+-                return 0;
+-            }
+-
+-            // 尝试读取内存
+-            if (!isReadable((void*)address, 5)) {
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ❌ [Resolve] 内存不可读: 0x%08X", address);
+-                return 0;
+-            }
+-
+-            BYTE *callPos = (BYTE*)address;
+-            BYTE opcode = *callPos;
+-            if (opcode != OPCODE_MOV_EAX_MEM && opcode != OPCODE_MOV_ECX_IMM) return offset;
+-
+-            // 兼容 E8 (Call) 和 E9 (Jmp) 或 Push (68)
+-            if (opcode == OPCODE_CALL || opcode == OPCODE_JMP || opcode == OPCODE_PUSH_LONG) {
+-                int32_t relativeAddress = *(int32_t*)(callPos + 1);
+-                DWORD targetOffset = offset + 5 + relativeAddress;
+-
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ↩ [Call] 解析成功. Op: %02X, 相对值: 0x%X -> 目标Offset: 0x%X", opcode, relativeAddress, targetOffset);
+-                return targetOffset;
+-            }
+-            // 兼容 Mov (A1) 或 Mov (B9)
+-            else if (opcode == OPCODE_MOV_EAX_MEM || opcode == OPCODE_MOV_ECX_IMM) {
+-                int32_t absoluteAddress = *(int32_t*)(callPos + 1);
+-                DWORD targetOffset = absoluteAddress - g_gameDllBaseAddress;
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ↩ [Call] 解析成功. Op: %02X, 绝对值: 0x%X -> 目标Offset: 0x%X", opcode, absoluteAddress, targetOffset);
+-                return targetOffset;
+-            }
+-            else {
+-                if (isFromPreset) {
+-                    WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ℹ️ [Resolve] Opcode: 0x%02X，函数偏移: 0x%X", opcode, offset);
+-                    return offset;
+-                } else {
+-                    WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ⚠ [Resolve] Opcode不匹配! 期望 E8/E9, 实际: 0x%02X (地址: 0x%08X)", opcode, address);
+-                    return 0;
+-                }
+-            }
+-        }
+-        return offset;
+-    }
+-
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [Version] 最终结果: 无法找到偏移");
+-    return 0;
++    OffsetSearchOptions opts;
++    opts.fallbackMode = OffsetFallbackMode::SingleString;
++    opts.opcodeMode = resolveOpcode ? OffsetOpcodeMode::LegacyMovOnly : OffsetOpcodeMode::None;
++    opts.singleSignature = &fallbackSignature;
++    opts.bidirectionalFuzzy = true;
++    opts.allowEmptyVersionFuzzy = true;
++    opts.presetZeroSkipsFallback = true;
++    opts.verboseLog = true;
++    opts.moduleBase = g_gameDllBaseAddress;
++    opts.moduleSize = g_gameDllSize;
++    return findVersionOffsetCore(versionOffsets, version, opts);
+ }
+ 
+ DWORD findVersionOffset(const VersionOffsetTable &versionOffsets, const std::string &version, const std::vector<std::string> &fallbackSignatures, bool resolveOpcode, bool reverse)
+ {
+     PERF_FUNCTION();
+-    DWORD offset = 0;
+-    bool isFromPreset = false;
+-
+-    // [Log] 1. 打印基础环境信息
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"🔍 [FindOffset] 开始搜索偏移. 目标版本: %hs", version.c_str());
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"      - DLL基址: 0x%08X", g_gameDllBaseAddress);
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"      - DLL大小: %u (0x%X)", g_gameDllSize, g_gameDllSize);
+-
+-    // 1. 精确匹配
+-    const int exactIdx = war3VersionIndexExact(version);
+-    if (exactIdx >= 0 && versionOffsets.entries[exactIdx].present) {
+-        offset = versionOffsets.entries[exactIdx].value;
+-        isFromPreset = true;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ✅ 精确匹配成功: 预设偏移 0x%X", offset);
+-    }
+-    // 2. 模糊匹配
+-    else {
+-        for (size_t i = 0; i < kWar3VersionCount; ++i) {
+-            if (!versionOffsets.entries[i].present) continue;
+-            const std::string key(kWar3VersionStrings[i]);
+-            if (version.find(key) != std::string::npos || key.find(version) != std::string::npos) {
+-                offset = versionOffsets.entries[i].value;
+-                isFromPreset = true;
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ⚠ 模糊匹配成功: 匹配到 %hs, 偏移 0x%X", key.c_str(), offset);
+-                break;
+-            }
+-        }
+-    }
+-
+-    if (isFromPreset && !resolveOpcode) return offset;
+-
+-    // 3. 兜底: 多特征码链式搜索
+-    if (offset == 0) {
+-        if (!fallbackSignatures.empty() && g_gameDllSize != 0) {
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - 🔄 尝试多段特征码搜索...");
+-            offset = findOffsetBySigns(fallbackSignatures, 128, reverse);
+-            if (offset != 0) {
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ✅ 特征码链匹配成功: 0x%X", offset);
+-            }
+-        }
+-    }
+-
+-    if (offset == 0) return 0;
+-
+-    // 4. 解析 Opcode 逻辑
+-    if (resolveOpcode) {
+-        DWORD address = g_gameDllBaseAddress + offset;
+-
+-        // 安全检查: 确保地址在模块范围内
+-        if (address < g_gameDllBaseAddress || address >= g_gameDllBaseAddress + g_gameDllSize) {
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ❌ [Resolve] 偏移越界！绝对地址 0x%08X 超出模块范围", address);
+-            return 0;
+-        }
+-
+-        // 尝试读取内存 (FF 15 指令最长，检查 6 字节)
+-        if (!isReadable((void*)address, 6)) {
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ❌ [Resolve] 内存不可读: 0x%08X", address);
+-            return 0;
+-        }
+-
+-        BYTE *pOpcode = (BYTE*)address;
+-
+-        // Case 1: E8 (CALL) 或 E9 (JMP) - 相对跳转 (5字节)
+-        if (pOpcode[0] == 0xE8 || pOpcode[0] == 0xE9) {
+-            int32_t relativeAddress = *(int32_t*)(address + 1);
+-            DWORD targetOffset = offset + 5 + relativeAddress;
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ↩ [Relative] 解析成功. Op: %02X, 相对值: 0x%X -> 目标Offset: 0x%X", pOpcode[0], relativeAddress, targetOffset);
+-            return targetOffset;
+-        }
+-
+-        // Case 2: FF 15 (CALL dword ptr [IAT]) - 间接绝对调用 (6字节)
+-        else if (pOpcode[0] == 0xFF && pOpcode[1] == 0x15) {
+-            DWORD iatPointer = *(DWORD*)(address + 2);
+-            if (isReadable((void*)iatPointer, 4)) {
+-                DWORD targetAbsAddr = *(DWORD*)iatPointer;
+-                DWORD targetOffset = targetAbsAddr - g_gameDllBaseAddress;
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ↩ [Indirect] 解析成功. Op: FF 15, IAT地址: 0x%X -> 目标Offset: 0x%X", iatPointer, targetOffset);
+-                return targetOffset;
+-            }
+-        }
+-
+-        // Case 3: A1 (MOV EAX, [addr]) 或 B9 (MOV ECX, imm32) 或 68 (PUSH imm32)
+-        else if (pOpcode[0] == 0xA1 || pOpcode[0] == 0xB9 || pOpcode[0] == 0x68) {
+-            DWORD absoluteAddress = *(DWORD*)(address + 1);
+-            DWORD targetOffset = absoluteAddress - g_gameDllBaseAddress;
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ↩ [Absolute] 解析成功. Op: %02X, 绝对值: 0x%X -> 目标Offset: 0x%X", pOpcode[0], absoluteAddress, targetOffset);
+-            return targetOffset;
+-        }
+-
+-        // 未匹配到已知 Opcode
+-        if (isFromPreset) {
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ℹ [Resolve] 未知Opcode: 0x%02X，保留原始偏移: 0x%X", pOpcode[0], offset);
+-            return offset;
+-        } else {
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ⚠ [Resolve] Opcode不匹配! 实际: 0x%02X (地址: 0x%08X)", pOpcode[0], address);
+-            return 0;
+-        }
+-    }
+-
+-    return offset;
++    OffsetSearchOptions opts;
++    opts.fallbackMode = OffsetFallbackMode::MultiChain;
++    opts.opcodeMode = resolveOpcode ? OffsetOpcodeMode::Full6ByteVerbose : OffsetOpcodeMode::None;
++    opts.multiSignatures = &fallbackSignatures;
++    opts.bidirectionalFuzzy = true;
++    opts.allowEmptyVersionFuzzy = true;
++    opts.presetZeroSkipsFallback = true;
++    opts.verboseLog = true;
++    opts.reverse = reverse;
++    opts.useExSigScan = false;
++    opts.moduleBase = g_gameDllBaseAddress;
++    opts.moduleSize = g_gameDllSize;
++    return findVersionOffsetCore(versionOffsets, version, opts);
+ }
+ 
+ // 兼容 AI 代码（war3hook_ai_lane.inl 传入 static const std::map<std::string, DWORD>）
+@@ -1793,71 +1823,19 @@ DWORD findVersionOffsetEx(const VersionOffsetTable &versionOffsets, const std::s
+         return 0;
+     }
+ 
+-    DWORD offset = 0;
+-    bool isFromPreset = false;
+-
+-    // 3. 从预设静态表查找
+-    const int exactIdx = war3VersionIndexExact(version);
+-    if (exactIdx >= 0 && versionOffsets.entries[exactIdx].present) {
+-        offset = versionOffsets.entries[exactIdx].value;
+-        isFromPreset = true;
+-    } else {
+-        for (size_t i = 0; i < kWar3VersionCount; ++i) {
+-            if (!versionOffsets.entries[i].present) continue;
+-            const std::string key(kWar3VersionStrings[i]);
+-            if (version.find(key) != std::string::npos) {
+-                offset = versionOffsets.entries[i].value;
+-                isFromPreset = true;
+-                break;
+-            }
+-        }
+-    }
+-
+-    // 4. 特征码搜索
+-    if (offset == 0 && !fallbackSignatures.empty()) {
+-        offset = findOffsetBySignsEx(currentBase, currentSize, fallbackSignatures, 128, reverse);
+-    }
+-
+-    if (offset == 0) return 0;
+-
+-    // 5. 解析 Opcode
+-    if (resolveOpcode) {
+-        DWORD address = currentBase + offset;
+-        if (!isReadable((void*)address, 6)) return 0; // FF 15 占 6 字节
+-
+-        BYTE* pOpcode = (BYTE*)address;
+-
+-        // 情况 A: E8 / E9 (相对跳转)
+-        if (pOpcode[0] == 0xE8 || pOpcode[0] == 0xE9) {
+-            int32_t rel = *(int32_t*)(address + 1);
+-            return offset + 5 + rel;
+-        }
+-        // 情况 B: FF 15 (绝对间接调用)
+-        else if (pOpcode[0] == 0xFF && pOpcode[1] == 0x15) {
+-            // 获取 IAT 项的地址
+-            DWORD iatAddress = *(DWORD*)(address + 2);
+-            if (!isReadable((void*)iatAddress, 4)) return 0;
+-            // 读取 IAT 项中存储的真实函数地址
+-            DWORD targetAbsAddr = *(DWORD*)iatAddress;
+-            return targetAbsAddr - currentBase; // 转回偏移
+-        }
+-        // 情况 C: A1 / B9 / 68 (绝对地址赋值)
+-        else if (pOpcode[0] == 0xA1 || pOpcode[0] == 0xB9 || pOpcode[0] == 0x68) {
+-            DWORD absAddr = *(DWORD*)(address + 1);
+-            return absAddr - currentBase;
+-        }
+-
+-        // 未匹配到已知 Opcode
+-        if (isFromPreset) {
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ℹ [Resolve] 未知Opcode: 0x%02X，保留原始偏移: 0x%X", pOpcode[0], offset);
+-            return offset;
+-        } else {
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"      - ⚠ [Resolve] Opcode不匹配! 实际: 0x%02X (地址: 0x%08X)", pOpcode[0], address);
+-            return 0;
+-        }
+-    }
+-
+-    return offset;
++    OffsetSearchOptions opts;
++    opts.fallbackMode = OffsetFallbackMode::MultiChain;
++    opts.opcodeMode = resolveOpcode ? OffsetOpcodeMode::Full6ByteQuiet : OffsetOpcodeMode::None;
++    opts.multiSignatures = &fallbackSignatures;
++    opts.bidirectionalFuzzy = false;
++    opts.allowEmptyVersionFuzzy = true;
++    opts.presetZeroSkipsFallback = false;
++    opts.verboseLog = false;
++    opts.reverse = reverse;
++    opts.useExSigScan = true;
++    opts.moduleBase = currentBase;
++    opts.moduleSize = currentSize;
++    return findVersionOffsetCore(versionOffsets, version, opts);
+ }
+ 
+ #ifndef DISABLED_TEST

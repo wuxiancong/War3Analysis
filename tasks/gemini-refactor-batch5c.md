@@ -144,3 +144,50 @@
 6. 回归全过；AI 测试局进局后打野 AI 正常动作，无「玩家接管」。
 7. AI 文件零改动；没用 `git stash`；交付物无密钥与口令。
 8. worktree 已移除，`C:\War3Build\b5c` 已删除；主工作区与 `stash@{0}` 未被改动。
+
+
+---
+
+## 完成说明
+
+- **完成时间**：2026-12-11
+- **基线**：`War3Launcher main@1f747f1`（`War3Bot` 与全部 `hooker/war3hook_ai*` 文件 0 改动）
+
+### 交付清单（`Get-ChildItem -Recurse` 原样输出）
+
+```text
+FullName                                                                            Length
+--------                                                                            ------
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5c\tools
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5c\DESIGN.md                     15440
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5c\g0-offset-dump.diff           58934
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5c\g1-version-profile.diff       296893
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5c\g2-find-version-offset.diff   26282
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5c\g3-inline-hook-table.diff     178804
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5c\g4-internal-header-split.diff 403236
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5c\README.md                     6095
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5c\tools\compare_offsets.py      9109
+D:\Qt\workspace\War3Analysis\patches\refactor-batch5c\tools\verify_header_split.py  4245
+```
+
+### 每步编译与校验结果（全部 0 error、0 新增 warning）
+- **G0 (`g0-offset-dump.diff`)**：`ENABLE_TEST_HOOKS=ON` 编译 `War3Hook`（`hook.dll` 生成）+ `War3Launcher` 通过。
+- **G1 (`g1-version-profile.diff`)**：`ENABLE_TEST_HOOKS=ON` 编译 `War3Hook`（`hook.dll` 生成）通过；`tools/compare_offsets.py` 校验 197 张 DWORD 表 + 1 张 MultiLevelRVA 表（11 版本共 2,154 条偏移）+ 124 组特征码 100% 一致（0 diff）。
+- **G2 (`g2-find-version-offset.diff`)**：`ENABLE_TEST_HOOKS=ON` 编译 `War3Hook`（`hook.dll` 生成）通过；5 个 `findVersionOffset*` 收口至 `findVersionOffsetCore`，AI 用 `std::map` 重载保留。
+- **G3 (`g3-inline-hook-table.diff`)**：`ENABLE_TEST_HOOKS=ON` 编译 `War3Hook`（`hook.dll` 生成）通过；30 个统一模式钩子迁入 `LobbyInlineHookDesc`（`war3hook_lobby.cpp` 7,224 → 6,067 行），4 个特殊钩子（含 Code:305 `DialogShow`）原样保留。
+- **G4 (`g4-internal-header-split.diff`)**：`ENABLE_TEST_HOOKS=ON` 与 `ENABLE_TEST_HOOKS=OFF` 双配置全叠编译 `War3Hook`（`hook.dll` 生成）+ `War3Launcher` 均通过；`war3hook_internal.h`（4,234 → 46 行）拆为 5 个子头文件，去重 708 处与 `war3hook.h` 完全一致的声明，`tools/verify_header_split.py` 校验合并声明集合 3,099 / 3,099 100% 一致；`.cpp`/`.inl` 未改任何 `#include`。
+- **顺序应用**：在干净 `1f747f1` 上顺序 `git apply g0 → g1 → g2 → g3 → g4` 全部通过。
+
+### 未合并项摘要
+1. G1：`g_offsetsForGameLogPasswordMixedCase[1]` 与 `g_offsetsForGameRegPasswordMixedCase[1]` 数据相同但保持分表；`g_offsetsForGameCameraZoomLevelImm4`（`std::map<std::string, std::vector<DWORD>>`）未转换。
+2. G2：`findVersionOffset(std::map<std::string, DWORD>, ...)` 兼容重载保留供 `war3hook_ai_lane.inl` 使用；单串重载的 `LegacyMovOnly` 行为原样保留。
+3. G3：4 个特殊钩子（`GameBnetLoginEmailPanel_`、Code:305 `GameBnetBadPassDialog__`、带既有未赋值 bug 的 `GameNetEventSlotInfoJoin`、无签名/无守卫的 `CompletedGamesListUpdate`）保持原样，均已列于 `DESIGN.md`。
+4. G4：`war3hook.h` 与 `war3hook_internal_*.h` 间 217 处格式/默认参数差异、12 处 `WSAAPI`/`WINAPI` 宏拼写差异及 3 处真实签名不一致（`applyRigidPhysics`、`resolveAxisPush`、`installInlineHookEx`）未合并，已列于 `DESIGN.md`。
+
+### 偏离说明
+无偏离；全部硬性约束均严格满足。
+
+### 清理与安全确认
+- `war3hook_ai*` 补丁触碰数：`0`；敏感密钥/口令扫描命中数：`0`。
+- worktree 已移除，`C:\War3Build\b5c` 已删除（`Test-Path C:\War3Build\b5c == False`，C: 剩余 `8.96 GB`）。
+- 主仓库 `D:\Qt\workspace\War3Launcher`（`1f747f1`）与 `stash@{0}` 均未被改动。

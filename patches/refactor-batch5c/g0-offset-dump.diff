@@ -1,0 +1,871 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e982f6d..98beed0 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -370,6 +370,9 @@ target_compile_definitions(War3Hook PRIVATE WAR3HOOKDLL_EXPORTS)
+ if(BUILD_PERFORMANCE_ANALYSIS)
+     target_compile_definitions(War3Hook PRIVATE ENABLE_PERFORMANCE_MONITOR)
+ endif()
++if(ENABLE_TEST_HOOKS)
++    target_compile_definitions(War3Hook PRIVATE ENABLE_TEST_HOOKS)
++endif()
+ target_link_libraries(War3Hook PRIVATE
+     imm32
+     ws2_32
+diff --git a/hooker/war3hook.cpp b/hooker/war3hook.cpp
+index fb0ed8c..cca6830 100644
+--- a/hooker/war3hook.cpp
++++ b/hooker/war3hook.cpp
+@@ -3106,6 +3106,9 @@ WAR3HOOK_API bool __stdcall initialize()
+ #ifndef DISABLED_TEST
+     findW32OsTcpMembers();
+     findVersionOffset();
++#endif
++#ifdef ENABLE_TEST_HOOKS
++    dumpAllOffsetsForTest();
+ #endif
+     getGameUserName();
+ 
+diff --git a/hooker/war3hook_internal.h b/hooker/war3hook_internal.h
+index 6e21729..b67d9c1 100644
+--- a/hooker/war3hook_internal.h
++++ b/hooker/war3hook_internal.h
+@@ -4224,5 +4224,11 @@ constexpr uint16_t kLaunchWatchdogTimeoutCode    = 124U;     // 对应 Protocol:
+ void startLaunchWatchdog();
+ void stopLaunchWatchdog(bool waitThread);
+ void launchWatchdogOnProgress(uint8_t progress, uint16_t stateCode, bool isError);
++
++#ifdef ENABLE_TEST_HOOKS
++void collectJassOffsetDumpEntriesForTest(std::vector<std::string> &outDwordLines,
++                                         std::vector<std::string> &outSignLines);
++void dumpAllOffsetsForTest();
++#endif
+ // 自动登录仍处在连接战网阶段（已上报 Code:305 / 进度 120，还没推进到 130）
+ bool launchWatchdogInConnectStage();
+diff --git a/hooker/war3hook_jass.cpp b/hooker/war3hook_jass.cpp
+index 2a3af7e..89e85af 100644
+--- a/hooker/war3hook_jass.cpp
++++ b/hooker/war3hook_jass.cpp
+@@ -5004,3 +5004,34 @@ int __stdcall doSomeThingsBeforeCallGamePlayerPingProcessing(void *pActionData)
+     }
+ }
+ 
++
++#ifdef ENABLE_TEST_HOOKS
++void collectJassOffsetDumpEntriesForTest(std::vector<std::string> &outDwordLines,
++                                         std::vector<std::string> &outSignLines)
++{
++    auto addMap = [&](const char *name, const std::map<std::string, DWORD> &m) {
++        char buf[256];
++        for (const auto &kv : m) {
++            std::snprintf(buf, sizeof(buf), "%s|%s=0x%08lX",
++                          name, kv.first.c_str(), static_cast<unsigned long>(kv.second));
++            outDwordLines.emplace_back(buf);
++        }
++    };
++    addMap("g_offsetsForGameCameraPositionSetter", g_offsetsForGameCameraPositionSetter);
++    addMap("g_offsetsForGameCameraTargetController", g_offsetsForGameCameraTargetController);
++    addMap("g_offsetsForGameResetToGameCamera", g_offsetsForGameResetToGameCamera);
++    addMap("g_offsetsForGameCameraTargetPositionX", g_offsetsForGameCameraTargetPositionX);
++    addMap("g_offsetsForGameCameraTargetPositionY", g_offsetsForGameCameraTargetPositionY);
++    addMap("g_offsetsForGameUiGlobal", g_offsetsForGameUiGlobal);
++    addMap("g_offsetsForGameUiTargetMode", g_offsetsForGameUiTargetMode);
++    addMap("g_offsetsForGameUiChatEditBar", g_offsetsForGameUiChatEditBar);
++    addMap("g_offsetsForGameIsUnitVisible", g_offsetsForGameIsUnitVisible);
++    addMap("g_offsetsForGameGetLocalPlayer", g_offsetsForGameGetLocalPlayer);
++
++    for (size_t i = 0; i < g_signForGameCameraPositionSetter.size(); ++i) {
++        char prefix[128];
++        std::snprintf(prefix, sizeof(prefix), "g_signForGameCameraPositionSetter[%zu]=", i);
++        outSignLines.emplace_back(std::string(prefix) + g_signForGameCameraPositionSetter[i]);
++    }
++}
++#endif
+diff --git a/hooker/war3hook_offsets.cpp b/hooker/war3hook_offsets.cpp
+index 2ac5aa6..779d6af 100644
+--- a/hooker/war3hook_offsets.cpp
++++ b/hooker/war3hook_offsets.cpp
+@@ -3933,3 +3933,783 @@ const std::array<const char*, 4> g_allowedServerIPs = {
+     "166.1.43.111",
+     nullptr
+ };
++
++#ifdef ENABLE_TEST_HOOKS
++#include <algorithm>
++#include <cstdio>
++#include <fstream>
++
++void dumpAllOffsetsForTest()
++{
++    std::vector<std::string> dwordLines;
++    std::vector<std::string> mlLines;
++    std::vector<std::string> vecLines;
++    std::vector<std::string> signLines;
++    std::vector<std::string> resolvedLines;
++
++    auto addDwordMap = [&](const char *name, const std::map<std::string, DWORD> &m) {
++        char buf[256];
++        for (const auto &kv : m) {
++            std::snprintf(buf, sizeof(buf), "%s|%s=0x%08lX",
++                          name, kv.first.c_str(), static_cast<unsigned long>(kv.second));
++            dwordLines.emplace_back(buf);
++        }
++    };
++    auto addMlMap = [&](const char *name, const std::map<std::string, MultiLevelRVA> &m) {
++        char buf[256];
++        for (const auto &kv : m) {
++            std::snprintf(buf, sizeof(buf), "%s|%s=0x%08lX,0x%08lX",
++                          name, kv.first.c_str(),
++                          static_cast<unsigned long>(kv.second.baseOffset),
++                          static_cast<unsigned long>(kv.second.fieldOffset));
++            mlLines.emplace_back(buf);
++        }
++    };
++    auto addVecMap = [&](const char *name, const std::map<std::string, std::vector<DWORD>> &m) {
++        for (const auto &kv : m) {
++            std::string line = std::string(name) + "|" + kv.first + "=";
++            for (size_t i = 0; i < kv.second.size(); ++i) {
++                char h[32];
++                std::snprintf(h, sizeof(h), "%s0x%08lX", i ? "," : "", static_cast<unsigned long>(kv.second[i]));
++                line += h;
++            }
++            vecLines.emplace_back(std::move(line));
++        }
++    };
++    auto addSignVec = [&](const char *name, const std::vector<std::string> &v) {
++        for (size_t i = 0; i < v.size(); ++i) {
++            char prefix[160];
++            std::snprintf(prefix, sizeof(prefix), "%s[%zu]=", name, i);
++            signLines.emplace_back(std::string(prefix) + v[i]);
++        }
++    };
++    auto addSignStr = [&](const char *name, const std::string &s) {
++        signLines.emplace_back(std::string(name) + "[0]=" + s);
++    };
++    auto addResolved = [&](const char *name, DWORD val) {
++        char buf[256];
++        std::snprintf(buf, sizeof(buf), "%s=0x%08lX", name, static_cast<unsigned long>(val));
++        resolvedLines.emplace_back(buf);
++    };
++
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForEnterCriticalSectionWrap[0]", g_offsetsForEnterCriticalSectionWrap[0]);
++    addDwordMap("g_offsetsForEnterCriticalSectionWrap[1]", g_offsetsForEnterCriticalSectionWrap[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForCompletedGamesListUpdate", g_offsetsForCompletedGamesListUpdate);
++#endif
++    addDwordMap("g_offsetsForGameMainMenuUIJmpAddress", g_offsetsForGameMainMenuUIJmpAddress);
++    addDwordMap("g_offsetsForGameBnetMainUIJmpAddress", g_offsetsForGameBnetMainUIJmpAddress);
++    addDwordMap("g_offsetsForGameBnetChatUIJmpAddress", g_offsetsForGameBnetChatUIJmpAddress);
++    addDwordMap("g_offsetsForGameBnetJoinUIJmpAddress", g_offsetsForGameBnetJoinUIJmpAddress);
++    addDwordMap("g_offsetsForGameMainMenuUIInitFrames[0]", g_offsetsForGameMainMenuUIInitFrames[0]);
++    addDwordMap("g_offsetsForGameMainMenuUIInitFrames[1]", g_offsetsForGameMainMenuUIInitFrames[1]);
++    addDwordMap("g_offsetsForGameMainMenuBnetDisabled", g_offsetsForGameMainMenuBnetDisabled);
++    addDwordMap("g_offsetsForGameMasterCleanupProcess", g_offsetsForGameMasterCleanupProcess);
++    addDwordMap("g_offsetsForGameWindowDestroyProcess", g_offsetsForGameWindowDestroyProcess);
++    addDwordMap("g_offsetsForGameGlobalConfigFloatGet", g_offsetsForGameGlobalConfigFloatGet);
++    addDwordMap("g_offsetsForGameGlobalConstStringGet", g_offsetsForGameGlobalConstStringGet);
++    addDwordMap("g_offsetsForGameElementHitTestResult", g_offsetsForGameElementHitTestResult);
++    addDwordMap("g_offsetsForGameRoomCountdownTicking", g_offsetsForGameRoomCountdownTicking);
++#ifdef USE_REAL_MAP_LOAD_PROGRESS
++    addDwordMap("g_offsetsForGameLoadingProgressValue", g_offsetsForGameLoadingProgressValue);
++#endif
++#ifndef USE_REAL_MAP_LOAD_PROGRESS
++    addDwordMap("g_offsetsForGameLoadingProgressValue", g_offsetsForGameLoadingProgressValue);
++#endif
++    addDwordMap("g_offsetsForGameGlobalFrameDefLookup", g_offsetsForGameGlobalFrameDefLookup);
++    addDwordMap("g_offsetsForGameMainMenuUIHideFrames", g_offsetsForGameMainMenuUIHideFrames);
++    addDwordMap("g_offsetsForGameMainMenuUIUnregister[0]", g_offsetsForGameMainMenuUIUnregister[0]);
++    addDwordMap("g_offsetsForGameMainMenuUIUnregister[1]", g_offsetsForGameMainMenuUIUnregister[1]);
++    addDwordMap("g_offsetsForGameMainMenuLockingCount", g_offsetsForGameMainMenuLockingCount);
++    addDwordMap("g_offsetsForGameMainMenuLCEndAddress", g_offsetsForGameMainMenuLCEndAddress);
++    addDwordMap("g_offsetsForGameMainMenuUIAlphaCheck", g_offsetsForGameMainMenuUIAlphaCheck);
++    addDwordMap("g_offsetsForGameMainMenuACEndAddress", g_offsetsForGameMainMenuACEndAddress);
++    addDwordMap("g_offsetsForGameBnetMainUIHideFrames", g_offsetsForGameBnetMainUIHideFrames);
++    addDwordMap("g_offsetsForGameBnetMainUIBackground", g_offsetsForGameBnetMainUIBackground);
++    addDwordMap("g_offsetsForGameBnetChatUIHideFrames", g_offsetsForGameBnetChatUIHideFrames);
++    addDwordMap("g_offsetsForGameBnetJoinUIHideFrames", g_offsetsForGameBnetJoinUIHideFrames);
++    addDwordMap("g_offsetsForGameBnetLoginUIInitFocus[0]", g_offsetsForGameBnetLoginUIInitFocus[0]);
++    addDwordMap("g_offsetsForGameBnetLoginUIInitFocus[1]", g_offsetsForGameBnetLoginUIInitFocus[1]);
++    addDwordMap("g_offsetsForGameBnetLoginEmailPanel_[0]", g_offsetsForGameBnetLoginEmailPanel_[0]);
++    addDwordMap("g_offsetsForGameBnetLoginEmailPanel_[1]", g_offsetsForGameBnetLoginEmailPanel_[1]);
++    addDwordMap("g_offsetsForGameBnetBadPassDialog__", g_offsetsForGameBnetBadPassDialog__);
++    addDwordMap("g_offsetsForGameMainMenuFrameVtable_", g_offsetsForGameMainMenuFrameVtable_);
++    addDwordMap("g_offsetsForGameConnectDialogVtable_", g_offsetsForGameConnectDialogVtable_);
++    addDwordMap("g_offsetsForGameBattleNetMainVtable_", g_offsetsForGameBattleNetMainVtable_);
++    addDwordMap("g_offsetsForGameBattleNetMainEvents_", g_offsetsForGameBattleNetMainEvents_);
++    addDwordMap("g_offsetsForGameBattleNetChatVtable1", g_offsetsForGameBattleNetChatVtable1);
++    addDwordMap("g_offsetsForGameBattleNetPanelCreate", g_offsetsForGameBattleNetPanelCreate);
++    addDwordMap("g_offsetsForGameBattleNetChatVtable2", g_offsetsForGameBattleNetChatVtable2);
++    addDwordMap("g_offsetsForGameBattleNetChatEvents_", g_offsetsForGameBattleNetChatEvents_);
++    addDwordMap("g_offsetsForGameBattleNetJoinVtable_", g_offsetsForGameBattleNetJoinVtable_);
++    addDwordMap("g_offsetsForGameBattleNetJoinEvents_", g_offsetsForGameBattleNetJoinEvents_);
++    addDwordMap("g_offsetsForGameBattleNetRoomVtable_", g_offsetsForGameBattleNetRoomVtable_);
++    addDwordMap("g_offsetsForGameBattleNetRoomEvents_", g_offsetsForGameBattleNetRoomEvents_);
++    addDwordMap("g_offsetsForGamePrimaryGameUIVtable_", g_offsetsForGamePrimaryGameUIVtable_);
++    addDwordMap("g_offsetsForGameChatEditBarUIEvents_", g_offsetsForGameChatEditBarUIEvents_);
++    addDwordMap("g_offsetsForGameChatEditBarUIVtable1", g_offsetsForGameChatEditBarUIVtable1);
++    addDwordMap("g_offsetsForGameChatEditBarUIVtable2", g_offsetsForGameChatEditBarUIVtable2);
++    addDwordMap("g_offsetsForGameCamerasHandleVtable_", g_offsetsForGameCamerasHandleVtable_);
++    addDwordMap("g_offsetsForGameEventDispatchInGame_", g_offsetsForGameEventDispatchInGame_);
++    addDwordMap("g_offsetsForGameEnqueuePlayerAction_[0]", g_offsetsForGameEnqueuePlayerAction_[0]);
++    addDwordMap("g_offsetsForGameEnqueuePlayerAction_[1]", g_offsetsForGameEnqueuePlayerAction_[1]);
++    addDwordMap("g_offsetsForGameChatRecipientInGame_[0]", g_offsetsForGameChatRecipientInGame_[0]);
++    addDwordMap("g_offsetsForGameChatRecipientInGame_[1]", g_offsetsForGameChatRecipientInGame_[1]);
++    addDwordMap("g_offsetsForGameBattleNetLoginStart_", g_offsetsForGameBattleNetLoginStart_);
++    addDwordMap("g_offsetsForGameBattleNetLoginEnter_", g_offsetsForGameBattleNetLoginEnter_);
++    addDwordMap("g_offsetsForGameLobbyNewsInformation[0]", g_offsetsForGameLobbyNewsInformation[0]);
++    addDwordMap("g_offsetsForGameLobbyNewsInformation[1]", g_offsetsForGameLobbyNewsInformation[1]);
++    addDwordMap("g_offsetsForGameLobbyHotkeyRebinding[0]", g_offsetsForGameLobbyHotkeyRebinding[0]);
++    addDwordMap("g_offsetsForGameLobbyHotkeyRebinding[1]", g_offsetsForGameLobbyHotkeyRebinding[1]);
++    addDwordMap("g_offsetsForGameLobbySendChatMessage[0]", g_offsetsForGameLobbySendChatMessage[0]);
++    addDwordMap("g_offsetsForGameLobbySendChatMessage[1]", g_offsetsForGameLobbySendChatMessage[1]);
++    addDwordMap("g_offsetsForGameLobbyEnterCustomGame[0]", g_offsetsForGameLobbyEnterCustomGame[0]);
++    addDwordMap("g_offsetsForGameLobbyEnterCustomGame[1]", g_offsetsForGameLobbyEnterCustomGame[1]);
++    addDwordMap("g_offsetsForGameCustomGameJoinMyRoom[0]", g_offsetsForGameCustomGameJoinMyRoom[0]);
++    addDwordMap("g_offsetsForGameCustomGameJoinMyRoom[1]", g_offsetsForGameCustomGameJoinMyRoom[1]);
++    addDwordMap("g_offsetsForGameCustomGameFillMyList[0]", g_offsetsForGameCustomGameFillMyList[0]);
++    addDwordMap("g_offsetsForGameCustomGameFillMyList[1]", g_offsetsForGameCustomGameFillMyList[1]);
++    addDwordMap("g_offsetsForGameGetFirstVisibleIndex[0]", g_offsetsForGameGetFirstVisibleIndex[0]);
++    addDwordMap("g_offsetsForGameGetFirstVisibleIndex[1]", g_offsetsForGameGetFirstVisibleIndex[1]);
++    addDwordMap("g_offsetsForGameRoom_SendChatMessage[0]", g_offsetsForGameRoom_SendChatMessage[0]);
++    addDwordMap("g_offsetsForGameRoom_SendChatMessage[1]", g_offsetsForGameRoom_SendChatMessage[1]);
++    addDwordMap("g_offsetsForGameRoomPlayerJoinNotify[0]", g_offsetsForGameRoomPlayerJoinNotify[0]);
++    addDwordMap("g_offsetsForGameRoomPlayerJoinNotify[1]", g_offsetsForGameRoomPlayerJoinNotify[1]);
++    addDwordMap("g_offsetsForGameRoomPlayerLeftNotify[0]", g_offsetsForGameRoomPlayerLeftNotify[0]);
++    addDwordMap("g_offsetsForGameRoomPlayerLeftNotify[1]", g_offsetsForGameRoomPlayerLeftNotify[1]);
++    addDwordMap("g_offsetsForGameNetEventSlotInfoJoin[0]", g_offsetsForGameNetEventSlotInfoJoin[0]);
++    addDwordMap("g_offsetsForGameNetEventSlotInfoJoin[1]", g_offsetsForGameNetEventSlotInfoJoin[1]);
++    addDwordMap("g_offsetsForGameNetEvent__PlayerInfo[0]", g_offsetsForGameNetEvent__PlayerInfo[0]);
++    addDwordMap("g_offsetsForGameNetEvent__PlayerInfo[1]", g_offsetsForGameNetEvent__PlayerInfo[1]);
++    addDwordMap("g_offsetsForGameNetEventPlayerLoaded[0]", g_offsetsForGameNetEventPlayerLoaded[0]);
++    addDwordMap("g_offsetsForGameNetEventPlayerLoaded[1]", g_offsetsForGameNetEventPlayerLoaded[1]);
++    addDwordMap("g_offsetsForGameNetEvent____SlotInfo[0]", g_offsetsForGameNetEvent____SlotInfo[0]);
++    addDwordMap("g_offsetsForGameNetEvent____SlotInfo[1]", g_offsetsForGameNetEvent____SlotInfo[1]);
++    addDwordMap("g_offsetsForGameNetEventCountdownStart[0]", g_offsetsForGameNetEventCountdownStart[0]);
++    addDwordMap("g_offsetsForGameNetEventCountdownStart[1]", g_offsetsForGameNetEventCountdownStart[1]);
++    addDwordMap("g_offsetsForGameNetEventCountdownEnd[0]", g_offsetsForGameNetEventCountdownEnd[0]);
++    addDwordMap("g_offsetsForGameNetEventCountdownEnd[1]", g_offsetsForGameNetEventCountdownEnd[1]);
++    addDwordMap("g_offsetsForGameNetEventInGameAction[0]", g_offsetsForGameNetEventInGameAction[0]);
++    addDwordMap("g_offsetsForGameNetEventInGameAction[1]", g_offsetsForGameNetEventInGameAction[1]);
++    addDwordMap("g_offsetsForGameNetEventGetAdvListEx[0]", g_offsetsForGameNetEventGetAdvListEx[0]);
++    addDwordMap("g_offsetsForGameNetEventGetAdvListEx[1]", g_offsetsForGameNetEventGetAdvListEx[1]);
++    addDwordMap("g_offsetsForGameNetEventChatFromHost[0]", g_offsetsForGameNetEventChatFromHost[0]);
++    addDwordMap("g_offsetsForGameNetEventChatFromHost[1]", g_offsetsForGameNetEventChatFromHost[1]);
++    addDwordMap("g_offsetsForGameCameraPropertyGetter[0]", g_offsetsForGameCameraPropertyGetter[0]);
++    addDwordMap("g_offsetsForGameCameraPropertyGetter[1]", g_offsetsForGameCameraPropertyGetter[1]);
++    addDwordMap("g_offsetsForGameCameraZoomDistanceTable", g_offsetsForGameCameraZoomDistanceTable);
++    addDwordMap("g_offsetsForGameJassVariableSetter_1[0]", g_offsetsForGameJassVariableSetter_1[0]);
++    addDwordMap("g_offsetsForGameJassVariableSetter_1[1]", g_offsetsForGameJassVariableSetter_1[1]);
++    addDwordMap("g_offsetsForGameJassVariableSetter_2", g_offsetsForGameJassVariableSetter_2);
++    addDwordMap("g_offsetsForGameNativeFuncEntryPoint", g_offsetsForGameNativeFuncEntryPoint);
++    addDwordMap("g_offsetsForGameGxDeviceCreateResult", g_offsetsForGameGxDeviceCreateResult);
++    addDwordMap("g_offsetsForGameStringToHandleRegEnd", g_offsetsForGameStringToHandleRegEnd);
++    addDwordMap("g_offsetsForGameSimpleButtonTexture_[0]", g_offsetsForGameSimpleButtonTexture_[0]);
++    addDwordMap("g_offsetsForGameSimpleButtonTexture_[1]", g_offsetsForGameSimpleButtonTexture_[1]);
++    addDwordMap("g_offsetsForGameShowTooltipMessage_1[0]", g_offsetsForGameShowTooltipMessage_1[0]);
++    addDwordMap("g_offsetsForGameShowTooltipMessage_1[1]", g_offsetsForGameShowTooltipMessage_1[1]);
++    addDwordMap("g_offsetsForGameShowTooltipMessage_2", g_offsetsForGameShowTooltipMessage_2);
++    addDwordMap("g_offsetsForGameShowTooltipMessage_3", g_offsetsForGameShowTooltipMessage_3);
++    addDwordMap("g_offsetsForGameShowTooltipMessage_4", g_offsetsForGameShowTooltipMessage_4);
++    addDwordMap("g_offsetsForGameShowTooltipMessage_5", g_offsetsForGameShowTooltipMessage_5);
++    addDwordMap("g_offsetsForGameShowTooltipMessage_6", g_offsetsForGameShowTooltipMessage_6);
++    addDwordMap("g_offsetsForGameShowTooltipMessage_7", g_offsetsForGameShowTooltipMessage_7);
++    addDwordMap("g_offsetsForGameShowTooltipMessage_8", g_offsetsForGameShowTooltipMessage_8);
++    addDwordMap("g_offsetsForGameHandle2AgentRegistry", g_offsetsForGameHandle2AgentRegistry);
++    addDwordMap("g_offsetsForGameCurrentUnitSelection", g_offsetsForGameCurrentUnitSelection);
++    addDwordMap("g_offsetsForGameMinimapPreferencePtr", g_offsetsForGameMinimapPreferencePtr);
++    addDwordMap("g_offsetsForGameNetCommandAllyPingXY", g_offsetsForGameNetCommandAllyPingXY);
++    addDwordMap("g_offsetsForGamePreferenceWriteValue", g_offsetsForGamePreferenceWriteValue);
++    addDwordMap("g_offsetsForGamePlayerPingProcessing", g_offsetsForGamePlayerPingProcessing);
++#ifdef ENABLED_PASSWORD_MIXED_CASE
++    addDwordMap("g_offsetsForGameLogPasswordMixedCase[0]", g_offsetsForGameLogPasswordMixedCase[0]);
++    addDwordMap("g_offsetsForGameLogPasswordMixedCase[1]", g_offsetsForGameLogPasswordMixedCase[1]);
++#endif
++#ifdef ENABLED_PASSWORD_MIXED_CASE
++    addDwordMap("g_offsetsForGameRegPasswordMixedCase[0]", g_offsetsForGameRegPasswordMixedCase[0]);
++    addDwordMap("g_offsetsForGameRegPasswordMixedCase[1]", g_offsetsForGameRegPasswordMixedCase[1]);
++#endif
++#ifdef ENABLED_PLAYERNAME_COLORFUL
++    addDwordMap("g_offsetsForGameUpdateSlotTextFrames[0]", g_offsetsForGameUpdateSlotTextFrames[0]);
++    addDwordMap("g_offsetsForGameUpdateSlotTextFrames[1]", g_offsetsForGameUpdateSlotTextFrames[1]);
++#endif
++#ifdef ENABLED_ALLMESSAGE_COLORFUL
++    addDwordMap("g_offsetsForGameValidateIllegalChars[0]", g_offsetsForGameValidateIllegalChars[0]);
++    addDwordMap("g_offsetsForGameValidateIllegalChars[1]", g_offsetsForGameValidateIllegalChars[1]);
++#endif
++    addDwordMap("g_offsetsForGameModifyInputKeyCodes_", g_offsetsForGameModifyInputKeyCodes_);
++#ifndef DISABLED_DRAW
++    addDwordMap("g_offsetsForGameBeforeD3DXDoEndScene", g_offsetsForGameBeforeD3DXDoEndScene);
++#endif
++#ifndef DISABLED_DRAW
++    addDwordMap("g_offsetsForGameBeforeD3DXReSetScene", g_offsetsForGameBeforeD3DXReSetScene);
++#endif
++#ifndef DISABLED_DRAW
++    addDwordMap("g_offsetsForGameBeforeD3DXReleaseRef", g_offsetsForGameBeforeD3DXReleaseRef);
++#endif
++#ifndef DISABLED_DRAW
++    addDwordMap("g_offsetsForGameBeforeOGLXDoEndScene", g_offsetsForGameBeforeOGLXDoEndScene);
++#endif
++#ifndef DISABLED_DRAW
++    addDwordMap("g_offsetsForGameBeforeOGLXReSetScene", g_offsetsForGameBeforeOGLXReSetScene);
++#endif
++#ifndef DISABLED_DRAW
++    addDwordMap("g_offsetsForGameRenderSpriteBatching[0]", g_offsetsForGameRenderSpriteBatching[0]);
++    addDwordMap("g_offsetsForGameRenderSpriteBatching[1]", g_offsetsForGameRenderSpriteBatching[1]);
++#endif
++    addDwordMap("g_offsetsForGameMapFileSizeUnLimit_1", g_offsetsForGameMapFileSizeUnLimit_1);
++    addDwordMap("g_offsetsForGameMapFileSizeUnLimit_2", g_offsetsForGameMapFileSizeUnLimit_2);
++    addDwordMap("g_offsetsForGameMapFileSizeUnLimit_3", g_offsetsForGameMapFileSizeUnLimit_3);
++    addDwordMap("g_offsetsForGameCommonGxDeviceCreate[0]", g_offsetsForGameCommonGxDeviceCreate[0]);
++    addDwordMap("g_offsetsForGameCommonGxDeviceCreate[1]", g_offsetsForGameCommonGxDeviceCreate[1]);
++    addDwordMap("g_offsetsForGameFramePerSecUnLimit_1[0]", g_offsetsForGameFramePerSecUnLimit_1[0]);
++    addDwordMap("g_offsetsForGameFramePerSecUnLimit_1[1]", g_offsetsForGameFramePerSecUnLimit_1[1]);
++    addDwordMap("g_offsetsForGameReplayPlaySpeedLimit[0]", g_offsetsForGameReplayPlaySpeedLimit[0]);
++    addDwordMap("g_offsetsForGameReplayPlaySpeedLimit[1]", g_offsetsForGameReplayPlaySpeedLimit[1]);
++    addDwordMap("g_offsetsForGameGetCursorPosWhenMove[0]", g_offsetsForGameGetCursorPosWhenMove[0]);
++    addDwordMap("g_offsetsForGameGetCursorPosWhenMove[1]", g_offsetsForGameGetCursorPosWhenMove[1]);
++    addDwordMap("g_offsetsForGameGetD3DXTextureHandle[0]", g_offsetsForGameGetD3DXTextureHandle[0]);
++    addDwordMap("g_offsetsForGameGetD3DXTextureHandle[1]", g_offsetsForGameGetD3DXTextureHandle[1]);
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForGameSetNetRouterToClient[0]", g_offsetsForGameSetNetRouterToClient[0]);
++    addDwordMap("g_offsetsForGameSetNetRouterToClient[1]", g_offsetsForGameSetNetRouterToClient[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForGameIniNetRouterToClient[0]", g_offsetsForGameIniNetRouterToClient[0]);
++    addDwordMap("g_offsetsForGameIniNetRouterToClient[1]", g_offsetsForGameIniNetRouterToClient[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForGameSetNetRouterListener[0]", g_offsetsForGameSetNetRouterListener[0]);
++    addDwordMap("g_offsetsForGameSetNetRouterListener[1]", g_offsetsForGameSetNetRouterListener[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForGameCustomGameCreateRoom[0]", g_offsetsForGameCustomGameCreateRoom[0]);
++    addDwordMap("g_offsetsForGameCustomGameCreateRoom[1]", g_offsetsForGameCustomGameCreateRoom[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForGameCustomGameEnableHost[0]", g_offsetsForGameCustomGameEnableHost[0]);
++    addDwordMap("g_offsetsForGameCustomGameEnableHost[1]", g_offsetsForGameCustomGameEnableHost[1]);
++#endif
++#ifndef DISABLED_HOOK
++#ifdef BROADCASTING
++    addDwordMap("g_offsetsForGameNetEventBroadcasting[0]", g_offsetsForGameNetEventBroadcasting[0]);
++    addDwordMap("g_offsetsForGameNetEventBroadcasting[1]", g_offsetsForGameNetEventBroadcasting[1]);
++#endif
++#endif
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForGameNetEventCheckMapSize[0]", g_offsetsForGameNetEventCheckMapSize[0]);
++    addDwordMap("g_offsetsForGameNetEventCheckMapSize[1]", g_offsetsForGameNetEventCheckMapSize[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForGameNetRouterDispatching[0]", g_offsetsForGameNetRouterDispatching[0]);
++    addDwordMap("g_offsetsForGameNetRouterDispatching[1]", g_offsetsForGameNetRouterDispatching[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForGameNetRouterGlobalAddress", g_offsetsForGameNetRouterGlobalAddress);
++#endif
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForGameCounterIDGlobalAddress", g_offsetsForGameCounterIDGlobalAddress);
++#endif
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForGameNetClientGlobalObject", g_offsetsForGameNetClientGlobalObject);
++#endif
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForGameExecuteUIElementDraw[0]", g_offsetsForGameExecuteUIElementDraw[0]);
++    addDwordMap("g_offsetsForGameExecuteUIElementDraw[1]", g_offsetsForGameExecuteUIElementDraw[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForGamePrepareGeosetObjects[0]", g_offsetsForGamePrepareGeosetObjects[0]);
++    addDwordMap("g_offsetsForGamePrepareGeosetObjects[1]", g_offsetsForGamePrepareGeosetObjects[1]);
++#endif
++    addDwordMap("g_offsetsForGameUserNameBaseAddress_", g_offsetsForGameUserNameBaseAddress_);
++    addDwordMap("g_offsetsForGameEnumWidgetsInRect", g_offsetsForGameEnumWidgetsInRect);
++    addDwordMap("g_offsetsForGameGetWidgetWorldPos", g_offsetsForGameGetWidgetWorldPos);
++    addDwordMap("g_offsetsForGameHandleToItem", g_offsetsForGameHandleToItem);
++    addDwordMap("g_offsetsForCheckRevision", g_offsetsForCheckRevision);
++    addDwordMap("g_offsetsForWs2_32Send", g_offsetsForWs2_32Send);
++    addDwordMap("g_offsetsForWs2_32WSARecv", g_offsetsForWs2_32WSARecv);
++    addDwordMap("g_offsetsForWs2_32Connect", g_offsetsForWs2_32Connect);
++    addDwordMap("g_offsetsForWs2_32CloseSocket", g_offsetsForWs2_32CloseSocket);
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForWs2_32Select", g_offsetsForWs2_32Select);
++#endif
++#ifndef DISABLED_HOOK
++    addDwordMap("g_offsetsForWs2_32GetSockname", g_offsetsForWs2_32GetSockname);
++#endif
++    addDwordMap("g_offsetsForKernel32GetQueuedCompletionStatus", g_offsetsForKernel32GetQueuedCompletionStatus);
++    addMlMap("g_offsetsForGameCustomGameRoomStatus", g_offsetsForGameCustomGameRoomStatus);
++    addVecMap("g_offsetsForGameCameraZoomLevelImm4", g_offsetsForGameCameraZoomLevelImm4);
++#ifndef DISABLED_HOOK
++    addSignStr("g_signForEnterCriticalSectionWrap", g_signForEnterCriticalSectionWrap);
++#endif
++#ifndef DISABLED_HOOK
++    addSignVec("g_signForCompletedGamesListUpdate", g_signForCompletedGamesListUpdate);
++#endif
++    addSignVec("g_signForGameMainMenuUIJmpAddress", g_signForGameMainMenuUIJmpAddress);
++    addSignVec("g_signForGameBnetMainUIJmpAddress", g_signForGameBnetMainUIJmpAddress);
++    addSignVec("g_signForGameBnetChatUIJmpAddress", g_signForGameBnetChatUIJmpAddress);
++    addSignVec("g_signForGameBnetJoinUIJmpAddress", g_signForGameBnetJoinUIJmpAddress);
++    addSignVec("g_signForGameMainMenuUIInitFrames", g_signForGameMainMenuUIInitFrames);
++    addSignVec("g_signForGameMainMenuBnetDisabled", g_signForGameMainMenuBnetDisabled);
++    addSignVec("g_signForGameMasterCleanupProcess", g_signForGameMasterCleanupProcess);
++    addSignVec("g_signForGameWindowDestroyProcess", g_signForGameWindowDestroyProcess);
++    addSignVec("g_signForGameGlobalConfigFloatGet", g_signForGameGlobalConfigFloatGet);
++    addSignVec("g_signForGameGlobalConstStringGet", g_signForGameGlobalConstStringGet);
++    addSignVec("g_signForGameElementHitTestResult", g_signForGameElementHitTestResult);
++    addSignVec("g_signForGameRoomCountdownTicking", g_signForGameRoomCountdownTicking);
++#ifdef USE_REAL_MAP_LOAD_PROGRESS
++    addSignVec("g_signForGameLoadingProgressValue", g_signForGameLoadingProgressValue);
++#endif
++#ifndef USE_REAL_MAP_LOAD_PROGRESS
++    addSignVec("g_signForGameLoadingProgressValue", g_signForGameLoadingProgressValue);
++#endif
++    addSignVec("g_signForGameGlobalFrameDefLookup", g_signForGameGlobalFrameDefLookup);
++    addSignVec("g_signForGameMainMenuUIHideFrames", g_signForGameMainMenuUIHideFrames);
++    addSignVec("g_signForGameMainMenuUIUnregister", g_signForGameMainMenuUIUnregister);
++    addSignVec("g_signForGameMainMenuLockingCount", g_signForGameMainMenuLockingCount);
++    addSignVec("g_signForGameMainMenuLCEndAddress", g_signForGameMainMenuLCEndAddress);
++    addSignVec("g_signForGameMainMenuUIAlphaCheck", g_signForGameMainMenuUIAlphaCheck);
++    addSignVec("g_signForGameMainMenuACEndAddress", g_signForGameMainMenuACEndAddress);
++    addSignVec("g_signForGameBnetMainUIHideFrames", g_signForGameBnetMainUIHideFrames);
++    addSignVec("g_signForGameBnetMainUIBackground", g_signForGameBnetMainUIBackground);
++    addSignVec("g_signForGameBnetChatUIHideFrames", g_signForGameBnetChatUIHideFrames);
++    addSignVec("g_signForGameBnetJoinUIHideFrames", g_signForGameBnetJoinUIHideFrames);
++    addSignVec("g_signForGameBnetLoginUIInitFocus", g_signForGameBnetLoginUIInitFocus);
++    addSignVec("g_signForGameBnetLoginEmailPanel_", g_signForGameBnetLoginEmailPanel_);
++    addSignVec("g_signForGameBnetBadPassDialog__", g_signForGameBnetBadPassDialog__);
++    addSignVec("g_signForGameMainMenuFrameVtable_", g_signForGameMainMenuFrameVtable_);
++    addSignVec("g_signForGameConnectDialogVtable_", g_signForGameConnectDialogVtable_);
++    addSignVec("g_signForGameBattleNetMainVtable_", g_signForGameBattleNetMainVtable_);
++    addSignVec("g_signForGameBattleNetMainEvents_", g_signForGameBattleNetMainEvents_);
++    addSignVec("g_signForGameBattleNetChatVtable1", g_signForGameBattleNetChatVtable1);
++    addSignVec("g_signForGameBattleNetPanelCreate", g_signForGameBattleNetPanelCreate);
++    addSignVec("g_signForGameBattleNetChatVtable2", g_signForGameBattleNetChatVtable2);
++    addSignVec("g_signForGameBattleNetChatEvents_", g_signForGameBattleNetChatEvents_);
++    addSignVec("g_signForGameBattleNetJoinVtable_", g_signForGameBattleNetJoinVtable_);
++    addSignVec("g_signForGameBattleNetJoinEvents_", g_signForGameBattleNetJoinEvents_);
++    addSignVec("g_signForGameBattleNetRoomVtable_", g_signForGameBattleNetRoomVtable_);
++    addSignVec("g_signForGameBattleNetRoomEvents_", g_signForGameBattleNetRoomEvents_);
++    addSignVec("g_signForGamePrimaryGameUIVtable_", g_signForGamePrimaryGameUIVtable_);
++    addSignVec("g_signForGameChatEditBarUIEvents_", g_signForGameChatEditBarUIEvents_);
++    addSignVec("g_signForGameChatEditBarUIVtable1", g_signForGameChatEditBarUIVtable1);
++    addSignVec("g_signForGameChatEditBarUIVtable2", g_signForGameChatEditBarUIVtable2);
++    addSignVec("g_signForGameCamerasHandleVtable_", g_signForGameCamerasHandleVtable_);
++    addSignVec("g_signForGameEventDispatchInGame_", g_signForGameEventDispatchInGame_);
++    addSignVec("g_signForGameEnqueuePlayerAction_", g_signForGameEnqueuePlayerAction_);
++    addSignVec("g_signForGameChatRecipientInGame_", g_signForGameChatRecipientInGame_);
++    addSignVec("g_signForGameBattleNetLoginStart_", g_signForGameBattleNetLoginStart_);
++    addSignVec("g_signForGameBattleNetLoginEnter_", g_signForGameBattleNetLoginEnter_);
++    addSignVec("g_signForGameLobbyNewsInformation", g_signForGameLobbyNewsInformation);
++    addSignVec("g_signForGameLobbyHotkeyRebinding", g_signForGameLobbyHotkeyRebinding);
++    addSignVec("g_signForGameLobbySendChatMessage", g_signForGameLobbySendChatMessage);
++    addSignVec("g_signForGameLobbyEnterCustomGame", g_signForGameLobbyEnterCustomGame);
++    addSignVec("g_signForGameCustomGameJoinMyRoom", g_signForGameCustomGameJoinMyRoom);
++    addSignVec("g_signForGameCustomGameFillMyList", g_signForGameCustomGameFillMyList);
++    addSignVec("g_signForGameGetFirstVisibleIndex", g_signForGameGetFirstVisibleIndex);
++    addSignVec("g_signForGameRoom_SendChatMessage", g_signForGameRoom_SendChatMessage);
++    addSignVec("g_signForGameRoomPlayerJoinNotify", g_signForGameRoomPlayerJoinNotify);
++    addSignVec("g_signForGameRoomPlayerLeftNotify", g_signForGameRoomPlayerLeftNotify);
++    addSignVec("g_signForGameNetEventSlotInfoJoin", g_signForGameNetEventSlotInfoJoin);
++    addSignVec("g_signForGameNetEvent__PlayerInfo", g_signForGameNetEvent__PlayerInfo);
++    addSignVec("g_signForGameNetEventPlayerLoaded", g_signForGameNetEventPlayerLoaded);
++    addSignVec("g_signForGameNetEvent____SlotInfo", g_signForGameNetEvent____SlotInfo);
++    addSignVec("g_signForGameNetEventCountdownStart", g_signForGameNetEventCountdownStart);
++    addSignVec("g_signForGameNetEventCountdownEnd", g_signForGameNetEventCountdownEnd);
++    addSignVec("g_signForGameNetEventInGameAction", g_signForGameNetEventInGameAction);
++    addSignVec("g_signForGameNetEventGetAdvListEx", g_signForGameNetEventGetAdvListEx);
++    addSignVec("g_signForGameNetEventChatFromHost", g_signForGameNetEventChatFromHost);
++    addSignVec("g_signForGameCameraPropertyGetter", g_signForGameCameraPropertyGetter);
++    addSignVec("g_signForGameCameraZoomDistanceTable", g_signForGameCameraZoomDistanceTable);
++    addSignVec("g_signForGameJassVariableSetter_1", g_signForGameJassVariableSetter_1);
++    addSignVec("g_signForGameJassVariableSetter_2", g_signForGameJassVariableSetter_2);
++    addSignVec("g_signForGameNativeFuncEntryPoint", g_signForGameNativeFuncEntryPoint);
++    addSignVec("g_signForGameGxDeviceCreateResult", g_signForGameGxDeviceCreateResult);
++    addSignVec("g_signForGameStringToHandleRegEnd", g_signForGameStringToHandleRegEnd);
++    addSignVec("g_signForGameSimpleButtonTexture_", g_signForGameSimpleButtonTexture_);
++    addSignVec("g_signForGameShowTooltipMessage_1", g_signForGameShowTooltipMessage_1);
++    addSignVec("g_signForGameShowTooltipMessage_2", g_signForGameShowTooltipMessage_2);
++    addSignVec("g_signForGameShowTooltipMessage_3", g_signForGameShowTooltipMessage_3);
++    addSignVec("g_signForGameShowTooltipMessage_4", g_signForGameShowTooltipMessage_4);
++    addSignVec("g_signForGameShowTooltipMessage_5", g_signForGameShowTooltipMessage_5);
++    addSignVec("g_signForGameShowTooltipMessage_6", g_signForGameShowTooltipMessage_6);
++    addSignVec("g_signForGameShowTooltipMessage_7", g_signForGameShowTooltipMessage_7);
++    addSignVec("g_signForGameShowTooltipMessage_8", g_signForGameShowTooltipMessage_8);
++    addSignVec("g_signForGameHandle2AgentRegistry", g_signForGameHandle2AgentRegistry);
++    addSignVec("g_signForGameCurrentUnitSelection", g_signForGameCurrentUnitSelection);
++    addSignVec("g_signForGameMinimapPreferencePtr", g_signForGameMinimapPreferencePtr);
++    addSignVec("g_signForGameNetCommandAllyPingXY", g_signForGameNetCommandAllyPingXY);
++    addSignVec("g_signForGamePreferenceWriteValue", g_signForGamePreferenceWriteValue);
++    addSignVec("g_signForGamePlayerPingProcessing", g_signForGamePlayerPingProcessing);
++#ifdef ENABLED_PASSWORD_MIXED_CASE
++    addSignVec("g_signForGameLogPasswordMixedCase", g_signForGameLogPasswordMixedCase);
++#endif
++#ifdef ENABLED_PASSWORD_MIXED_CASE
++    addSignVec("g_signForGameRegPasswordMixedCase", g_signForGameRegPasswordMixedCase);
++#endif
++#ifdef ENABLED_PLAYERNAME_COLORFUL
++    addSignVec("g_signForGameUpdateSlotTextFrames", g_signForGameUpdateSlotTextFrames);
++#endif
++#ifdef ENABLED_ALLMESSAGE_COLORFUL
++    addSignVec("g_signForGameValidateIllegalChars", g_signForGameValidateIllegalChars);
++#endif
++    addSignVec("g_signForGameModifyInputKeyCodes_", g_signForGameModifyInputKeyCodes_);
++#ifndef DISABLED_DRAW
++    addSignVec("g_signForGameBeforeD3DXDoEndScene", g_signForGameBeforeD3DXDoEndScene);
++#endif
++#ifndef DISABLED_DRAW
++    addSignVec("g_signForGameBeforeD3DXReSetScene", g_signForGameBeforeD3DXReSetScene);
++#endif
++#ifndef DISABLED_DRAW
++    addSignVec("g_signForGameBeforeD3DXReleaseRef", g_signForGameBeforeD3DXReleaseRef);
++#endif
++#ifndef DISABLED_DRAW
++    addSignVec("g_signForGameBeforeOGLXDoEndScene", g_signForGameBeforeOGLXDoEndScene);
++#endif
++#ifndef DISABLED_DRAW
++    addSignVec("g_signForGameBeforeOGLXReSetScene", g_signForGameBeforeOGLXReSetScene);
++#endif
++#ifndef DISABLED_DRAW
++    addSignVec("g_signForGameRenderSpriteBatching", g_signForGameRenderSpriteBatching);
++#endif
++    addSignVec("g_signForGameMapFileSizeUnLimit_1", g_signForGameMapFileSizeUnLimit_1);
++    addSignVec("g_signForGameMapFileSizeUnLimit_2", g_signForGameMapFileSizeUnLimit_2);
++    addSignVec("g_signForGameMapFileSizeUnLimit_3", g_signForGameMapFileSizeUnLimit_3);
++    addSignVec("g_signForGameCommonGxDeviceCreate", g_signForGameCommonGxDeviceCreate);
++    addSignVec("g_signForGameFramePerSecUnLimit_1", g_signForGameFramePerSecUnLimit_1);
++    addSignVec("g_signForGameReplayPlaySpeedLimit", g_signForGameReplayPlaySpeedLimit);
++    addSignVec("g_signForGameGetCursorPosWhenMove", g_signForGameGetCursorPosWhenMove);
++    addSignVec("g_signForGameGetD3DXTextureHandle", g_signForGameGetD3DXTextureHandle);
++#ifndef DISABLED_HOOK
++    addSignVec("g_signForGameSetNetRouterToClient", g_signForGameSetNetRouterToClient);
++#endif
++#ifndef DISABLED_HOOK
++    addSignVec("g_signForGameIniNetRouterToClient", g_signForGameIniNetRouterToClient);
++#endif
++#ifndef DISABLED_HOOK
++    addSignVec("g_signForGameSetNetRouterListener", g_signForGameSetNetRouterListener);
++#endif
++#ifndef DISABLED_HOOK
++    addSignVec("g_signForGameCustomGameCreateRoom", g_signForGameCustomGameCreateRoom);
++#endif
++#ifndef DISABLED_HOOK
++    addSignVec("g_signForGameCustomGameEnableHost", g_signForGameCustomGameEnableHost);
++#endif
++#ifndef DISABLED_HOOK
++#ifdef BROADCASTING
++    addSignVec("g_signForGameNetEventBroadcasting", g_signForGameNetEventBroadcasting);
++#endif
++#endif
++#ifndef DISABLED_HOOK
++    addSignVec("g_signForGameNetEventCheckMapSize", g_signForGameNetEventCheckMapSize);
++#endif
++#ifndef DISABLED_HOOK
++    addSignVec("g_signForGameNetRouterDispatching", g_signForGameNetRouterDispatching);
++#endif
++#ifndef DISABLED_HOOK
++    addSignVec("g_signForGameNetRouterGlobalAddress", g_signForGameNetRouterGlobalAddress);
++#endif
++#ifndef DISABLED_HOOK
++    addSignVec("g_signForGameCounterIDGlobalAddress", g_signForGameCounterIDGlobalAddress);
++#endif
++#ifndef DISABLED_HOOK
++    addSignVec("g_signForGameNetClientGlobalObject", g_signForGameNetClientGlobalObject);
++#endif
++#ifndef DISABLED_HOOK
++    addSignVec("g_signForGameExecuteUIElementDraw", g_signForGameExecuteUIElementDraw);
++#endif
++#ifndef DISABLED_HOOK
++    addSignVec("g_signForGamePrepareGeosetObjects", g_signForGamePrepareGeosetObjects);
++#endif
++    addResolved("g_offsetForGameUserNameBaseAddress_", g_offsetForGameUserNameBaseAddress_);
++    addResolved("g_offsetForGameModifyInputKeyCodes_", g_offsetForGameModifyInputKeyCodes_);
++    addResolved("g_offsetForGameMainMenuUIJmpAddress", g_offsetForGameMainMenuUIJmpAddress);
++    addResolved("g_offsetForGameBnetMainUIJmpAddress", g_offsetForGameBnetMainUIJmpAddress);
++    addResolved("g_offsetForGameBnetChatUIJmpAddress", g_offsetForGameBnetChatUIJmpAddress);
++    addResolved("g_offsetForGameBnetJoinUIJmpAddress", g_offsetForGameBnetJoinUIJmpAddress);
++    addResolved("g_offsetForGameMainMenuBnetDisabled", g_offsetForGameMainMenuBnetDisabled);
++    addResolved("g_offsetForGameMasterCleanupProcess", g_offsetForGameMasterCleanupProcess);
++    addResolved("g_offsetForGameWindowDestroyProcess", g_offsetForGameWindowDestroyProcess);
++    addResolved("g_offsetForGameGlobalConfigFloatGet", g_offsetForGameGlobalConfigFloatGet);
++    addResolved("g_offsetForGameGlobalConstStringGet", g_offsetForGameGlobalConstStringGet);
++    addResolved("g_offsetForGameElementHitTestResult", g_offsetForGameElementHitTestResult);
++    addResolved("g_offsetForGameRoomCountdownTicking", g_offsetForGameRoomCountdownTicking);
++    addResolved("g_offsetForGameLoadingProgressValue", g_offsetForGameLoadingProgressValue);
++    addResolved("g_offsetForGameGlobalFrameDefLookup", g_offsetForGameGlobalFrameDefLookup);
++    addResolved("g_offsetForGameMainMenuUIHideFrames", g_offsetForGameMainMenuUIHideFrames);
++    addResolved("g_offsetForGameMainMenuLockingCount", g_offsetForGameMainMenuLockingCount);
++    addResolved("g_offsetForGameMainMenuLCEndAddress", g_offsetForGameMainMenuLCEndAddress);
++    addResolved("g_offsetForGameMainMenuUIAlphaCheck", g_offsetForGameMainMenuUIAlphaCheck);
++    addResolved("g_offsetForGameMainMenuACEndAddress", g_offsetForGameMainMenuACEndAddress);
++    addResolved("g_offsetForGameBnetMainUIHideFrames", g_offsetForGameBnetMainUIHideFrames);
++    addResolved("g_offsetForGameBnetMainUIBackground", g_offsetForGameBnetMainUIBackground);
++    addResolved("g_offsetForGameBnetChatUIHideFrames", g_offsetForGameBnetChatUIHideFrames);
++    addResolved("g_offsetForGameBnetJoinUIHideFrames", g_offsetForGameBnetJoinUIHideFrames);
++    addResolved("g_offsetForGameBattleNetLoginStart_", g_offsetForGameBattleNetLoginStart_);
++    addResolved("g_offsetForGameBattleNetLoginEnter_", g_offsetForGameBattleNetLoginEnter_);
++    addResolved("g_offsetForGameMainMenuFrameVtable_", g_offsetForGameMainMenuFrameVtable_);
++    addResolved("g_offsetForGameConnectDialogVtable_", g_offsetForGameConnectDialogVtable_);
++    addResolved("g_offsetForGameBattleNetMainVtable_", g_offsetForGameBattleNetMainVtable_);
++    addResolved("g_offsetForGameBattleNetMainEvents_", g_offsetForGameBattleNetMainEvents_);
++    addResolved("g_offsetForGameBattleNetChatVtable1", g_offsetForGameBattleNetChatVtable1);
++    addResolved("g_offsetForGameBattleNetPanelCreate", g_offsetForGameBattleNetPanelCreate);
++    addResolved("g_offsetForGameBattleNetChatVtable2", g_offsetForGameBattleNetChatVtable2);
++    addResolved("g_offsetForGameBattleNetChatEvents_", g_offsetForGameBattleNetChatEvents_);
++    addResolved("g_offsetForGameBattleNetJoinVtable_", g_offsetForGameBattleNetJoinVtable_);
++    addResolved("g_offsetForGameBattleNetJoinEvents_", g_offsetForGameBattleNetJoinEvents_);
++    addResolved("g_offsetForGameBattleNetRoomVtable_", g_offsetForGameBattleNetRoomVtable_);
++    addResolved("g_offsetForGameBattleNetRoomEvents_", g_offsetForGameBattleNetRoomEvents_);
++    addResolved("g_offsetForGamePrimaryGameUIVtable_", g_offsetForGamePrimaryGameUIVtable_);
++    addResolved("g_offsetForGameChatEditBarUIEvents_", g_offsetForGameChatEditBarUIEvents_);
++    addResolved("g_offsetForGameChatEditBarUIVtable1", g_offsetForGameChatEditBarUIVtable1);
++    addResolved("g_offsetForGameChatEditBarUIVtable2", g_offsetForGameChatEditBarUIVtable2);
++    addResolved("g_offsetForGameCamerasHandleVtable_", g_offsetForGameCamerasHandleVtable_);
++    addResolved("g_offsetForGameEventDispatchInGame_", g_offsetForGameEventDispatchInGame_);
++    addResolved("g_offsetForGameNativeFuncEntryPoint", g_offsetForGameNativeFuncEntryPoint);
++    addResolved("g_offsetForGameGxDeviceCreateResult", g_offsetForGameGxDeviceCreateResult);
++    addResolved("g_offsetForGameStringToHandleRegEnd", g_offsetForGameStringToHandleRegEnd);
++    addResolved("g_offsetForGameShowTooltipMessage_2", g_offsetForGameShowTooltipMessage_2);
++    addResolved("g_offsetForGameShowTooltipMessage_3", g_offsetForGameShowTooltipMessage_3);
++    addResolved("g_offsetForGameShowTooltipMessage_4", g_offsetForGameShowTooltipMessage_4);
++    addResolved("g_offsetForGameShowTooltipMessage_5", g_offsetForGameShowTooltipMessage_5);
++    addResolved("g_offsetForGameShowTooltipMessage_6", g_offsetForGameShowTooltipMessage_6);
++    addResolved("g_offsetForGameShowTooltipMessage_7", g_offsetForGameShowTooltipMessage_7);
++    addResolved("g_offsetForGameShowTooltipMessage_8", g_offsetForGameShowTooltipMessage_8);
++    addResolved("g_offsetForGameHandle2AgentRegistry", g_offsetForGameHandle2AgentRegistry);
++    addResolved("g_offsetForGameCurrentUnitSelection", g_offsetForGameCurrentUnitSelection);
++    addResolved("g_offsetForGameMinimapPreferencePtr", g_offsetForGameMinimapPreferencePtr);
++    addResolved("g_offsetForGameNetCommandAllyPingXY", g_offsetForGameNetCommandAllyPingXY);
++    addResolved("g_offsetForGamePreferenceWriteValue", g_offsetForGamePreferenceWriteValue);
++    addResolved("g_offsetForGamePlayerPingProcessing", g_offsetForGamePlayerPingProcessing);
++    addResolved("g_offsetForGameJassVariableSetter_2", g_offsetForGameJassVariableSetter_2);
++    addResolved("g_offsetForGameEnumWidgetsInRect", g_offsetForGameEnumWidgetsInRect);
++    addResolved("g_offsetForGameGetWidgetWorldPos", g_offsetForGameGetWidgetWorldPos);
++    addResolved("g_offsetForGameHandleToItem", g_offsetForGameHandleToItem);
++#ifdef ENABLED_STORM_HOOK
++    addResolved("g_offsetForStorm_____FileOpenFile__", g_offsetForStorm_____FileOpenFile__);
++#endif
++#ifdef ENABLED_STORM_HOOK
++    addResolved("g_offsetForStorm_____FileOpenFileEx", g_offsetForStorm_____FileOpenFileEx);
++#endif
++#ifdef ENABLED_STORM_HOOK
++    addResolved("g_offsetForStorm_____FileReadFile__", g_offsetForStorm_____FileReadFile__);
++#endif
++#ifdef ENABLED_STORM_HOOK
++    addResolved("g_offsetForStorm_____FileLoadFile__", g_offsetForStorm_____FileLoadFile__);
++#endif
++#ifdef ENABLED_STORM_HOOK
++    addResolved("g_offsetForStorm_____FileLoadFileEx", g_offsetForStorm_____FileLoadFileEx);
++#endif
++#ifdef ENABLED_STORM_HOOK
++    addResolved("g_offsetForStorm_____MemAlloc______", g_offsetForStorm_____MemAlloc______);
++#endif
++#ifdef ENABLED_D3DX_HOOK
++    addResolved("g_offsetForD3D8__________SetTexture", g_offsetForD3D8__________SetTexture);
++#endif
++#ifndef DISABLED_DRAW
++    addResolved("g_offsetForGameBeforeD3DXDoEndScene", g_offsetForGameBeforeD3DXDoEndScene);
++#endif
++#ifndef DISABLED_DRAW
++    addResolved("g_offsetForGameBeforeD3DXReSetScene", g_offsetForGameBeforeD3DXReSetScene);
++#endif
++#ifndef DISABLED_DRAW
++    addResolved("g_offsetForGameBeforeD3DXReleaseRef", g_offsetForGameBeforeD3DXReleaseRef);
++#endif
++#ifndef DISABLED_DRAW
++    addResolved("g_offsetForGameBeforeOGLXDoEndScene", g_offsetForGameBeforeOGLXDoEndScene);
++#endif
++#ifndef DISABLED_DRAW
++    addResolved("g_offsetForGameBeforeOGLXReSetScene", g_offsetForGameBeforeOGLXReSetScene);
++#endif
++#ifndef DISABLED_DRAW
++    addResolved("g_offsetForGameGetD3DXTextureHandle[0]", g_offsetForGameGetD3DXTextureHandle[0]);
++    addResolved("g_offsetForGameGetD3DXTextureHandle[1]", g_offsetForGameGetD3DXTextureHandle[1]);
++#endif
++#ifndef DISABLED_DRAW
++    addResolved("g_offsetForGameRenderSpriteBatching[0]", g_offsetForGameRenderSpriteBatching[0]);
++    addResolved("g_offsetForGameRenderSpriteBatching[1]", g_offsetForGameRenderSpriteBatching[1]);
++#endif
++    addResolved("g_offsetForGameMapFileSizeUnLimit_1", g_offsetForGameMapFileSizeUnLimit_1);
++    addResolved("g_offsetForGameMapFileSizeUnLimit_2", g_offsetForGameMapFileSizeUnLimit_2);
++    addResolved("g_offsetForGameMapFileSizeUnLimit_3", g_offsetForGameMapFileSizeUnLimit_3);
++    addResolved("g_offsetForGameCommonGxDeviceCreate[0]", g_offsetForGameCommonGxDeviceCreate[0]);
++    addResolved("g_offsetForGameCommonGxDeviceCreate[1]", g_offsetForGameCommonGxDeviceCreate[1]);
++    addResolved("g_offsetForGameFramePerSecUnLimit_1[0]", g_offsetForGameFramePerSecUnLimit_1[0]);
++    addResolved("g_offsetForGameFramePerSecUnLimit_1[1]", g_offsetForGameFramePerSecUnLimit_1[1]);
++    addResolved("g_offsetForGameReplayPlaySpeedLimit[0]", g_offsetForGameReplayPlaySpeedLimit[0]);
++    addResolved("g_offsetForGameReplayPlaySpeedLimit[1]", g_offsetForGameReplayPlaySpeedLimit[1]);
++    addResolved("g_offsetForGameGetCursorPosWhenMove[0]", g_offsetForGameGetCursorPosWhenMove[0]);
++    addResolved("g_offsetForGameGetCursorPosWhenMove[1]", g_offsetForGameGetCursorPosWhenMove[1]);
++    addResolved("g_offsetForGameMainMenuUIUnregister[0]", g_offsetForGameMainMenuUIUnregister[0]);
++    addResolved("g_offsetForGameMainMenuUIUnregister[1]", g_offsetForGameMainMenuUIUnregister[1]);
++    addResolved("g_offsetForGameChatRecipientInGame_[0]", g_offsetForGameChatRecipientInGame_[0]);
++    addResolved("g_offsetForGameChatRecipientInGame_[1]", g_offsetForGameChatRecipientInGame_[1]);
++    addResolved("g_offsetForGameEnqueuePlayerAction_[0]", g_offsetForGameEnqueuePlayerAction_[0]);
++    addResolved("g_offsetForGameEnqueuePlayerAction_[1]", g_offsetForGameEnqueuePlayerAction_[1]);
++    addResolved("g_offsetForGameMainMenuUIInitFrames[0]", g_offsetForGameMainMenuUIInitFrames[0]);
++    addResolved("g_offsetForGameMainMenuUIInitFrames[1]", g_offsetForGameMainMenuUIInitFrames[1]);
++    addResolved("g_offsetForGameBnetLoginUIInitFocus[0]", g_offsetForGameBnetLoginUIInitFocus[0]);
++    addResolved("g_offsetForGameBnetLoginUIInitFocus[1]", g_offsetForGameBnetLoginUIInitFocus[1]);
++    addResolved("g_offsetForGameBnetLoginEmailPanel_[0]", g_offsetForGameBnetLoginEmailPanel_[0]);
++    addResolved("g_offsetForGameBnetLoginEmailPanel_[1]", g_offsetForGameBnetLoginEmailPanel_[1]);
++    addResolved("g_offsetForGameBnetBadPassWordDialog", g_offsetForGameBnetBadPassWordDialog);
++    addResolved("g_offsetForGameLobbyNewsInformation[0]", g_offsetForGameLobbyNewsInformation[0]);
++    addResolved("g_offsetForGameLobbyNewsInformation[1]", g_offsetForGameLobbyNewsInformation[1]);
++    addResolved("g_offsetForGameLobbyHotkeyRebinding[0]", g_offsetForGameLobbyHotkeyRebinding[0]);
++    addResolved("g_offsetForGameLobbyHotkeyRebinding[1]", g_offsetForGameLobbyHotkeyRebinding[1]);
++    addResolved("g_offsetForGameLobbySendChatMessage[0]", g_offsetForGameLobbySendChatMessage[0]);
++    addResolved("g_offsetForGameLobbySendChatMessage[1]", g_offsetForGameLobbySendChatMessage[1]);
++    addResolved("g_offsetForGameLobbyEnterCustomGame[0]", g_offsetForGameLobbyEnterCustomGame[0]);
++    addResolved("g_offsetForGameLobbyEnterCustomGame[1]", g_offsetForGameLobbyEnterCustomGame[1]);
++    addResolved("g_offsetForGameCustomGameJoinMyRoom[0]", g_offsetForGameCustomGameJoinMyRoom[0]);
++    addResolved("g_offsetForGameCustomGameJoinMyRoom[1]", g_offsetForGameCustomGameJoinMyRoom[1]);
++    addResolved("g_offsetForGameCustomGameFillMyList[0]", g_offsetForGameCustomGameFillMyList[0]);
++    addResolved("g_offsetForGameCustomGameFillMyList[1]", g_offsetForGameCustomGameFillMyList[1]);
++    addResolved("g_offsetForGameGetFirstVisibleIndex[0]", g_offsetForGameGetFirstVisibleIndex[0]);
++    addResolved("g_offsetForGameGetFirstVisibleIndex[1]", g_offsetForGameGetFirstVisibleIndex[1]);
++    addResolved("g_offsetForGameRoom_SendChatMessage[0]", g_offsetForGameRoom_SendChatMessage[0]);
++    addResolved("g_offsetForGameRoom_SendChatMessage[1]", g_offsetForGameRoom_SendChatMessage[1]);
++    addResolved("g_offsetForGameRoomPlayerJoinNotify[0]", g_offsetForGameRoomPlayerJoinNotify[0]);
++    addResolved("g_offsetForGameRoomPlayerJoinNotify[1]", g_offsetForGameRoomPlayerJoinNotify[1]);
++    addResolved("g_offsetForGameRoomPlayerLeftNotify[0]", g_offsetForGameRoomPlayerLeftNotify[0]);
++    addResolved("g_offsetForGameRoomPlayerLeftNotify[1]", g_offsetForGameRoomPlayerLeftNotify[1]);
++    addResolved("g_offsetForGameNetEventSlotInfoJoin[0]", g_offsetForGameNetEventSlotInfoJoin[0]);
++    addResolved("g_offsetForGameNetEventSlotInfoJoin[1]", g_offsetForGameNetEventSlotInfoJoin[1]);
++    addResolved("g_offsetForGameNetEvent__PlayerInfo[0]", g_offsetForGameNetEvent__PlayerInfo[0]);
++    addResolved("g_offsetForGameNetEvent__PlayerInfo[1]", g_offsetForGameNetEvent__PlayerInfo[1]);
++    addResolved("g_offsetForGameNetEventPlayerLoaded[0]", g_offsetForGameNetEventPlayerLoaded[0]);
++    addResolved("g_offsetForGameNetEventPlayerLoaded[1]", g_offsetForGameNetEventPlayerLoaded[1]);
++    addResolved("g_offsetForGameNetEvent____SlotInfo[0]", g_offsetForGameNetEvent____SlotInfo[0]);
++    addResolved("g_offsetForGameNetEvent____SlotInfo[1]", g_offsetForGameNetEvent____SlotInfo[1]);
++    addResolved("g_offsetForGameNetEventCountdownStart[0]", g_offsetForGameNetEventCountdownStart[0]);
++    addResolved("g_offsetForGameNetEventCountdownStart[1]", g_offsetForGameNetEventCountdownStart[1]);
++    addResolved("g_offsetForGameNetEventCountdownEnd[0]", g_offsetForGameNetEventCountdownEnd[0]);
++    addResolved("g_offsetForGameNetEventCountdownEnd[1]", g_offsetForGameNetEventCountdownEnd[1]);
++    addResolved("g_offsetForGameNetEventInGameAction[0]", g_offsetForGameNetEventInGameAction[0]);
++    addResolved("g_offsetForGameNetEventInGameAction[1]", g_offsetForGameNetEventInGameAction[1]);
++    addResolved("g_offsetForGameNetEventGetAdvListEx[0]", g_offsetForGameNetEventGetAdvListEx[0]);
++    addResolved("g_offsetForGameNetEventGetAdvListEx[1]", g_offsetForGameNetEventGetAdvListEx[1]);
++    addResolved("g_offsetForGameNetEventChatFromHost[0]", g_offsetForGameNetEventChatFromHost[0]);
++    addResolved("g_offsetForGameNetEventChatFromHost[1]", g_offsetForGameNetEventChatFromHost[1]);
++    addResolved("g_offsetForGameCameraPropertyGetter[0]", g_offsetForGameCameraPropertyGetter[0]);
++    addResolved("g_offsetForGameCameraPropertyGetter[1]", g_offsetForGameCameraPropertyGetter[1]);
++    addResolved("g_offsetForGameCameraZoomDistanceTable", g_offsetForGameCameraZoomDistanceTable);
++    addResolved("g_offsetForGameJassVariableSetter_1[0]", g_offsetForGameJassVariableSetter_1[0]);
++    addResolved("g_offsetForGameJassVariableSetter_1[1]", g_offsetForGameJassVariableSetter_1[1]);
++    addResolved("g_offsetForGameSimpleButtonTexture_[0]", g_offsetForGameSimpleButtonTexture_[0]);
++    addResolved("g_offsetForGameSimpleButtonTexture_[1]", g_offsetForGameSimpleButtonTexture_[1]);
++    addResolved("g_offsetForGameShowTooltipMessage_1[0]", g_offsetForGameShowTooltipMessage_1[0]);
++    addResolved("g_offsetForGameShowTooltipMessage_1[1]", g_offsetForGameShowTooltipMessage_1[1]);
++#ifdef ENABLED_PASSWORD_MIXED_CASE
++    addResolved("g_offsetForGameLogPasswordMixedCase[0]", g_offsetForGameLogPasswordMixedCase[0]);
++    addResolved("g_offsetForGameLogPasswordMixedCase[1]", g_offsetForGameLogPasswordMixedCase[1]);
++#endif
++#ifdef ENABLED_PASSWORD_MIXED_CASE
++    addResolved("g_offsetForGameRegPasswordMixedCase[0]", g_offsetForGameRegPasswordMixedCase[0]);
++    addResolved("g_offsetForGameRegPasswordMixedCase[1]", g_offsetForGameRegPasswordMixedCase[1]);
++#endif
++#ifdef ENABLED_PLAYERNAME_COLORFUL
++    addResolved("g_offsetForGameUpdateSlotTextFrames[0]", g_offsetForGameUpdateSlotTextFrames[0]);
++    addResolved("g_offsetForGameUpdateSlotTextFrames[1]", g_offsetForGameUpdateSlotTextFrames[1]);
++#endif
++#ifdef ENABLED_ALLMESSAGE_COLORFUL
++    addResolved("g_offsetForGameValidateIllegalChars[0]", g_offsetForGameValidateIllegalChars[0]);
++    addResolved("g_offsetForGameValidateIllegalChars[1]", g_offsetForGameValidateIllegalChars[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForWs2_32Select", g_offsetForWs2_32Select);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForWs2_32GetSockname", g_offsetForWs2_32GetSockname);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForCompletedGamesListUpdate", g_offsetForCompletedGamesListUpdate);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForGameNetClientGlobalObject", g_offsetForGameNetClientGlobalObject);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForGameNetRouterGlobalAddress", g_offsetForGameNetRouterGlobalAddress);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForGameCounterIDGlobalAddress", g_offsetForGameCounterIDGlobalAddress);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForEnterCriticalSectionWrap[0]", g_offsetForEnterCriticalSectionWrap[0]);
++    addResolved("g_offsetForEnterCriticalSectionWrap[1]", g_offsetForEnterCriticalSectionWrap[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForGameCustomGameCreateRoom[0]", g_offsetForGameCustomGameCreateRoom[0]);
++    addResolved("g_offsetForGameCustomGameCreateRoom[1]", g_offsetForGameCustomGameCreateRoom[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForGameCustomGameEnableHost[0]", g_offsetForGameCustomGameEnableHost[0]);
++    addResolved("g_offsetForGameCustomGameEnableHost[1]", g_offsetForGameCustomGameEnableHost[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForGameNetEventCheckMapSize[0]", g_offsetForGameNetEventCheckMapSize[0]);
++    addResolved("g_offsetForGameNetEventCheckMapSize[1]", g_offsetForGameNetEventCheckMapSize[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForGameNetRouterDispatching[0]", g_offsetForGameNetRouterDispatching[0]);
++    addResolved("g_offsetForGameNetRouterDispatching[1]", g_offsetForGameNetRouterDispatching[1]);
++#endif
++#ifndef DISABLED_HOOK
++#ifdef BROADCASTING
++    addResolved("g_offsetForGameNetEventBroadcasting[0]", g_offsetForGameNetEventBroadcasting[0]);
++    addResolved("g_offsetForGameNetEventBroadcasting[1]", g_offsetForGameNetEventBroadcasting[1]);
++#endif
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForGameSetNetRouterToClient[0]", g_offsetForGameSetNetRouterToClient[0]);
++    addResolved("g_offsetForGameSetNetRouterToClient[1]", g_offsetForGameSetNetRouterToClient[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForGameSetNetRouterListener[0]", g_offsetForGameSetNetRouterListener[0]);
++    addResolved("g_offsetForGameSetNetRouterListener[1]", g_offsetForGameSetNetRouterListener[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForGameIniNetRouterToClient[0]", g_offsetForGameIniNetRouterToClient[0]);
++    addResolved("g_offsetForGameIniNetRouterToClient[1]", g_offsetForGameIniNetRouterToClient[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForGameExecuteUIElementDraw[0]", g_offsetForGameExecuteUIElementDraw[0]);
++    addResolved("g_offsetForGameExecuteUIElementDraw[1]", g_offsetForGameExecuteUIElementDraw[1]);
++#endif
++#ifndef DISABLED_HOOK
++    addResolved("g_offsetForGamePrepareGeosetObjects[0]", g_offsetForGamePrepareGeosetObjects[0]);
++    addResolved("g_offsetForGamePrepareGeosetObjects[1]", g_offsetForGamePrepareGeosetObjects[1]);
++#endif
++    addResolved("g_offsetForKernel32GetQueuedCompletionStatus", g_offsetForKernel32GetQueuedCompletionStatus);
++    addResolved("g_offsetForWs2_32Send", g_offsetForWs2_32Send);
++    addResolved("g_offsetForWs2_32WSARecv", g_offsetForWs2_32WSARecv);
++    addResolved("g_offsetForWs2_32Connect", g_offsetForWs2_32Connect);
++    addResolved("g_offsetForWs2_32CloseSocket", g_offsetForWs2_32CloseSocket);
++
++    collectJassOffsetDumpEntriesForTest(dwordLines, signLines);
++
++    std::sort(dwordLines.begin(), dwordLines.end());
++    std::sort(mlLines.begin(), mlLines.end());
++    std::sort(vecLines.begin(), vecLines.end());
++    std::sort(signLines.begin(), signLines.end());
++    std::sort(resolvedLines.begin(), resolvedLines.end());
++
++    CreateDirectoryA("C:\\War3Run", NULL);
++    CreateDirectoryA("C:\\War3Run\\War3Launcher", NULL);
++    CreateDirectoryA("C:\\War3Run\\War3Launcher\\logs", NULL);
++    std::ofstream ofs("C:\\War3Run\\War3Launcher\\logs\\offsets_dump.log", std::ios::binary | std::ios::trunc);
++    if (!ofs.is_open()) return;
++    ofs << "[OFFSETS_DWORD]\n";
++    for (const auto &l : dwordLines) ofs << l << "\n";
++    ofs << "[OFFSETS_MULTILEVEL_RVA]\n";
++    for (const auto &l : mlLines) ofs << l << "\n";
++    ofs << "[OFFSETS_VEC_DWORD]\n";
++    for (const auto &l : vecLines) ofs << l << "\n";
++    ofs << "[SIGNATURES]\n";
++    for (const auto &l : signLines) ofs << l << "\n";
++    ofs << "[RESOLVED_CURRENT_VERSION]\n";
++    ofs << "detected_version=" << g_detectedWar3Version << "\n";
++    for (const auto &l : resolvedLines) ofs << l << "\n";
++}
++#endif
