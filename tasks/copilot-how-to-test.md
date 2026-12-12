@@ -59,7 +59,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\Qt\workspace\Scripts\Star
 先把刚编好的 hook 复制到运行目录（**war3 没在运行时才能复制**，运行中文件被锁）：
 
 ```powershell
-Copy-Item D:\Qt\workspace\War3Launcher\build\Desktop_Qt_5_15_2_VSCode_MSVC_32bit_Release\hook.dll C:\War3Run\War3Launcher\hook.dll -Force
+Copy-Item D:\Qt\workspace\War3Launcher\build\Desktop_Qt_5_15_2_MSVC_32bit_Release\hook.dll C:\War3Run\War3Launcher\hook.dll -Force
 ```
 
 然后开局：
