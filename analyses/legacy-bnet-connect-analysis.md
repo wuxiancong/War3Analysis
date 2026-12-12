@@ -89,9 +89,22 @@ pvpgn/bnetd 没有暴雪私钥、只能回发全 0，校验必然失败→断开
 
 ## 尚未确认 / 后续
 
-- **新的、独立的阻塞点（建房之后的开局阶段）**：1.20 / 1.21 现已进房，但 `startgame` 后开局失败，
-  LaunchWatchdog 在 `progress=130 stateCode=307`（开局 / 载入阶段）超时（错误码 124），150 秒内未进游戏。
-  这与本次「连不上 Battle.net」(progress=120/305) 不是同一问题，属后续单独排查（可能是旧版进局 UI / 载图 hook 偏移）。
+- **新的、独立的阻塞点（登录成功后不进战网主菜单）**：已细查，与「连不上」不是同一问题。
+  - 服务端全部成功：bnetd 日志 `_client_logonproofreq: "TestUser01" logged in (right client password proof)`、
+    `game_create: "[TEST22] AI_DEBUG" startver 4 created`——1.20/1.21 登录 + 建房都成功。
+  - 客户端卡在登录后一步：进度阶梯 130(IX86ver1) → **135(GET_BATTLENET_MAIN_ADDRESS)**，
+    而全程 **135 从未上报**（`Progress:135` 命中 0 次），即 war3 登录成功后 **从未构造 / 渲染 BattleNetMain 主菜单**。
+  - 连锁反应：silent 自动登录看门狗在 130 停留 15 秒超时（错误码 124），执行 `restoredConnectDialog/restoredScreens`
+    把客户端打回连接对话框 → 重连重登 → 循环若干次后 war3 进程自行退出（probe `war3proc=Stopped state=Completed`，
+    房间仅由 Bot 维持）。看门狗 15 秒不是瓶颈（登录→主菜单正常 <2s），是客户端根本没过渡。
+  - 偏移排除：`g_offsetsForGameBattleNetMainVtable_` 的 1.20=0x22DD0D / 1.21=0x230EAD 指向 BattleNetMain 构造函数里
+    `mov [esi], <vtable>` 的写 vtable 处，正确；hook 也安装成功（日志 `BattleNetMainVtable [OK ✅]`）。
+    所以不是该偏移错，而是 **BattleNetMain 压根没被构造**。
+  - 方向（待查）：1.21 及更早登录成功后进入战网主菜单的路径与 1.22+ 不同；疑点在 silent 登录用的
+    ConnectDialog ret4（`Mode A 执行 ret4 全静默`）对旧版的返回方式，使客户端停在连接阶段而不创建 BattleNetMain，
+    或旧版登录成功后先走了一个不同的中间对象（非 BadPassword/TOS——`Progress:155` 与 TOS/newaccount 屏均 0 次）。
+    需在 game.dll 跟「登录成功→创建 BattleNetMain」这段，对比 1.21 与 1.22 的分支。这是与 step-1 偏移工作同量级的
+    独立逆向任务，暂记录待后续。
 - 1.17（1.0.17）/ 1.0.20 仅静态确认特征码与 RVA，未端到端跑（与 1.20 同码，预期连网一致）。
 - `0x637BEE`（期望值计算）未细拆（修复不需要）。
 
