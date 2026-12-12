@@ -45,11 +45,11 @@ Stop-Process -Name war3 -Force -ErrorAction SilentlyContinue
 (Get-Item "D:\Qt\workspace\War3Launcher\hooker\war3hook_ai.cpp").LastWriteTime = Get-Date
 
 # 3. 使用 MSVC 32 位环境编译 War3Hook
-cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars32.bat" && cmake --build D:\Qt\workspace\War3Launcher\build\Desktop_Qt_5_15_2_VSCode_MSVC_32bit_Release --target War3Hook -j 4'
+cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars32.bat" && cmake --build D:\Qt\workspace\War3Launcher\build\Desktop_Qt_5_15_2_MSVC_32bit_Release --target War3Hook -j 4'
 if ($LASTEXITCODE -ne 0) { throw "编译失败" }
 
 # 4. 部署到运行目录并核对 SHA256
-Copy-Item "D:\Qt\workspace\War3Launcher\build\Desktop_Qt_5_15_2_VSCode_MSVC_32bit_Release\hook.dll" "C:\War3Run\War3Launcher\hook.dll" -Force
+Copy-Item "D:\Qt\workspace\War3Launcher\build\Desktop_Qt_5_15_2_MSVC_32bit_Release\hook.dll" "C:\War3Run\War3Launcher\hook.dll" -Force
 (Get-FileHash "C:\War3Run\War3Launcher\hook.dll" -Algorithm SHA256).Hash
 ```
 
