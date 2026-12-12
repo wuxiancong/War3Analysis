@@ -200,3 +200,42 @@ hook 的 `ret4` 只替换 ConnectDialog 自己的 `+0x24`。主菜单的 `+0x0C`
 - 1.20 `game.dll+0x2835A3`、1.21 `+0x286763`：同一函数入口 `mov eax, [ecx+0x24]`，`this` 是野指针。
 - 调用链（1.20）：游戏自己的加入通知 `0x23DBF0` 读事件 `[+0x10]`（下标，×`0x304` 进槽位记录数组）和 `[+0x14]`（玩家 id）→ `0x2904D0` → `0x283630`（按 id 查表）→ `0x2835A0` 崩溃。
 - 1.21 是第二次 PlayerJoinNotify 时崩（第一次是自己进房，hook 随即发「自动准备 / 位置替换」）。疑为 Bot / Launcher 换位后发给旧版的槽位或玩家 id 超出旧版表的范围。待查。
+
+## 进房后玩家加入通知崩溃：定位与修复（Claude Opus 5.5，2026-12-12）
+
+目的：修完分发下标后，1.20 / 1.21 进房、载入 20% 时崩溃（game.dll+0x2835A3 / +0x286763）。
+
+### 根因 1：hook 假事件被交给游戏的加入通知函数
+
+- 静默模式下 `battleNetRoomEventsDispatch(0x0E)` 用 hook 自己的 0x14 字节 `BNetEventObject`（`g_bnetRoomEventObject`）调用房间事件函数 `RoomEvents`；表[0x0E] → `push eax; mov ecx,esi; call RoomPlayerJoinNotify`，被 `GameRoomPlayerJoinNotify` 钩子截获，用来触发「自动准备 / 位置替换」。
+- 钩子返回 1 后原函数照常执行：游戏把事件 +0x10 当槽位下标（×0x304）、+0x14 当玩家 id 字节（1.20 `0x23DBF0` → `0x2904D0` → `0x283630` → `0x2835A0`）。假事件 +0x10 是 eventTime（浮点），+0x14 已在结构体外。dump 里事件 +0x10 = 0x49240C3E，按它算出的对象指针是垃圾（`mov eax,[ecx+0x24]` 读 0x9C93EE5C）。
+- 1.22+ 的 `0x53F730` 先查 `[[0xD 号全局]+0x10]+8` 为空就 `or al,0xff` 返回，侥幸不崩，但同样在读垃圾。
+- 修复（`war3hook_lobby.cpp`）：`eventObject == &g_bnetRoomEventObject` 时照常发自动准备 / 位置替换，然后返回 0 走跳过分支，不交给原函数，也不做显示名黑名单检查。
+
+### 根因 2：房间虚表 +0xE4 替换桩的栈平衡（仅 1.0.17~1.21）
+
+跳过原函数后，1.20 立即在另一处崩溃：EIP = 0x19F82E（栈上），ESP 不对齐。
+
+| 版本 | 房间虚表 RVA | +0x24 | +0xE4 |
+|---|---|---|---|
+| 1.0.17.5988 | 0x71BF88 | 0x00BFC0 `ret 4` | 0x01EA60 `ret 4` |
+| 1.0.20.6048 | 0x71CF88 | 0x00BFC0 `ret 4` | 0x01EA60 `ret 4` |
+| 1.20.4.6074 | 0x71CF88 | 0x00BFC0 `ret 4` | 0x01EA60 `ret 4` |
+| 1.21.0.6263 | 0x71E058 | 0x00BFC0 `ret 4` | 0x01EA60 `ret 4` |
+| 1.22.0.6328 | 0x94FF74 | 0x5ED6D0 `ret 4` | 虚表外（内容 0x74616843 = "Chat" 字符串） |
+| 1.23.0.6352 | 0x9640B4 | 0x5EF350 `ret 4` | 同上 |
+| 1.24.1.6374 | 0x97461C | 0x5FDD40 `ret 4` | 同上 |
+| 1.24.4.6387 | 0x974634 | 0x5FDDF0 `ret 4` | 同上 |
+| 1.25.1.6397 | 0x9624FC | 0x5FD420 `ret 4` | 同上 |
+| 1.26.0.6401 | 0x9624FC | 0x5FD650 `ret 4` | 同上 |
+| 1.27.0.52240 | 0x982F7C | 0x099210 `ret 4` | 虚表外（0x00A8130C 不是代码） |
+
+（虚表地址取自 `g_offsetsForGameBattleNetRoomVtable_` 处 `C7 06 imm32`。）
+
+- 旧版 +0xE4 是带 1 个参数的真方法；hook 写进去的 `battleNetRoomEventsDispatch0E` 和 Mode A 的 `ret` 都只 `ret`，调用方少弹 4 字节，返回后跳到栈上。原先崩在根因 1 里，所以没暴露。
+- 修复（`war3hook_engine.cpp` / `war3hook_ui.cpp`）：新增 `battleNetRoomEventsDispatch0E_Ret4`；`modifyGameBattleNetRoomVtable_RenderAddress` 对 1.0.17~1.21 写 `_Ret4` / `ret4`，1.22+ 保持原样。
+- 遗留（未改）：1.22~1.27 的 +0xE4 落在虚表外的字符串 / 数据上，hook 仍会改写这 4 字节。实测不影响进游戏，但属于越界写，另行核实。
+
+### 实机结果（hook 两处修复后）
+
+1.0.17 / 1.0.20 / 1.20 / 1.21 / 1.22 / 1.26 / 1.27 全部 IN-GAME（28~32 s），无新 dump。
