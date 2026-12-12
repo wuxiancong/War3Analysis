@@ -90,8 +90,10 @@ pvpgn/bnetd 没有暴雪私钥、只能回发全 0，校验必然失败→断开
 ## 尚未确认 / 后续
 
 - **新的、独立的阻塞点（登录成功后不进战网主菜单）**：已细查，与「连不上」不是同一问题。
-  - 服务端全部成功：bnetd 日志 `_client_logonproofreq: "TestUser01" logged in (right client password proof)`、
-    `game_create: "[TEST22] AI_DEBUG" startver 4 created`——1.20/1.21 登录 + 建房都成功。
+  - **更正（2026-12-12 复核 Grok 分析时发现）**：此前写的「服务端登录成功」是误读。那两条
+    `TestUser01 logged in` 来自 `language=enUS localip=0`、AUTH_INFO 到登录同一秒完成的脚本化连接，
+    不是 war3 客户端；`game_create` 是 Bot 建的房。真实旧版客户端（`zhCN`、带 localip）会话里
+    **从没有 `loginreqw3` / `logged in`**：卡在登录 **之前**，停在下载 TOS / newaccount / chathelp 这一步。
   - 客户端卡在登录后一步：进度阶梯 130(IX86ver1) → **135(GET_BATTLENET_MAIN_ADDRESS)**，
     而全程 **135 从未上报**（`Progress:135` 命中 0 次），即 war3 登录成功后 **从未构造 / 渲染 BattleNetMain 主菜单**。
   - 连锁反应：silent 自动登录看门狗在 130 停留 15 秒超时（错误码 124），执行 `restoredConnectDialog/restoredScreens`

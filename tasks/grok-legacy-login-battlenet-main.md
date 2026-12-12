@@ -70,3 +70,7 @@ silent 登录机制：hook 把 **ConnectDialog 的渲染虚表槽改成 `ret4`**
 - 新文档 `analyses/legacy-login-battlenet-main-analysis.md`（+ 导图 `-mindmap.md`）：
   确切断点与证据、全 11 版 RVA 表、修复方案（改哪里 / 为什么 / 对 1.22–1.27 影响）、尚未确认项。
 - 本任务文件末尾追加「完成说明」：一句话结论 + 文档路径。
+
+## 完成说明
+
+1.17–1.21 不进战网主菜单，是因为主菜单上的 `[this+0x5DC]==0` 才 `push 0x0F` 切到 BattleNetMainFrame，这条门闩没被走到；ConnectDialog 的 `+0x24` 只是绘制，`ret4` 不在这条链上，1.22–1.27 用同一门闩且同样 `ret4` 仍能进主菜单。修复：只在四版旧客户端登录成功后调用一次现有的「请求切屏」函数，参数 `0x0F`。文档：`analyses/legacy-login-battlenet-main-analysis.md`。
