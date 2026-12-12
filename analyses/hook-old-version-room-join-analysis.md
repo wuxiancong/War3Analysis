@@ -152,3 +152,121 @@ Room_SendChatMessage：
 - `g_offsetsForGameMainMenuBnetDisabled` 的 1.22 值 0x009E50，与相邻一张表相同（这个 hook 只在 1.27 安装）。
 - `g_offsetsForGameBnetBadPassDialog__` 的 1.0.20（第 5 组）和 1.27（第 15 组），与前一组相同。
 - 1.17–1.23 还需要换地图、Bot 端加按版本区分的 j 脚本，才能真正进游戏（第 2 步）。
+
+## 第 2 步：1.17–1.23 用测试图建房进游戏（2026-12-12，Claude Opus 5.5）
+
+目的：DotA 6.83d 用到 1.24 才有的 native，1.17–1.23 加载不了；另做一张全版本通用的测试图，并让 Bot 按玩家版本选 common.j / blizzard.j。
+
+### 测试图 W3Test.w3x
+
+- 由 `War3Bot/tools/make_testmap.py` 生成：64×64 Lordaeron 平地、无装饰物，MPQ v1 不压缩。
+- 玩家与势力布局照搬 DotA 6.83d：玩家 1–5 近卫、7–11 天灾，共两个势力。每个在场玩家出生时给一个农民。
+- `war3map.j` 只用 1.17 就有的 native。注意 `SetPlayerRacePreference` 的参数要用 `RACE_PREF_*`，写成 `RACE_*` 会让脚本编译失败，war3 静默退回主菜单。
+- 直接 `war3.exe -loadfile` 加载：1.17、1.23、1.26 都能进游戏。
+
+### 版本脚本与地图 CRC
+
+- 1.17–1.23 的 common.j / blizzard.j 完全相同（MD5 57694BD8 / 6AEBE743），但和 1.24–1.27 的不同（0A508F20 / CAD98705）。地图 CRC 由这两个脚本加上 war3map.j 算出，所以同一张图在两组版本下 CRC 不同。
+- Bot：`war3files/1.23/` 放 1.23 War3Patch.mpq 里的两个脚本。`War3Map::load(path, scriptDir)` 优先从 scriptDir 读，缓存键带上 scriptDir。
+- 建房模式：`test` 用 W3Test.w3x 和 1.24+ 脚本，`test23` 用 W3Test.w3x 和 `war3files/1.23` 脚本。房名前缀 [TEST] / [TEST23] 同时标明该房适用的版本。
+- Launcher：
+  - RemoteControl 新增 `mode <ModeAndMap>|default`，只在本次运行有效。
+  - `mode TEST` 时按已装游戏版本自动取 TEST23（第二段 ≤23）或 TEST。
+  - W3Test.w3x 内置在 qrc（`:/maps/W3Test.w3x`），建房前缺失时复制到 `<游戏>/Maps/Download`。
+  - RoomManager、NetworkManager_Responses、RoomComponent.qml 和 hook 的 `/host` 模式白名单都认 TEST / TEST23。
+
+### 实机结果（roomver：version → mode TEST → start hold → startgame → 等 inGame=1 + 30 秒）
+
+| 版本 | 有效模式 | 结果 | 说明 |
+|---|---|---|---|
+| 1.0.17.5988 | TEST23 | 未进游戏 | 自动登录跳转（Return 2）后 war3 不再有任何 Battle.net 动作，停在登录阶段 |
+| 1.0.20.6048 | TEST23 | 未进游戏 | 与 1.17 相同 |
+| 1.20.4.6074 | TEST23 | 未建房 | Launcher 没进到房间（NO-ROOM） |
+| 1.21.0.6263 | TEST23 | 崩溃 | 装完钩子后崩溃：0xC0000005，EIP = game.dll+0x24200A，栈上是 hook.dll 的调用 |
+| 1.22.0.6328 | TEST23 | 未进游戏 | 收到游戏列表、命中房间（fill=1、matched=1），但没有发出加入；LaunchWatchdog 在 progress=215 / stateCode=325 超时，界面还原后回到主菜单 |
+| 1.23.0.6352 | TEST23 | **进入游戏** | 28 s 进游戏，30 s 后仍存活 |
+| 1.24.1.6374 | TEST | **进入游戏** | 28 s |
+| 1.26.0.6401 | TEST | **进入游戏** | 25 s；DotA（AP83）回归同样能进游戏，34 s |
+
+结论：
+
+- 地图和脚本这条链路已经通了：1.23 用 1.23 脚本算出的 CRC 能通过地图校验，并进入游戏。
+- 1.17–1.22 卡在更前面的 hook 流程：登录、加入房间、启动期崩溃。这些都是各版本 game.dll 偏移的问题，和地图无关，需要逐个版本继续逆向：
+  - 1.17 / 1.0.20：登录后不进 Battle.net 界面；
+  - 1.20：没能建房；
+  - 1.21：game.dll+0x24200A 处崩溃；
+  - 1.22：加入房间那一步失效。
+
+## 第 3 步：1.17–1.22 逐版逆向（2026-12-12，Claude Opus 5.5）
+
+目的：查清第 2 步里 1.17–1.22 失败的原因并修复。工具：`w3dis.py`（capstone 反汇编各版 game.dll）、`spintrace.py`（在 game.dll 指令处临时写 `EB FE`，轮询线程上下文确认执行路径）、minidump 寄存器和栈、hook.pdb 符号解析。
+
+### 1.22：游戏列表与 MAPCHECK 里的地图 SHA1（1.23 才有）
+
+- **列表解码**：1.22 的游戏信息解码函数 `0x644580` 要求数据恰好读完；1.23 的 `0x646210` 把末尾 20 字节 SHA1 当可选项，没有就填默认值。Bot 的 StatString 末尾总带 SHA1，1.22 解码失败。
+- 解码失败后，加入函数 `0x5A5190` 读到未初始化的标志：`[esp+0xAC] & 0x200`（`0x5A5258`）被当成“存档游戏”，走存档分支报 `NETERROR_SAVEGAMENOTFOUND` 并静默退出，所以不发 W3GS 连接。
+  - spintrace 路径：entry → gate（`0x5661C0` 检查 panel+0x204 编辑框非空）→ 取节点（ListBox vtable+0x148、`0x54E040` 读 +0x1F4）→ 解析（`0x5AE7B0`）→ 退出；正常路径应为 `0x5A533E` → `0x5A4ED0`（按节点加入）或 `0x565E20`（按名字加入）。
+  - 1.23 对应：`0x5A6CB0` / `0x5680B0` / `0x54FDF0` / `0x5B02D0` / `0x646210`。
+- **W3GS_MAPCHECK (0x3D)**：去掉 StatString 的 SHA1 后，1.22 能加入，但收到带 SHA1 的 MAPCHECK 时立即断开（Bot 日志：玩家客户端主动关闭）。而 1.23 的 MAPCHECK **必须**带 SHA1，不带会停在加载。
+- 修复（Bot）：新增模式 `test22` = W3Test.w3x + `war3files/1.23` 脚本 + StatString 与 MAPCHECK 都不带 SHA1（`Client::setOmitMapSha1`）。`test23` 只给 1.23 用，仍带 SHA1。
+- 修复（Launcher）：`mode TEST` 按已装版本取 TEST22（第二段 ≤22）、TEST23（=23）或 TEST（≥24）。hook 的 `/host` 白名单加 `test22`。
+
+### 1.21：启动崩溃（game.dll+0x24200A）
+
+- dump：`ebx = 0x6F70EB94`（game.dll 里的指针）被当成画面索引传给 `0x241F70`，`mov ecx,[edi+0x6F80BA50]` 越界。调用者是登录面板事件 case 25（`0x23114D`：`mov ecx,[esi+0x168]; call 0x241F70`），栈上是 `jumpWhenCallGameMainMenuUIInitFrames+0x1F`。
+- 根因：`g_offsetsForGameBnetMainUIHideFrames` 的 1.21 项是 `0x248923`，误抄自 `g_offsetsForGameMainMenuLockingCount`。同一地址挂了两个钩子，主菜单代码被接到登录面板逻辑上。
+  - 正确值是登录面板事件 case 22 的 `0x23112E`（`mov ecx,[esi+0x1D4]; mov edx,[ecx]; call [edx+0xD0]`），与 1.20 的 `0x22DF8E`、1.22 的 `0x5ABCF0`、1.23 的 `0x5AD810` 同一位置。
+  - 登录面板跳转表：1.21 `0x23116C`、1.20 `0x22DFCC`，均为 26 项，case 22 / 25 位置一致。
+- 次生问题：部分钩子失败时 `installAllHooks` 把状态退回 IDLE，d3d8 加载后 `startupHookSystem` 会再整套安装一遍。重装时 `hookGameGlobalFrameDefLookup` 从已改成 `E9 rel32 90` 的位置取表基址，读出 `0x90936CED`（DataPatch 报 415）。`hookGameMinimapPreferencePtr` 也有同样的问题。
+  - 修复：这两处只在指针为空时取值。
+
+### 1.17–1.21：一个“该版本没有”的钩子让整套安装判为部分失败
+
+- `g_offsetsForGameNetCommandAllyPingXY` 的 1.17–1.21 项本来就是 `kNoOffset`，但 `hookGameNetCommandAllyPingXY` 返回 false，于是 `allOk = false`：
+  - 不上报 105；
+  - 不清理初始化数据；
+  - 不启动静默 Alt+B 线程；
+  - 状态退回 IDLE，引发上面的整套重装。
+- 修复：版本标志为 0（≤1.21）且表中无偏移时按“该版本不支持”返回 true，函数指针仍为空（调用处已判空）。修复后 1.20 / 1.21 首轮即“全部成功”。
+
+### 1.20：Launcher 账号认证失败
+
+- 1.20 版本包的 `War3.exe` 是改过的，没有版本资源（原版是同目录的 `War3.org`，FileVersion 1.20.4.6074）。`BnetVersionCheckHelper::buildResponse` 读不到版本，报“无法读取 war3.exe 版本信息”，Launcher 不发建房（NO-ROOM）。
+- 修复：读不到时依次退到 game.dll 的版本资源、所选版本号；校验和仍按实际运行的 war3.exe / Storm.dll / game.dll 计算。修复后版本校验通过 (0x51)，房间建好。
+- 其余 10 个版本的 war3.exe 都有版本资源（1.0.17 的 game.dll 版本资源是 1.0.18.6030，不影响，因为 exe 有）。
+
+### 同次扫描出的其它复制粘贴偏移
+
+在全部偏移表里找“同一版本两个不同表 [0] 项同址”：
+
+| 表 | 版本 | 旧值 | 新值 | 依据 |
+|---|---|---|---|---|
+| `g_offsetsForGameBnetMainUIHideFrames` | 1.21.0.6263 | 0x248923 | **0x23112E** | 见上 |
+| `g_offsetsForGameBattleNetPanelCreate` | 1.0.20.6048 | 0x21FF05（= BattleNetChatVtable1） | **0x220C50** | 与 1.0.17 同址同字节（`55 8B EC 81 EC 00 02 00 00`），1.20 为 0x220D60 |
+| `g_offsetsForGameGlobalConstStringGet` | 1.22.0.6328 | 0x009E50（= GlobalConfigFloatGet） | **0x5B96D0** | 1.23 `0x5BB350` 前 24 字节在 1.22 唯一匹配；同法得到 1.24.1 的 `0x5C9D40`，与表中一致；1.22 标志=1，钩 6 字节（`53 56 8B F1 85 F6`），边界正确 |
+| `g_offsetsForGameNetRouterGlobalAddress` | 1.17–1.21 | 与 NetClientGlobalObject 同址（1.17 的 0x6E6ADF 甚至不是指令起点） | 未改 | 只用于 `GameNetEventBroadcasting` 里的一行调试日志；旧版对应全局（1.22 为 `[0x6FABC924]`，对象 0x6FABC910）无法可靠定位，留作已知问题 |
+
+`[1]` 项（调用目标）同址的是共享函数，属正常：LogPasswordMixedCase / RegPasswordMixedCase、IniNetRouterToClient / SetNetRouterToClient；1.27 两个 ChatEditBarUIVtable 同址也是同一函数。
+
+### 1.17–1.21：游戏自身连不上 Battle.net（未解决）
+
+- 现象：自动登录跳转、ConnectDialog 静默（Mode A）之后，war3 从不调用 `connect()`（hook 的 ws2_32 connect 无日志，netwatch 无任何 TCP）。15 s 后 watchdog 报 124。
+- **不挂 hook** 直接 `war3.exe -window` 再按 Alt+B，1.20 同样弹出“不能连接到 Battle.net……无效的 Battle.net 服务器”，也没有 TCP。所以这是旧版客户端本身和当前网关 / 环境的问题，不是钩子问题。
+- 1.20 已确认的部分：
+  - 主菜单 Battle.net 分支 `0x245B5D` → 登录起点 `0x248310` 会执行（spintrace 命中）。
+  - `0x248310` 取 `[esi+0x4A0]` 网关列表里选中项的 host（+4），调 `0x28F4C0`（ecx='BNET'，edx=host）启动 BNET 提供者，之后异步失败。
+  - 失败不经过 `NETERROR_COULDNOTCONNECT`（`0x247AC8`）、`NETERROR_CANTCONNECTBNET`（`0x24852C`），也不经过 `ERROR_ID_BADSERVER` / `ERROR_ID_CANTCONNECT` 的 7 个引用点（spintrace 均未命中）。
+  - 注册表网关解析 `0x22A420`：要求格式号 ≥ 1001（`0x22A507`）。索引从 0 起、越界钳位（`0x22A650`），所以 `1001 / 00 / host / zone / name` 合法。网关名换成纯 ASCII 仍失败，排除名字编码。
+  - 进 Battle.net 前还要加载 `termsofservice-<locale>.txt`、`newaccount-<locale>.txt`、`chathelp-war3-<locale>.txt`（`0x248DB0`，1.22 的 `0x597960` 逻辑相同），本次失败没走到这一步。
+- 下一步：跟进 `0x28F4C0` 的 BNET 提供者初始化（可能在 Storm.dll 的 SNet 里），看在 connect 之前因何失败（DNS、UDP 测试、bncache.dat 等）。1.0.17 / 1.0.20 预计同因。
+
+### 第 3 步实机结果（roomver，mode TEST 自动选版本）
+
+| 版本 | 有效模式 | 结果 |
+|---|---|---|
+| 1.0.17.5988 / 1.0.20.6048 | TEST22 | 未复测（预计与 1.20 同：游戏自身连不上 Battle.net） |
+| 1.20.4.6074 | TEST22 | 认证通过、建房成功；war3 连不上 Battle.net（不挂 hook 同样） |
+| 1.21.0.6263 | TEST22 | 不再崩溃、无 dump；连不上 Battle.net（同 1.20） |
+| 1.22.0.6328 | TEST22 | **进入游戏**，25 s，30 s 后存活 |
+| 1.23.0.6352 | TEST23 | **进入游戏**，25 s |
+| 1.24.1 / 1.24.4 / 1.25.1 / 1.26 / 1.27 | TEST | **进入游戏**，25–26 s |
