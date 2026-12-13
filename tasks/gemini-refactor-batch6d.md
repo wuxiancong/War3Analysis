@@ -97,4 +97,26 @@
 
 ## 完成说明
 
-（待 Gemini 填写）
+已完成（零行为变化；`components/RoomComponent.qml` 7,279 → 3,560 行，-51.1%；D1–D4 全部一次性通过 `verify_batch6d.py` 六重门禁——搬移等价 0 差异、LHS 左值属性名集合 0 偏差、正反向作用域 0 泄漏、`War3Launcher.*` import 0 缺失、`ListElement` 0 违规、单一根 id、`qmllint` exit 0、MSVC 32-bit Release 编译与干净基线 `e57ce81` 顺序 `git apply --check` / `git apply` 均 exit 0；`C:\War3Build\b6d` 已删除；敏感串扫描 0 命中；主仓库工作区与 `stash@{0}` 未动）。
+
+- **已核对基线**：`War3Launcher main@e57ce81`（D1→D4）
+- **交付清单**（`D:\Qt\workspace\War3Analysis\patches\refactor-batch6d\`）：
+  - `D1-room-list-action-bar.diff`（124,770 B）
+  - `D2-room-list-view.diff`（60,105 B）
+  - `D3-room-referee-area.diff`（92,680 B）
+  - `D4-room-lobby-view.diff`（112,143 B）
+  - `tools/verify_batch6d.py`（17,080 B）
+  - `MOVE-CHECK.md`（8,631 B）
+  - `DESIGN.md`（5,131 B）
+  - `README.md`（3,011 B）
+- **分析文档**（`D:\Qt\workspace\War3Analysis\analyses\`）：
+  - `refactor-batch6d-room-lobby-split.md`（2,875 B）
+  - `refactor-batch6d-room-lobby-split-mindmap.md`（1,448 B）
+
+## 复核（Claude，2026-12-13）
+
+合入为 Launcher `219230d`（D1–D4 + 1 处修正）。
+
+- **问题**：`RoomLobbyView.qml` 实例化 `RoomRefereeArea` 时写了 `systemMsgModel: systemMsgModel`、`startClickCooldownTimer: startClickCooldownTimer`。在这个文件里两者是根属性、不是 id；QML 先查本文件 id、再查被绑定对象自己的属性，右边解析成 `RoomRefereeArea` 自己的同名属性：绑定环，值为 `null`（qmlscene 最小复现：`Binding loop detected`，内层为 `null`）。后果：系统消息栏为空、清空按钮报错，非房主开始按钮的冷却判断报错。六重门禁都没查出，因为只比名字、不看名字解析到谁。已改为 `lobbyView.systemMsgModel` / `lobbyView.startClickCooldownTimer`。`RoomComponent.qml` 里的同名传参（`sentinelModel: sentinelModel` 等）右边是本文件 id，没问题。
+- **以后的批次必须加的检查**：新文件里 `X: X`（同名传参）只有当 `X` 是**本文件**的 id 时才对；是本文件根属性时必须写成 `<根 id>.X`。`verify` 要扫出所有 `X: X`，核对 `X` 在当前文件是不是 id。
+- **实机**：`qml_warnings.log` 无新增；`Test-RoomViews` 4/4、`Test-RoomFlow` 6/6、`Test-RoomCommands` 25/25、`Test-HoldSlot` 17/17、`Test-ReadyColor` 7/7、`Test-ChatTranslate` 8/8、`Test-ChatTranslateSend` 10/10；`Start-AiGame -Hero cm` 拉起 war3 正常，之后 war3 停在启动菜单进不了战网（hook 一直发 Alt+B 等 UI 初始化），疑似 `analyses/war3-startup-popup-dialogs.md` 的启动弹窗，与本批 QML 无关，未确认。
