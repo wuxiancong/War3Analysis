@@ -369,6 +369,7 @@ class FakeControlClient:
 
 # --w3gs-log：W3GS 事件（槽位表 / 玩家信息 / 玩家离开）另外追加写到这个文件，测试脚本运行中就能读
 W3GS_EVENT_LOG = ""
+AUTO_GAME = False
 
 
 def w3gs_event(line: str):
@@ -386,7 +387,8 @@ class FakeW3GSClient:
     SLOTINFOJOIN(0x04) / REJECTJOIN(0x05) / PLAYERINFO(0x06) / PLAYERLEFT(0x07) / SLOTINFO(0x09)，
     让测试看到真实魔兽客户端会收到的槽位与玩家名（参考 War3Bot/test/tcp.py、client_w3gs.cpp）"""
 
-    def __init__(self, host: str, port: int, player_name: str, host_counter: int = 1):
+    def __init__(self, host: str, port: int, player_name: str, host_counter: int = 1, auto_game: bool = False):
+        self.auto_game = auto_game   # 回 MAPCHECK（声称有图）、倒计时结束后报加载完成，用于跟真实 war3 一起进游戏
         self.host = host
         self.port = port
         self.player_name = player_name
@@ -466,6 +468,36 @@ class FakeW3GSClient:
             w3gs_event(f"[W3GS] PLAYERLEFT pid={pid} name={name} reason=0x{reason:02X}")
         elif op == 0x09 and len(data) >= 3:
             w3gs_event(f"[W3GS] SLOTS {self._slots_line(self._parse_slots(data, 2))}")
+        elif op == 0x3D and self.auto_game and len(data) >= 9:
+            # MAPCHECK：未知(4) 路径\0 地图大小(4) ...；回 MAPSIZE(0x42) 未知=1 标志=1(有图) 大小
+            end = data.index(b"\x00", 4)
+            size = struct.unpack_from("<I", data, end + 1)[0]
+            body = struct.pack("<IBI", 1, 1, size)
+            self.sock.sendall(struct.pack("<BBH", 0xF7, 0x42, 4 + len(body)) + body)
+            w3gs_event(f"[W3GS] MAPCHECK size={size} -> MAPSIZE 已有地图")
+        elif op == 0x0A:
+            w3gs_event("[W3GS] COUNTDOWN_START")
+        elif op == 0x0B:
+            w3gs_event("[W3GS] COUNTDOWN_END")
+            if self.auto_game:
+                self.sock.sendall(struct.pack("<BBH", 0xF7, 0x23, 4))
+                w3gs_event("[W3GS] GAMELOADED_SELF 已发送")
+        elif op == 0x0F and len(data) >= 3:
+            # CHAT_FROM_HOST：接收者数(1) 接收者 pid... 发送者 pid(1) 标志(1) [0x11-0x14: 1 字节 | 0x20: 4 字节范围] 文本\0
+            n = data[0]
+            off = 1 + n
+            from_pid, flag = data[off], data[off + 1]
+            off += 2
+            if 0x11 <= flag <= 0x14:
+                w3gs_event(f"[W3GS] CHATCTL from={from_pid} flag=0x{flag:02X} value={data[off] if off < len(data) else -1}")
+                return
+            if flag == 0x20:
+                off += 4
+            raw = data[off:]
+            end = raw.find(b"\x00")
+            text = (raw if end < 0 else raw[:end]).decode("utf-8", "replace")
+            who = self.names.get(from_pid, "")
+            w3gs_event(f"[W3GS] CHAT from={from_pid}" + (f":{who}" if who else "") + f" flag=0x{flag:02X} text={text}")
 
     def _read_loop(self, sock: socket.socket):
         buf = b""
@@ -492,6 +524,19 @@ class FakeW3GSClient:
                 except (struct.error, IndexError, ValueError) as e:
                     print(f"[W3GS] 解析 0x{op:02X} 失败: {e}", flush=True)
                 buf = buf[length:]
+
+    def say(self, text: str, in_game: bool = False):
+        """CHAT_TO_HOST (0x28)：接收者数 0（Bot 视为发给所有人）、发送者 pid、标志、文本\0。
+        大厅标志 0x10；游戏内标志 0x20 + 4 字节范围（0 = 所有人）"""
+        if not self.sock:
+            print("[W3GS] 未连接，不能发言", flush=True)
+            return
+        head = struct.pack("<BBB", 0, self.my_pid, 0x20 if in_game else 0x10)
+        if in_game:
+            head += struct.pack("<I", 0)
+        body = head + text.encode("utf-8") + b"\x00"
+        self.sock.sendall(struct.pack("<BBH", 0xF7, 0x28, 4 + len(body)) + body)
+        w3gs_event(f"[W3GS] SAY mypid={self.my_pid} flag=0x{0x20 if in_game else 0x10:02X} text={text}")
 
     def disconnect(self):
         if self.sock:
@@ -530,6 +575,8 @@ def run_interactive(ctrl: FakeControlClient):
         "  roomid <auto|hex|int|none>  设置后续命令携带的 roomId（默认 auto 自动学习；none=发 321B 短包）\n"
         "  prejoin <room> <host> [pwd] 发送 C_S_PREJOINROOM\n"
         "  w3gs join <port> [counter]  发送 W3GS REQJOIN (0x1E) 到本地 Bot 端口\n"
+        "  w3gs say <text>             在房间里发一句大厅聊天 (0x28)\n"
+        "  w3gs saygame <text>         游戏内对所有人发言 (0x28 标志 0x20)\n"
         "  w3gs drop                   断开当前 W3GS 连接\n"
         "  hb on | hb off              开启/关闭控制连接心跳（测试 60s 超时回收）\n"
         "  quit                        退出\n"
@@ -578,7 +625,8 @@ def run_interactive(ctrl: FakeControlClient):
         elif op == "prejoin" and len(shlex.split(line)) >= 3:
             parts = shlex.split(line)  # 房名带空格时用引号："[AP83] Room" Host
             pwd = parts[3] if len(parts) >= 4 else ""
-            ctrl.pre_join_room(parts[1], parts[2], pwd)
+            # --auto-game 时按「魔兽客户端」来源预加入（War3Bot JoinSource War3Client=2），Bot 直接算已连上 war3，开局不等它
+            ctrl.pre_join_room(parts[1], parts[2], pwd, 2 if AUTO_GAME else 1)
         elif op == "hb" and len(parts) == 2:
             ctrl.set_heartbeat(parts[1].lower() == "on")
         elif op == "w3gs" and len(parts) >= 2:
@@ -586,8 +634,13 @@ def run_interactive(ctrl: FakeControlClient):
                 if w3gs:
                     w3gs.disconnect()
                 counter = int(parts[3]) if len(parts) >= 4 else 1
-                w3gs = FakeW3GSClient(ctrl.host, int(parts[2]), ctrl.user_name, counter)
+                w3gs = FakeW3GSClient(ctrl.host, int(parts[2]), ctrl.user_name, counter, auto_game=AUTO_GAME)
                 w3gs.connect_and_join()
+            elif parts[1] in ("say", "saygame") and len(parts) >= 3:
+                if w3gs:
+                    w3gs.say(line.split(None, 2)[2], in_game=(parts[1] == "saygame"))
+                else:
+                    print("[W3GS] 先 w3gs join", flush=True)
             elif parts[1] == "drop":
                 if w3gs:
                     w3gs.disconnect()
@@ -607,6 +660,7 @@ def main():
     parser.add_argument("--user", required=True, help="玩家用户名")
     parser.add_argument("--client-id", default="", help="客户端 ID（默认自动生成）")
     parser.add_argument("--allow-non-local", action="store_true", help="显式允许非回环地址（默认禁止）")
+    parser.add_argument("--auto-game", action="store_true", help="W3GS 回地图检查并在倒计时结束后报加载完成，能跟真实 war3 一起进游戏")
     parser.add_argument("--w3gs-log", default="", help="W3GS 事件（槽位表 / 玩家信息 / 离开）另外追加写到这个文件")
 
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -633,8 +687,9 @@ def main():
     p_jl.add_argument("--send-leave", action="store_true", help="断开前发送控制命令 /leave")
 
     args = parser.parse_args()
-    global W3GS_EVENT_LOG
+    global W3GS_EVENT_LOG, AUTO_GAME
     W3GS_EVENT_LOG = args.w3gs_log
+    AUTO_GAME = args.auto_game
     check_local_host(args.host, args.allow_non_local)
     secret = resolve_secret(args.secret)
     cid = args.client_id or f"fake-{args.user}-{uuid.uuid4().hex[:8]}"
