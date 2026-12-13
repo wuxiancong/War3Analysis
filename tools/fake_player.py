@@ -377,7 +377,7 @@ def w3gs_event(line: str):
     if W3GS_EVENT_LOG:
         try:
             with open(W3GS_EVENT_LOG, "a", encoding="utf-8") as f:
-                f.write(f"{time.strftime('%H:%M:%S')} {line}\n")
+                f.write(f"{time.strftime('%H:%M:%S')}.{int(time.time() * 1000) % 1000:03d} {line}\n")
         except OSError:
             pass
 
