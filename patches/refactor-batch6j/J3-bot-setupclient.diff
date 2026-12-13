@@ -1,0 +1,103 @@
+diff --git a/include/bot.h b/include/bot.h
+index c2d2a95..e719867 100644
+--- a/include/bot.h
++++ b/include/bot.h
+@@ -1,6 +1,7 @@
+ #ifndef BOT_H
+ #define BOT_H
+ 
++#include <functional>
+ #include <atomic>
+ 
+ #include <QString>
+@@ -275,6 +276,12 @@ public slots:
+     void onBotCreateGame(QPointer<Bot> targetBot, quint16 generation, const QString &clientId, const QString &hostName, const QString &gamename, const QString &gameMode, CommandSource commandSource, const bool isSolo, const QString &displayName = "CC.Dota.XXX", const QString &passWord = "");
+ 
+ private:
++    void connectClientLifecycleRelays(const std::function<void(const QString &)> &relayLog,
++                                      const std::function<void(bool, const char *)> &checkRelay);
++    void connectClientGameRelays(const std::function<void(const QString &)> &relayLog,
++                                 const std::function<void(bool, const char *)> &checkRelay);
++    void connectClientRoomAndAuxRelays(const std::function<void(const QString &)> &relayLog,
++                                       const std::function<void(bool, const char *)> &checkRelay);
+     QHash<QString, quint32> m_triggerCounts;
+     quint64 m_snapshotSeq = 0;
+     quint16 m_appliedCreateGen = 0;
+diff --git a/src/bot.cpp b/src/bot.cpp
+index da419fb..711b03f 100644
+--- a/src/bot.cpp
++++ b/src/bot.cpp
+@@ -385,6 +385,28 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+ 
+     LOG_BOT_LINK(QString("│   ├─ 📡 正在铺设信号中转隧道..."));
+ 
++    connectClientLifecycleRelays(relayLog, checkRelay);
++    connectClientGameRelays(relayLog, checkRelay);
++    connectClientRoomAndAuxRelays(relayLog, checkRelay);
++
++    if (client) {
++        port = client->getListenPort(false);
++        LOG_BOT_LINK(QString("│   ├─ 🔌 [端口确认] 端口 %1 已绑定到机器人").arg(port));
++
++        // 触发地址确认
++        client->getListenAddr(false);
++    } else {
++        LOG_WARNING("│   ├─ ⚠ [通信端点] 底层 Client 为空，无法检索端口与地址");
++    }
++
++    emitSnapshotNow();
++    emit clientSetupCompleted(targetBot);
++    LOG_BOT_LINK(QString("│   └─ ✅ Bot-%1 引擎构建及信号代理完成").arg(id));
++}
++
++void Bot::connectClientLifecycleRelays(const std::function<void(const QString &)> &relayLog,
++                                       const std::function<void(bool, const char *)> &checkRelay)
++{
+     // 房间信息改变
+     checkRelay(connect(this, &Bot::gameCreateInfoChanged, client, [this, relayLog](){
+                    incrementSignalCount("gameCreateInfoChanged");
+@@ -489,6 +511,11 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+                    emit gameCancelled(cachedClientId, cachedHostName, cachedRoomName, clientIds, cachedGen);
+                }), "gameCancelled");
+ 
++}
++
++void Bot::connectClientGameRelays(const std::function<void(const QString &)> &relayLog,
++                                  const std::function<void(bool, const char *)> &checkRelay)
++{
+     // 9. 游戏启动
+     checkRelay(connect(client, &Client::gameStarting, this, [this, relayLog](const QStringList &clientIds){
+                    incrementSignalCount("gameStarting");
+@@ -622,6 +649,11 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+                    emit gamePingsUpdated(inPings, outPings, clientIds, gameCreateInfo.clientId);
+                }), "gamePingsUpdated");
+ 
++}
++
++void Bot::connectClientRoomAndAuxRelays(const std::function<void(const QString &)> &relayLog,
++                                        const std::function<void(bool, const char *)> &checkRelay)
++{
+     // 21. 游戏状态
+     checkRelay(connect(client, &Client::gameStateChanged, this, [this, relayLog](const GameState gameState, const QStringList &clientIds, const QString &clientId, const QString &roomName, const QString &hostName){
+                    incrementSignalCount("gameStateChanged");
+@@ -729,20 +761,6 @@ void Bot::setupClient(QPointer<Bot> targetBot)
+                    relayLog("gameListUpdated");
+                    emit gameListUpdated(gameList);
+                }), "gameListUpdated");
+-
+-    if (client) {
+-        port = client->getListenPort(false);
+-        LOG_BOT_LINK(QString("│   ├─ 🔌 [端口确认] 端口 %1 已绑定到机器人").arg(port));
+-
+-        // 触发地址确认
+-        client->getListenAddr(false);
+-    } else {
+-        LOG_WARNING("│   ├─ ⚠ [通信端点] 底层 Client 为空，无法检索端口与地址");
+-    }
+-
+-    emitSnapshotNow();
+-    emit clientSetupCompleted(targetBot);
+-    LOG_BOT_LINK(QString("│   └─ ✅ Bot-%1 引擎构建及信号代理完成").arg(id));
+ }
+ 
+ void Bot::reconnectToHost()

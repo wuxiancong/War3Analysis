@@ -1,0 +1,164 @@
+diff --git a/include/dbmanager.h b/include/dbmanager.h
+index 49fc208..6c0f95b 100644
+--- a/include/dbmanager.h
++++ b/include/dbmanager.h
+@@ -101,6 +101,8 @@ public:
+     void checkConnection();
+ 
+ private:
++    QString prepareShopItemUsePreTx(const QString &id, const QString &argument);
++    QString applyShopItemEffectInTx(const QString &name, const QString &id, const QString &argument);
+     explicit DbManager(QObject *parent = nullptr);
+     ~DbManager();
+ 
+diff --git a/src/dbmanager.cpp b/src/dbmanager.cpp
+index 2f02c5a..700423b 100644
+--- a/src/dbmanager.cpp
++++ b/src/dbmanager.cpp
+@@ -1253,6 +1253,71 @@ QString DbManager::useShopItem(const QString &userName, const QString &itemId, b
+     if (id == QLatin1String("double24")) {
+         return QStringLiteral("双倍积分卡放入背包后自动生效");
+     }
++    const QString preTxError = prepareShopItemUsePreTx(id, argument);
++    if (!preTxError.isEmpty()) {
++        return preTxError;
++    }
++    if (id != QLatin1String("vip30") && id != QLatin1String("rename")
++            && id != QLatin1String("region")
++            && id != QLatin1String("avatar")
++            && id != QLatin1String("escape") && id != QLatin1String("trust")
++            && id != QLatin1String("loss") && id != QLatin1String("score")) {
++        return QStringLiteral("这个道具还不能使用");
++    }
++    if (id == QLatin1String("escape") || id == QLatin1String("loss")) {
++        ensureMatchAbandonColumn(db());
++    }
++    if (name.isEmpty() || !isOpen() || !db().transaction()) {
++        return QStringLiteral("暂时无法使用");
++    }
++    auto rollback = [this](const QString &message) {
++        db().rollback();
++        return message;
++    };
++    QSqlQuery query(db());
++    const bool chargeCoins = id == QLatin1String("avatar");
++    if (!chargeCoins) {
++        query.prepare(QStringLiteral("SELECT quantity FROM user_items WHERE userName = :userName AND item_id = :itemId"));
++        query.bindValue(QStringLiteral(":userName"), name);
++        query.bindValue(QStringLiteral(":itemId"), id);
++        if (!query.exec() || !query.next() || query.value(0).toInt() <= 0) {
++            return rollback(QStringLiteral("背包里没有这个道具"));
++        }
++    }
++
++    const QString effectError = applyShopItemEffectInTx(name, id, argument);
++    if (!effectError.isEmpty()) {
++        return rollback(effectError);
++    }
++
++    if (chargeCoins) {
++        if (!db().commit()) {
++            return rollback(QStringLiteral("暂时无法使用"));
++        }
++    } else {
++        const int left = query.value(0).toInt() - 1;
++        QSqlQuery save(db());
++        if (left <= 0) {
++            save.prepare(QStringLiteral("DELETE FROM user_items WHERE userName = :userName AND item_id = :itemId"));
++        } else {
++            save.prepare(QStringLiteral("UPDATE user_items SET quantity = :quantity WHERE userName = :userName AND item_id = :itemId"));
++            save.bindValue(QStringLiteral(":quantity"), left);
++        }
++        save.bindValue(QStringLiteral(":userName"), name);
++        save.bindValue(QStringLiteral(":itemId"), id);
++        if (!save.exec() || !db().commit()) {
++            return rollback(QStringLiteral("暂时无法使用"));
++        }
++    }
++    if (vipActivated && id == QLatin1String("vip30")) {
++        *vipActivated = true;
++    }
++    LOG_DB(QStringLiteral("使用道具 %1 | %2").arg(name, id));
++    return QString();
++}
++
++QString DbManager::prepareShopItemUsePreTx(const QString &id, const QString &argument)
++{
+     if (id == QLatin1String("rename")) {
+         const QString nick = argument.trimmed();
+         if (nick.length() < 2 || nick.length() > 16 || nick.contains(QRegularExpression(QStringLiteral("\\s")))) {
+@@ -1328,34 +1393,11 @@ QString DbManager::useShopItem(const QString &userName, const QString &itemId, b
+             }
+         }
+     }
+-    if (id != QLatin1String("vip30") && id != QLatin1String("rename")
+-            && id != QLatin1String("region")
+-            && id != QLatin1String("avatar")
+-            && id != QLatin1String("escape") && id != QLatin1String("trust")
+-            && id != QLatin1String("loss") && id != QLatin1String("score")) {
+-        return QStringLiteral("这个道具还不能使用");
+-    }
+-    if (id == QLatin1String("escape") || id == QLatin1String("loss")) {
+-        ensureMatchAbandonColumn(db());
+-    }
+-    if (name.isEmpty() || !isOpen() || !db().transaction()) {
+-        return QStringLiteral("暂时无法使用");
+-    }
+-    auto rollback = [this](const QString &message) {
+-        db().rollback();
+-        return message;
+-    };
+-    QSqlQuery query(db());
+-    const bool chargeCoins = id == QLatin1String("avatar");
+-    if (!chargeCoins) {
+-        query.prepare(QStringLiteral("SELECT quantity FROM user_items WHERE userName = :userName AND item_id = :itemId"));
+-        query.bindValue(QStringLiteral(":userName"), name);
+-        query.bindValue(QStringLiteral(":itemId"), id);
+-        if (!query.exec() || !query.next() || query.value(0).toInt() <= 0) {
+-            return rollback(QStringLiteral("背包里没有这个道具"));
+-        }
+-    }
++    return QString();
++}
+ 
++QString DbManager::applyShopItemEffectInTx(const QString &name, const QString &id, const QString &argument)
++{
+     QString effectError;
+     if (id == QLatin1String("vip30")) {
+         QDateTime until = QDateTime::currentDateTime();
+@@ -1534,32 +1576,5 @@ QString DbManager::useShopItem(const QString &userName, const QString &itemId, b
+             effectError = QStringLiteral("天梯分已是初始分");
+         }
+     }
+-    if (!effectError.isEmpty()) {
+-        return rollback(effectError);
+-    }
+-
+-    if (chargeCoins) {
+-        if (!db().commit()) {
+-            return rollback(QStringLiteral("暂时无法使用"));
+-        }
+-    } else {
+-        const int left = query.value(0).toInt() - 1;
+-        QSqlQuery save(db());
+-        if (left <= 0) {
+-            save.prepare(QStringLiteral("DELETE FROM user_items WHERE userName = :userName AND item_id = :itemId"));
+-        } else {
+-            save.prepare(QStringLiteral("UPDATE user_items SET quantity = :quantity WHERE userName = :userName AND item_id = :itemId"));
+-            save.bindValue(QStringLiteral(":quantity"), left);
+-        }
+-        save.bindValue(QStringLiteral(":userName"), name);
+-        save.bindValue(QStringLiteral(":itemId"), id);
+-        if (!save.exec() || !db().commit()) {
+-            return rollback(QStringLiteral("暂时无法使用"));
+-        }
+-    }
+-    if (vipActivated && id == QLatin1String("vip30")) {
+-        *vipActivated = true;
+-    }
+-    LOG_DB(QStringLiteral("使用道具 %1 | %2").arg(name, id));
+-    return QString();
+-}
+\ No newline at end of file
++    return effectError;
++}

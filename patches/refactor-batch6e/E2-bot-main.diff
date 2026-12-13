@@ -1,0 +1,1715 @@
+diff --git a/include/main_commands.h b/include/main_commands.h
+new file mode 100644
+index 0000000..b1f6226
+--- /dev/null
++++ b/include/main_commands.h
+@@ -0,0 +1,19 @@
++#ifndef MAIN_COMMANDS_H
++#define MAIN_COMMANDS_H
++
++#include <QString>
++
++class Logger;
++class War3Bot;
++class TestResultsProvider;
++
++struct MainCommandContext {
++    QString configFile;
++    Logger *logger = nullptr;
++    War3Bot *war3bot = nullptr;
++    TestResultsProvider *testResultsProvider = nullptr;
++};
++
++void processMainCommand(const MainCommandContext &ctx, QString cmd);
++
++#endif // MAIN_COMMANDS_H
+diff --git a/src/main.cpp b/src/main.cpp
+index b7fd4e2..f77f4e2 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1,6 +1,8 @@
+ #include "logger.h"
+ #include "client.h"
+ #include "war3bot.h"
++#include "main_commands.h"
++#include <functional>
+ #include "botconfig.h"
+ #include "timeouts.h"
+ #include "netaddress.h"
+@@ -380,6 +382,40 @@ void setupAppIcon(QGuiApplication &app)
+ }
+ #endif
+ 
++
++static void registerMetaTypes(SingleApplication &app);
++static int handleExecMode(const QString &cmdToSend);
++static bool configureLoggerFromFile(Logger *logger, const QString &configFile,
++                                    const QCommandLineParser &parser,
++                                    const QCommandLineOption &logLevelOption,
++                                    const QCommandLineOption &silentOption,
++                                    QString &outLogFilePath);
++static int handleMultiInstanceAndClientMode(SingleApplication *app,
++                                            const QCommandLineParser &parser,
++                                            const QCommandLineOption &execOption,
++                                            const QCommandLineOption &attachOption,
++                                            const QString &logFilePath,
++                                            bool &shouldReturn);
++#ifdef Q_OS_WIN
++static int setupQmlUiAndStartupConfirm(SingleApplication *app,
++                                       QQmlApplicationEngine &engine,
++                                       War3Bot *war3bot,
++                                       Logger *logger,
++                                       const QString &configFile,
++                                       bool aiAutoStartSet,
++                                       TestResultsProvider *&testResultsProvider,
++                                       bool &shouldReturn);
++#endif
++static int preparePortsAndAiControl(const QString &configFile,
++                                    War3Bot *war3bot,
++                                    quint16 &port,
++                                    bool killExisting,
++                                    bool forceReuse,
++                                    bool &shouldReturn);
++static QLocalServer *startIpcCommandServer(SingleApplication *app,
++                                           const std::function<void(QString)> &processCommand);
++static QTimer *startStatusReportTimer(SingleApplication *app, War3Bot *war3bot);
++
+ int main(int argc, char *argv[])
+ {
+     // 1. 设置编码
+@@ -400,60 +436,8 @@ int main(int argc, char *argv[])
+     QCoreApplication::setApplicationVersion("3.1");
+     QCalendar::availableCalendars();
+ 
+-// 3. 注册元类型
+-#ifdef Q_OS_WIN
+-    setupAppIcon(*app);
+-    qmlRegisterUncreatableType<Logger>("War3Bot.Logger", 1, 0, "Logger", "Logger 仅用于枚举，不能实例化");
+-#endif
+-    // Bot::socketError 跨线程投递到 BotManager 必须注册，否则 Qt 只打 qWarning 并静默丢弃（onBotSocketError 永不执行）
+-    qRegisterMetaType<QAbstractSocket::SocketError>("QAbstractSocket::SocketError");
+-    // F-1：补齐 Bot::gameListUpdated / 跨线程信号用到的元类型注册
+-    qRegisterMetaType<GameListInfo>("GameListInfo");
+-    qRegisterMetaType<QVector<GameListInfo>>("QVector<GameListInfo>");
+-    qRegisterMetaType<QHostAddress>("QHostAddress");
+-    qRegisterMetaType<PlayerData>("PlayerData");
+-    qRegisterMetaType<const Client*>("const Client*");
+-    qRegisterMetaType<QHash<QString, QPointer<QTcpSocket>>>("QHash<QString, QPointer<QTcpSocket>>");
+-    qRegisterMetaType<QHash<QString, QPointer<Bot>>>("QHash<QString, QPointer<Bot>>");
+-    qRegisterMetaType<QHash<quint8, PlayerData>>("QHash<quint8, PlayerData>");
+-    qRegisterMetaType<QHash<QString, quint32>>("QHash<QString, quint32>");
+-    qRegisterMetaType<QHash<quint16, QString>>("QHash<quint16, QString>");
+-    qRegisterMetaType<QHash<QString, QString>>("QHash<QString, QString>");
+-    qRegisterMetaType<QList<BotMetricResult>>("QList<BotMetricResult>");
+-    qRegisterMetaType<QHash<quint8, quint32>>("QHash<quint8, quint32>");
+-    qRegisterMetaType<GameCreationStatus>("GameCreationStatus");
+-    qRegisterMetaType<Logger::LogLevel>("Logger::LogLevel");
+-    qRegisterMetaType<QList<PortData>>("QList<PortData>");
+-    qRegisterMetaType<BotMetricResult>("BotMetricResult");
+-    qRegisterMetaType<DisconnectFlag>("DisconnectFlag");
+-    qRegisterMetaType<GameCreateInfo>("GameCreateInfo");
+-    qRegisterMetaType<PingSearchMode>("PingSearchMode");
+-    qRegisterMetaType<CommandSource>("CommandSource");
+-    qRegisterMetaType<QSet<QString>>("QSet<QString>");
+-    qRegisterMetaType<QPointer<Bot>>("QPointer<Bot>");
+-    qRegisterMetaType<QTcpSocket*>("QTcpSocket*");
+-    qRegisterMetaType<PreJoinData>("PreJoinData");
+-    qRegisterMetaType<PortData>("PortData");
+-    qRegisterMetaType<Client*>("Client*");
+-    qRegisterMetaType<LogTask>("LogTask");
+-
+-    qRegisterMetaType<Protocol::CSUpdateProgressPacket>("Protocol::CSUpdateProgressPacket");
+-    qRegisterMetaType<Protocol::CSUpdateProgressPacket>("CSUpdateProgressPacket");
+-    qRegisterMetaType<Protocol::PlayerState>("Protocol::PlayerState");
+-    qRegisterMetaType<Protocol::PacketType>("Protocol::PacketType");
+-    qRegisterMetaType<Protocol::ErrorCode>("Protocol::ErrorCode");
+-    qRegisterMetaType<Protocol::GameState>("Protocol::GameState");
+-    qRegisterMetaType<Protocol::BotState>("Protocol::BotState");
+-    qRegisterMetaType<Protocol::PlayerState>("PlayerState");
+-    qRegisterMetaType<Protocol::PacketType>("PacketType");
+-    qRegisterMetaType<Protocol::GameState>("GameState");
+-    qRegisterMetaType<Protocol::ErrorCode>("ErrorCode");
+-    qRegisterMetaType<Protocol::BotState>("BotState");
+-
+-    qRegisterMetaTypeStreamOperators<PlayerData>();
+-
+-    // 安装 Qt 消息钩子，避免跨线程信号投递失败等 qWarning 再次被静默吞掉
+-    s_prevQtMessageHandler = qInstallMessageHandler(qtMessageToLogger);
++    // 3. 注册元类型
++    registerMetaTypes(*app);
+ 
+     // 4. 解析命令行参数
+     QCommandLineParser parser;
+@@ -499,28 +483,7 @@ int main(int argc, char *argv[])
+ 
+     // 5. 处理特殊模式
+     if (parser.isSet(execOption)) {
+-        QString cmdToSend = parser.value(execOption);
+-        if (cmdToSend.isEmpty()) {
+-            fprintf(stderr, "错误: 命令不能为空\n");
+-            return 1;
+-        }
+-
+-        QLocalSocket socket;
+-        socket.connectToServer(IPC_SERVER_NAME);
+-
+-        if (socket.waitForConnected(1000)) {
+-            // 发送命令
+-            QByteArray data = cmdToSend.toUtf8();
+-            socket.write(data);
+-            socket.waitForBytesWritten(1000);
+-            socket.disconnectFromServer();
+-            printf("✅ 命令已发送: %s\n", qPrintable(cmdToSend));
+-            return 0; // 发送成功，退出进程
+-        } else {
+-            fprintf(stderr, "❌ 连接失败: 无法连接到后台服务 (%s)\n", qPrintable(socket.errorString()));
+-            fprintf(stderr, "请确认 sudo systemctl status war3bot 是否正在运行。\n");
+-            return 1;
+-        }
++        return handleExecMode(parser.value(execOption));
+     }
+ 
+     // 6. 冻结全局唯一配置文件路径（先于 War3Bot::instance()，避免构造期读错路径）
+@@ -665,6 +628,200 @@ int main(int argc, char *argv[])
+     }
+ #endif
+ 
++    // 初始化日志
++    QString logFilePath;
++    const bool enableConsole = configureLoggerFromFile(
++        logger, configFile, parser, logLevelOption, silentOption, logFilePath);
++
++    // 多开鉴权与客户端模式逻辑
++    {
++        bool shouldReturn = false;
++        const int clientExit = handleMultiInstanceAndClientMode(
++            app.data(), parser, execOption, attachOption, logFilePath, shouldReturn);
++        if (shouldReturn) {
++            return clientExit;
++        }
++    }
++
++    // 8. 定义 UI 引擎
++    TestResultsProvider *testResultsProvider = nullptr; // 「测试项目」页；IPC ui testrun 也用它
++#ifdef Q_OS_WIN
++    QQmlApplicationEngine engine;
++    bool isCliMode = parser.isSet(silentOption);
++
++    if (!isCliMode) {
++        bool shouldReturn = false;
++        const int uiExit = setupQmlUiAndStartupConfirm(
++            app.data(), engine, war3bot, logger, configFile,
++            parser.isSet(aiAutoStartOption), testResultsProvider, shouldReturn);
++        if (shouldReturn) {
++            return uiExit;
++        }
++    }
++#endif
++
++    // === 2. 端口检查与清理 ===
++    quint16 port = parser.value(portOption).toUShort();
++    if (port == 0) port = Protocol::DEFAULT_BOT_CONTROL_PORT;
++    int broadcastPort = BotConfig::serverBroadcastPort(configFile);
++
++    bool killExisting = parser.isSet(killOption);
++    bool forceReuse = parser.isSet(forceOption);
++
++    {
++        bool shouldReturn = false;
++        const int portExit = preparePortsAndAiControl(
++            configFile, war3bot, port, killExisting, forceReuse, shouldReturn);
++        if (shouldReturn) {
++            return portExit;
++        }
++    }
++
++    // === 3. 启动核心服务 ===
++
++    if (!war3bot->startServer(port, configFile)) {
++        LOG_CRITICAL("启动 War3Bot 服务器失败");
++        return -1;
++    }
++
++    if (AiControlManager::instance().isEnabled()) {
++        LOG_APP_RUN(QString("✅ [AiControl] War3Bot 服务已自动启动 | %1:%2 | list=%3 | %4")
++                        .arg(war3bot->controlAddr())
++                        .arg(war3bot->controlPort())
++                        .arg(war3bot->listNumber())
++                        .arg(war3bot->botDisplayName()));
++    }
++
++    LOG_APP_RUN("War3Bot 服务器正在运行。按 Ctrl+C 停止。");
++    LOG_APP_RUN("=== 服务器启动完成，开始监听 ===");
++
++    MainCommandContext cmdCtx{ configFile, logger, war3bot, testResultsProvider };
++    auto processCommand = [cmdCtx](QString cmd) {
++        processMainCommand(cmdCtx, std::move(cmd));
++    };
++
++    // === 4. 控制台命令处理 ===
++    Command *command = nullptr;
++    if (enableConsole) {
++        command = new Command(app.data());
++        QObject::connect(command, &Command::inputReceived, app.data(), processCommand);
++        command->start();
++        LOG_APP_RUN("✅ 控制台命令监听已启动");
++    }
++
++    // === 5. 启动 IPC 本地服务器 ===
++    startIpcCommandServer(app.data(), processCommand);
++
++    // === 6. 定时状态报告 ===
++    startStatusReportTimer(app.data(), war3bot);
++
++    // === 6. 退出清理 ===
++    QObject::connect(app.data(), &SingleApplication::aboutToQuit, war3bot, [war3bot]() {
++        LOG_APP_RUN("正在关闭 War3Bot 服务器...");
++        war3bot->stopServer();
++    });
++
++    int result = SingleApplication::exec();
++    // N-2：在 Logger 析构前恢复旧 Qt 消息钩子，避免退出期 qWarning 访问已析构对象
++    qInstallMessageHandler(s_prevQtMessageHandler);
++    Logger::destroyInstance();
++
++#ifdef HAS_GUI_SUPPORT
++    if(mainWindow) delete mainWindow;
++#endif
++
++    return result;
++}
++
++static void registerMetaTypes(SingleApplication &app)
++{
++// 3. 注册元类型
++#ifdef Q_OS_WIN
++    setupAppIcon(app);
++    qmlRegisterUncreatableType<Logger>("War3Bot.Logger", 1, 0, "Logger", "Logger 仅用于枚举，不能实例化");
++#endif
++    // Bot::socketError 跨线程投递到 BotManager 必须注册，否则 Qt 只打 qWarning 并静默丢弃（onBotSocketError 永不执行）
++    qRegisterMetaType<QAbstractSocket::SocketError>("QAbstractSocket::SocketError");
++    // F-1：补齐 Bot::gameListUpdated / 跨线程信号用到的元类型注册
++    qRegisterMetaType<GameListInfo>("GameListInfo");
++    qRegisterMetaType<QVector<GameListInfo>>("QVector<GameListInfo>");
++    qRegisterMetaType<QHostAddress>("QHostAddress");
++    qRegisterMetaType<PlayerData>("PlayerData");
++    qRegisterMetaType<const Client*>("const Client*");
++    qRegisterMetaType<QHash<QString, QPointer<QTcpSocket>>>("QHash<QString, QPointer<QTcpSocket>>");
++    qRegisterMetaType<QHash<QString, QPointer<Bot>>>("QHash<QString, QPointer<Bot>>");
++    qRegisterMetaType<QHash<quint8, PlayerData>>("QHash<quint8, PlayerData>");
++    qRegisterMetaType<QHash<QString, quint32>>("QHash<QString, quint32>");
++    qRegisterMetaType<QHash<quint16, QString>>("QHash<quint16, QString>");
++    qRegisterMetaType<QHash<QString, QString>>("QHash<QString, QString>");
++    qRegisterMetaType<QList<BotMetricResult>>("QList<BotMetricResult>");
++    qRegisterMetaType<QHash<quint8, quint32>>("QHash<quint8, quint32>");
++    qRegisterMetaType<GameCreationStatus>("GameCreationStatus");
++    qRegisterMetaType<Logger::LogLevel>("Logger::LogLevel");
++    qRegisterMetaType<QList<PortData>>("QList<PortData>");
++    qRegisterMetaType<BotMetricResult>("BotMetricResult");
++    qRegisterMetaType<DisconnectFlag>("DisconnectFlag");
++    qRegisterMetaType<GameCreateInfo>("GameCreateInfo");
++    qRegisterMetaType<PingSearchMode>("PingSearchMode");
++    qRegisterMetaType<CommandSource>("CommandSource");
++    qRegisterMetaType<QSet<QString>>("QSet<QString>");
++    qRegisterMetaType<QPointer<Bot>>("QPointer<Bot>");
++    qRegisterMetaType<QTcpSocket*>("QTcpSocket*");
++    qRegisterMetaType<PreJoinData>("PreJoinData");
++    qRegisterMetaType<PortData>("PortData");
++    qRegisterMetaType<Client*>("Client*");
++    qRegisterMetaType<LogTask>("LogTask");
++
++    qRegisterMetaType<Protocol::CSUpdateProgressPacket>("Protocol::CSUpdateProgressPacket");
++    qRegisterMetaType<Protocol::CSUpdateProgressPacket>("CSUpdateProgressPacket");
++    qRegisterMetaType<Protocol::PlayerState>("Protocol::PlayerState");
++    qRegisterMetaType<Protocol::PacketType>("Protocol::PacketType");
++    qRegisterMetaType<Protocol::ErrorCode>("Protocol::ErrorCode");
++    qRegisterMetaType<Protocol::GameState>("Protocol::GameState");
++    qRegisterMetaType<Protocol::BotState>("Protocol::BotState");
++    qRegisterMetaType<Protocol::PlayerState>("PlayerState");
++    qRegisterMetaType<Protocol::PacketType>("PacketType");
++    qRegisterMetaType<Protocol::GameState>("GameState");
++    qRegisterMetaType<Protocol::ErrorCode>("ErrorCode");
++    qRegisterMetaType<Protocol::BotState>("BotState");
++
++    qRegisterMetaTypeStreamOperators<PlayerData>();
++
++    // 安装 Qt 消息钩子，避免跨线程信号投递失败等 qWarning 再次被静默吞掉
++    s_prevQtMessageHandler = qInstallMessageHandler(qtMessageToLogger);
++}
++
++static int handleExecMode(const QString &cmdToSend)
++{
++    if (cmdToSend.isEmpty()) {
++        fprintf(stderr, "错误: 命令不能为空\n");
++        return 1;
++    }
++
++    QLocalSocket socket;
++    socket.connectToServer(IPC_SERVER_NAME);
++
++    if (socket.waitForConnected(1000)) {
++        // 发送命令
++        QByteArray data = cmdToSend.toUtf8();
++        socket.write(data);
++        socket.waitForBytesWritten(1000);
++        socket.disconnectFromServer();
++        printf("✅ 命令已发送: %s\n", qPrintable(cmdToSend));
++        return 0; // 发送成功，退出进程
++    } else {
++        fprintf(stderr, "❌ 连接失败: 无法连接到后台服务 (%s)\n", qPrintable(socket.errorString()));
++        fprintf(stderr, "请确认 sudo systemctl status war3bot 是否正在运行。\n");
++        return 1;
++    }
++}
++
++static bool configureLoggerFromFile(Logger *logger, const QString &configFile,
++                                    const QCommandLineParser &parser,
++                                    const QCommandLineOption &logLevelOption,
++                                    const QCommandLineOption &silentOption,
++                                    QString &outLogFilePath)
++{
+     // 初始化日志
+     const BotConfig::LogSettings logCfg = BotConfig::loadLogSettings(
+         configFile, QStringLiteral("/var/log/war3bot/war3bot.log"), false, 60);
+@@ -700,7 +857,18 @@ int main(int argc, char *argv[])
+     if (parser.isSet(silentOption)) {
+         logger->setDisabled(true);
+     }
++    outLogFilePath = logFilePath;
++    return enableConsole;
++}
+ 
++static int handleMultiInstanceAndClientMode(SingleApplication *app,
++                                            const QCommandLineParser &parser,
++                                            const QCommandLineOption &execOption,
++                                            const QCommandLineOption &attachOption,
++                                            const QString &logFilePath,
++                                            bool &shouldReturn)
++{
++    shouldReturn = false;
+     // 多开鉴权与客户端模式逻辑
+     bool isClientMode = parser.isSet(execOption) || parser.isSet(attachOption);
+ 
+@@ -708,18 +876,18 @@ int main(int argc, char *argv[])
+     if (app->isRunning() && !isClientMode) {
+         LOG_APP_RUN("⚠ War3Bot 后台服务已在运行，请勿重复启动。");
+         LOG_APP_RUN("提示: 想要发送命令请使用 -x \"命令\"，附着查看日志请使用 -a。");
+-        return 0;
++        { shouldReturn = true; return 0; }
+     }
+     // 场景 B：想用客户端模式发命令，但服务端压根没跑
+     if (!app->isRunning() && isClientMode) {
+         LOG_APP_RUN(QString("❌ 后台服务未运行，无法执行客户端操作。"));
+-        return 1;
++        { shouldReturn = true; return 1; }
+     }
+ 
+     // 场景 C：客户端模式，且服务端存活，处理命令并退出
+     if (isClientMode) {
+         if (parser.isSet(attachOption)) {
+-            return runConsoleClient(logFilePath);
++            { shouldReturn = true; return runConsoleClient(logFilePath); }
+         }
+ 
+         if (parser.isSet(execOption)) {
+@@ -732,107 +900,114 @@ int main(int argc, char *argv[])
+                 socket.waitForBytesWritten(1000);
+                 socket.disconnectFromServer();
+                 LOG_APP_RUN(QString("✅ 命令已发送: %1").arg(cmdToSend));
+-                return 0;
++                { shouldReturn = true; return 0; }
+             } else {
+                 LOG_APP_RUN(QString("❌ IPC连接失败: (%1)").arg(socket.errorString()));
+-                return 1;
++                { shouldReturn = true; return 1; }
+             }
+         }
+     }
++    return 0;
++}
+ 
+-    // 8. 定义 UI 引擎
+-    TestResultsProvider *testResultsProvider = nullptr; // 「测试项目」页；IPC ui testrun 也用它
+ #ifdef Q_OS_WIN
+-    QQmlApplicationEngine engine;
+-    bool isCliMode = parser.isSet(silentOption);
+-
+-    if (!isCliMode) {
+-        engine.rootContext()->setContextProperty("war3bot", war3bot);
+-        engine.rootContext()->setContextProperty("logger", logger);
+-        engine.rootContext()->setContextProperty("matchStats", new MatchStatsProvider(&engine));
+-        engine.rootContext()->setContextProperty("dbAdmin", new DbAdminProvider(&engine));
+-        testResultsProvider = new TestResultsProvider(&engine);
+-        engine.rootContext()->setContextProperty("testResults", testResultsProvider);
+-
+-        const QUrl url(QStringLiteral("qrc:/main.qml"));
+-
+-        QObject::connect(&engine, &QQmlEngine::warnings, [](const QList<QQmlError> &warnings) {
+-            for (const auto &w : warnings) {
+-                fprintf(stderr, "=== QML ERROR: %s ===\n", qPrintable(w.toString()));
+-                fflush(stderr);
+-            }
+-        });
++static int setupQmlUiAndStartupConfirm(SingleApplication *app,
++                                       QQmlApplicationEngine &engine,
++                                       War3Bot *war3bot,
++                                       Logger *logger,
++                                       const QString &configFile,
++                                       bool aiAutoStartSet,
++                                       TestResultsProvider *&testResultsProvider,
++                                       bool &shouldReturn)
++{
++    shouldReturn = false;
++    engine.rootContext()->setContextProperty("war3bot", war3bot);
++    engine.rootContext()->setContextProperty("logger", logger);
++    engine.rootContext()->setContextProperty("matchStats", new MatchStatsProvider(&engine));
++    engine.rootContext()->setContextProperty("dbAdmin", new DbAdminProvider(&engine));
++    testResultsProvider = new TestResultsProvider(&engine);
++    engine.rootContext()->setContextProperty("testResults", testResultsProvider);
++
++    const QUrl url(QStringLiteral("qrc:/main.qml"));
++
++    QObject::connect(&engine, &QQmlEngine::warnings, [](const QList<QQmlError> &warnings) {
++        for (const auto &w : warnings) {
++            fprintf(stderr, "=== QML ERROR: %s ===\n", qPrintable(w.toString()));
++            fflush(stderr);
++        }
++    });
+ 
+-        QObject::connect(&engine, &QQmlApplicationEngine::objectCreated,
+-                         app.data(), [url](QObject *obj, const QUrl &objUrl) {
+-                             if (!obj && url == objUrl) QCoreApplication::exit(-1);
+-                         }, Qt::QueuedConnection);
++    QObject::connect(&engine, &QQmlApplicationEngine::objectCreated,
++                     app, [url](QObject *obj, const QUrl &objUrl) {
++                         if (!obj && url == objUrl) QCoreApplication::exit(-1);
++                     }, Qt::QueuedConnection);
+ 
+-        engine.load(url);
++    engine.load(url);
+ 
+-        if (engine.rootObjects().isEmpty()) {
+-            LOG_ERROR("❌ 无法加载 QML 界面");
+-            return -1;
++    if (engine.rootObjects().isEmpty()) {
++        LOG_ERROR("❌ 无法加载 QML 界面");
++        { shouldReturn = true; return -1; }
++    }
++    QObject *rootObject = engine.rootObjects().constFirst();
++    // AiControl：仅当 ini AutoStart 或命令行 --ai-autostart 时，模拟点击「确认启动」
++    AiControlManager::instance().reloadConfig(configFile);
++    if (aiAutoStartSet)
++        AiControlManager::instance().enableSessionAutoStart(true);
++    const bool autoConfirmStartup =
++        AiControlManager::instance().isEnabled()
++        && AiControlManager::instance().isAutoStart();
++    if (autoConfirmStartup) {
++        QVariant acceptedVar;
++        const auto &aiMgr = AiControlManager::instance();
++        const bool invoked = QMetaObject::invokeMethod(
++            rootObject, "acceptStartupConfigurationFromAi",
++            Qt::DirectConnection,
++            Q_RETURN_ARG(QVariant, acceptedVar),
++            Q_ARG(QVariant, aiMgr.serverName()),
++            Q_ARG(QVariant, aiMgr.listNumber()),
++            Q_ARG(QVariant, aiMgr.displayName()));
++        QCoreApplication::processEvents(QEventLoop::AllEvents, 200);
++        const bool accepted = acceptedVar.toBool();
++        if (!invoked || !accepted
++            || !rootObject->property("startupConfigurationAccepted").toBool()) {
++            LOG_CRITICAL("🤖 [AiControl] 自动确认启动配置失败，无法关闭对话框");
++            { shouldReturn = true; return -1; }
+         }
+-        QObject *rootObject = engine.rootObjects().constFirst();
+-        // AiControl：仅当 ini AutoStart 或命令行 --ai-autostart 时，模拟点击「确认启动」
+-        AiControlManager::instance().reloadConfig(configFile);
+-        if (parser.isSet(aiAutoStartOption))
+-            AiControlManager::instance().enableSessionAutoStart(true);
+-        const bool autoConfirmStartup =
+-            AiControlManager::instance().isEnabled()
+-            && AiControlManager::instance().isAutoStart();
+-        if (autoConfirmStartup) {
+-            QVariant acceptedVar;
+-            const auto &aiMgr = AiControlManager::instance();
+-            const bool invoked = QMetaObject::invokeMethod(
+-                rootObject, "acceptStartupConfigurationFromAi",
+-                Qt::DirectConnection,
+-                Q_RETURN_ARG(QVariant, acceptedVar),
+-                Q_ARG(QVariant, aiMgr.serverName()),
+-                Q_ARG(QVariant, aiMgr.listNumber()),
+-                Q_ARG(QVariant, aiMgr.displayName()));
+-            QCoreApplication::processEvents(QEventLoop::AllEvents, 200);
+-            const bool accepted = acceptedVar.toBool();
+-            if (!invoked || !accepted
+-                || !rootObject->property("startupConfigurationAccepted").toBool()) {
+-                LOG_CRITICAL("🤖 [AiControl] 自动确认启动配置失败，无法关闭对话框");
+-                return -1;
+-            }
+-            LOG_APP_RUN("🤖 [AiControl] AutoStart=true，已模拟点击「确认启动」并关闭对话框");
+-        } else {
+-            QEventLoop startupConfigurationLoop;
+-            const QMetaObject::Connection confirmedConnection =
+-                QObject::connect(rootObject, SIGNAL(startupConfigurationConfirmed()),
+-                                 &startupConfigurationLoop, SLOT(quit()));
+-            const QMetaObject::Connection cancelledConnection =
+-                QObject::connect(rootObject, SIGNAL(startupConfigurationCancelled()),
+-                                 &startupConfigurationLoop, SLOT(quit()));
+-            if (!confirmedConnection || !cancelledConnection) {
+-                LOG_ERROR("无法连接启动配置确认事件，取消启动以避免服务绕过确认");
+-                return -1;
+-            }
+-            startupConfigurationLoop.exec();
+-            if (!rootObject->property("startupConfigurationAccepted").toBool()) {
+-                LOG_APP_RUN("用户取消启动配置确认，程序退出");
+-                return 0;
+-            }
++        LOG_APP_RUN("🤖 [AiControl] AutoStart=true，已模拟点击「确认启动」并关闭对话框");
++    } else {
++        QEventLoop startupConfigurationLoop;
++        const QMetaObject::Connection confirmedConnection =
++            QObject::connect(rootObject, SIGNAL(startupConfigurationConfirmed()),
++                             &startupConfigurationLoop, SLOT(quit()));
++        const QMetaObject::Connection cancelledConnection =
++            QObject::connect(rootObject, SIGNAL(startupConfigurationCancelled()),
++                             &startupConfigurationLoop, SLOT(quit()));
++        if (!confirmedConnection || !cancelledConnection) {
++            LOG_ERROR("无法连接启动配置确认事件，取消启动以避免服务绕过确认");
++            { shouldReturn = true; return -1; }
++        }
++        startupConfigurationLoop.exec();
++        if (!rootObject->property("startupConfigurationAccepted").toBool()) {
++            LOG_APP_RUN("用户取消启动配置确认，程序退出");
++            { shouldReturn = true; return 0; }
+         }
+-        LOG_APP_RUN("✅ QML 界面已加载");
+-        LOG_APP_RUN(QString("🔐 OpenSSL 支持状态: %1 (运行版本: %2)")
+-                        .arg(QSslSocket::supportsSsl() ? "支持" : "不支持")
+-                        .arg(QSslSocket::sslLibraryVersionString()));
+     }
++    LOG_APP_RUN("✅ QML 界面已加载");
++    LOG_APP_RUN(QString("🔐 OpenSSL 支持状态: %1 (运行版本: %2)")
++                    .arg(QSslSocket::supportsSsl() ? "支持" : "不支持")
++                    .arg(QSslSocket::sslLibraryVersionString()));
++    return 0;
++}
+ #endif
+ 
+-    // === 2. 端口检查与清理 ===
+-    quint16 port = parser.value(portOption).toUShort();
+-    if (port == 0) port = Protocol::DEFAULT_BOT_CONTROL_PORT;
+-    int broadcastPort = BotConfig::serverBroadcastPort(configFile);
+-
+-    bool killExisting = parser.isSet(killOption);
+-    bool forceReuse = parser.isSet(forceOption);
+-
++static int preparePortsAndAiControl(const QString &configFile,
++                                    War3Bot *war3bot,
++                                    quint16 &port,
++                                    bool killExisting,
++                                    bool forceReuse,
++                                    bool &shouldReturn)
++{
++    shouldReturn = false;
+     // 仅在明确传入 --kill 时清理控制端口，绝不可强杀 6112 (这是魔兽争霸本地客户端使用的默认端口，且 Bot 仅向其发送广播而非监听)
+     if (killExisting) {
+         killProcessOnPort(port);
+@@ -864,7 +1039,7 @@ int main(int argc, char *argv[])
+                 }
+                 if (!foundPort) {
+                     LOG_CRITICAL("未找到可用端口");
+-                    return -1;
++                    { shouldReturn = true; return -1; }
+                 }
+             }
+         }
+@@ -873,10 +1048,10 @@ int main(int argc, char *argv[])
+     // AI 控制：写入 list_number/display_name/server_name，并把 control_addr 设为本机 IPv4（禁止回环）
+     AiControlManager &aiControl = AiControlManager::instance();
+     aiControl.reloadConfig(configFile);
+-    if (aiControl.isEnabled()) {
++    if (AiControlManager::instance().isEnabled()) {
+         if (!aiControl.prepareEnvironment(configFile)) {
+             LOG_CRITICAL("AiControl 环境准备失败，拒绝以 127.0.0.1 启动本地联调");
+-            return -1;
++            { shouldReturn = true; return -1; }
+         }
+         // prepareEnvironment 可能改写了 control_port / 身份，重新载入
+         war3bot->loadSettingsFromFile(configFile);
+@@ -887,509 +1062,14 @@ int main(int argc, char *argv[])
+ 
+     // 在启动服务前，预先解析地址并写入配置文件（AiControl 已写本机 IPv4 时保持一致）
+     resolveAndSyncControlAddr(configFile);
++    return 0;
++}
+ 
+-    // === 3. 启动核心服务 ===
+-
+-    if (!war3bot->startServer(port, configFile)) {
+-        LOG_CRITICAL("启动 War3Bot 服务器失败");
+-        return -1;
+-    }
+-
+-    if (aiControl.isEnabled()) {
+-        LOG_APP_RUN(QString("✅ [AiControl] War3Bot 服务已自动启动 | %1:%2 | list=%3 | %4")
+-                        .arg(war3bot->controlAddr())
+-                        .arg(war3bot->controlPort())
+-                        .arg(war3bot->listNumber())
+-                        .arg(war3bot->botDisplayName()));
+-    }
+-
+-    LOG_APP_RUN("War3Bot 服务器正在运行。按 Ctrl+C 停止。");
+-    LOG_APP_RUN("=== 服务器启动完成，开始监听 ===");
+-
+-    auto processCommand = [&](QString cmd) {
+-        if (!BotManager::instance()) {
+-            LOG_ERROR("无法获取 BotManager 实例");
+-            return;
+-        }
+-        LOG_APP_RUN(QString("📥 收到指令: %1").arg(cmd));
+-        QStringList parts;
+-        QRegularExpression regex("(\"[^\"]*\"|[^\\s\"]+)");
+-        QRegularExpressionMatchIterator i = regex.globalMatch(cmd);
+-        while (i.hasNext()) {
+-            QString arg = i.next().captured(0);
+-            if (arg.startsWith('"') && arg.endsWith('"') && arg.length() >= 2) {
+-                arg = arg.mid(1, arg.length() - 2);
+-            }
+-            parts.append(arg);
+-        }
+-
+-        if (parts.isEmpty()) return;
+-        QString action = parts[0].toLower();
+-
+-        // 读取配置以判断模式
+-        QString configServer = BotConfig::bnetServer(configFile, QString());
+-        ushort configPort = BotConfig::bnetPort(configFile, Protocol::DEFAULT_BNET_PORT);
+-
+-        if (action == "log") {
+-            QString subOption = (parts.size() > 1) ? parts[1].toLower() : "";
+-
+-            if (subOption == "off" || subOption == "0") {
+-                // 关闭控制台输出 (但文件日志依然会记录)
+-                logger->setLogEnableConsole(false);
+-                // 这句话只能在日志文件里看到
+-                LOG_APP_RUN("控制台日志已暂停 (输入 'log on' 恢复)");
+-                printf("🔇 控制台日志已暂停。现在可以清爽地输入命令了。\n");
+-            }
+-            else if (subOption == "on" || subOption == "1") {
+-                logger->setLogEnableConsole(true);
+-                printf("🔊 控制台日志已恢复。\n");
+-                LOG_APP_RUN("控制台日志已恢复");
+-            }
+-            else {
+-                printf("用法: log [on|off]\n");
+-            }
+-            return; // 处理完直接返回
+-        }
+-        // ---------------------------------------------------------
+-        // 命令: local [on|off] (切换本地局域网模式，自动选用本机局域网 IPv4)
+-        // ---------------------------------------------------------
+-        else if (action == "local" || action == "lan") {
+-            QString subOption = (parts.size() > 1) ? parts[1].toLower() : "";
+-            if (subOption == "on" || subOption == "1" || subOption == "true") {
+-                AiControlManager::instance().enableSessionLocalMode(true);
+-                war3bot->switchLocalMode(true);
+-                LOG_APP_RUN(QString("🏠 [本地局域网模式] 已开启 | control_addr=%1").arg(war3bot->controlAddr()));
+-            } else if (subOption == "off" || subOption == "0" || subOption == "false") {
+-                AiControlManager::instance().enableSessionLocalMode(false);
+-                war3bot->switchLocalMode(false);
+-                LOG_APP_RUN(QString("🌐 [本地局域网模式] 已关闭（公网模式） | control_addr=%1").arg(war3bot->controlAddr()));
+-            } else if (subOption.isEmpty() || subOption == "status") {
+-                LOG_APP_RUN(QString("ℹ [本地局域网模式] is_local=%1 | control_addr=%2")
+-                                .arg(war3bot->isLocal() ? "true" : "false", war3bot->controlAddr()));
+-            } else {
+-                LOG_WARNING("用法: local [on|off|status]");
+-            }
+-            return;
+-        }
+-        // ---------------------------------------------------------
+-        // 命令: connect [用户名] [密码] [地址] [端口]
+-        // ---------------------------------------------------------
+-        else if (action == "connect") {
+-            QString user   = (parts.size() > 1) ? parts[1] : "";
+-            QString pass   = (parts.size() > 2) ? parts[2] : "";
+-            QString server = (parts.size() > 3) ? parts[3] : configServer;
+-            ushort port    = (parts.size() > 4) ? parts[4].toInt() : configPort;
+-
+-            // 1. 如果没指定用户，全部上线
+-            if (user.isEmpty()) {
+-                LOG_APP_RUN("🤖 执行批量上线 (加载配置数量的机器人)...");
+-                BotManager::instance()->connectAllBotsToHost();
+-            }
+-            // 2. 指定用户上线
+-            else {
+-                const auto &bots = BotManager::instance()->getAllBots();
+-                bool found = false;
+-                for (const QPointer<Bot> &bot : bots) {
+-                    if (!bot || !bot->client) continue;
+-                    // 不区分大小写比较
+-                    if (bot->userName.compare(user, Qt::CaseInsensitive) == 0) {
+-                        found = true;
+-                        const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
+-                        if (m.bnetConnected) {
+-                            LOG_WARNING(QString("⚠ 机器人 %1 已经在线 (状态: %2)，请先执行 stop 断开").arg(user).arg((int)m.state));
+-                            break;
+-                        }
+-
+-                        LOG_APP_RUN(QString("🤖 [Bot-%1] 正在连接: %2 -> %3:%4")
+-                                        .arg(bot->id).arg(bot->userName).arg(server, port));
+-
+-                        QString targetServer = server.isEmpty() ? "127.0.0.1" : server;
+-                        quint16 targetPort = (port == 0) ? Protocol::DEFAULT_BNET_PORT : port;
+-
+-                        QPointer<Bot> safeBot(bot);
+-                        QMetaObject::invokeMethod(bot, [safeBot, pass, targetServer, targetPort]() {
+-                            if (!safeBot) return;
+-                            const QString effectivePass = pass.isEmpty() ? safeBot->passWord : pass;
+-                            if (safeBot->client) {
+-                                safeBot->client->setCredentials(safeBot->userName, effectivePass, Protocol_SRP_0x53);
+-                                safeBot->client->connectToHost(targetServer, targetPort);
+-                            }
+-                        }, Qt::QueuedConnection);
+-                        break;
+-                    }
+-                }
+-                if (!found) {
+-                    LOG_WARNING(QString("❌ 未找到指定的机器人: %1 (请检查是否已通过 startAllBots 加载)").arg(user));
+-                }
+-            }
+-        }
+-        // ---------------------------------------------------------
+-        // 命令: create <游戏模式> <游戏名称> [虚拟房主名]
+-        // ---------------------------------------------------------
+-        else if (action == "create") {
+-            if (parts.size() < 2) {
+-                LOG_WARNING("用法: create <游戏名称> <游戏名称> [虚拟房主名]");
+-                return;
+-            }
+-            QString gameMode = parts[1];
+-            QString roomName = parts[2];
+-            QString hostName = (parts.size() > 2) ? parts[3] : "Admin";
+-            QString consoleClientId = "CONSOLE_" + QString::number(QDateTime::currentMSecsSinceEpoch());
+-
+-            // createGame 内部会自动处理寻找空闲Bot或扩容a
+-            bool isSolo = false;
+-            bool scheduled = BotManager::instance()->selectBotAndCreateGame(consoleClientId, hostName, roomName, gameMode, From_Client, isSolo);
+-
+-            if (scheduled) {
+-                LOG_APP_RUN(QString("✅ 任务已提交: 房主[%1] 房间[%2]").arg(hostName, roomName));
+-            } else {
+-                LOG_WARNING("❌ 创建请求被拒绝: 资源耗尽或冷却中");
+-            }
+-        }
+-        // ---------------------------------------------------------
+-        // 命令: cancel [Bot账号]
+-        // ---------------------------------------------------------
+-        else if (action == "cancel") {
+-            QString targetUser = (parts.size() > 1) ? parts[1] : "";
+-            const auto &bots = BotManager::instance()->getAllBots();
+-            int count = 0;
+-
+-            // 批量/单个 处理逻辑合并
+-            for (const QPointer<Bot> &bot : bots) {
+-                if (!bot || !bot->client) continue;
+-
+-                // 筛选条件：不为空闲 && 不为断开 && (目标为空 OR 名字匹配)
+-                bool isTarget = targetUser.isEmpty() || (bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0);
+-
+-                const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
+-                if (isTarget && m.state != BotState::Idle && m.state != BotState::Disconnected) {
+-                    QMetaObject::invokeMethod(bot, [bot]() {
+-                        if (bot) {
+-                            bot->resetGame(false, "Cancel Command");
+-                        }
+-                    }, Qt::QueuedConnection);
+-                    count++;
+-                    LOG_APP_RUN(QString("✅ 已投递重置任务: Bot-%1 (%2) 的房间").arg(bot->id).arg(bot->userName));
+-
+-                    // 如果指定了单个目标，处理完直接退出循环
+-                    if (!targetUser.isEmpty()) break;
+-                }
+-            }
+-
+-            if (count == 0) {
+-                LOG_WARNING(targetUser.isEmpty() ? "没有需要重置的房间。" : QString("未找到正在游戏的机器人: %1").arg(targetUser));
+-            } else {
+-                if (targetUser.isEmpty()) LOG_APP_RUN(QString("已批量重置 %1 个房间。").arg(count));
+-            }
+-        }
+-        // ---------------------------------------------------------
+-        // 命令: stop [Bot账号] (停止广播)
+-        // ---------------------------------------------------------
+-        else if (action == "stop") {
+-            QString targetUser = (parts.size() > 1) ? parts[1] : "";
+-            const auto &bots = BotManager::instance()->getAllBots();
+-            int count = 0;
+-
+-            if (targetUser.isEmpty()) {
+-                LOG_APP_RUN("🛑 正在停止 [所有] 机器人的广播...");
+-                for (const QPointer<Bot> &bot : bots) {
+-                    if (bot && bot->client) {
+-                        QPointer<Client> safeClient(bot->client);
+-                        QMetaObject::invokeMethod(bot->client, [safeClient]() {
+-                            if (safeClient) {
+-                                safeClient->cancelGame();
+-                            }
+-                        }, Qt::QueuedConnection);
+-                        count++;
+-                    }
+-                }
+-                LOG_APP_RUN(QString("已停止 %1 个机器人的广播").arg(count));
+-            } else {
+-                bool found = false;
+-                for (const QPointer<Bot> &bot : bots) {
+-                    if (bot && bot->client && BotManager::instance()->mirrorForBot(bot).bnetConnected) {
+-                        if (bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0) {
+-                            QPointer<Client> safeClient(bot->client);
+-                            QMetaObject::invokeMethod(bot->client, [safeClient]() {
+-                                if (safeClient) {
+-                                    safeClient->cancelGame();
+-                                }
+-                            }, Qt::QueuedConnection);
+-                            LOG_APP_RUN(QString("✅ 已停止 Bot-%1 (%2) 的广播").arg(bot->id).arg(bot->userName));
+-                            found = true;
+-                            break;
+-                        }
+-                    }
+-                }
+-                if (!found) LOG_WARNING(QString("未找到指定的在线机器人: %1").arg(targetUser));
+-            }
+-        }
+-        // ---------------------------------------------------------
+-        // 命令: launch <Bot账号> (强制唤起全员魔兽进程，不开始)
+-        // ---------------------------------------------------------
+-        else if (action == "launch") {
+-            QString targetUser = (parts.size() > 1) ? parts[1] : "";
+-            if (targetUser.isEmpty()) {
+-                LOG_WARNING("用法: launch <Bot账号>");
+-                return;
+-            }
+-
+-            const auto &bots = BotManager::instance()->getAllBots();
+-            bool found = false;
+-            for (const QPointer<Bot> &bot : bots) {
+-                if (bot && bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0) {
+-                    found = true;
+-
+-                    if (BotManager::instance()->mirrorForBot(bot).state == BotState::Disconnected) {
+-                        LOG_ERROR(QString("❌ 机器人 %1 处于断开状态").arg(targetUser));
+-                        break;
+-                    }
+-
+-                    LOG_APP_RUN(QString("📬 [指令委派] 正在请求 Bot-%1 处理服务端 Launch 任务").arg(bot->id));
+-
+-                    // QMetaObject::invokeMethod(bot->client, "startLaunch", Qt::QueuedConnection);
+-                    break;
+-                }
+-            }
+-            if (!found) LOG_WARNING(QString("❌ 未找到机器人: %1").arg(targetUser));
+-        }
+-        // ---------------------------------------------------------
+-        // 命令: start <Bot账号> (强制执行逻辑开局)
+-        // ---------------------------------------------------------
+-        else if (action == "start") {
+-            QString targetUser = (parts.size() > 1) ? parts[1] : "";
+-            if (targetUser.isEmpty()) {
+-                LOG_WARNING("用法: start <Bot账号>");
+-                return;
+-            }
+-
+-            const auto &bots = BotManager::instance()->getAllBots();
+-            bool found = false;
+-            for (const QPointer<Bot> &bot : bots) {
+-                if (bot && bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0) {
+-                    found = true;
+-                    const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
+-                    if (!bot->client || !m.bnetConnected) {
+-                        LOG_ERROR(QString("❌ 机器人 %1 未连接").arg(targetUser));
+-                        break;
+-                    }
+-
+-                    if (m.state == BotState::Idle) {
+-                        LOG_ERROR("❌ 机器人处于空闲状态，请先 create 房间");
+-                        break;
+-                    }
+-
+-                    LOG_APP_RUN(QString("⚔ [服务端指令] 正在向 Bot-%1 (%2) 投递异步强制开局指令...").arg(bot->id).arg(targetUser));
+-
+-                    // E-20：禁止在控制台线程直接修改 bot->state 或跨线程调用 bot->client->startGame()，
+-                    // 统一投递回 BotManager 线程经由标准 startGame 信号流执行（房间字段从主线程 BotMirror 读取）
+-                    QMetaObject::invokeMethod(BotManager::instance(), [bot]() {
+-                        if (!bot || !bot->client || !BotManager::instance()) {
+-                            return;
+-                        }
+-                        const BotManager::BotMirror cur = BotManager::instance()->mirrorForBot(bot);
+-                        const QString ownerCid = cur.ownerClientId;
+-                        const QString hostName = cur.hostName;
+-                        const QString roomName = cur.roomName;
+-                        BotManager::dispatchToClient(bot->client, [ownerCid, hostName, roomName](Client *c) {
+-                            c->onClientStartGame(ownerCid, hostName, roomName, true);
+-                        });
+-                    }, Qt::QueuedConnection);
+-                    break;
+-                }
+-            }
+-            if (!found) LOG_WARNING(QString("❌ 未找到机器人: %1").arg(targetUser));
+-        }
+-        // ===== 自动化测试命令（与界面按钮走同一入口）=====
+-        else if (action == "botlogin" || action == "botlogout") {
+-            // botlogin <账号>：等同机器人库里的「登录」按钮（War3Bot::connectBot，会解除手动下线 / 隔离）
+-            // botlogout <账号>：等同「下线」按钮（War3Bot::disconnectBot，记为手动下线）
+-            QString targetUser = (parts.size() > 1) ? parts[1] : "";
+-            if (targetUser.isEmpty()) {
+-                LOG_WARNING(QString("用法: %1 <Bot账号>").arg(action));
+-                return;
+-            }
+-            if (action == "botlogout") {
+-                LOG_APP_RUN(QString("🧪 [测试命令] botlogout %1").arg(targetUser));
+-                war3bot->disconnectBot(targetUser);
+-                return;
+-            }
+-            QString pass;
+-            for (const QPointer<Bot> &bot : BotManager::instance()->getAllBots()) {
+-                if (bot && bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0) {
+-                    pass = bot->passWord;
+-                    break;
+-                }
+-            }
+-            // 不在运行池里：与机器人库「登录」按钮一样，用列表里的密码（connectBot 会动态扩容）
+-            if (pass.isEmpty() && war3bot->botListModel())
+-                pass = war3bot->botListModel()->passwordFor(targetUser);
+-            if (pass.isEmpty()) {
+-                LOG_WARNING(QString("❌ [测试命令] 池中没有机器人 %1，botlogin 只用于已有机器人").arg(targetUser));
+-                return;
+-            }
+-            LOG_APP_RUN(QString("🧪 [测试命令] botlogin %1").arg(targetUser));
+-            war3bot->connectBot(targetUser, pass);
+-        }
+-        else if (action == "reconnectdropped") {
+-            // 等同掉线弹窗里的「立即重连掉线的 N 台」
+-            const int n = war3bot->reconnectAllOfflineBots();
+-            LOG_APP_RUN(QString("🧪 [测试命令] reconnectdropped -> 已发起 %1 台").arg(n));
+-        }
+-        else if (action == "service") {
+-            // service stop：等同「停止服务」倒计时结束（BotManager::cleanup + 停网络服务），不走 60 秒倒计时
+-            // service start：等同「启动服务」（重新 initializeBots，Bot id 从 1 重新计数）
+-            const QString sub = (parts.size() > 1) ? parts[1].toLower() : "";
+-            if (sub == "stop") {
+-                LOG_APP_RUN("🧪 [测试命令] service stop");
+-                war3bot->stopServer();
+-            } else if (sub == "start") {
+-                LOG_APP_RUN("🧪 [测试命令] service start");
+-                war3bot->startServer();
+-            } else {
+-                LOG_WARNING("用法: service stop|start");
+-            }
+-        }
+-        else if (action == "poolstatus") {
+-            BotManager::instance()->logPoolStatus();
+-        }
+-        else if (action == "mirrordump") {
+-            BotManager::instance()->logMirrorStatus();
+-        }
+-        else if (action == "roomport") {
+-            // roomport <房名>：从主线程 BotMirror 查房间的 W3GS 监听端口（测试用，供假玩家 w3gs join）
+-            // 结果写日志：🧪 [ROOMPORT] <房名> -> port=<端口> bot=<id>；找不到时 port=0
+-            const QString targetRoom = cmd.section(' ', 1).trimmed().remove('"');
+-            quint16 foundPort = 0;
+-            quint32 foundBot = 0;
+-            for (const QPointer<Bot> &bot : BotManager::instance()->getAllBots()) {
+-                if (!bot) continue;
+-                const BotManager::BotMirror *m = BotManager::instance()->findBotMirror(bot->id);
+-                if (m && !targetRoom.isEmpty() && m->roomName.compare(targetRoom, Qt::CaseInsensitive) == 0) {
+-                    foundPort = m->listenPort;
+-                    foundBot = bot->id;
+-                    break;
+-                }
+-            }
+-            LOG_APP_RUN(QString("🧪 [ROOMPORT] %1 -> port=%2 bot=%3").arg(targetRoom).arg(foundPort).arg(foundBot));
+-        }
+-        else if (action == "debugmode") {
+-            // debugmode on|off|reset：运行时临时切换调试模式（不写 war3bot.ini；reset = 恢复配置里的值）。
+-            // 测试用：调试模式下非房主自动准备、不能 /unready，Test-ReadyColor.ps1 要先关掉才能看到红色
+-            const QString sub = cmd.section(' ', 1).trimmed().toLower();
+-            BotManager *bm = BotManager::instance();
+-            if (sub == "on" || sub == "off") {
+-                bm->setRunningDebugModeForTest(sub == "on");
+-            } else if (sub == "reset") {
+-                bm->setRunningDebugModeForTest(bm->configuredDebugMode());
+-            } else {
+-                LOG_WARNING("用法: debugmode on|off|reset");
+-            }
+-            LOG_APP_RUN(QString("🧪 [DEBUGMODE] now=%1 configured=%2")
+-                            .arg(bm->isRunningDebugMode() ? "on" : "off", bm->configuredDebugMode() ? "on" : "off"));
+-        }
+-        else if (action == "failnextcreate") {
+-            // failnextcreate：下一次真实建房模拟 bnetd 返回「房名已存在」（一次性，测试用）
+-            Bot::s_testFailNextCreate.store(true);
+-            LOG_APP_RUN("🧪 [故障注入] 已置位：下一次建房将模拟 bnetd 拒绝（房名已存在）");
+-        }
+-        else if (action == "ui") {
+-            // ui front|max|normal|min       主窗口置前 / 最大化 / 还原 / 最小化
+-            // ui tab <序号|名称>            切换主界面 Tab（0 实时概览 … 7 测试项目，8 运行日志，也可写中文名或 overview/bots/ports/settings/games/stats/db/tests/logs）
+-            // ui screenshot [路径]          抓取主窗口画面存 PNG（结果写入日志：🧪 [UI] screenshot -> OK <路径>）
+-            // ui hover <x> <y>              向主窗口发一次鼠标移动（坐标同截图像素），用于检查悬停提示
+-            // ui click <x> <y>              向主窗口发一次左键单击（坐标同截图像素），用于自动化点按钮
+-            // ui testrun <项目> / ui teststop  同「测试项目」页的「运行测试」/「停止」（项目 = test 目录下脚本名，如 Check-ProtocolSync）
+-            // ui testpause <项目> / ui testresume <项目> / ui teststop [项目] / ui testdelete <项目> / ui teststate
+-            //                                同「测试项目」页每个项目的暂停 / 继续 / 停止（排队中的移出队列）/ 删除结果；teststate 列出运行与排队
+-            const QString sub = (parts.size() > 1) ? parts[1].toLower() : "";
+-            const QString arg = (parts.size() > 2) ? parts.mid(2).join(' ') : "";
+-            QString result;
+-            if (sub == "tab") {
+-                if (arg.isEmpty()) {
+-                    result = "ERR usage: ui tab <index|name>";
+-                } else {
+-                    emit war3bot->uiTabRequested(arg);
+-                    result = QString("OK tab=%1").arg(arg);
+-                }
+-            } else if (sub == "screenshot" || sub == "shot") {
+-                result = UiRemoteOps::screenshot(arg, "war3bot");
+-            } else if (sub == "hover" || sub == "click") {
+-                const QStringList xy = arg.split(' ', Qt::SkipEmptyParts);
+-                bool okX = false, okY = false;
+-                const int hx = xy.value(0).toInt(&okX);
+-                const int hy = xy.value(1).toInt(&okY);
+-                if (!okX || !okY)
+-                    result = QString("ERR usage: ui %1 <x> <y>").arg(sub);
+-                else
+-                    result = sub == "hover" ? UiRemoteOps::hover(hx, hy) : UiRemoteOps::click(hx, hy);
+-            } else if (sub == "testrun") {
+-                if (!testResultsProvider)
+-                    result = "ERR no UI";
+-                else if (arg.isEmpty())
+-                    result = "ERR usage: ui testrun <suite>";
+-                else if (testResultsProvider->runProject(arg))
+-                    result = QString("OK %1=%2").arg(testResultsProvider->runState(arg), arg);
+-                else
+-                    result = QString("ERR already %1 or no script %2.ps1").arg(testResultsProvider->runState(arg), arg);
+-            } else if (sub == "teststop") {
+-                if (!testResultsProvider) {
+-                    result = "ERR no UI";
+-                } else if (arg.isEmpty()) {
+-                    testResultsProvider->stopRun();
+-                    result = "OK";
+-                } else {
+-                    result = testResultsProvider->stopTest(arg) ? QString("OK stopped=%1").arg(arg)
+-                                                                : QString("ERR not running or queued: %1").arg(arg);
+-                }
+-            } else if (sub == "testpause" || sub == "testresume") {
+-                const bool pause = sub == "testpause";
+-                if (!testResultsProvider)
+-                    result = "ERR no UI";
+-                else if (arg.isEmpty())
+-                    result = QString("ERR usage: ui %1 <suite>").arg(sub);
+-                else if (pause ? testResultsProvider->pauseTest(arg) : testResultsProvider->resumeTest(arg))
+-                    result = QString("OK %1=%2").arg(pause ? "paused" : "resumed", arg);
+-                else
+-                    result = QString("ERR %1 state=%2").arg(arg, testResultsProvider->runState(arg));
+-            } else if (sub == "testdelete") {
+-                if (!testResultsProvider)
+-                    result = "ERR no UI";
+-                else if (arg.isEmpty())
+-                    result = "ERR usage: ui testdelete <suite>";
+-                else if (testResultsProvider->deleteResults(arg))
+-                    result = QString("OK deleted=%1").arg(arg);
+-                else
+-                    result = QString("ERR nothing to delete or busy: %1 state=%2").arg(arg, testResultsProvider->runState(arg));
+-            } else if (sub == "teststate") {
+-                result = testResultsProvider ? "OK " + testResultsProvider->describeRuns() : "ERR no UI";
+-            } else if (sub == "inipath") {
+-                result = QStringLiteral("OK ") + BotConfig::iniPath();
+-            } else if (sub == "configcheck") {
+-                result = QStringLiteral("OK ") + BotConfig::dumpEffectiveConfig();
+-            } else if (!sub.isEmpty()) {
+-                result = UiRemoteOps::windowAction(sub);
+-            } else {
+-                result = "ERR usage: ui front|max|normal|min | ui tab <index|name> | ui screenshot [path] | ui hover|click <x> <y> | ui testrun <suite> | ui testpause|testresume|teststop|testdelete <suite> | ui teststate | ui inipath | ui configcheck";
+-            }
+-            LOG_APP_RUN(QString("🧪 [UI] %1 -> %2").arg(cmd, result));
+-        }
+-        else {
+-            LOG_APP_RUN("未知命令。可用命令: log, local, connect, create, cancel, stop, start, launch, botlogin, botlogout, reconnectdropped, service, poolstatus, mirrordump, roomport, failnextcreate, ui");
+-        }
+-    };
+-
+-    // === 4. 控制台命令处理 ===
+-    Command *command = nullptr;
+-    if (enableConsole) {
+-        command = new Command(app.data());
+-        QObject::connect(command, &Command::inputReceived, app.data(), processCommand);
+-        command->start();
+-        LOG_APP_RUN("✅ 控制台命令监听已启动");
+-    }
+-
++static QLocalServer *startIpcCommandServer(SingleApplication *app,
++                                           const std::function<void(QString)> &processCommand)
++{
+     // === 5. 启动 IPC 本地服务器 ===
+-    QLocalServer *ipcServer = new QLocalServer(app.data());
++    QLocalServer *ipcServer = new QLocalServer(app);
+     QLocalServer::removeServer(IPC_SERVER_NAME);
+ 
+     if (ipcServer->listen(IPC_SERVER_NAME)) {
+@@ -1414,7 +1094,7 @@ int main(int argc, char *argv[])
+         }
+ #endif
+ 
+-        QObject::connect(ipcServer, &QLocalServer::newConnection, app.data(), [ipcServer, processCommand]() {
++        QObject::connect(ipcServer, &QLocalServer::newConnection, app, [ipcServer, processCommand]() {
+             QLocalSocket *clientConnection = ipcServer->nextPendingConnection();
+             if (!clientConnection) return;
+             QObject::connect(clientConnection, &QLocalSocket::readyRead, [clientConnection, processCommand]() {
+@@ -1437,7 +1117,11 @@ int main(int argc, char *argv[])
+     } else {
+         LOG_ERROR(QString("❌ IPC 服务启动失败: %1").arg(ipcServer->errorString()));
+     }
++    return ipcServer;
++}
+ 
++static QTimer *startStatusReportTimer(SingleApplication *app, War3Bot *war3bot)
++{
+     // === 6. 定时状态报告 ===
+     auto formatDuration = [](qint64 totalSeconds) -> QString {
+         if (totalSeconds < 0) return "0s";
+@@ -1454,10 +1138,10 @@ int main(int argc, char *argv[])
+         return res.trimmed();
+     };
+ 
+-    QTimer *statusTimer = new QTimer(app.data());
++    QTimer *statusTimer = new QTimer(app);
+     QDateTime startTime = QDateTime::currentDateTime();
+ 
+-    QObject::connect(statusTimer, &QTimer::timeout, app.data(), [startTime, war3bot, formatDuration]() {
++    QObject::connect(statusTimer, &QTimer::timeout, app, [startTime, war3bot, formatDuration]() {
+         if (!BotManager::instance()) return;
+ 
+         qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+@@ -1537,21 +1221,5 @@ int main(int argc, char *argv[])
+ 
+     // 设置间隔为 30 秒 (30000 毫秒)
+     statusTimer->start(30000);
+-
+-    // === 6. 退出清理 ===
+-    QObject::connect(app.data(), &SingleApplication::aboutToQuit, war3bot, [war3bot]() {
+-        LOG_APP_RUN("正在关闭 War3Bot 服务器...");
+-        war3bot->stopServer();
+-    });
+-
+-    int result = SingleApplication::exec();
+-    // N-2：在 Logger 析构前恢复旧 Qt 消息钩子，避免退出期 qWarning 访问已析构对象
+-    qInstallMessageHandler(s_prevQtMessageHandler);
+-    Logger::destroyInstance();
+-
+-#ifdef HAS_GUI_SUPPORT
+-    if(mainWindow) delete mainWindow;
+-#endif
+-
+-    return result;
++    return statusTimer;
+ }
+diff --git a/src/main_commands.cpp b/src/main_commands.cpp
+new file mode 100644
+index 0000000..ca34a9c
+--- /dev/null
++++ b/src/main_commands.cpp
+@@ -0,0 +1,499 @@
++#include "main_commands.h"
++
++#include "bot.h"
++#include "client.h"
++#include "logger.h"
++#include "war3bot.h"
++#include "protocol.h"
++#include "botconfig.h"
++#include "botmanager.h"
++#include "uiremoteops.h"
++#include "botlistmodel.h"
++#include "aicontrolmanager.h"
++#include "testresultsprovider.h"
++
++#include <QDateTime>
++#include <QMetaObject>
++#include <QPointer>
++#include <QRegularExpression>
++#include <QStringList>
++#include <cstdio>
++
++void processMainCommand(const MainCommandContext &ctx, QString cmd)
++{
++    const QString &configFile = ctx.configFile;
++    Logger *logger = ctx.logger;
++    War3Bot *war3bot = ctx.war3bot;
++    TestResultsProvider *testResultsProvider = ctx.testResultsProvider;
++
++    if (!BotManager::instance()) {
++        LOG_ERROR("无法获取 BotManager 实例");
++        return;
++    }
++    LOG_APP_RUN(QString("📥 收到指令: %1").arg(cmd));
++    QStringList parts;
++    QRegularExpression regex("(\"[^\"]*\"|[^\\s\"]+)");
++    QRegularExpressionMatchIterator i = regex.globalMatch(cmd);
++    while (i.hasNext()) {
++        QString arg = i.next().captured(0);
++        if (arg.startsWith('"') && arg.endsWith('"') && arg.length() >= 2) {
++            arg = arg.mid(1, arg.length() - 2);
++        }
++        parts.append(arg);
++    }
++
++    if (parts.isEmpty()) return;
++    QString action = parts[0].toLower();
++
++    // 读取配置以判断模式
++    QString configServer = BotConfig::bnetServer(configFile, QString());
++    ushort configPort = BotConfig::bnetPort(configFile, Protocol::DEFAULT_BNET_PORT);
++
++    if (action == "log") {
++        QString subOption = (parts.size() > 1) ? parts[1].toLower() : "";
++
++        if (subOption == "off" || subOption == "0") {
++            // 关闭控制台输出 (但文件日志依然会记录)
++            logger->setLogEnableConsole(false);
++            // 这句话只能在日志文件里看到
++            LOG_APP_RUN("控制台日志已暂停 (输入 'log on' 恢复)");
++            printf("🔇 控制台日志已暂停。现在可以清爽地输入命令了。\n");
++        }
++        else if (subOption == "on" || subOption == "1") {
++            logger->setLogEnableConsole(true);
++            printf("🔊 控制台日志已恢复。\n");
++            LOG_APP_RUN("控制台日志已恢复");
++        }
++        else {
++            printf("用法: log [on|off]\n");
++        }
++        return; // 处理完直接返回
++    }
++    // ---------------------------------------------------------
++    // 命令: local [on|off] (切换本地局域网模式，自动选用本机局域网 IPv4)
++    // ---------------------------------------------------------
++    else if (action == "local" || action == "lan") {
++        QString subOption = (parts.size() > 1) ? parts[1].toLower() : "";
++        if (subOption == "on" || subOption == "1" || subOption == "true") {
++            AiControlManager::instance().enableSessionLocalMode(true);
++            war3bot->switchLocalMode(true);
++            LOG_APP_RUN(QString("🏠 [本地局域网模式] 已开启 | control_addr=%1").arg(war3bot->controlAddr()));
++        } else if (subOption == "off" || subOption == "0" || subOption == "false") {
++            AiControlManager::instance().enableSessionLocalMode(false);
++            war3bot->switchLocalMode(false);
++            LOG_APP_RUN(QString("🌐 [本地局域网模式] 已关闭（公网模式） | control_addr=%1").arg(war3bot->controlAddr()));
++        } else if (subOption.isEmpty() || subOption == "status") {
++            LOG_APP_RUN(QString("ℹ [本地局域网模式] is_local=%1 | control_addr=%2")
++                            .arg(war3bot->isLocal() ? "true" : "false", war3bot->controlAddr()));
++        } else {
++            LOG_WARNING("用法: local [on|off|status]");
++        }
++        return;
++    }
++    // ---------------------------------------------------------
++    // 命令: connect [用户名] [密码] [地址] [端口]
++    // ---------------------------------------------------------
++    else if (action == "connect") {
++        QString user   = (parts.size() > 1) ? parts[1] : "";
++        QString pass   = (parts.size() > 2) ? parts[2] : "";
++        QString server = (parts.size() > 3) ? parts[3] : configServer;
++        ushort port    = (parts.size() > 4) ? parts[4].toInt() : configPort;
++
++        // 1. 如果没指定用户，全部上线
++        if (user.isEmpty()) {
++            LOG_APP_RUN("🤖 执行批量上线 (加载配置数量的机器人)...");
++            BotManager::instance()->connectAllBotsToHost();
++        }
++        // 2. 指定用户上线
++        else {
++            const auto &bots = BotManager::instance()->getAllBots();
++            bool found = false;
++            for (const QPointer<Bot> &bot : bots) {
++                if (!bot || !bot->client) continue;
++                // 不区分大小写比较
++                if (bot->userName.compare(user, Qt::CaseInsensitive) == 0) {
++                    found = true;
++                    const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
++                    if (m.bnetConnected) {
++                        LOG_WARNING(QString("⚠ 机器人 %1 已经在线 (状态: %2)，请先执行 stop 断开").arg(user).arg((int)m.state));
++                        break;
++                    }
++
++                    LOG_APP_RUN(QString("🤖 [Bot-%1] 正在连接: %2 -> %3:%4")
++                                    .arg(bot->id).arg(bot->userName).arg(server, port));
++
++                    QString targetServer = server.isEmpty() ? "127.0.0.1" : server;
++                    quint16 targetPort = (port == 0) ? Protocol::DEFAULT_BNET_PORT : port;
++
++                    QPointer<Bot> safeBot(bot);
++                    QMetaObject::invokeMethod(bot, [safeBot, pass, targetServer, targetPort]() {
++                        if (!safeBot) return;
++                        const QString effectivePass = pass.isEmpty() ? safeBot->passWord : pass;
++                        if (safeBot->client) {
++                            safeBot->client->setCredentials(safeBot->userName, effectivePass, Protocol_SRP_0x53);
++                            safeBot->client->connectToHost(targetServer, targetPort);
++                        }
++                    }, Qt::QueuedConnection);
++                    break;
++                }
++            }
++            if (!found) {
++                LOG_WARNING(QString("❌ 未找到指定的机器人: %1 (请检查是否已通过 startAllBots 加载)").arg(user));
++            }
++        }
++    }
++    // ---------------------------------------------------------
++    // 命令: create <游戏模式> <游戏名称> [虚拟房主名]
++    // ---------------------------------------------------------
++    else if (action == "create") {
++        if (parts.size() < 2) {
++            LOG_WARNING("用法: create <游戏名称> <游戏名称> [虚拟房主名]");
++            return;
++        }
++        QString gameMode = parts[1];
++        QString roomName = parts[2];
++        QString hostName = (parts.size() > 2) ? parts[3] : "Admin";
++        QString consoleClientId = "CONSOLE_" + QString::number(QDateTime::currentMSecsSinceEpoch());
++
++        // createGame 内部会自动处理寻找空闲Bot或扩容a
++        bool isSolo = false;
++        bool scheduled = BotManager::instance()->selectBotAndCreateGame(consoleClientId, hostName, roomName, gameMode, From_Client, isSolo);
++
++        if (scheduled) {
++            LOG_APP_RUN(QString("✅ 任务已提交: 房主[%1] 房间[%2]").arg(hostName, roomName));
++        } else {
++            LOG_WARNING("❌ 创建请求被拒绝: 资源耗尽或冷却中");
++        }
++    }
++    // ---------------------------------------------------------
++    // 命令: cancel [Bot账号]
++    // ---------------------------------------------------------
++    else if (action == "cancel") {
++        QString targetUser = (parts.size() > 1) ? parts[1] : "";
++        const auto &bots = BotManager::instance()->getAllBots();
++        int count = 0;
++
++        // 批量/单个 处理逻辑合并
++        for (const QPointer<Bot> &bot : bots) {
++            if (!bot || !bot->client) continue;
++
++            // 筛选条件：不为空闲 && 不为断开 && (目标为空 OR 名字匹配)
++            bool isTarget = targetUser.isEmpty() || (bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0);
++
++            const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
++            if (isTarget && m.state != BotState::Idle && m.state != BotState::Disconnected) {
++                QMetaObject::invokeMethod(bot, [bot]() {
++                    if (bot) {
++                        bot->resetGame(false, "Cancel Command");
++                    }
++                }, Qt::QueuedConnection);
++                count++;
++                LOG_APP_RUN(QString("✅ 已投递重置任务: Bot-%1 (%2) 的房间").arg(bot->id).arg(bot->userName));
++
++                // 如果指定了单个目标，处理完直接退出循环
++                if (!targetUser.isEmpty()) break;
++            }
++        }
++
++        if (count == 0) {
++            LOG_WARNING(targetUser.isEmpty() ? "没有需要重置的房间。" : QString("未找到正在游戏的机器人: %1").arg(targetUser));
++        } else {
++            if (targetUser.isEmpty()) LOG_APP_RUN(QString("已批量重置 %1 个房间。").arg(count));
++        }
++    }
++    // ---------------------------------------------------------
++    // 命令: stop [Bot账号] (停止广播)
++    // ---------------------------------------------------------
++    else if (action == "stop") {
++        QString targetUser = (parts.size() > 1) ? parts[1] : "";
++        const auto &bots = BotManager::instance()->getAllBots();
++        int count = 0;
++
++        if (targetUser.isEmpty()) {
++            LOG_APP_RUN("🛑 正在停止 [所有] 机器人的广播...");
++            for (const QPointer<Bot> &bot : bots) {
++                if (bot && bot->client) {
++                    QPointer<Client> safeClient(bot->client);
++                    QMetaObject::invokeMethod(bot->client, [safeClient]() {
++                        if (safeClient) {
++                            safeClient->cancelGame();
++                        }
++                    }, Qt::QueuedConnection);
++                    count++;
++                }
++            }
++            LOG_APP_RUN(QString("已停止 %1 个机器人的广播").arg(count));
++        } else {
++            bool found = false;
++            for (const QPointer<Bot> &bot : bots) {
++                if (bot && bot->client && BotManager::instance()->mirrorForBot(bot).bnetConnected) {
++                    if (bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0) {
++                        QPointer<Client> safeClient(bot->client);
++                        QMetaObject::invokeMethod(bot->client, [safeClient]() {
++                            if (safeClient) {
++                                safeClient->cancelGame();
++                            }
++                        }, Qt::QueuedConnection);
++                        LOG_APP_RUN(QString("✅ 已停止 Bot-%1 (%2) 的广播").arg(bot->id).arg(bot->userName));
++                        found = true;
++                        break;
++                    }
++                }
++            }
++            if (!found) LOG_WARNING(QString("未找到指定的在线机器人: %1").arg(targetUser));
++        }
++    }
++    // ---------------------------------------------------------
++    // 命令: launch <Bot账号> (强制唤起全员魔兽进程，不开始)
++    // ---------------------------------------------------------
++    else if (action == "launch") {
++        QString targetUser = (parts.size() > 1) ? parts[1] : "";
++        if (targetUser.isEmpty()) {
++            LOG_WARNING("用法: launch <Bot账号>");
++            return;
++        }
++
++        const auto &bots = BotManager::instance()->getAllBots();
++        bool found = false;
++        for (const QPointer<Bot> &bot : bots) {
++            if (bot && bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0) {
++                found = true;
++
++                if (BotManager::instance()->mirrorForBot(bot).state == BotState::Disconnected) {
++                    LOG_ERROR(QString("❌ 机器人 %1 处于断开状态").arg(targetUser));
++                    break;
++                }
++
++                LOG_APP_RUN(QString("📬 [指令委派] 正在请求 Bot-%1 处理服务端 Launch 任务").arg(bot->id));
++
++                // QMetaObject::invokeMethod(bot->client, "startLaunch", Qt::QueuedConnection);
++                break;
++            }
++        }
++        if (!found) LOG_WARNING(QString("❌ 未找到机器人: %1").arg(targetUser));
++    }
++    // ---------------------------------------------------------
++    // 命令: start <Bot账号> (强制执行逻辑开局)
++    // ---------------------------------------------------------
++    else if (action == "start") {
++        QString targetUser = (parts.size() > 1) ? parts[1] : "";
++        if (targetUser.isEmpty()) {
++            LOG_WARNING("用法: start <Bot账号>");
++            return;
++        }
++
++        const auto &bots = BotManager::instance()->getAllBots();
++        bool found = false;
++        for (const QPointer<Bot> &bot : bots) {
++            if (bot && bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0) {
++                found = true;
++                const BotManager::BotMirror m = BotManager::instance()->mirrorForBot(bot);
++                if (!bot->client || !m.bnetConnected) {
++                    LOG_ERROR(QString("❌ 机器人 %1 未连接").arg(targetUser));
++                    break;
++                }
++
++                if (m.state == BotState::Idle) {
++                    LOG_ERROR("❌ 机器人处于空闲状态，请先 create 房间");
++                    break;
++                }
++
++                LOG_APP_RUN(QString("⚔ [服务端指令] 正在向 Bot-%1 (%2) 投递异步强制开局指令...").arg(bot->id).arg(targetUser));
++
++                // E-20：禁止在控制台线程直接修改 bot->state 或跨线程调用 bot->client->startGame()，
++                // 统一投递回 BotManager 线程经由标准 startGame 信号流执行（房间字段从主线程 BotMirror 读取）
++                QMetaObject::invokeMethod(BotManager::instance(), [bot]() {
++                    if (!bot || !bot->client || !BotManager::instance()) {
++                        return;
++                    }
++                    const BotManager::BotMirror cur = BotManager::instance()->mirrorForBot(bot);
++                    const QString ownerCid = cur.ownerClientId;
++                    const QString hostName = cur.hostName;
++                    const QString roomName = cur.roomName;
++                    BotManager::dispatchToClient(bot->client, [ownerCid, hostName, roomName](Client *c) {
++                        c->onClientStartGame(ownerCid, hostName, roomName, true);
++                    });
++                }, Qt::QueuedConnection);
++                break;
++            }
++        }
++        if (!found) LOG_WARNING(QString("❌ 未找到机器人: %1").arg(targetUser));
++    }
++    // ===== 自动化测试命令（与界面按钮走同一入口）=====
++    else if (action == "botlogin" || action == "botlogout") {
++        // botlogin <账号>：等同机器人库里的「登录」按钮（War3Bot::connectBot，会解除手动下线 / 隔离）
++        // botlogout <账号>：等同「下线」按钮（War3Bot::disconnectBot，记为手动下线）
++        QString targetUser = (parts.size() > 1) ? parts[1] : "";
++        if (targetUser.isEmpty()) {
++            LOG_WARNING(QString("用法: %1 <Bot账号>").arg(action));
++            return;
++        }
++        if (action == "botlogout") {
++            LOG_APP_RUN(QString("🧪 [测试命令] botlogout %1").arg(targetUser));
++            war3bot->disconnectBot(targetUser);
++            return;
++        }
++        QString pass;
++        for (const QPointer<Bot> &bot : BotManager::instance()->getAllBots()) {
++            if (bot && bot->userName.compare(targetUser, Qt::CaseInsensitive) == 0) {
++                pass = bot->passWord;
++                break;
++            }
++        }
++        // 不在运行池里：与机器人库「登录」按钮一样，用列表里的密码（connectBot 会动态扩容）
++        if (pass.isEmpty() && war3bot->botListModel())
++            pass = war3bot->botListModel()->passwordFor(targetUser);
++        if (pass.isEmpty()) {
++            LOG_WARNING(QString("❌ [测试命令] 池中没有机器人 %1，botlogin 只用于已有机器人").arg(targetUser));
++            return;
++        }
++        LOG_APP_RUN(QString("🧪 [测试命令] botlogin %1").arg(targetUser));
++        war3bot->connectBot(targetUser, pass);
++    }
++    else if (action == "reconnectdropped") {
++        // 等同掉线弹窗里的「立即重连掉线的 N 台」
++        const int n = war3bot->reconnectAllOfflineBots();
++        LOG_APP_RUN(QString("🧪 [测试命令] reconnectdropped -> 已发起 %1 台").arg(n));
++    }
++    else if (action == "service") {
++        // service stop：等同「停止服务」倒计时结束（BotManager::cleanup + 停网络服务），不走 60 秒倒计时
++        // service start：等同「启动服务」（重新 initializeBots，Bot id 从 1 重新计数）
++        const QString sub = (parts.size() > 1) ? parts[1].toLower() : "";
++        if (sub == "stop") {
++            LOG_APP_RUN("🧪 [测试命令] service stop");
++            war3bot->stopServer();
++        } else if (sub == "start") {
++            LOG_APP_RUN("🧪 [测试命令] service start");
++            war3bot->startServer();
++        } else {
++            LOG_WARNING("用法: service stop|start");
++        }
++    }
++    else if (action == "poolstatus") {
++        BotManager::instance()->logPoolStatus();
++    }
++    else if (action == "mirrordump") {
++        BotManager::instance()->logMirrorStatus();
++    }
++    else if (action == "roomport") {
++        // roomport <房名>：从主线程 BotMirror 查房间的 W3GS 监听端口（测试用，供假玩家 w3gs join）
++        // 结果写日志：🧪 [ROOMPORT] <房名> -> port=<端口> bot=<id>；找不到时 port=0
++        const QString targetRoom = cmd.section(' ', 1).trimmed().remove('"');
++        quint16 foundPort = 0;
++        quint32 foundBot = 0;
++        for (const QPointer<Bot> &bot : BotManager::instance()->getAllBots()) {
++            if (!bot) continue;
++            const BotManager::BotMirror *m = BotManager::instance()->findBotMirror(bot->id);
++            if (m && !targetRoom.isEmpty() && m->roomName.compare(targetRoom, Qt::CaseInsensitive) == 0) {
++                foundPort = m->listenPort;
++                foundBot = bot->id;
++                break;
++            }
++        }
++        LOG_APP_RUN(QString("🧪 [ROOMPORT] %1 -> port=%2 bot=%3").arg(targetRoom).arg(foundPort).arg(foundBot));
++    }
++    else if (action == "debugmode") {
++        // debugmode on|off|reset：运行时临时切换调试模式（不写 war3bot.ini；reset = 恢复配置里的值）。
++        // 测试用：调试模式下非房主自动准备、不能 /unready，Test-ReadyColor.ps1 要先关掉才能看到红色
++        const QString sub = cmd.section(' ', 1).trimmed().toLower();
++        BotManager *bm = BotManager::instance();
++        if (sub == "on" || sub == "off") {
++            bm->setRunningDebugModeForTest(sub == "on");
++        } else if (sub == "reset") {
++            bm->setRunningDebugModeForTest(bm->configuredDebugMode());
++        } else {
++            LOG_WARNING("用法: debugmode on|off|reset");
++        }
++        LOG_APP_RUN(QString("🧪 [DEBUGMODE] now=%1 configured=%2")
++                        .arg(bm->isRunningDebugMode() ? "on" : "off", bm->configuredDebugMode() ? "on" : "off"));
++    }
++    else if (action == "failnextcreate") {
++        // failnextcreate：下一次真实建房模拟 bnetd 返回「房名已存在」（一次性，测试用）
++        Bot::s_testFailNextCreate.store(true);
++        LOG_APP_RUN("🧪 [故障注入] 已置位：下一次建房将模拟 bnetd 拒绝（房名已存在）");
++    }
++    else if (action == "ui") {
++        // ui front|max|normal|min       主窗口置前 / 最大化 / 还原 / 最小化
++        // ui tab <序号|名称>            切换主界面 Tab（0 实时概览 … 7 测试项目，8 运行日志，也可写中文名或 overview/bots/ports/settings/games/stats/db/tests/logs）
++        // ui screenshot [路径]          抓取主窗口画面存 PNG（结果写入日志：🧪 [UI] screenshot -> OK <路径>）
++        // ui hover <x> <y>              向主窗口发一次鼠标移动（坐标同截图像素），用于检查悬停提示
++        // ui click <x> <y>              向主窗口发一次左键单击（坐标同截图像素），用于自动化点按钮
++        // ui testrun <项目> / ui teststop  同「测试项目」页的「运行测试」/「停止」（项目 = test 目录下脚本名，如 Check-ProtocolSync）
++        // ui testpause <项目> / ui testresume <项目> / ui teststop [项目] / ui testdelete <项目> / ui teststate
++        //                                同「测试项目」页每个项目的暂停 / 继续 / 停止（排队中的移出队列）/ 删除结果；teststate 列出运行与排队
++        const QString sub = (parts.size() > 1) ? parts[1].toLower() : "";
++        const QString arg = (parts.size() > 2) ? parts.mid(2).join(' ') : "";
++        QString result;
++        if (sub == "tab") {
++            if (arg.isEmpty()) {
++                result = "ERR usage: ui tab <index|name>";
++            } else {
++                emit war3bot->uiTabRequested(arg);
++                result = QString("OK tab=%1").arg(arg);
++            }
++        } else if (sub == "screenshot" || sub == "shot") {
++            result = UiRemoteOps::screenshot(arg, "war3bot");
++        } else if (sub == "hover" || sub == "click") {
++            const QStringList xy = arg.split(' ', Qt::SkipEmptyParts);
++            bool okX = false, okY = false;
++            const int hx = xy.value(0).toInt(&okX);
++            const int hy = xy.value(1).toInt(&okY);
++            if (!okX || !okY)
++                result = QString("ERR usage: ui %1 <x> <y>").arg(sub);
++            else
++                result = sub == "hover" ? UiRemoteOps::hover(hx, hy) : UiRemoteOps::click(hx, hy);
++        } else if (sub == "testrun") {
++            if (!testResultsProvider)
++                result = "ERR no UI";
++            else if (arg.isEmpty())
++                result = "ERR usage: ui testrun <suite>";
++            else if (testResultsProvider->runProject(arg))
++                result = QString("OK %1=%2").arg(testResultsProvider->runState(arg), arg);
++            else
++                result = QString("ERR already %1 or no script %2.ps1").arg(testResultsProvider->runState(arg), arg);
++        } else if (sub == "teststop") {
++            if (!testResultsProvider) {
++                result = "ERR no UI";
++            } else if (arg.isEmpty()) {
++                testResultsProvider->stopRun();
++                result = "OK";
++            } else {
++                result = testResultsProvider->stopTest(arg) ? QString("OK stopped=%1").arg(arg)
++                                                            : QString("ERR not running or queued: %1").arg(arg);
++            }
++        } else if (sub == "testpause" || sub == "testresume") {
++            const bool pause = sub == "testpause";
++            if (!testResultsProvider)
++                result = "ERR no UI";
++            else if (arg.isEmpty())
++                result = QString("ERR usage: ui %1 <suite>").arg(sub);
++            else if (pause ? testResultsProvider->pauseTest(arg) : testResultsProvider->resumeTest(arg))
++                result = QString("OK %1=%2").arg(pause ? "paused" : "resumed", arg);
++            else
++                result = QString("ERR %1 state=%2").arg(arg, testResultsProvider->runState(arg));
++        } else if (sub == "testdelete") {
++            if (!testResultsProvider)
++                result = "ERR no UI";
++            else if (arg.isEmpty())
++                result = "ERR usage: ui testdelete <suite>";
++            else if (testResultsProvider->deleteResults(arg))
++                result = QString("OK deleted=%1").arg(arg);
++            else
++                result = QString("ERR nothing to delete or busy: %1 state=%2").arg(arg, testResultsProvider->runState(arg));
++        } else if (sub == "teststate") {
++            result = testResultsProvider ? "OK " + testResultsProvider->describeRuns() : "ERR no UI";
++        } else if (sub == "inipath") {
++            result = QStringLiteral("OK ") + BotConfig::iniPath();
++        } else if (sub == "configcheck") {
++            result = QStringLiteral("OK ") + BotConfig::dumpEffectiveConfig();
++        } else if (!sub.isEmpty()) {
++            result = UiRemoteOps::windowAction(sub);
++        } else {
++            result = "ERR usage: ui front|max|normal|min | ui tab <index|name> | ui screenshot [path] | ui hover|click <x> <y> | ui testrun <suite> | ui testpause|testresume|teststop|testdelete <suite> | ui teststate | ui inipath | ui configcheck";
++        }
++        LOG_APP_RUN(QString("🧪 [UI] %1 -> %2").arg(cmd, result));
++    }
++    else {
++        LOG_APP_RUN("未知命令。可用命令: log, local, connect, create, cancel, stop, start, launch, botlogin, botlogout, reconnectdropped, service, poolstatus, mirrordump, roomport, failnextcreate, ui");
++    }
++}

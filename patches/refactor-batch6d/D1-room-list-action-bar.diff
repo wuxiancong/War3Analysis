@@ -1,0 +1,2251 @@
+diff --git a/components/RoomComponent.qml b/components/RoomComponent.qml
+index 2ad00f4..3580476 100644
+--- a/components/RoomComponent.qml
++++ b/components/RoomComponent.qml
+@@ -375,8 +375,8 @@ Item {
+             roomComponent.chatCooldownSeconds--;
+             if (roomComponent.chatCooldownSeconds <= 0) {
+                 chatCooldownTimer.stop();
+-                if (chatCommandInput.visible && chatCommandInput.enabled) {
+-                    chatCommandInput.forceActiveFocus();
++                if (bottomActionBarContainer.chatCommandInput.visible && bottomActionBarContainer.chatCommandInput.enabled) {
++                    bottomActionBarContainer.chatCommandInput.forceActiveFocus();
+                 }
+             }
+         }
+@@ -1570,8 +1570,8 @@ Item {
+         ChatManager.sendMessage(txt, qsTr("我"));
+         NetworkManager.handleChatCommand(txt, GlobalConfig.userName, sourceDesc);
+ 
+-        if (typeof chatCommandInput !== "undefined")
+-            chatCommandInput.text = "";
++        if (typeof bottomActionBarContainer.chatCommandInput !== "undefined")
++            bottomActionBarContainer.chatCommandInput.text = "";
+         return true;
+     }
+ 
+@@ -1601,9 +1601,9 @@ Item {
+         var ok = false;
+         if (low.startsWith("/host")) {
+             // 模拟在大厅聊天框输入 /host
+-            if (typeof chatCommandInput !== "undefined") {
+-                chatCommandInput.text = txt;
+-                chatCommandInput.forceActiveFocus();
++            if (typeof bottomActionBarContainer.chatCommandInput !== "undefined") {
++                bottomActionBarContainer.chatCommandInput.text = txt;
++                bottomActionBarContainer.chatCommandInput.forceActiveFocus();
+             }
+             ok = submitLobbyChatCommand(txt, "AiControl Simulated Lobby Chat");
+         } else if (low === "/start" || low.startsWith("/start ")) {
+@@ -2837,8 +2837,8 @@ Item {
+ 
+         function onPrepareUiRequested() {
+             // 房间页已加载时，确认 Tab 焦点并回告准备完成
+-            if (typeof chatCommandInput !== "undefined" && chatCommandInput.visible) {
+-                chatCommandInput.forceActiveFocus();
++            if (typeof bottomActionBarContainer.chatCommandInput !== "undefined" && bottomActionBarContainer.chatCommandInput.visible) {
++                bottomActionBarContainer.chatCommandInput.forceActiveFocus();
+             }
+             Qt.callLater(function () {
+                 if (AiControlManager.running)
+@@ -3017,8 +3017,8 @@ Item {
+                 onVisibleChanged: {
+                     if (visible) {
+                         Qt.callLater(function () {
+-                            if (chatCommandInput.enabled) {
+-                                chatCommandInput.forceActiveFocus();
++                            if (bottomActionBarContainer.chatCommandInput.enabled) {
++                                bottomActionBarContainer.chatCommandInput.forceActiveFocus();
+                             }
+                         });
+                         console.log("🎮 进入房间列表，焦点已锁定至 roomListView");
+@@ -3590,1080 +3590,9 @@ Item {
+                 }
+ 
+                 // 底部总区域容器
+-                Rectangle {
++                RoomListActionBar {
+                     id: bottomActionBarContainer
+-                    anchors {
+-                        left: parent.left
+-                        right: parent.right
+-                        bottom: parent.bottom
+-                    }
+-                    height: 90
+-                    color: "transparent"
+-
+-                    // 1. 测量工具：计算发送按钮文字宽度
+-                    TextMetrics {
+-                        id: sendBtnMetrics
+-                        font.family: ThemeManager.fontFamilyMain
+-                        font.pixelSize: ThemeManager.fontSizeBody
+-                        text: qsTr("发送")
+-                    }
+-
+-                    // 2. 逻辑控制中心
+-                    property bool historyOpen: false
+-
+-                    onHistoryOpenChanged: {
+-                        if (historyOpen) {
+-                            hideAnim.stop();
+-                            showAnim.start();
+-                        } else {
+-                            showAnim.stop();
+-                            hideAnim.start();
+-                        }
+-                    }
+-
+-                    Timer {
+-                        id: globalCheckTimer
+-                        interval: 150
+-                        running: true
+-                        repeat: true
+-                        onTriggered: {
+-                            var pos = inputZone.mapToGlobal(0, 0);
+-                            var recordH = historyRecordBox.height > 0 ? historyRecordBox.height + 10 : 0;
+-                            var startY = pos.y - recordH;
+-                            var totalH = inputZone.height + recordH;
+-                            if (mainWindow.active) {
+-                                if (GlobalConfig.isClickedOutside(pos.x, startY, inputZone.width, totalH, true)) {
+-                                    if (chatCommandInput.activeFocus) {
+-                                        console.log("⚓ [UI] 检测到本应用内的点击外部行为，释放输入框焦点");
+-                                        chatCommandInput.focus = false;
+-                                    }
+-                                }
+-                            }
+-                        }
+-                    }
+-
+-                    // 3. 主布局
+-                    RowLayout {
+-                        id: bottomActionBar
+-                        anchors {
+-                            bottom: parent.bottom
+-                            left: parent.left
+-                            right: parent.right
+-                            leftMargin: 15
+-                            rightMargin: 15
+-                            bottomMargin: 20
+-                        }
+-                        spacing: 20
+-
+-                        Item {
+-                            id: inputZone
+-                            Layout.fillWidth: true
+-                            Layout.preferredHeight: 50
+-
+-                            // A. 历史记录框
+-                            Rectangle {
+-                                id: historyRecordBox
+-                                width: parent.width
+-                                anchors.bottom: lobbyInputWrapper.top
+-                                anchors.bottomMargin: 10
+-                                z: 100
+-                                clip: true
+-                                color: ThemeManager.secondaryColor
+-                                radius: ThemeManager.borderRadiusLg
+-                                border.color: ThemeManager.borderColor
+-                                border.width: 1
+-                                opacity: 0
+-                                height: 0
+-
+-                                property int itemHeight: 30
+-                                property int maxItems: 5
+-                                property int targetHeight: maxItems * itemHeight + 45 + 30
+-
+-                                ColumnLayout {
+-                                    anchors.fill: parent
+-                                    anchors.margins: 10
+-                                    spacing: 0
+-
+-                                    RowLayout {
+-                                        Layout.fillWidth: true
+-                                        Layout.leftMargin: 5
+-                                        Layout.rightMargin: 5
+-                                        Layout.bottomMargin: 8
+-
+-                                        Text {
+-                                            text: qsTr("消息记录")
+-                                            color: ThemeManager.textMutedColor
+-                                            font.pixelSize: ThemeManager.fontSizeBody
+-                                        }
+-
+-                                        Item {
+-                                            Layout.fillWidth: true
+-                                        }
+-
+-                                        // 清除记录按钮
+-                                        Text {
+-                                            id: clearHistoryText
+-                                            text: qsTr("清除")
+-                                            font.pixelSize: ThemeManager.fontSizeBody
+-                                            visible: chatListView.count > 0
+-
+-                                            color: {
+-                                                if (clearHistoryMouseArea.pressed)
+-                                                    return Qt.darker(ThemeManager.accentColor, 1.5);
+-                                                if (clearHistoryMouseArea.containsMouse)
+-                                                    return ThemeManager.accentColor;
+-                                                return ThemeManager.textDisabledColor;
+-                                            }
+-
+-                                            scale: clearHistoryMouseArea.pressed ? 0.9 : 1.0
+-                                            Behavior on scale {
+-                                                NumberAnimation {
+-                                                    duration: 100
+-                                                }
+-                                            }
+-                                            Behavior on color {
+-                                                ColorAnimation {
+-                                                    duration: 150
+-                                                }
+-                                            }
+-
+-                                            MouseArea {
+-                                                id: clearHistoryMouseArea
+-                                                anchors.fill: parent
+-                                                hoverEnabled: true
+-                                                cursorShape: Qt.PointingHandCursor
+-                                                onClicked: {
+-                                                    console.log("QML: 点击清除记录");
+-                                                    ChatManager.clearHistory();
+-                                                }
+-                                            }
+-                                        }
+-                                    }
+-
+-                                    // 分割线
+-                                    Rectangle {
+-                                        Layout.fillWidth: true
+-                                        height: 1
+-                                        color: ThemeManager.borderColor
+-                                        opacity: 0.3
+-                                        Layout.bottomMargin: 5
+-                                    }
+-
+-                                    Text {
+-                                        text: qsTr("暂无记录")
+-                                        visible: chatListView.count === 0
+-                                        Layout.fillWidth: true
+-                                        Layout.fillHeight: true
+-                                        verticalAlignment: Text.AlignVCenter
+-                                        horizontalAlignment: Text.AlignHCenter
+-                                        color: ThemeManager.textDisabledColor
+-                                        font.pixelSize: ThemeManager.fontSizeBody
+-                                    }
+-
+-                                    ListView {
+-                                        id: chatListView
+-                                        Layout.fillWidth: true
+-                                        Layout.fillHeight: true
+-                                        model: ChatManager
+-                                        spacing: 0
+-                                        clip: true
+-                                        visible: count > 0
+-                                        interactive: true
+-
+-                                        // 1. 集成自定义滚动条
+-                                        ScrollBar.vertical: CustomScrollBarComponent {
+-                                            id: customScrollBar
+-                                            policy: chatListView.contentHeight > chatListView.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+-                                            anchors.right: parent.right
+-                                            anchors.rightMargin: 2
+-                                            z: 200
+-                                        }
+-
+-                                        // 2. 自动滚动到底部逻辑
+-                                        onCountChanged: {
+-                                            Qt.callLater(chatListView.positionViewAtEnd);
+-                                        }
+-
+-                                        // 3. 委托部分
+-                                        delegate: Item {
+-                                            width: chatListView.width
+-                                            height: historyRecordBox.itemHeight
+-
+-                                            Rectangle {
+-                                                anchors.fill: parent
+-                                                anchors.margins: 2
+-                                                anchors.rightMargin: customScrollBar.visible ? 12 : 2
+-
+-                                                color: itemMouseArea.containsMouse ? ThemeManager.backgroundHoverColor : "transparent"
+-                                                radius: ThemeManager.borderRadiusSm
+-
+-                                                RowLayout {
+-                                                    anchors.fill: parent
+-                                                    anchors.leftMargin: 10
+-                                                    spacing: 12
+-
+-                                                    Text {
+-                                                        text: model.time.split(" ")[1]
+-                                                        color: ThemeManager.textMutedColor
+-                                                        font.family: ThemeManager.fontFamilyTime
+-                                                        font.pixelSize: ThemeManager.fontSizeBody
+-                                                    }
+-
+-                                                    Text {
+-                                                        text: globalSafeMode ? "" : (model.displayText || model.content || "")
+-                                                        color: ThemeManager.textColor
+-                                                        font.pixelSize: ThemeManager.fontSizeBody
+-                                                        font.family: ThemeManager.fontFamilyMain
+-                                                        elide: globalSafeMode ? Text.ElideNone : Text.ElideRight
+-                                                        Layout.fillWidth: true
+-                                                        clip: true
+-                                                    }
+-                                                }
+-
+-                                                MouseArea {
+-                                                    id: itemMouseArea
+-                                                    anchors.fill: parent
+-                                                    hoverEnabled: true
+-                                                    onClicked: {
+-                                                        chatCommandInput.text = model.content;
+-                                                        chatCommandInput.forceActiveFocus();
+-                                                    }
+-                                                }
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-                            }
+-
+-                            // B. 输入框容器
+-                            Rectangle {
+-                                id: lobbyInputWrapper
+-                                anchors.fill: parent
+-                                color: ThemeManager.secondaryColor
+-                                radius: ThemeManager.borderRadiusLg
+-                                border.color: chatCommandInput.activeFocus ? ThemeManager.accentSecondaryColor : ThemeManager.borderColor
+-                                border.width: 2
+-
+-                                RowLayout {
+-                                    anchors.fill: parent
+-                                    spacing: 0
+-                                    anchors.leftMargin: 6
+-                                    anchors.rightMargin: 4
+-
+-                                    Rectangle {
+-                                        id: historyToggleBtn
+-                                        Layout.preferredWidth: 36
+-                                        Layout.preferredHeight: 36
+-                                        Layout.alignment: Qt.AlignVCenter
+-                                        radius: 6
+-                                        color: historyToggleMouse.containsMouse || bottomActionBarContainer.historyOpen ? ThemeManager.backgroundHoverColor : "transparent"
+-                                        border.width: bottomActionBarContainer.historyOpen ? 1 : 0
+-                                        border.color: ThemeManager.accentSecondaryColor
+-
+-                                        Text {
+-                                            anchors.centerIn: parent
+-                                            text: "🕒"
+-                                            font.pixelSize: ThemeManager.fontSizeH4
+-                                            color: bottomActionBarContainer.historyOpen ? ThemeManager.accentSecondaryColor : ThemeManager.textMutedColor
+-                                        }
+-
+-                                        MouseArea {
+-                                            id: historyToggleMouse
+-                                            anchors.fill: parent
+-                                            hoverEnabled: true
+-                                            cursorShape: Qt.PointingHandCursor
+-                                            onClicked: bottomActionBarContainer.historyOpen = !bottomActionBarContainer.historyOpen
+-
+-                                            ToolTip.visible: containsMouse
+-                                            ToolTip.text: qsTr("消息记录")
+-                                            ToolTip.delay: 300
+-                                        }
+-                                    }
+-
+-                                    TextField {
+-                                        id: chatCommandInput
+-                                        Layout.fillWidth: true
+-                                        Layout.fillHeight: true
+-                                        leftPadding: 15
+-                                        color: ThemeManager.textColor
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeBody
+-
+-                                        // 1. 冷却中禁用输入与回车
+-                                        enabled: !roomComponent.isChatInCooldown
+-                                        opacity: enabled ? 1.0 : 0.5
+-                                        Behavior on opacity {
+-                                            NumberAnimation {
+-                                                duration: 150
+-                                            }
+-                                        }
+-
+-                                        // 2. 冷却时提示倒计时
+-                                        placeholderText: roomComponent.isChatInCooldown ? qsTr("冷却中，请等待 %1 秒...").arg(roomComponent.chatCooldownSeconds) : ""
+-
+-                                        background: Item {}
+-
+-                                        // 回车事件：非冷却且有文本时才允许触发
+-                                        onAccepted: {
+-                                            if (enabled && text.trim().length > 0) {
+-                                                sendBtn.clicked();
+-                                            }
+-                                        }
+-
+-                                        Item {
+-                                            id: placeholderLayer
+-                                            anchors.fill: parent
+-                                            anchors.leftMargin: chatCommandInput.leftPadding
+-                                            clip: true
+-
+-                                            // 冷却期间不轮播预设文案，优先显示上面的倒计时 placeholderText
+-                                            visible: chatCommandInput.text === "" && !chatCommandInput.activeFocus && !roomComponent.isChatInCooldown
+-
+-                                            property var phrases: ["你好，有人一起开黑么？", "/bots CN1", "/host rd83 1k~4k", "/unhost", "/w Burning 还有多久打完？", "/follow Burning"]
+-                                            property int currentIndex: 0
+-
+-                                            Text {
+-                                                id: textA
+-                                                text: placeholderLayer.phrases[placeholderLayer.currentIndex]
+-                                                anchors.fill: parent
+-                                                verticalAlignment: Text.AlignVCenter
+-                                                color: ThemeManager.textDisabledColor
+-                                                font: chatCommandInput.font
+-                                                y: 0
+-                                            }
+-
+-                                            Text {
+-                                                id: textB
+-                                                anchors.fill: parent
+-                                                verticalAlignment: Text.AlignVCenter
+-                                                color: ThemeManager.textDisabledColor
+-                                                font: chatCommandInput.font
+-                                                y: parent.height
+-                                                opacity: 0
+-                                            }
+-
+-                                            ParallelAnimation {
+-                                                id: scrollAnim
+-                                                NumberAnimation {
+-                                                    target: textA
+-                                                    property: "y"
+-                                                    to: -placeholderLayer.height
+-                                                    duration: 400
+-                                                    easing.type: Easing.OutCubic
+-                                                }
+-                                                NumberAnimation {
+-                                                    target: textA
+-                                                    property: "opacity"
+-                                                    to: 0
+-                                                    duration: 400
+-                                                }
+-                                                NumberAnimation {
+-                                                    target: textB
+-                                                    property: "y"
+-                                                    to: 0
+-                                                    duration: 400
+-                                                    easing.type: Easing.OutCubic
+-                                                }
+-                                                NumberAnimation {
+-                                                    target: textB
+-                                                    property: "opacity"
+-                                                    to: 1
+-                                                    duration: 400
+-                                                }
+-
+-                                                onStopped: {
+-                                                    placeholderLayer.currentIndex = (placeholderLayer.currentIndex + 1) % placeholderLayer.phrases.length;
+-                                                    textA.text = placeholderLayer.phrases[placeholderLayer.currentIndex];
+-                                                    textA.y = 0;
+-                                                    textA.opacity = 1;
+-                                                    textB.y = placeholderLayer.height;
+-                                                    textB.opacity = 0;
+-                                                }
+-                                            }
+-
+-                                            Timer {
+-                                                id: placeholderTimer
+-                                                interval: 3000
+-                                                running: placeholderLayer.visible
+-                                                repeat: true
+-                                                onTriggered: {
+-                                                    var nextIdx = (placeholderLayer.currentIndex + 1) % placeholderLayer.phrases.length;
+-                                                    textB.text = placeholderLayer.phrases[nextIdx];
+-                                                    scrollAnim.start();
+-                                                }
+-                                            }
+-                                        }
+-                                    }
+-
+-                                    Rectangle {
+-                                        width: 1
+-                                        Layout.preferredHeight: 20
+-                                        color: ThemeManager.borderColor
+-                                        opacity: chatCommandInput.text.trim().length > 0 ? 0.6 : 0.2
+-                                    }
+-
+-                                    RippleButtonComponent {
+-                                        id: sendBtn
+-                                        // 冷却中显示倒计时秒数，平时显示发送
+-                                        text: roomComponent.isChatInCooldown ? (roomComponent.chatCooldownSeconds + "s") : sendBtnMetrics.text
+-
+-                                        Layout.preferredWidth: Math.max(60, sendBtnMetrics.width + 30)
+-                                        Layout.preferredHeight: 38
+-                                        Layout.alignment: Qt.AlignVCenter
+-
+-                                        btnColor: "transparent"
+-                                        borderColor: "transparent"
+-
+-                                        // 冷却中或无内容时禁用按钮
+-                                        enabled: !roomComponent.isChatInCooldown && chatCommandInput.text.trim().length > 0
+-                                        opacity: enabled ? 1.0 : 0.4
+-
+-                                        textColor: enabled ? ThemeManager.accentSecondaryColor : ThemeManager.textDisabledColor
+-
+-                                        onClicked: {
+-                                            var txt = chatCommandInput.text.trim();
+-                                            if (txt === "" || roomComponent.isChatInCooldown)
+-                                                return;
+-                                            roomComponent.submitLobbyChatCommand(txt);
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        Item {
+-                            id: rightButtonsContainer
+-                            Layout.preferredWidth: 450
+-                            Layout.preferredHeight: 50
+-
+-                            Rectangle {
+-                                id: gameSettingsPopup
+-                                anchors.bottom: parent.top
+-                                anchors.bottomMargin: 10
+-                                anchors.right: parent.right
+-                                width: 380
+-                                z: 100
+-                                clip: true
+-                                color: ThemeManager.secondaryColor
+-                                radius: ThemeManager.borderRadiusLg
+-                                border.color: ThemeManager.borderColor
+-                                border.width: 1
+-
+-                                property bool panelActive: false
+-                                property bool childIsHovered: false
+-
+-                                onPanelActiveChanged: {
+-                                    if (panelActive) {
+-                                        console.log("🛠 正在校验显示输出环境...");
+-                                        SettingsManager.checkAndFixResolution();
+-                                    }
+-                                }
+-
+-                                Component.onCompleted: {
+-                                    SettingsManager.checkAndFixResolution();
+-                                }
+-
+-                                opacity: panelActive ? 1 : 0
+-                                height: panelActive ? 180 + 45 : 0
+-
+-                                Behavior on opacity {
+-                                    NumberAnimation {
+-                                        duration: 200
+-                                    }
+-                                }
+-                                Behavior on height {
+-                                    NumberAnimation {
+-                                        duration: 250
+-                                        easing.type: Easing.OutCubic
+-                                    }
+-                                }
+-
+-                                function getDisplayModeText(mode) {
+-                                    return parseInt(mode) === 0 ? qsTr("全屏模式") : qsTr("窗口模式");
+-                                }
+-                                function getRenderModeText(val) {
+-                                    return parseInt(val) === 1 ? "OpenGL" : "DirectX";
+-                                }
+-                                function getQualityText(val) {
+-                                    var names = [qsTr("高"), qsTr("中"), qsTr("低")];
+-                                    return names[parseInt(val)] || qsTr("高");
+-                                }
+-                                function getBinaryText(val) {
+-                                    return parseInt(val) === 0 ? qsTr("开启") : qsTr("关闭");
+-                                }
+-                                function getEnableText(val) {
+-                                    return val ? qsTr("开启") : qsTr("关闭");
+-                                }
+-                                function getFrequencyText(val) {
+-                                    var num = Number(val);
+-                                    if (isNaN(num) || num <= 0.01) {
+-                                        return qsTr("完全禁止");
+-                                    }
+-                                    var formatted = (num % 1 === 0) ? num.toFixed(0) : num.toFixed(1);
+-                                    return qsTr("%1次/秒").arg(formatted);
+-                                }
+-                                function getIntervalText(val) {
+-                                    var count = Math.round(Number(val));
+-                                    return qsTr("%1毫秒").arg(val);
+-                                }
+-                                function getIncludeText(val) {
+-                                    return parseInt(val) === 0 ? qsTr("包含自己") : qsTr("不包含自己");
+-                                }
+-                                function getAllyFilterText(val) {
+-                                    return parseInt(val) === 0 ? qsTr("原始") : parseInt(val) === 1 ? qsTr("地图") : qsTr("全局");
+-                                }
+-
+-                                MouseArea {
+-                                    id: popupMouseArea
+-                                    anchors.fill: parent
+-                                    hoverEnabled: true
+-                                    propagateComposedEvents: true
+-                                }
+-
+-                                ColumnLayout {
+-                                    anchors.fill: parent
+-                                    anchors.margins: 10
+-                                    spacing: 0
+-
+-                                    RowLayout {
+-                                        Layout.fillWidth: true
+-                                        Layout.leftMargin: 5
+-                                        Layout.rightMargin: 5
+-                                        Layout.bottomMargin: 8
+-                                        spacing: 5
+-
+-                                        Text {
+-                                            text: qsTr("设置预览")
+-                                            color: ThemeManager.textMutedColor
+-                                            font.family: ThemeManager.fontFamilyMain
+-                                            font.pixelSize: ThemeManager.fontSizeBody
+-                                        }
+-
+-                                        Item {
+-                                            Layout.fillWidth: true
+-                                        }
+-
+-                                        Text {
+-                                            id: modifyText
+-                                            text: qsTr("修改")
+-                                            font.pixelSize: ThemeManager.fontSizeBody
+-                                            color: setMouseArea.containsMouse ? ThemeManager.accentColor : ThemeManager.textMutedColor
+-                                            MouseArea {
+-                                                id: setMouseArea
+-                                                anchors.fill: parent
+-                                                hoverEnabled: true
+-                                                cursorShape: Qt.PointingHandCursor
+-                                                onClicked: if (mainWindow)
+-                                                    mainWindow.switchToSettingsTab(1)
+-                                            }
+-                                        }
+-
+-                                        Text {
+-                                            id: resetSettingsText
+-                                            text: qsTr("重置")
+-                                            font.pixelSize: ThemeManager.fontSizeBody
+-                                            color: SettingsManager.isDefaultDisplay ? ThemeManager.textDisabledColor : (resetMouseArea.containsMouse ? ThemeManager.accentColor : ThemeManager.textMutedColor)
+-                                            MouseArea {
+-                                                id: resetMouseArea
+-                                                anchors.fill: parent
+-                                                hoverEnabled: !SettingsManager.isDefaultDisplay
+-                                                onClicked: if (!SettingsManager.isDefaultDisplay)
+-                                                    SettingsManager.resetDisplaySettingsToDefaults()
+-                                            }
+-                                        }
+-                                    }
+-
+-                                    Rectangle {
+-                                        Layout.fillWidth: true
+-                                        height: 1
+-                                        color: ThemeManager.borderColor
+-                                        opacity: 0.3
+-                                        Layout.bottomMargin: 5
+-                                    }
+-
+-                                    Flickable {
+-                                        id: settingsFlickable
+-                                        Layout.fillWidth: true
+-                                        Layout.fillHeight: true
+-                                        clip: true
+-                                        contentHeight: contentColumn.implicitHeight
+-                                        boundsBehavior: Flickable.StopAtBounds
+-
+-                                        ScrollBar.vertical: CustomScrollBarComponent {
+-                                            id: popupScrollBar
+-                                            policy: settingsFlickable.contentHeight > settingsFlickable.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+-                                            anchors.right: parent.right
+-                                            anchors.rightMargin: -5
+-                                        }
+-
+-                                        ColumnLayout {
+-                                            id: contentColumn
+-                                            width: settingsFlickable.width - (popupScrollBar.visible ? 15 : 0)
+-                                            spacing: 5
+-
+-                                            GridLayout {
+-                                                columns: 2
+-                                                rowSpacing: 4
+-                                                columnSpacing: 15
+-                                                Layout.fillWidth: true
+-                                                Layout.topMargin: 5
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("游戏路径:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    property bool pathInitialized: SettingsManager.gamePath.trim() !== ""
+-                                                    isInitialized: pathInitialized
+-                                                    text: {
+-                                                        if (!pathInitialized) {
+-                                                            return qsTr("未设置") + "                                                                                                                                                                                                                                                                                                  ";
+-                                                        }
+-                                                        return SettingsManager.gamePath;
+-                                                    }
+-                                                    color: (!pathInitialized) ? ThemeManager.errorColor : ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("屏幕信息:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: SettingsManager.resolutionWidth + " x " + SettingsManager.resolutionHeight + " (" + SettingsManager.refreshRate + "Hz)"
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("显示模式:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getDisplayModeText(SettingsManager.displayMode)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("渲染模式:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getRenderModeText(SettingsManager.renderMode)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("模型细节:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getQualityText(SettingsManager.modelDetail)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("动画质量:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getQualityText(SettingsManager.animQuality)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("纹理质量:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getQualityText(SettingsManager.texQuality)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("粒子效果:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getQualityText(SettingsManager.particles)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("光线效果:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getQualityText(SettingsManager.lights)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("单位阴影:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getBinaryText(SettingsManager.unitShadows)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("闭塞剔除:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getBinaryText(SettingsManager.occlusion)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("魔法效果:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getQualityText(SettingsManager.spellFilter)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("开启频率限制:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getEnableText(SettingsManager.enablePingLimit)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("信号频率限制:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getFrequencyText(SettingsManager.maxPingFrequency)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("信号间隔限制:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getIntervalText(SettingsManager.minPingInterval)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("信号范围限制:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getIncludeText(SettingsManager.limitSelfPing)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("显示小地图地形:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getBinaryText(SettingsManager.terrainFilter)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("联盟颜色模式:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getAllyFilterText(SettingsManager.allyFilter)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("显示小地图野怪:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getBinaryText(SettingsManager.creepFilter)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-
+-                                                ScrollingTextComponent {
+-                                                    text: qsTr("队形移动开关:")
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    color: ThemeManager.textMutedColor
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                                ScrollingTextComponent {
+-                                                    text: gameSettingsPopup.getBinaryText(SettingsManager.formations)
+-                                                    color: ThemeManager.accentSecondaryColor
+-                                                    Layout.fillWidth: true
+-                                                    Layout.preferredWidth: 1
+-                                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                                }
+-                                            }
+-
+-                                            Item {
+-                                                Layout.preferredHeight: 20
+-                                                Layout.fillWidth: true
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-                            }
+-
+-                            // 右侧按钮布局
+-                            Row {
+-                                anchors.fill: parent
+-                                spacing: 20
+-
+-                                Rectangle {
+-                                    id: settingsPreviewBtn
+-                                    width: 50
+-                                    height: 50
+-                                    radius: 6
+-                                    color: settingsPreviewMouse.containsMouse || gameSettingsPopup.panelActive ? ThemeManager.backgroundHoverColor : ThemeManager.secondaryColor
+-                                    border.color: gameSettingsPopup.panelActive ? ThemeManager.accentColor : ThemeManager.borderColor
+-                                    border.width: 1
+-
+-                                    Text {
+-                                        anchors.centerIn: parent
+-                                        text: "⚙"
+-                                        font.pixelSize: 22
+-                                        color: gameSettingsPopup.panelActive ? ThemeManager.accentColor : ThemeManager.textMutedColor
+-                                    }
+-
+-                                    MouseArea {
+-                                        id: settingsPreviewMouse
+-                                        anchors.fill: parent
+-                                        hoverEnabled: true
+-                                        cursorShape: Qt.PointingHandCursor
+-                                        onClicked: gameSettingsPopup.panelActive = !gameSettingsPopup.panelActive
+-
+-                                        ToolTip.visible: containsMouse
+-                                        ToolTip.text: qsTr("设置预览")
+-                                        ToolTip.delay: 300
+-                                    }
+-                                }
+-
+-                                RippleButtonComponent {
+-                                    id: joinRoomBtn
+-                                    width: 180
+-                                    height: 50
+-                                    text: qsTr("加入房间")
+-                                    needDelayEnableClick: true
+-                                    onClicked: joinRoomAction()
+-                                    btnColor: ThemeManager.secondaryColor
+-                                    textColor: ThemeManager.accentSecondaryColor
+-                                    borderColor: ThemeManager.accentSecondaryColor
+-                                    enabled: !RoomManager.isJoining && !RoomManager.isCreating && !roomComponent.isChatInCooldown
+-                                }
+-
+-                                RippleButtonComponent {
+-                                    id: createGameBtn
+-                                    width: 180
+-                                    height: 50
+-                                    text: qsTr("创建游戏")
+-                                    enabled: !RoomManager.isJoining && !RoomManager.isCreating && !roomComponent.isChatInCooldown
+-                                    needDelayEnableClick: true
+-                                    btnColor: ThemeManager.secondaryColor
+-                                    borderColor: ThemeManager.accentColor
+-                                    textColor: ThemeManager.accentColor
+-                                    onClicked: {
+-                                        if (RoomManager.isCreating) {
+-                                            console.log("⚠ [UI] 正在创建中，忽略重复点击");
+-                                            return;
+-                                        }
+-                                        // 1. 基础环境检查
+-                                        if (!RoomManager.checkGamePathValid())
+-                                            return;
+-                                        console.log("🛠 [UI] 准备创建新游戏，正在初始化弹窗状态...");
+-
+-                                        // 2. 清空之前的状态
+-                                        RoomManager.sendName = "";               // 清空显示房间名
+-                                        RoomManager.sendPassword = "";           // 清空房间密码
+-                                        RoomManager.roomName = "";               // 清空房间名输入框
+-                                        roomComponent.createPasswordEnabled = false;
+-                                        roomComponent.createPasswordDraft = "";
+-                                        roomComponent.refreshRoomTitle();
+-
+-                                        // 3. 重置条件限制数值
+-                                        roomComponent.resetRoomSettingsToDefault();
+-
+-                                        // 4. 清理残留的错误动画和提示
+-                                        AnimationManager.stopRoomNameError();
+-
+-                                        // 5. 激活创建视图
+-                                        RoomManager.beginCreateRoom();
+-
+-                                        console.log("│   └─ ✅ 状态已重置，创建弹窗已弹出");
+-                                    }
+-                                }
+-                            }
+-                        }
+-                    }
+-
+-                    // 4. 动画组
+-                    ParallelAnimation {
+-                        id: showAnim
+-                        NumberAnimation {
+-                            target: historyRecordBox
+-                            property: "height"
+-                            to: historyRecordBox.targetHeight
+-                            duration: 250
+-                            easing.type: Easing.OutCubic
+-                        }
+-                        NumberAnimation {
+-                            target: historyRecordBox
+-                            property: "opacity"
+-                            to: 1
+-                            duration: 150
+-                        }
+-                        NumberAnimation {
+-                            target: historyRecordBox
+-                            property: "anchors.bottomMargin"
+-                            from: 0
+-                            to: 10
+-                            duration: 250
+-                            easing.type: Easing.OutBack
+-                        }
+-                    }
+-
+-                    ParallelAnimation {
+-                        id: hideAnim
+-                        NumberAnimation {
+-                            target: historyRecordBox
+-                            property: "height"
+-                            to: 0
+-                            duration: 200
+-                            easing.type: Easing.InCubic
+-                        }
+-                        NumberAnimation {
+-                            target: historyRecordBox
+-                            property: "opacity"
+-                            to: 0
+-                            duration: 150
+-                        }
+-                        NumberAnimation {
+-                            target: historyRecordBox
+-                            property: "anchors.bottomMargin"
+-                            to: 0
+-                            duration: 200
+-                        }
+-                    }
++                    roomHost: roomComponent
+                 }
+             }
+ 
+diff --git a/components/room/RoomListActionBar.qml b/components/room/RoomListActionBar.qml
+new file mode 100644
+index 0000000..2882645
+--- /dev/null
++++ b/components/room/RoomListActionBar.qml
+@@ -0,0 +1,1089 @@
++import ".."
++import QtQuick 2.15
++import QtQuick.Layouts 1.15
++import QtQuick.Controls 2.15
++import QtGraphicalEffects 1.15
++import War3Launcher.ChatManager 1.0
++import War3Launcher.RoomManager 1.0
++import War3Launcher.ThemeManager 1.0
++import War3Launcher.GlobalConfig 1.0
++import War3Launcher.SettingsManager 1.0
++import War3Launcher.AnimationManager 1.0
++
++Rectangle {
++    id: bottomActionBarContainer
++    property var roomHost: null
++    property alias chatCommandInput: chatCommandInput
++    anchors {
++        left: parent.left
++        right: parent.right
++        bottom: parent.bottom
++    }
++    height: 90
++    color: "transparent"
++
++    // 1. 测量工具：计算发送按钮文字宽度
++    TextMetrics {
++        id: sendBtnMetrics
++        font.family: ThemeManager.fontFamilyMain
++        font.pixelSize: ThemeManager.fontSizeBody
++        text: qsTranslate("RoomComponent", "发送")
++    }
++
++    // 2. 逻辑控制中心
++    property bool historyOpen: false
++
++    onHistoryOpenChanged: {
++        if (historyOpen) {
++            hideAnim.stop();
++            showAnim.start();
++        } else {
++            showAnim.stop();
++            hideAnim.start();
++        }
++    }
++
++    Timer {
++        id: globalCheckTimer
++        interval: 150
++        running: true
++        repeat: true
++        onTriggered: {
++            var pos = inputZone.mapToGlobal(0, 0);
++            var recordH = historyRecordBox.height > 0 ? historyRecordBox.height + 10 : 0;
++            var startY = pos.y - recordH;
++            var totalH = inputZone.height + recordH;
++            if (mainWindow.active) {
++                if (GlobalConfig.isClickedOutside(pos.x, startY, inputZone.width, totalH, true)) {
++                    if (chatCommandInput.activeFocus) {
++                        console.log("⚓ [UI] 检测到本应用内的点击外部行为，释放输入框焦点");
++                        chatCommandInput.focus = false;
++                    }
++                }
++            }
++        }
++    }
++
++    // 3. 主布局
++    RowLayout {
++        id: bottomActionBar
++        anchors {
++            bottom: parent.bottom
++            left: parent.left
++            right: parent.right
++            leftMargin: 15
++            rightMargin: 15
++            bottomMargin: 20
++        }
++        spacing: 20
++
++        Item {
++            id: inputZone
++            Layout.fillWidth: true
++            Layout.preferredHeight: 50
++
++            // A. 历史记录框
++            Rectangle {
++                id: historyRecordBox
++                width: parent.width
++                anchors.bottom: lobbyInputWrapper.top
++                anchors.bottomMargin: 10
++                z: 100
++                clip: true
++                color: ThemeManager.secondaryColor
++                radius: ThemeManager.borderRadiusLg
++                border.color: ThemeManager.borderColor
++                border.width: 1
++                opacity: 0
++                height: 0
++
++                property int itemHeight: 30
++                property int maxItems: 5
++                property int targetHeight: maxItems * itemHeight + 45 + 30
++
++                ColumnLayout {
++                    anchors.fill: parent
++                    anchors.margins: 10
++                    spacing: 0
++
++                    RowLayout {
++                        Layout.fillWidth: true
++                        Layout.leftMargin: 5
++                        Layout.rightMargin: 5
++                        Layout.bottomMargin: 8
++
++                        Text {
++                            text: qsTranslate("RoomComponent", "消息记录")
++                            color: ThemeManager.textMutedColor
++                            font.pixelSize: ThemeManager.fontSizeBody
++                        }
++
++                        Item {
++                            Layout.fillWidth: true
++                        }
++
++                        // 清除记录按钮
++                        Text {
++                            id: clearHistoryText
++                            text: qsTranslate("RoomComponent", "清除")
++                            font.pixelSize: ThemeManager.fontSizeBody
++                            visible: chatListView.count > 0
++
++                            color: {
++                                if (clearHistoryMouseArea.pressed)
++                                    return Qt.darker(ThemeManager.accentColor, 1.5);
++                                if (clearHistoryMouseArea.containsMouse)
++                                    return ThemeManager.accentColor;
++                                return ThemeManager.textDisabledColor;
++                            }
++
++                            scale: clearHistoryMouseArea.pressed ? 0.9 : 1.0
++                            Behavior on scale {
++                                NumberAnimation {
++                                    duration: 100
++                                }
++                            }
++                            Behavior on color {
++                                ColorAnimation {
++                                    duration: 150
++                                }
++                            }
++
++                            MouseArea {
++                                id: clearHistoryMouseArea
++                                anchors.fill: parent
++                                hoverEnabled: true
++                                cursorShape: Qt.PointingHandCursor
++                                onClicked: {
++                                    console.log("QML: 点击清除记录");
++                                    ChatManager.clearHistory();
++                                }
++                            }
++                        }
++                    }
++
++                    // 分割线
++                    Rectangle {
++                        Layout.fillWidth: true
++                        height: 1
++                        color: ThemeManager.borderColor
++                        opacity: 0.3
++                        Layout.bottomMargin: 5
++                    }
++
++                    Text {
++                        text: qsTranslate("RoomComponent", "暂无记录")
++                        visible: chatListView.count === 0
++                        Layout.fillWidth: true
++                        Layout.fillHeight: true
++                        verticalAlignment: Text.AlignVCenter
++                        horizontalAlignment: Text.AlignHCenter
++                        color: ThemeManager.textDisabledColor
++                        font.pixelSize: ThemeManager.fontSizeBody
++                    }
++
++                    ListView {
++                        id: chatListView
++                        Layout.fillWidth: true
++                        Layout.fillHeight: true
++                        model: ChatManager
++                        spacing: 0
++                        clip: true
++                        visible: count > 0
++                        interactive: true
++
++                        // 1. 集成自定义滚动条
++                        ScrollBar.vertical: CustomScrollBarComponent {
++                            id: customScrollBar
++                            policy: chatListView.contentHeight > chatListView.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
++                            anchors.right: parent.right
++                            anchors.rightMargin: 2
++                            z: 200
++                        }
++
++                        // 2. 自动滚动到底部逻辑
++                        onCountChanged: {
++                            Qt.callLater(chatListView.positionViewAtEnd);
++                        }
++
++                        // 3. 委托部分
++                        delegate: Item {
++                            width: chatListView.width
++                            height: historyRecordBox.itemHeight
++
++                            Rectangle {
++                                anchors.fill: parent
++                                anchors.margins: 2
++                                anchors.rightMargin: customScrollBar.visible ? 12 : 2
++
++                                color: itemMouseArea.containsMouse ? ThemeManager.backgroundHoverColor : "transparent"
++                                radius: ThemeManager.borderRadiusSm
++
++                                RowLayout {
++                                    anchors.fill: parent
++                                    anchors.leftMargin: 10
++                                    spacing: 12
++
++                                    Text {
++                                        text: model.time.split(" ")[1]
++                                        color: ThemeManager.textMutedColor
++                                        font.family: ThemeManager.fontFamilyTime
++                                        font.pixelSize: ThemeManager.fontSizeBody
++                                    }
++
++                                    Text {
++                                        text: bottomActionBarContainer.roomHost.globalSafeMode ? "" : (model.displayText || model.content || "")
++                                        color: ThemeManager.textColor
++                                        font.pixelSize: ThemeManager.fontSizeBody
++                                        font.family: ThemeManager.fontFamilyMain
++                                        elide: bottomActionBarContainer.roomHost.globalSafeMode ? Text.ElideNone : Text.ElideRight
++                                        Layout.fillWidth: true
++                                        clip: true
++                                    }
++                                }
++
++                                MouseArea {
++                                    id: itemMouseArea
++                                    anchors.fill: parent
++                                    hoverEnabled: true
++                                    onClicked: {
++                                        chatCommandInput.text = model.content;
++                                        chatCommandInput.forceActiveFocus();
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++
++            // B. 输入框容器
++            Rectangle {
++                id: lobbyInputWrapper
++                anchors.fill: parent
++                color: ThemeManager.secondaryColor
++                radius: ThemeManager.borderRadiusLg
++                border.color: chatCommandInput.activeFocus ? ThemeManager.accentSecondaryColor : ThemeManager.borderColor
++                border.width: 2
++
++                RowLayout {
++                    anchors.fill: parent
++                    spacing: 0
++                    anchors.leftMargin: 6
++                    anchors.rightMargin: 4
++
++                    Rectangle {
++                        id: historyToggleBtn
++                        Layout.preferredWidth: 36
++                        Layout.preferredHeight: 36
++                        Layout.alignment: Qt.AlignVCenter
++                        radius: 6
++                        color: historyToggleMouse.containsMouse || bottomActionBarContainer.historyOpen ? ThemeManager.backgroundHoverColor : "transparent"
++                        border.width: bottomActionBarContainer.historyOpen ? 1 : 0
++                        border.color: ThemeManager.accentSecondaryColor
++
++                        Text {
++                            anchors.centerIn: parent
++                            text: "🕒"
++                            font.pixelSize: ThemeManager.fontSizeH4
++                            color: bottomActionBarContainer.historyOpen ? ThemeManager.accentSecondaryColor : ThemeManager.textMutedColor
++                        }
++
++                        MouseArea {
++                            id: historyToggleMouse
++                            anchors.fill: parent
++                            hoverEnabled: true
++                            cursorShape: Qt.PointingHandCursor
++                            onClicked: bottomActionBarContainer.historyOpen = !bottomActionBarContainer.historyOpen
++
++                            ToolTip.visible: containsMouse
++                            ToolTip.text: qsTranslate("RoomComponent", "消息记录")
++                            ToolTip.delay: 300
++                        }
++                    }
++
++                    TextField {
++                        id: chatCommandInput
++                        Layout.fillWidth: true
++                        Layout.fillHeight: true
++                        leftPadding: 15
++                        color: ThemeManager.textColor
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++
++                        // 1. 冷却中禁用输入与回车
++                        enabled: !bottomActionBarContainer.roomHost.isChatInCooldown
++                        opacity: enabled ? 1.0 : 0.5
++                        Behavior on opacity {
++                            NumberAnimation {
++                                duration: 150
++                            }
++                        }
++
++                        // 2. 冷却时提示倒计时
++                        placeholderText: bottomActionBarContainer.roomHost.isChatInCooldown ? qsTranslate("RoomComponent", "冷却中，请等待 %1 秒...").arg(bottomActionBarContainer.roomHost.chatCooldownSeconds) : ""
++
++                        background: Item {}
++
++                        // 回车事件：非冷却且有文本时才允许触发
++                        onAccepted: {
++                            if (enabled && text.trim().length > 0) {
++                                sendBtn.clicked();
++                            }
++                        }
++
++                        Item {
++                            id: placeholderLayer
++                            anchors.fill: parent
++                            anchors.leftMargin: chatCommandInput.leftPadding
++                            clip: true
++
++                            // 冷却期间不轮播预设文案，优先显示上面的倒计时 placeholderText
++                            visible: chatCommandInput.text === "" && !chatCommandInput.activeFocus && !bottomActionBarContainer.roomHost.isChatInCooldown
++
++                            property var phrases: ["你好，有人一起开黑么？", "/bots CN1", "/host rd83 1k~4k", "/unhost", "/w Burning 还有多久打完？", "/follow Burning"]
++                            property int currentIndex: 0
++
++                            Text {
++                                id: textA
++                                text: placeholderLayer.phrases[placeholderLayer.currentIndex]
++                                anchors.fill: parent
++                                verticalAlignment: Text.AlignVCenter
++                                color: ThemeManager.textDisabledColor
++                                font: chatCommandInput.font
++                                y: 0
++                            }
++
++                            Text {
++                                id: textB
++                                anchors.fill: parent
++                                verticalAlignment: Text.AlignVCenter
++                                color: ThemeManager.textDisabledColor
++                                font: chatCommandInput.font
++                                y: parent.height
++                                opacity: 0
++                            }
++
++                            ParallelAnimation {
++                                id: scrollAnim
++                                NumberAnimation {
++                                    target: textA
++                                    property: "y"
++                                    to: -placeholderLayer.height
++                                    duration: 400
++                                    easing.type: Easing.OutCubic
++                                }
++                                NumberAnimation {
++                                    target: textA
++                                    property: "opacity"
++                                    to: 0
++                                    duration: 400
++                                }
++                                NumberAnimation {
++                                    target: textB
++                                    property: "y"
++                                    to: 0
++                                    duration: 400
++                                    easing.type: Easing.OutCubic
++                                }
++                                NumberAnimation {
++                                    target: textB
++                                    property: "opacity"
++                                    to: 1
++                                    duration: 400
++                                }
++
++                                onStopped: {
++                                    placeholderLayer.currentIndex = (placeholderLayer.currentIndex + 1) % placeholderLayer.phrases.length;
++                                    textA.text = placeholderLayer.phrases[placeholderLayer.currentIndex];
++                                    textA.y = 0;
++                                    textA.opacity = 1;
++                                    textB.y = placeholderLayer.height;
++                                    textB.opacity = 0;
++                                }
++                            }
++
++                            Timer {
++                                id: placeholderTimer
++                                interval: 3000
++                                running: placeholderLayer.visible
++                                repeat: true
++                                onTriggered: {
++                                    var nextIdx = (placeholderLayer.currentIndex + 1) % placeholderLayer.phrases.length;
++                                    textB.text = placeholderLayer.phrases[nextIdx];
++                                    scrollAnim.start();
++                                }
++                            }
++                        }
++                    }
++
++                    Rectangle {
++                        width: 1
++                        Layout.preferredHeight: 20
++                        color: ThemeManager.borderColor
++                        opacity: chatCommandInput.text.trim().length > 0 ? 0.6 : 0.2
++                    }
++
++                    RippleButtonComponent {
++                        id: sendBtn
++                        // 冷却中显示倒计时秒数，平时显示发送
++                        text: bottomActionBarContainer.roomHost.isChatInCooldown ? (bottomActionBarContainer.roomHost.chatCooldownSeconds + "s") : sendBtnMetrics.text
++
++                        Layout.preferredWidth: Math.max(60, sendBtnMetrics.width + 30)
++                        Layout.preferredHeight: 38
++                        Layout.alignment: Qt.AlignVCenter
++
++                        btnColor: "transparent"
++                        borderColor: "transparent"
++
++                        // 冷却中或无内容时禁用按钮
++                        enabled: !bottomActionBarContainer.roomHost.isChatInCooldown && chatCommandInput.text.trim().length > 0
++                        opacity: enabled ? 1.0 : 0.4
++
++                        textColor: enabled ? ThemeManager.accentSecondaryColor : ThemeManager.textDisabledColor
++
++                        onClicked: {
++                            var txt = chatCommandInput.text.trim();
++                            if (txt === "" || bottomActionBarContainer.roomHost.isChatInCooldown)
++                                return;
++                            bottomActionBarContainer.roomHost.submitLobbyChatCommand(txt);
++                        }
++                    }
++                }
++            }
++        }
++
++        Item {
++            id: rightButtonsContainer
++            Layout.preferredWidth: 450
++            Layout.preferredHeight: 50
++
++            Rectangle {
++                id: gameSettingsPopup
++                anchors.bottom: parent.top
++                anchors.bottomMargin: 10
++                anchors.right: parent.right
++                width: 380
++                z: 100
++                clip: true
++                color: ThemeManager.secondaryColor
++                radius: ThemeManager.borderRadiusLg
++                border.color: ThemeManager.borderColor
++                border.width: 1
++
++                property bool panelActive: false
++                property bool childIsHovered: false
++
++                onPanelActiveChanged: {
++                    if (panelActive) {
++                        console.log("🛠 正在校验显示输出环境...");
++                        SettingsManager.checkAndFixResolution();
++                    }
++                }
++
++                Component.onCompleted: {
++                    SettingsManager.checkAndFixResolution();
++                }
++
++                opacity: panelActive ? 1 : 0
++                height: panelActive ? 180 + 45 : 0
++
++                Behavior on opacity {
++                    NumberAnimation {
++                        duration: 200
++                    }
++                }
++                Behavior on height {
++                    NumberAnimation {
++                        duration: 250
++                        easing.type: Easing.OutCubic
++                    }
++                }
++
++                function getDisplayModeText(mode) {
++                    return parseInt(mode) === 0 ? qsTranslate("RoomComponent", "全屏模式") : qsTranslate("RoomComponent", "窗口模式");
++                }
++                function getRenderModeText(val) {
++                    return parseInt(val) === 1 ? "OpenGL" : "DirectX";
++                }
++                function getQualityText(val) {
++                    var names = [qsTranslate("RoomComponent", "高"), qsTranslate("RoomComponent", "中"), qsTranslate("RoomComponent", "低")];
++                    return names[parseInt(val)] || qsTranslate("RoomComponent", "高");
++                }
++                function getBinaryText(val) {
++                    return parseInt(val) === 0 ? qsTranslate("RoomComponent", "开启") : qsTranslate("RoomComponent", "关闭");
++                }
++                function getEnableText(val) {
++                    return val ? qsTranslate("RoomComponent", "开启") : qsTranslate("RoomComponent", "关闭");
++                }
++                function getFrequencyText(val) {
++                    var num = Number(val);
++                    if (isNaN(num) || num <= 0.01) {
++                        return qsTranslate("RoomComponent", "完全禁止");
++                    }
++                    var formatted = (num % 1 === 0) ? num.toFixed(0) : num.toFixed(1);
++                    return qsTranslate("RoomComponent", "%1次/秒").arg(formatted);
++                }
++                function getIntervalText(val) {
++                    var count = Math.round(Number(val));
++                    return qsTranslate("RoomComponent", "%1毫秒").arg(val);
++                }
++                function getIncludeText(val) {
++                    return parseInt(val) === 0 ? qsTranslate("RoomComponent", "包含自己") : qsTranslate("RoomComponent", "不包含自己");
++                }
++                function getAllyFilterText(val) {
++                    return parseInt(val) === 0 ? qsTranslate("RoomComponent", "原始") : parseInt(val) === 1 ? qsTranslate("RoomComponent", "地图") : qsTranslate("RoomComponent", "全局");
++                }
++
++                MouseArea {
++                    id: popupMouseArea
++                    anchors.fill: parent
++                    hoverEnabled: true
++                    propagateComposedEvents: true
++                }
++
++                ColumnLayout {
++                    anchors.fill: parent
++                    anchors.margins: 10
++                    spacing: 0
++
++                    RowLayout {
++                        Layout.fillWidth: true
++                        Layout.leftMargin: 5
++                        Layout.rightMargin: 5
++                        Layout.bottomMargin: 8
++                        spacing: 5
++
++                        Text {
++                            text: qsTranslate("RoomComponent", "设置预览")
++                            color: ThemeManager.textMutedColor
++                            font.family: ThemeManager.fontFamilyMain
++                            font.pixelSize: ThemeManager.fontSizeBody
++                        }
++
++                        Item {
++                            Layout.fillWidth: true
++                        }
++
++                        Text {
++                            id: modifyText
++                            text: qsTranslate("RoomComponent", "修改")
++                            font.pixelSize: ThemeManager.fontSizeBody
++                            color: setMouseArea.containsMouse ? ThemeManager.accentColor : ThemeManager.textMutedColor
++                            MouseArea {
++                                id: setMouseArea
++                                anchors.fill: parent
++                                hoverEnabled: true
++                                cursorShape: Qt.PointingHandCursor
++                                onClicked: if (mainWindow)
++                                    mainWindow.switchToSettingsTab(1)
++                            }
++                        }
++
++                        Text {
++                            id: resetSettingsText
++                            text: qsTranslate("RoomComponent", "重置")
++                            font.pixelSize: ThemeManager.fontSizeBody
++                            color: SettingsManager.isDefaultDisplay ? ThemeManager.textDisabledColor : (resetMouseArea.containsMouse ? ThemeManager.accentColor : ThemeManager.textMutedColor)
++                            MouseArea {
++                                id: resetMouseArea
++                                anchors.fill: parent
++                                hoverEnabled: !SettingsManager.isDefaultDisplay
++                                onClicked: if (!SettingsManager.isDefaultDisplay)
++                                    SettingsManager.resetDisplaySettingsToDefaults()
++                            }
++                        }
++                    }
++
++                    Rectangle {
++                        Layout.fillWidth: true
++                        height: 1
++                        color: ThemeManager.borderColor
++                        opacity: 0.3
++                        Layout.bottomMargin: 5
++                    }
++
++                    Flickable {
++                        id: settingsFlickable
++                        Layout.fillWidth: true
++                        Layout.fillHeight: true
++                        clip: true
++                        contentHeight: contentColumn.implicitHeight
++                        boundsBehavior: Flickable.StopAtBounds
++
++                        ScrollBar.vertical: CustomScrollBarComponent {
++                            id: popupScrollBar
++                            policy: settingsFlickable.contentHeight > settingsFlickable.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
++                            anchors.right: parent.right
++                            anchors.rightMargin: -5
++                        }
++
++                        ColumnLayout {
++                            id: contentColumn
++                            width: settingsFlickable.width - (popupScrollBar.visible ? 15 : 0)
++                            spacing: 5
++
++                            GridLayout {
++                                columns: 2
++                                rowSpacing: 4
++                                columnSpacing: 15
++                                Layout.fillWidth: true
++                                Layout.topMargin: 5
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "游戏路径:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    property bool pathInitialized: SettingsManager.gamePath.trim() !== ""
++                                    isInitialized: pathInitialized
++                                    text: {
++                                        if (!pathInitialized) {
++                                            return qsTranslate("RoomComponent", "未设置") + "                                                                                                                                                                                                                                                                                                  ";
++                                        }
++                                        return SettingsManager.gamePath;
++                                    }
++                                    color: (!pathInitialized) ? ThemeManager.errorColor : ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "屏幕信息:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: SettingsManager.resolutionWidth + " x " + SettingsManager.resolutionHeight + " (" + SettingsManager.refreshRate + "Hz)"
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "显示模式:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getDisplayModeText(SettingsManager.displayMode)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "渲染模式:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getRenderModeText(SettingsManager.renderMode)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "模型细节:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getQualityText(SettingsManager.modelDetail)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "动画质量:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getQualityText(SettingsManager.animQuality)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "纹理质量:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getQualityText(SettingsManager.texQuality)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "粒子效果:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getQualityText(SettingsManager.particles)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "光线效果:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getQualityText(SettingsManager.lights)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "单位阴影:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getBinaryText(SettingsManager.unitShadows)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "闭塞剔除:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getBinaryText(SettingsManager.occlusion)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "魔法效果:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getQualityText(SettingsManager.spellFilter)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "开启频率限制:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getEnableText(SettingsManager.enablePingLimit)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "信号频率限制:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getFrequencyText(SettingsManager.maxPingFrequency)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "信号间隔限制:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getIntervalText(SettingsManager.minPingInterval)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "信号范围限制:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getIncludeText(SettingsManager.limitSelfPing)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "显示小地图地形:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getBinaryText(SettingsManager.terrainFilter)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "联盟颜色模式:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getAllyFilterText(SettingsManager.allyFilter)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "显示小地图野怪:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getBinaryText(SettingsManager.creepFilter)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++
++                                ScrollingTextComponent {
++                                    text: qsTranslate("RoomComponent", "队形移动开关:")
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    color: ThemeManager.textMutedColor
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                                ScrollingTextComponent {
++                                    text: gameSettingsPopup.getBinaryText(SettingsManager.formations)
++                                    color: ThemeManager.accentSecondaryColor
++                                    Layout.fillWidth: true
++                                    Layout.preferredWidth: 1
++                                    font.pixelSize: ThemeManager.fontSizeBody
++                                }
++                            }
++
++                            Item {
++                                Layout.preferredHeight: 20
++                                Layout.fillWidth: true
++                            }
++                        }
++                    }
++                }
++            }
++
++            // 右侧按钮布局
++            Row {
++                anchors.fill: parent
++                spacing: 20
++
++                Rectangle {
++                    id: settingsPreviewBtn
++                    width: 50
++                    height: 50
++                    radius: 6
++                    color: settingsPreviewMouse.containsMouse || gameSettingsPopup.panelActive ? ThemeManager.backgroundHoverColor : ThemeManager.secondaryColor
++                    border.color: gameSettingsPopup.panelActive ? ThemeManager.accentColor : ThemeManager.borderColor
++                    border.width: 1
++
++                    Text {
++                        anchors.centerIn: parent
++                        text: "⚙"
++                        font.pixelSize: 22
++                        color: gameSettingsPopup.panelActive ? ThemeManager.accentColor : ThemeManager.textMutedColor
++                    }
++
++                    MouseArea {
++                        id: settingsPreviewMouse
++                        anchors.fill: parent
++                        hoverEnabled: true
++                        cursorShape: Qt.PointingHandCursor
++                        onClicked: gameSettingsPopup.panelActive = !gameSettingsPopup.panelActive
++
++                        ToolTip.visible: containsMouse
++                        ToolTip.text: qsTranslate("RoomComponent", "设置预览")
++                        ToolTip.delay: 300
++                    }
++                }
++
++                RippleButtonComponent {
++                    id: joinRoomBtn
++                    width: 180
++                    height: 50
++                    text: qsTranslate("RoomComponent", "加入房间")
++                    needDelayEnableClick: true
++                    onClicked: bottomActionBarContainer.roomHost.joinRoomAction()
++                    btnColor: ThemeManager.secondaryColor
++                    textColor: ThemeManager.accentSecondaryColor
++                    borderColor: ThemeManager.accentSecondaryColor
++                    enabled: !RoomManager.isJoining && !RoomManager.isCreating && !bottomActionBarContainer.roomHost.isChatInCooldown
++                }
++
++                RippleButtonComponent {
++                    id: createGameBtn
++                    width: 180
++                    height: 50
++                    text: qsTranslate("RoomComponent", "创建游戏")
++                    enabled: !RoomManager.isJoining && !RoomManager.isCreating && !bottomActionBarContainer.roomHost.isChatInCooldown
++                    needDelayEnableClick: true
++                    btnColor: ThemeManager.secondaryColor
++                    borderColor: ThemeManager.accentColor
++                    textColor: ThemeManager.accentColor
++                    onClicked: {
++                        if (RoomManager.isCreating) {
++                            console.log("⚠ [UI] 正在创建中，忽略重复点击");
++                            return;
++                        }
++                        // 1. 基础环境检查
++                        if (!RoomManager.checkGamePathValid())
++                            return;
++                        console.log("🛠 [UI] 准备创建新游戏，正在初始化弹窗状态...");
++
++                        // 2. 清空之前的状态
++                        RoomManager.sendName = "";               // 清空显示房间名
++                        RoomManager.sendPassword = "";           // 清空房间密码
++                        RoomManager.roomName = "";               // 清空房间名输入框
++                        bottomActionBarContainer.roomHost.createPasswordEnabled = false;
++                        bottomActionBarContainer.roomHost.createPasswordDraft = "";
++                        bottomActionBarContainer.roomHost.refreshRoomTitle();
++
++                        // 3. 重置条件限制数值
++                        bottomActionBarContainer.roomHost.resetRoomSettingsToDefault();
++
++                        // 4. 清理残留的错误动画和提示
++                        AnimationManager.stopRoomNameError();
++
++                        // 5. 激活创建视图
++                        RoomManager.beginCreateRoom();
++
++                        console.log("│   └─ ✅ 状态已重置，创建弹窗已弹出");
++                    }
++                }
++            }
++        }
++    }
++
++    // 4. 动画组
++    ParallelAnimation {
++        id: showAnim
++        NumberAnimation {
++            target: historyRecordBox
++            property: "height"
++            to: historyRecordBox.targetHeight
++            duration: 250
++            easing.type: Easing.OutCubic
++        }
++        NumberAnimation {
++            target: historyRecordBox
++            property: "opacity"
++            to: 1
++            duration: 150
++        }
++        NumberAnimation {
++            target: historyRecordBox
++            property: "anchors.bottomMargin"
++            from: 0
++            to: 10
++            duration: 250
++            easing.type: Easing.OutBack
++        }
++    }
++
++    ParallelAnimation {
++        id: hideAnim
++        NumberAnimation {
++            target: historyRecordBox
++            property: "height"
++            to: 0
++            duration: 200
++            easing.type: Easing.InCubic
++        }
++        NumberAnimation {
++            target: historyRecordBox
++            property: "opacity"
++            to: 0
++            duration: 150
++        }
++        NumberAnimation {
++            target: historyRecordBox
++            property: "anchors.bottomMargin"
++            to: 0
++            duration: 200
++        }
++    }
++}
+diff --git a/qml.qrc b/qml.qrc
+index d5cba12..03de392 100644
+--- a/qml.qrc
++++ b/qml.qrc
+@@ -18,6 +18,7 @@
+         <file>components/room/RoomSettingsView.qml</file>
+         <file>components/room/RoomHeroPickView.qml</file>
+         <file>components/room/RoomScoreboardPopup.qml</file>
++        <file>components/room/RoomListActionBar.qml</file>
+         <file>components/SDRandomHeroComponent.qml</file>
+         <file>components/SettingsComponent.qml</file>
+         <file>components/settings/SettingsPathTab.qml</file>

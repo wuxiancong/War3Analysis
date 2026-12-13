@@ -1,0 +1,3437 @@
+diff --git a/components/SettingsComponent.qml b/components/SettingsComponent.qml
+index b6e1088..6fa3011 100644
+--- a/components/SettingsComponent.qml
++++ b/components/SettingsComponent.qml
+@@ -6822,1700 +6822,11 @@ Rectangle {
+ 
+     Component {
+         id: replaySettingsComponent
+-        Column {
+-            id: replayColumn
+-            width: parent.width
+-            spacing: ThemeManager.spacingMd
+-
+-            property string contextTargetPath: ""
+-            property bool contextTargetIsFolder: false
+-
+-            property string mismatchReplayVersion: ""
+-            property string mismatchGameVersion: ""
+-
+-            function closeReplayContextMenus() {
+-                if (replayFolderCtxMenu.visible)
+-                    replayFolderCtxMenu.close();
+-                if (replayFileCtxMenu.visible)
+-                    replayFileCtxMenu.close();
+-            }
+-
+-            // 挂到 settingsComponent 上，避免 SettingsPopup 模态层吃掉 PressOutside
+-            function openReplayContextMenu(isFolder, filePath, mouseItem, mx, my) {
+-                contextTargetIsFolder = !!isFolder;
+-                contextTargetPath = filePath || "";
+-                if (!mouseItem)
+-                    return;
+-                var host = settingsComponent;
+-                var menu = isFolder ? replayFolderCtxMenu : replayFileCtxMenu;
+-                closeReplayContextMenus();
+-                menu.parent = host;
+-                var mapped = mouseItem.mapToItem(host, mx, my);
+-                var menuW = menu.width || 168;
+-                var menuH = isFolder ? 90 : 220;
+-                var maxX = Math.max(8, host.width - menuW - 8);
+-                var maxY = Math.max(8, host.height - menuH - 8);
+-                menu.x = Math.max(8, Math.min(mapped.x, maxX));
+-                menu.y = Math.max(8, Math.min(mapped.y, maxY));
+-                menu.open();
+-            }
+-
+-            function showVersionMismatch(replayVer, gameVer) {
+-                mismatchReplayVersion = replayVer || "-";
+-                mismatchGameVersion = gameVer || ReplayManager.currentGameVersion() || "-";
+-                versionMismatchDialog.open();
+-            }
+-
+-            function tryPlayReplay(filePath) {
+-                if (!filePath || filePath.length === 0)
+-                    return;
+-                // 版本不符时 C++ 会发出 versionMismatch，由对话框承接
+-                ReplayManager.playReplay(filePath);
+-            }
+-
+-            function requestDeleteReplay(filePath) {
+-                if (!filePath || filePath.length === 0)
+-                    return;
+-                MessagePopupComponent.showConfirm(qsTr("确认删除该录像文件？此操作不可恢复。"), function () {
+-                    if (ReplayManager.deleteReplay(filePath))
+-                        MessagePopupComponent.show(qsTr("录像已删除"), MessageType.Success, true);
+-                });
+-            }
+-
+-            function requestDeleteSelectedReplay() {
+-                var d = ReplayManager.selectedDetail;
+-                if (!d || !d.filePath || d.isFolder)
+-                    return;
+-                requestDeleteReplay(d.filePath);
+-            }
+-
+-            function requestDeleteCheckedReplays() {
+-                var n = ReplayManager.checkedCount;
+-                if (n <= 0)
+-                    return;
+-                MessagePopupComponent.showConfirm(qsTr("确认删除选中的 %1 个录像文件？此操作不可恢复。").arg(n), function () {
+-                    var deleted = ReplayManager.deleteCheckedReplays();
+-                    if (deleted > 0)
+-                        MessagePopupComponent.show(qsTr("已删除 %1 个录像").arg(deleted), MessageType.Success, true);
+-                });
+-            }
+-
+-            // Del：有勾选则批量删；否则删当前选中项
+-            function requestDeleteCheckedOrSelected() {
+-                if (ReplayManager.checkedCount > 0)
+-                    requestDeleteCheckedReplays();
+-                else
+-                    requestDeleteSelectedReplay();
+-            }
+-
+-            Text {
+-                text: qsTr("录像设置")
+-                color: ThemeManager.textColor
+-                font.pixelSize: ThemeManager.fontSizeH2
+-                font.family: ThemeManager.fontFamilyMain
+-                font.bold: true
+-            }
+-
+-            // --- 1. 路径与目录 ---
+-            Row {
+-                width: parent.width
+-                spacing: ThemeManager.spacingMd
+-                height: 50
+-
+-                Row {
+-                    width: parent.width * 0.40
+-                    height: parent.height
+-                    spacing: 5
+-
+-                    SettingLabelComponent {
+-                        text: qsTr("录像目录")
+-                    }
+-
+-                    HelpIconComponent {
+-                        compactMode: settingsComponent.compactMode
+-                        helpText: qsTr("默认跟随游戏安装目录下的 Replay / Replays 文件夹。\n可手动指定其它目录；留空则自动恢复默认。")
+-                    }
+-                }
+-
+-                Row {
+-                    width: parent.width * 0.55
+-                    height: parent.height
+-                    spacing: 6
+-
+-                    Rectangle {
+-                        width: parent.width - browseReplayButton.width - openReplayFolderButton.width - refreshReplayButton.width - 18
+-                        height: parent.height
+-                        radius: ThemeManager.borderRadiusSm
+-                        color: ThemeManager.tertiaryColor
+-                        border.color: ThemeManager.borderColor
+-                        border.width: 1
+-                        clip: true
+-
+-                        TextInput {
+-                            id: replayPathInput
+-                            anchors.fill: parent
+-                            anchors.leftMargin: 10
+-                            anchors.rightMargin: 10
+-                            verticalAlignment: Text.AlignVCenter
+-                            color: ThemeManager.textColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.pixelSize: ThemeManager.fontSizeBody
+-                            selectByMouse: true
+-                            clip: true
+-                            text: SettingsManager.replayPath.trim().length > 0 ? SettingsManager.replayPath : ReplayManager.folderPath
+-                            onEditingFinished: {
+-                                var value = text.trim();
+-                                var defaultFolder = ReplayManager.resolveDefaultFolder();
+-                                if (value === defaultFolder)
+-                                    SettingsManager.replayPath = "";
+-                                else
+-                                    SettingsManager.replayPath = value;
+-                            }
+-                        }
+-                    }
+-
+-                    Rectangle {
+-                        id: browseReplayButton
+-                        width: 72
+-                        height: parent.height
+-                        radius: ThemeManager.borderRadiusSm
+-                        color: browseReplayMouse.containsPress ? Qt.darker(ThemeManager.accentColor, 1.2) : (browseReplayMouse.containsMouse ? Qt.lighter(ThemeManager.accentColor, 1.1) : ThemeManager.accentColor)
+-
+-                        Text {
+-                            anchors.centerIn: parent
+-                            text: qsTr("浏览")
+-                            color: ThemeManager.textInvertedColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.pixelSize: ThemeManager.fontSizeBody
+-                            font.bold: true
+-                        }
+-
+-                        MouseArea {
+-                            id: browseReplayMouse
+-                            anchors.fill: parent
+-                            hoverEnabled: true
+-                            cursorShape: Qt.PointingHandCursor
+-                            onClicked: replayFolderDialog.open()
+-                        }
+-                    }
+-
+-                    Rectangle {
+-                        id: openReplayFolderButton
+-                        width: 72
+-                        height: parent.height
+-                        radius: ThemeManager.borderRadiusSm
+-                        color: openReplayFolderMouse.containsPress ? Qt.darker(ThemeManager.secondaryColor, 1.15) : (openReplayFolderMouse.containsMouse ? Qt.lighter(ThemeManager.tertiaryColor, 1.08) : ThemeManager.tertiaryColor)
+-                        border.color: ThemeManager.borderColor
+-                        border.width: 1
+-
+-                        Text {
+-                            anchors.centerIn: parent
+-                            text: qsTr("打开")
+-                            color: ThemeManager.textColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.pixelSize: ThemeManager.fontSizeBody
+-                        }
+-
+-                        MouseArea {
+-                            id: openReplayFolderMouse
+-                            anchors.fill: parent
+-                            hoverEnabled: true
+-                            cursorShape: Qt.PointingHandCursor
+-                            onClicked: ReplayManager.openFolder()
+-                        }
+-                    }
+-
+-                    Rectangle {
+-                        id: refreshReplayButton
+-                        width: 72
+-                        height: parent.height
+-                        radius: ThemeManager.borderRadiusSm
+-                        color: refreshReplayMouse.containsPress ? Qt.darker(ThemeManager.secondaryColor, 1.15) : (refreshReplayMouse.containsMouse ? Qt.lighter(ThemeManager.tertiaryColor, 1.08) : ThemeManager.tertiaryColor)
+-                        border.color: ThemeManager.borderColor
+-                        border.width: 1
+-
+-                        Text {
+-                            anchors.centerIn: parent
+-                            text: ReplayManager.scanning ? qsTr("...") : qsTr("刷新")
+-                            color: ThemeManager.textColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.pixelSize: ThemeManager.fontSizeBody
+-                        }
+-
+-                        MouseArea {
+-                            id: refreshReplayMouse
+-                            anchors.fill: parent
+-                            hoverEnabled: true
+-                            cursorShape: Qt.PointingHandCursor
+-                            enabled: !ReplayManager.scanning
+-                            onClicked: ReplayManager.refresh()
+-                        }
+-                    }
+-                }
+-            }
+-
+-            Platform.FolderDialog {
+-                id: replayFolderDialog
+-                title: qsTr("选择录像目录")
+-                folder: {
+-                    var p = ReplayManager.folderPath;
+-                    if (p && p.length > 0)
+-                        return "file:///" + p.replace(/\\/g, "/");
+-                    return Platform.StandardPaths.writableLocation(Platform.StandardPaths.HomeLocation);
+-                }
+-                onAccepted: {
+-                    var path = String(folder).replace("file:///", "");
+-                    if (Qt.platform.os === "windows")
+-                        path = path.replace(/\//g, "\\");
+-                    SettingsManager.replayPath = path;
+-                    replayPathInput.text = path;
+-                    ReplayManager.refresh();
+-                }
+-            }
+-
+-            Platform.FileDialog {
+-                id: importReplayDialog
+-                title: qsTr("导入录像文件")
+-                fileMode: Platform.FileDialog.OpenFile
+-                nameFilters: [qsTr("录像文件 (*.w3g)")]
+-                onAccepted: {
+-                    var path = String(file).replace("file:///", "");
+-                    if (Qt.platform.os === "windows")
+-                        path = decodeURIComponent(path);
+-                    ReplayManager.importReplay(path);
+-                }
+-            }
+-
+-            // --- 2. 录像行为 ---
+-            Row {
+-                width: parent.width
+-                spacing: ThemeManager.spacingMd
+-                height: 50
+-
+-                Row {
+-                    width: parent.width * 0.40
+-                    height: parent.height
+-                    spacing: 5
+-                    SettingLabelComponent {
+-                        text: qsTr("自动保存录像")
+-                    }
+-                    HelpIconComponent {
+-                        compactMode: settingsComponent.compactMode
+-                        helpText: qsTr("开启后自动保存录像到「录像目录 / 应用名 / 年 / 月 / 日」子文件夹。\n• 游戏结束：对局结束（Socket 关闭）后始终复制 LastReplay.w3g（不受频率影响；文件名时间戳用对局开始时间）\n• N分钟：对局中按间隔复制 TempReplay.w3g（文件名时间戳用保存时刻，避免覆盖）\n命名规则由下方「录像命名方式」选项决定。")
+-                    }
+-                }
+-
+-                Rectangle {
+-                    id: autoSaveReplayOuterRow
+-                    width: parent.width * 0.55
+-                    height: parent.height
+-                    radius: ThemeManager.borderRadiusSm
+-                    color: ThemeManager.tertiaryColor
+-                    border.color: ThemeManager.borderColor
+-                    border.width: 1
+-
+-                    Row {
+-                        id: autoSaveReplayRow
+-                        anchors {
+-                            fill: parent
+-                            leftMargin: 10
+-                            rightMargin: 10
+-                        }
+-                        spacing: 12
+-
+-                        // 未开局：显示所选分钟 MM:00；游戏结束：灰 00:00；开局后：实时倒计时
+-                        readonly property int selectedMinutes: replaySettings ? replaySettings.saveIntervalMinutes : 0
+-                        readonly property bool countdownLive: ReplayManager.intervalSaveActive && ReplayManager.intervalCountdownText.length > 0
+-                        readonly property string countdownDisplay: {
+-                            if (!autoSaveReplaySwitch.checked)
+-                                return "00:00";
+-                            if (selectedMinutes <= 0)
+-                                return "00:00";
+-                            if (countdownLive)
+-                                return ReplayManager.intervalCountdownText;
+-                            var mm = selectedMinutes;
+-                            return (mm < 10 ? "0" : "") + mm + ":00";
+-                        }
+-                        readonly property color countdownColor: {
+-                            if (!autoSaveReplaySwitch.checked || selectedMinutes <= 0)
+-                                return ThemeManager.textDisabledColor;
+-                            if (countdownLive)
+-                                return ThemeManager.accentColor;
+-                            return ThemeManager.textMutedColor;
+-                        }
+-
+-                        CustomSwitchComponent {
+-                            id: autoSaveReplaySwitch
+-                            anchors.verticalCenter: parent.verticalCenter
+-                            Binding on checked {
+-                                value: replaySettings ? replaySettings.autoSaveReplay : true
+-                            }
+-                            onToggled: {
+-                                if (replaySettings)
+-                                    replaySettings.autoSaveReplay = newValue;
+-                            }
+-                        }
+-
+-                        Text {
+-                            id: autoSaveReplayStatusText
+-                            anchors.verticalCenter: parent.verticalCenter
+-                            text: autoSaveReplaySwitch.checked ? qsTr("开启") : qsTr("关闭")
+-                            color: ThemeManager.textMutedColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.pixelSize: ThemeManager.fontSizeBody
+-                        }
+-
+-                        CustomComboBoxComponent {
+-                            id: replaySaveIntervalCombo
+-                            width: Math.max(90, autoSaveReplayRow.width - autoSaveReplaySwitch.width - autoSaveReplayStatusText.width - intervalCountdownText.width - autoSaveReplayRow.spacing * 3)
+-                            height: parent.height - 12
+-                            anchors.verticalCenter: parent.verticalCenter
+-                            enabled: autoSaveReplaySwitch.checked
+-                            opacity: enabled ? 1.0 : 0.45
+-                            // 与 SettingsManager.replaySaveIntervalMinutes 对齐：0/60/50/40/30/20/10
+-                            readonly property var intervalMinutes: [0, 60, 50, 40, 30, 20, 10]
+-                            model: [qsTr("游戏结束"), qsTr("60分钟"), qsTr("50分钟"), qsTr("40分钟"), qsTr("30分钟"), qsTr("20分钟"), qsTr("10分钟")]
+-                            currentIndex: {
+-                                if (!replaySettings)
+-                                    return 0;
+-                                var m = replaySettings.saveIntervalMinutes;
+-                                for (var i = 0; i < intervalMinutes.length; ++i) {
+-                                    if (intervalMinutes[i] === m)
+-                                        return i;
+-                                }
+-                                return 0;
+-                            }
+-                            onActivated: {
+-                                if (!replaySettings)
+-                                    return;
+-                                var minutes = (index >= 0 && index < intervalMinutes.length) ? intervalMinutes[index] : 0;
+-                                replaySettings.saveIntervalMinutes = minutes;
+-                            }
+-
+-                            Binding {
+-                                target: replaySaveIntervalCombo.popup
+-                                property: "parent"
+-                                value: settingsComponent.compactMode ? settingsComponent.windowOverlay : replaySaveIntervalCombo
+-                            }
+-                            Binding {
+-                                target: replaySaveIntervalCombo.popup
+-                                property: "x"
+-                                value: {
+-                                    if (!settingsComponent.compactMode || !replaySaveIntervalCombo.popup.parent)
+-                                        return 0;
+-                                    var g = replaySaveIntervalCombo.mapToGlobal(0, 0);
+-                                    return replaySaveIntervalCombo.popup.parent.mapFromGlobal(g.x, g.y).x;
+-                                }
+-                            }
+-                            Binding {
+-                                target: replaySaveIntervalCombo.popup
+-                                property: "y"
+-                                value: {
+-                                    if (!settingsComponent.compactMode || !replaySaveIntervalCombo.popup.parent)
+-                                        return replaySaveIntervalCombo.height + 4;
+-                                    var g = replaySaveIntervalCombo.mapToGlobal(0, replaySaveIntervalCombo.height + 4);
+-                                    return replaySaveIntervalCombo.popup.parent.mapFromGlobal(g.x, g.y).y;
+-                                }
+-                            }
+-                        }
+-
+-                        // 紧挨 ComboBox 右侧：未开局预览 MM:00 / 局内实时 / 游戏结束灰 00:00
+-                        Text {
+-                            id: intervalCountdownText
+-                            anchors.verticalCenter: parent.verticalCenter
+-                            width: Math.max(58, implicitWidth)
+-                            horizontalAlignment: Text.AlignHCenter
+-                            text: autoSaveReplayRow.countdownDisplay
+-                            color: autoSaveReplayRow.countdownColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.pixelSize: ThemeManager.fontSizeBody
+-                            font.bold: true
+-                            opacity: autoSaveReplaySwitch.checked ? 1.0 : 0.45
+-                        }
+-                    }
+-                }
+-            }
+-
+-            Row {
+-                width: parent.width
+-                spacing: ThemeManager.spacingMd
+-                height: 50
+-
+-                Row {
+-                    width: parent.width * 0.40
+-                    height: parent.height
+-                    spacing: 5
+-                    SettingLabelComponent {
+-                        text: qsTr("录像命名方式")
+-                    }
+-                    HelpIconComponent {
+-                        compactMode: settingsComponent.compactMode
+-                        helpText: qsTr("自动保存时的文件命名规则：\n• 按时间：日期时间_地图名\n• 按玩家：日期时间_玩家名\n• 按英雄：日期时间_英雄名\n• 按组合：日期时间_玩家名_英雄名")
+-                    }
+-                }
+-
+-                CustomComboBoxComponent {
+-                    id: replayNameModeCombo
+-                    width: parent.width * 0.55
+-                    height: parent.height
+-                    model: [qsTr("按时间"), qsTr("按玩家"), qsTr("按英雄"), qsTr("按组合")]
+-                    currentIndex: replaySettings ? replaySettings.nameMode : 0
+-                    onActivated: {
+-                        if (replaySettings)
+-                            replaySettings.nameMode = index;
+-                    }
+-
+-                    // 弹窗模式：下拉挂到窗口 Overlay，避免被 SettingsPopup clip
+-                    Binding {
+-                        target: replayNameModeCombo.popup
+-                        property: "parent"
+-                        value: settingsComponent.compactMode ? settingsComponent.windowOverlay : replayNameModeCombo
+-                    }
+-                    Binding {
+-                        target: replayNameModeCombo.popup
+-                        property: "x"
+-                        value: {
+-                            if (!settingsComponent.compactMode || !replayNameModeCombo.popup.parent)
+-                                return 0;
+-                            var g = replayNameModeCombo.mapToGlobal(0, 0);
+-                            return replayNameModeCombo.popup.parent.mapFromGlobal(g.x, g.y).x;
+-                        }
+-                    }
+-                    Binding {
+-                        target: replayNameModeCombo.popup
+-                        property: "y"
+-                        value: {
+-                            if (!settingsComponent.compactMode || !replayNameModeCombo.popup.parent)
+-                                return replayNameModeCombo.height + 4;
+-                            var g = replayNameModeCombo.mapToGlobal(0, replayNameModeCombo.height + 4);
+-                            return replayNameModeCombo.popup.parent.mapFromGlobal(g.x, g.y).y;
+-                        }
+-                    }
+-                }
+-            }
+-
+-            Row {
+-                width: parent.width
+-                spacing: ThemeManager.spacingMd
+-                height: 50
+-
+-                Row {
+-                    width: parent.width * 0.40
+-                    height: parent.height
+-                    spacing: 5
+-                    SettingLabelComponent {
+-                        text: qsTr("结束后打开录像目录")
+-                    }
+-                }
+-
+-                Rectangle {
+-                    width: parent.width * 0.55
+-                    height: parent.height
+-                    radius: ThemeManager.borderRadiusSm
+-                    color: ThemeManager.tertiaryColor
+-                    border.color: ThemeManager.borderColor
+-                    border.width: 1
+-
+-                    CustomSwitchComponent {
+-                        id: openFolderAfterGameSwitch
+-                        Binding on checked {
+-                            value: replaySettings ? replaySettings.openFolderAfterGame : false
+-                        }
+-                        anchors {
+-                            left: parent.left
+-                            leftMargin: 10
+-                            verticalCenter: parent.verticalCenter
+-                        }
+-                        onToggled: {
+-                            if (replaySettings)
+-                                replaySettings.openFolderAfterGame = newValue;
+-                        }
+-                    }
+-
+-                    Text {
+-                        anchors {
+-                            left: openFolderAfterGameSwitch.right
+-                            leftMargin: 15
+-                            verticalCenter: parent.verticalCenter
+-                        }
+-                        text: openFolderAfterGameSwitch.checked ? qsTr("开启") : qsTr("关闭")
+-                        color: ThemeManager.textMutedColor
+-                        font.family: ThemeManager.fontFamilyMain
+-                        font.pixelSize: ThemeManager.fontSizeBody
+-                    }
+-                }
+-            }
+-
+-            // --- AI 修改开始 [REPLAY-SPEED-UNLOCK]：增加录像最大播放速率解锁选项 ---
+-            Row {
+-                width: parent.width
+-                spacing: ThemeManager.spacingMd
+-                height: 50
+-
+-                Row {
+-                    width: parent.width * 0.40
+-                    height: parent.height
+-                    spacing: 5
+-                    SettingLabelComponent {
+-                        text: qsTr("解除最大播放速率")
+-                    }
+-                    HelpIconComponent {
+-                        compactMode: settingsComponent.compactMode
+-                        helpText: qsTr("解除魔兽录像播放的最大速率限制。\n开启后支持最高 64x 或 128x 极速快进播放。")
+-                    }
+-                }
+-
+-                Rectangle {
+-                    id: unlockReplaySpeedOuterRow
+-                    width: parent.width * 0.55
+-                    height: parent.height
+-                    radius: ThemeManager.borderRadiusSm
+-                    color: ThemeManager.tertiaryColor
+-                    border.color: ThemeManager.borderColor
+-                    border.width: 1
+-
+-                    Row {
+-                        id: unlockReplaySpeedRow
+-                        anchors {
+-                            fill: parent
+-                            leftMargin: 10
+-                            rightMargin: 10
+-                        }
+-                        spacing: 12
+-
+-                        CustomSwitchComponent {
+-                            id: unlockReplaySpeedSwitch
+-                            anchors.verticalCenter: parent.verticalCenter
+-                            Binding on checked {
+-                                value: replaySettings ? replaySettings.unlockReplaySpeed : false
+-                            }
+-                            onToggled: {
+-                                if (replaySettings)
+-                                    replaySettings.unlockReplaySpeed = newValue;
+-                            }
+-                        }
+-
+-                        Text {
+-                            id: unlockReplaySpeedStatusText
+-                            anchors.verticalCenter: parent.verticalCenter
+-                            text: unlockReplaySpeedSwitch.checked ? qsTr("开启") : qsTr("关闭")
+-                            color: ThemeManager.textMutedColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.pixelSize: ThemeManager.fontSizeBody
+-                        }
+-
+-                        CustomComboBoxComponent {
+-                            id: maxReplaySpeedCombo
+-                            width: Math.min(180, Math.max(120, unlockReplaySpeedRow.width - unlockReplaySpeedSwitch.width - unlockReplaySpeedStatusText.width - unlockReplaySpeedRow.spacing * 2 - 10))
+-                            height: parent.height - 12
+-                            anchors.verticalCenter: parent.verticalCenter
+-                            enabled: unlockReplaySpeedSwitch.checked
+-                            opacity: enabled ? 1.0 : 0.45
+-                            model: [qsTr("64x 速率"), qsTr("128x 速率")]
+-                            currentIndex: {
+-                                if (!replaySettings)
+-                                    return 0;
+-                                return (replaySettings.maxReplaySpeed === 128) ? 1 : 0;
+-                            }
+-                            onActivated: {
+-                                if (!replaySettings)
+-                                    return;
+-                                var spd = (index === 1) ? 128 : 64;
+-                                replaySettings.maxReplaySpeed = spd;
+-                            }
+-
+-                            // 弹窗模式：下拉挂到窗口 Overlay，避免被 SettingsPopup clip
+-                            Binding {
+-                                target: maxReplaySpeedCombo.popup
+-                                property: "parent"
+-                                value: settingsComponent.compactMode ? settingsComponent.windowOverlay : maxReplaySpeedCombo
+-                            }
+-                            Binding {
+-                                target: maxReplaySpeedCombo.popup
+-                                property: "x"
+-                                value: {
+-                                    if (!settingsComponent.compactMode || !maxReplaySpeedCombo.popup.parent)
+-                                        return 0;
+-                                    var g = maxReplaySpeedCombo.mapToGlobal(0, 0);
+-                                    return maxReplaySpeedCombo.popup.parent.mapFromGlobal(g.x, g.y).x;
+-                                }
+-                            }
+-                            Binding {
+-                                target: maxReplaySpeedCombo.popup
+-                                property: "y"
+-                                value: {
+-                                    if (!settingsComponent.compactMode || !maxReplaySpeedCombo.popup.parent)
+-                                        return maxReplaySpeedCombo.height + 4;
+-                                    var g = maxReplaySpeedCombo.mapToGlobal(0, maxReplaySpeedCombo.height + 4);
+-                                    return maxReplaySpeedCombo.popup.parent.mapFromGlobal(g.x, g.y).y;
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-            // --- AI 修改结束 [REPLAY-SPEED-UNLOCK]：增加录像最大播放速率解锁选项 ---
+-
+-            // --- 3. 本地录像库（左目录 / 右详情，对齐 0.40 / 0.55） ---
+-            Row {
+-                width: parent.width
+-                spacing: ThemeManager.spacingMd
+-                height: 40
+-
+-                Text {
+-                    width: parent.width * 0.40
+-                    anchors.verticalCenter: parent.verticalCenter
+-                    text: qsTr("录像目录")
+-                    color: ThemeManager.textColor
+-                    font.family: ThemeManager.fontFamilyMain
+-                    font.pixelSize: ThemeManager.fontSizeBody
+-                    font.bold: true
+-                }
+-
+-                Text {
+-                    width: parent.width * 0.55
+-                    anchors.verticalCenter: parent.verticalCenter
+-                    text: {
+-                        var d = ReplayManager.selectedDetail;
+-                        if (!d || !d.fileName)
+-                            return ReplayManager.statusMessage;
+-                        return d.fileName;
+-                    }
+-                    color: ThemeManager.textMutedColor
+-                    font.family: ThemeManager.fontFamilyMain
+-                    font.pixelSize: ThemeManager.fontSizeSmall
+-                    elide: Text.ElideMiddle
+-                }
+-            }
+-
+-            Row {
+-                width: parent.width
+-                spacing: ThemeManager.spacingMd
+-                height: 420
+-
+-                // 左侧：目录结构 / 文件列表
+-                Rectangle {
+-                    width: parent.width * 0.40
+-                    height: parent.height
+-                    radius: ThemeManager.borderRadiusSm
+-                    color: ThemeManager.tertiaryColor
+-                    border.color: ThemeManager.borderColor
+-                    border.width: 1
+-                    clip: true
+-
+-                    Column {
+-                        anchors.fill: parent
+-                        anchors.margins: 8
+-                        spacing: 8
+-
+-                        Row {
+-                            width: parent.width
+-                            spacing: 6
+-                            height: 34
+-
+-                            Rectangle {
+-                                width: parent.width - importReplayButton.width - 6
+-                                height: parent.height
+-                                radius: ThemeManager.borderRadiusSm
+-                                color: ThemeManager.secondaryColor
+-                                border.color: ThemeManager.borderColor
+-                                border.width: 1
+-
+-                                TextInput {
+-                                    id: replaySearchInput
+-                                    anchors.fill: parent
+-                                    anchors.margins: 8
+-                                    verticalAlignment: Text.AlignVCenter
+-                                    color: ThemeManager.textColor
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                    selectByMouse: true
+-                                    text: ReplayManager.searchText
+-                                    onTextChanged: ReplayManager.searchText = text
+-
+-                                    Text {
+-                                        anchors.fill: parent
+-                                        verticalAlignment: Text.AlignVCenter
+-                                        text: qsTr("搜索录像...")
+-                                        color: ThemeManager.textMutedColor
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeSmall
+-                                        visible: replaySearchInput.text.length === 0 && !replaySearchInput.activeFocus
+-                                    }
+-                                }
+-                            }
+-
+-                            Rectangle {
+-                                id: importReplayButton
+-                                width: 72
+-                                height: parent.height
+-                                radius: ThemeManager.borderRadiusSm
+-                                color: importReplayMouse.containsPress ? Qt.darker(ThemeManager.accentColor, 1.2) : (importReplayMouse.containsMouse ? Qt.lighter(ThemeManager.accentColor, 1.1) : ThemeManager.accentColor)
+-                                Text {
+-                                    anchors.centerIn: parent
+-                                    text: qsTr("导入")
+-                                    color: ThemeManager.textInvertedColor
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                    font.bold: true
+-                                }
+-                                MouseArea {
+-                                    id: importReplayMouse
+-                                    anchors.fill: parent
+-                                    hoverEnabled: true
+-                                    cursorShape: Qt.PointingHandCursor
+-                                    onClicked: importReplayDialog.open()
+-                                }
+-                            }
+-                        }
+-
+-                        // 目录根节点 + 全选/批量删除
+-                        Rectangle {
+-                            width: parent.width
+-                            height: 28
+-                            radius: 4
+-                            color: ThemeManager.alpha(ThemeManager.accentColor, 0.12)
+-
+-                            Row {
+-                                anchors.fill: parent
+-                                anchors.leftMargin: 6
+-                                anchors.rightMargin: 8
+-                                spacing: 6
+-
+-                                // 全选当前可见录像
+-                                Rectangle {
+-                                    id: replaySelectAllBox
+-                                    width: 16
+-                                    height: 16
+-                                    anchors.verticalCenter: parent.verticalCenter
+-                                    radius: 3
+-                                    border.width: 1
+-                                    border.color: ThemeManager.borderColor
+-                                    color: ReplayManager.allVisibleChecked ? ThemeManager.accentColor : "transparent"
+-
+-                                    Text {
+-                                        anchors.centerIn: parent
+-                                        visible: ReplayManager.allVisibleChecked
+-                                        text: "✓"
+-                                        color: ThemeManager.textInvertedColor
+-                                        font.pixelSize: 11
+-                                        font.bold: true
+-                                    }
+-
+-                                    MouseArea {
+-                                        anchors.fill: parent
+-                                        cursorShape: Qt.PointingHandCursor
+-                                        onClicked: ReplayManager.setAllVisibleChecked(!ReplayManager.allVisibleChecked)
+-                                    }
+-                                }
+-
+-                                Text {
+-                                    anchors.verticalCenter: parent.verticalCenter
+-                                    width: parent.width - replaySelectAllBox.width - replayBatchDeleteBtn.width - 18
+-                                    text: "📁 " + (ReplayManager.folderPath.length > 0 ? ReplayManager.folderPath : qsTr("未设置目录"))
+-                                    color: ThemeManager.textColor
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                    elide: Text.ElideMiddle
+-                                }
+-
+-                                Rectangle {
+-                                    id: replayBatchDeleteBtn
+-                                    width: ReplayManager.checkedCount > 0 ? 72 : 0
+-                                    height: 22
+-                                    anchors.verticalCenter: parent.verticalCenter
+-                                    radius: 4
+-                                    visible: ReplayManager.checkedCount > 0
+-                                    color: batchDeleteMa.containsPress ? Qt.darker(ThemeManager.errorColor, 1.15) : (batchDeleteMa.containsMouse ? Qt.lighter(ThemeManager.errorColor, 1.1) : ThemeManager.errorColor)
+-                                    Text {
+-                                        anchors.centerIn: parent
+-                                        text: qsTr("删除(%1)").arg(ReplayManager.checkedCount)
+-                                        color: ThemeManager.textInvertedColor
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                        font.bold: true
+-                                    }
+-                                    MouseArea {
+-                                        id: batchDeleteMa
+-                                        anchors.fill: parent
+-                                        hoverEnabled: true
+-                                        cursorShape: Qt.PointingHandCursor
+-                                        onClicked: replayColumn.requestDeleteCheckedReplays()
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        ListView {
+-                            id: replayListView
+-                            width: parent.width
+-                            height: parent.height - 34 - 28 - 16
+-                            clip: true
+-                            model: ReplayManager
+-                            currentIndex: ReplayManager.selectedIndex
+-                            boundsBehavior: Flickable.StopAtBounds
+-                            focus: true
+-                            activeFocusOnTab: true
+-                            ScrollBar.vertical: ScrollBar {
+-                                policy: ScrollBar.AsNeeded
+-                            }
+-
+-                            // 选中浅蓝色（不用主题色）
+-                            readonly property color selectedBg: "#3D7EFF"
+-                            readonly property real selectedBgOpacity: 0.28
+-
+-                            Keys.onDeletePressed: {
+-                                replayColumn.requestDeleteCheckedOrSelected();
+-                                event.accepted = true;
+-                            }
+-
+-                            delegate: Rectangle {
+-                                id: replayDelegate
+-                                width: replayListView.width
+-                                height: model.isFolder ? 32 : 42
+-                                radius: 4
+-                                opacity: (!model.isFolder && model.versionMatch === false) ? 0.45 : 1.0
+-                                color: {
+-                                    if (!model.isFolder && model.checked)
+-                                        return Qt.rgba(0.24, 0.49, 1.0, 0.16);
+-                                    if (!model.isFolder && ReplayManager.selectedIndex === index)
+-                                        return Qt.rgba(0.24, 0.49, 1.0, replayListView.selectedBgOpacity);
+-                                    return "transparent";
+-                                }
+-
+-                                readonly property bool versionOk: model.isFolder || model.versionMatch !== false
+-                                readonly property color rowTextColor: versionOk ? ThemeManager.textColor : "#8a8a8a"
+-                                readonly property color rowMutedColor: versionOk ? ThemeManager.textMutedColor : "#6e6e6e"
+-
+-                                Row {
+-                                    anchors.fill: parent
+-                                    anchors.leftMargin: 6 + model.depth * 14
+-                                    anchors.rightMargin: 8
+-                                    spacing: 4
+-
+-                                    // 行首勾选：仅录像文件
+-                                    Item {
+-                                        width: 18
+-                                        height: parent.height
+-                                        visible: !model.isFolder
+-
+-                                        Rectangle {
+-                                            id: rowCheckBox
+-                                            width: 16
+-                                            height: 16
+-                                            anchors.centerIn: parent
+-                                            radius: 3
+-                                            border.width: 1
+-                                            border.color: ThemeManager.borderColor
+-                                            color: model.checked ? ThemeManager.accentColor : "transparent"
+-
+-                                            Text {
+-                                                anchors.centerIn: parent
+-                                                visible: model.checked
+-                                                text: "✓"
+-                                                color: ThemeManager.textInvertedColor
+-                                                font.pixelSize: 11
+-                                                font.bold: true
+-                                            }
+-                                        }
+-
+-                                        MouseArea {
+-                                            anchors.fill: parent
+-                                            cursorShape: Qt.PointingHandCursor
+-                                            onClicked: {
+-                                                ReplayManager.toggleChecked(index);
+-                                                mouse.accepted = true;
+-                                            }
+-                                        }
+-                                    }
+-
+-                                    // 文件夹占位，保持缩进对齐
+-                                    Item {
+-                                        width: 18
+-                                        height: parent.height
+-                                        visible: model.isFolder
+-                                    }
+-
+-                                    // 展开符号：仅文件夹且含内容时显示
+-                                    Item {
+-                                        width: 16
+-                                        height: parent.height
+-                                        Text {
+-                                            anchors.centerIn: parent
+-                                            visible: model.isFolder && model.hasChildren
+-                                            text: model.expanded ? "▼" : "▶"
+-                                            color: replayDelegate.rowMutedColor
+-                                            font.pixelSize: 9
+-                                            font.family: ThemeManager.fontFamilyMain
+-                                        }
+-                                    }
+-
+-                                    Text {
+-                                        anchors.verticalCenter: parent.verticalCenter
+-                                        text: model.isFolder ? "📁" : "🎬"
+-                                        font.pixelSize: ThemeManager.fontSizeSmall
+-                                        opacity: replayDelegate.versionOk ? 1.0 : 0.7
+-                                    }
+-
+-                                    Column {
+-                                        width: parent.width - 58
+-                                        anchors.verticalCenter: parent.verticalCenter
+-                                        spacing: 1
+-                                        Text {
+-                                            width: parent.width
+-                                            text: model.fileName
+-                                            color: replayDelegate.rowTextColor
+-                                            font.family: ThemeManager.fontFamilyMain
+-                                            font.pixelSize: ThemeManager.fontSizeSmall
+-                                            font.bold: model.isFolder
+-                                            elide: Text.ElideMiddle
+-                                        }
+-                                        Text {
+-                                            width: parent.width
+-                                            visible: !model.isFolder
+-                                            text: {
+-                                                var bits = [];
+-                                                bits.push(model.durationText || "-");
+-                                                if (model.versionText)
+-                                                    bits.push(model.versionText);
+-                                                bits.push(model.modifiedText || "");
+-                                                if (model.versionMatch === false)
+-                                                    bits.push(qsTr("版本不符"));
+-                                                return bits.filter(function (s) {
+-                                                    return s && s.length;
+-                                                }).join(" · ");
+-                                            }
+-                                            color: model.versionMatch === false ? ThemeManager.errorColor : replayDelegate.rowMutedColor
+-                                            font.family: ThemeManager.fontFamilyMain
+-                                            font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                            elide: Text.ElideRight
+-                                        }
+-                                    }
+-                                }
+-
+-                                MouseArea {
+-                                    id: delegateMouse
+-                                    anchors.fill: parent
+-                                    anchors.leftMargin: 6 + model.depth * 14 + 18
+-                                    hoverEnabled: true
+-                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+-                                    // 版本不符：禁止播放类交互，仍允许选中查看说明
+-                                    cursorShape: {
+-                                        if (model.isFolder)
+-                                            return Qt.PointingHandCursor;
+-                                        if (model.versionMatch === false)
+-                                            return Qt.ForbiddenCursor;
+-                                        return Qt.ArrowCursor;
+-                                    }
+-                                    onClicked: {
+-                                        if (mouse.button === Qt.LeftButton)
+-                                            replayColumn.closeReplayContextMenus();
+-                                        if (model.isFolder) {
+-                                            if (mouse.button === Qt.LeftButton)
+-                                                ReplayManager.toggleExpanded(index);
+-                                            if (mouse.button === Qt.RightButton)
+-                                                replayColumn.openReplayContextMenu(true, model.filePath, delegateMouse, mouse.x, mouse.y);
+-                                            return;
+-                                        }
+-                                        ReplayManager.selectedIndex = index;
+-                                        replayListView.forceActiveFocus();
+-                                        if (mouse.button === Qt.RightButton)
+-                                            replayColumn.openReplayContextMenu(false, model.filePath, delegateMouse, mouse.x, mouse.y);
+-                                    }
+-                                    onDoubleClicked: {
+-                                        if (model.isFolder && model.hasChildren)
+-                                            ReplayManager.toggleExpanded(index);
+-                                    }
+-                                }
+-                            }
+-
+-                            Text {
+-                                anchors.centerIn: parent
+-                                visible: ReplayManager.filteredCount === 0
+-                                text: ReplayManager.folderPath.length === 0 ? qsTr("请先设置游戏路径") : qsTr("暂无录像文件")
+-                                color: ThemeManager.textMutedColor
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeSmall
+-                                horizontalAlignment: Text.AlignHCenter
+-                            }
+-                        }
+-                    }
+-                }
+-
+-                // 右侧：详细信息
+-                Rectangle {
+-                    width: parent.width * 0.55
+-                    height: parent.height
+-                    radius: ThemeManager.borderRadiusSm
+-                    color: ThemeManager.tertiaryColor
+-                    border.color: ThemeManager.borderColor
+-                    border.width: 1
+-                    clip: true
+-
+-                    Column {
+-                        id: replayDetailColumn
+-                        anchors.fill: parent
+-                        anchors.margins: 10
+-                        spacing: 8
+-                        visible: ReplayManager.selectedIndex >= 0
+-
+-                        readonly property bool versionOk: {
+-                            var d = ReplayManager.selectedDetail;
+-                            return !d || d.versionMatch !== false;
+-                        }
+-                        readonly property color detailTextColor: versionOk ? ThemeManager.textColor : "#8a8a8a"
+-                        readonly property color detailMutedColor: versionOk ? ThemeManager.textMutedColor : "#6e6e6e"
+-                        opacity: versionOk ? 1.0 : 0.72
+-
+-                        Row {
+-                            width: parent.width
+-                            spacing: 8
+-                            height: 28
+-
+-                            Text {
+-                                width: parent.width - playRightBtn.width - 8
+-                                anchors.verticalCenter: parent.verticalCenter
+-                                text: {
+-                                    var d = ReplayManager.selectedDetail;
+-                                    return (d && d.fileName) ? d.fileName : "";
+-                                }
+-                                color: replayDetailColumn.detailTextColor
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                font.bold: true
+-                                elide: Text.ElideMiddle
+-                            }
+-
+-                            Rectangle {
+-                                id: playRightBtn
+-                                width: 88
+-                                height: parent.height
+-                                radius: ThemeManager.borderRadiusSm
+-                                opacity: replayDetailColumn.versionOk ? 1.0 : 0.45
+-                                color: {
+-                                    if (!replayDetailColumn.versionOk)
+-                                        return ThemeManager.backgroundDisabledColor;
+-                                    if (playRightMouse.containsPress)
+-                                        return Qt.darker(ThemeManager.accentColor, 1.2);
+-                                    if (playRightMouse.containsMouse)
+-                                        return Qt.lighter(ThemeManager.accentColor, 1.1);
+-                                    return ThemeManager.accentColor;
+-                                }
+-                                Text {
+-                                    anchors.centerIn: parent
+-                                    text: qsTr("播放")
+-                                    color: replayDetailColumn.versionOk ? ThemeManager.textInvertedColor : ThemeManager.textDisabledColor
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                    font.bold: true
+-                                }
+-                                MouseArea {
+-                                    id: playRightMouse
+-                                    anchors.fill: parent
+-                                    hoverEnabled: true
+-                                    cursorShape: replayDetailColumn.versionOk ? Qt.PointingHandCursor : Qt.ForbiddenCursor
+-                                    onClicked: {
+-                                        replayColumn.closeReplayContextMenus();
+-                                        var d = ReplayManager.selectedDetail;
+-                                        if (d && d.filePath)
+-                                            replayColumn.tryPlayReplay(d.filePath);
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        Text {
+-                            width: parent.width
+-                            visible: {
+-                                var d = ReplayManager.selectedDetail;
+-                                return d && d.versionMatch === false;
+-                            }
+-                            wrapMode: Text.WordWrap
+-                            color: ThemeManager.errorColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.pixelSize: ThemeManager.fontSizeSmall
+-                            font.bold: true
+-                            text: {
+-                                var d = ReplayManager.selectedDetail;
+-                                if (!d)
+-                                    return "";
+-                                return qsTr("版本不一致，无法观看（录像 %1 / 当前游戏 %2）").arg(d.versionText || "-").arg(d.currentVersion || ReplayManager.currentGameVersion() || "-");
+-                            }
+-                        }
+-
+-                        Text {
+-                            width: parent.width
+-                            wrapMode: Text.WordWrap
+-                            color: replayDetailColumn.detailMutedColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.pixelSize: ThemeManager.fontSizeSmall
+-                            text: {
+-                                var d = ReplayManager.selectedDetail;
+-                                if (!d || !d.fileName)
+-                                    return "";
+-                                if (d.parseFailed)
+-                                    return qsTr("解析失败：%1").arg(d.parseError || qsTr("未知错误"));
+-                                if (!d.parsed)
+-                                    return qsTr("正在解析元数据...");
+-                                var parts = [];
+-                                parts.push(qsTr("游戏时间 %1").arg(d.durationText || "-"));
+-                                if (d.mapName)
+-                                    parts.push(qsTr("地图 %1").arg(d.mapName));
+-                                if (d.versionText)
+-                                    parts.push(qsTr("版本 %1").arg(d.versionText));
+-                                parts.push(qsTr("大小 %1").arg(d.fileSizeText || "-"));
+-                                return parts.join("  ·  ");
+-                            }
+-                        }
+-
+-                        // 表头
+-                        Rectangle {
+-                            width: parent.width
+-                            height: 26
+-                            radius: 4
+-                            color: ThemeManager.secondaryColor
+-                            border.color: ThemeManager.borderColor
+-                            border.width: 1
+-
+-                            Row {
+-                                anchors.fill: parent
+-                                anchors.leftMargin: 8
+-                                anchors.rightMargin: 8
+-                                spacing: 4
+-                                Text {
+-                                    width: parent.width * 0.14
+-                                    anchors.verticalCenter: parent.verticalCenter
+-                                    text: qsTr("玩家")
+-                                    color: ThemeManager.textMutedColor
+-                                    font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                }
+-                                Text {
+-                                    width: parent.width * 0.12
+-                                    anchors.verticalCenter: parent.verticalCenter
+-                                    text: qsTr("英雄")
+-                                    color: ThemeManager.textMutedColor
+-                                    font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                }
+-                                Text {
+-                                    width: parent.width * 0.08
+-                                    anchors.verticalCenter: parent.verticalCenter
+-                                    text: qsTr("种族")
+-                                    color: ThemeManager.textMutedColor
+-                                    font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                }
+-                                Text {
+-                                    width: parent.width * 0.10
+-                                    anchors.verticalCenter: parent.verticalCenter
+-                                    text: qsTr("K/D/A")
+-                                    color: ThemeManager.textMutedColor
+-                                    font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    horizontalAlignment: Text.AlignHCenter
+-                                }
+-                                Text {
+-                                    width: parent.width * 0.10
+-                                    anchors.verticalCenter: parent.verticalCenter
+-                                    text: qsTr("正/反补")
+-                                    color: ThemeManager.textMutedColor
+-                                    font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    horizontalAlignment: Text.AlignHCenter
+-                                }
+-                                Text {
+-                                    width: parent.width * 0.08
+-                                    anchors.verticalCenter: parent.verticalCenter
+-                                    text: qsTr("推塔")
+-                                    color: ThemeManager.textMutedColor
+-                                    font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    horizontalAlignment: Text.AlignHCenter
+-                                }
+-                                Text {
+-                                    width: parent.width * 0.10
+-                                    anchors.verticalCenter: parent.verticalCenter
+-                                    text: qsTr("伤害")
+-                                    color: ThemeManager.textMutedColor
+-                                    font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    horizontalAlignment: Text.AlignHCenter
+-                                }
+-                                Text {
+-                                    width: parent.width * 0.09
+-                                    anchors.verticalCenter: parent.verticalCenter
+-                                    text: qsTr("金钱")
+-                                    color: ThemeManager.textMutedColor
+-                                    font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    horizontalAlignment: Text.AlignHCenter
+-                                }
+-                                Text {
+-                                    width: parent.width * 0.09
+-                                    anchors.verticalCenter: parent.verticalCenter
+-                                    text: qsTr("APM")
+-                                    color: ThemeManager.textMutedColor
+-                                    font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    horizontalAlignment: Text.AlignHCenter
+-                                }
+-                            }
+-                        }
+-
+-                        ListView {
+-                            id: playerStatsListView
+-                            width: parent.width
+-                            height: parent.height - 28 - 40 - 26 - 36 - 24
+-                            clip: true
+-                            boundsBehavior: Flickable.StopAtBounds
+-                            ScrollBar.vertical: ScrollBar {
+-                                policy: ScrollBar.AsNeeded
+-                            }
+-                            model: {
+-                                var d = ReplayManager.selectedDetail;
+-                                return (d && d.playersInfo) ? d.playersInfo : [];
+-                            }
+-
+-                            function fmtStat(v) {
+-                                // 详情统计统一用 0，不用 "-"
+-                                if (v === undefined || v === null || v < 0)
+-                                    return "0";
+-                                return String(v);
+-                            }
+-
+-                            delegate: Rectangle {
+-                                width: playerStatsListView.width
+-                                height: 30
+-                                color: index % 2 === 0 ? "transparent" : ThemeManager.alpha(ThemeManager.textColor, 0.04)
+-                                radius: 3
+-
+-                                Row {
+-                                    anchors.fill: parent
+-                                    anchors.leftMargin: 8
+-                                    anchors.rightMargin: 8
+-                                    spacing: 4
+-
+-                                    Row {
+-                                        width: parent.width * 0.14
+-                                        spacing: 4
+-                                        anchors.verticalCenter: parent.verticalCenter
+-                                        Rectangle {
+-                                            width: 8
+-                                            height: 8
+-                                            radius: 4
+-                                            color: modelData.colorHex || "#999"
+-                                            anchors.verticalCenter: parent.verticalCenter
+-                                        }
+-                                        Text {
+-                                            width: parent.width - 12
+-                                            text: modelData.name || "-"
+-                                            color: ThemeManager.textColor
+-                                            font.family: ThemeManager.fontFamilyMain
+-                                            font.pixelSize: ThemeManager.fontSizeSmall
+-                                            elide: Text.ElideRight
+-                                            anchors.verticalCenter: parent.verticalCenter
+-                                        }
+-                                    }
+-                                    Text {
+-                                        width: parent.width * 0.12
+-                                        text: modelData.heroText || "-"
+-                                        color: ThemeManager.textColor
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                        elide: Text.ElideRight
+-                                        anchors.verticalCenter: parent.verticalCenter
+-                                    }
+-                                    Text {
+-                                        width: parent.width * 0.08
+-                                        text: modelData.raceText || "-"
+-                                        color: ThemeManager.textColor
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                        anchors.verticalCenter: parent.verticalCenter
+-                                    }
+-                                    Text {
+-                                        width: parent.width * 0.10
+-                                        text: playerStatsListView.fmtStat(modelData.kills) + "/" + playerStatsListView.fmtStat(modelData.deaths) + "/" + playerStatsListView.fmtStat(modelData.assists)
+-                                        color: ThemeManager.textColor
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                        horizontalAlignment: Text.AlignHCenter
+-                                        anchors.verticalCenter: parent.verticalCenter
+-                                    }
+-                                    Text {
+-                                        width: parent.width * 0.10
+-                                        text: playerStatsListView.fmtStat(modelData.lastHits) + "/" + playerStatsListView.fmtStat(modelData.denies)
+-                                        color: ThemeManager.textColor
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                        horizontalAlignment: Text.AlignHCenter
+-                                        anchors.verticalCenter: parent.verticalCenter
+-                                    }
+-                                    Text {
+-                                        width: parent.width * 0.08
+-                                        text: playerStatsListView.fmtStat(modelData.towers)
+-                                        color: ThemeManager.textColor
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                        horizontalAlignment: Text.AlignHCenter
+-                                        anchors.verticalCenter: parent.verticalCenter
+-                                    }
+-                                    Text {
+-                                        width: parent.width * 0.10
+-                                        text: playerStatsListView.fmtStat(modelData.damage)
+-                                        color: ThemeManager.textColor
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                        horizontalAlignment: Text.AlignHCenter
+-                                        anchors.verticalCenter: parent.verticalCenter
+-                                    }
+-                                    Text {
+-                                        width: parent.width * 0.09
+-                                        text: playerStatsListView.fmtStat(modelData.gold)
+-                                        color: ThemeManager.textColor
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                        horizontalAlignment: Text.AlignHCenter
+-                                        anchors.verticalCenter: parent.verticalCenter
+-                                    }
+-                                    Text {
+-                                        width: parent.width * 0.09
+-                                        text: String(modelData.apm || 0)
+-                                        color: (modelData.apm >= 150) ? (ThemeManager.successColor || "#67C23A") : ThemeManager.textColor
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeSmall - 1
+-                                        font.bold: modelData.apm >= 150
+-                                        horizontalAlignment: Text.AlignHCenter
+-                                        anchors.verticalCenter: parent.verticalCenter
+-                                    }
+-                                }
+-                            }
+-
+-                            Text {
+-                                anchors.centerIn: parent
+-                                visible: playerStatsListView.count === 0
+-                                text: qsTr("选择左侧录像以查看详情\n（K/D/A、补刀、推塔、伤害将在深度解析后显示）")
+-                                horizontalAlignment: Text.AlignHCenter
+-                                color: ThemeManager.textMutedColor
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeSmall
+-                            }
+-                        }
+-
+-                        Row {
+-                            spacing: 8
+-                            height: 28
+-                            Rectangle {
+-                                width: 80
+-                                height: parent.height
+-                                radius: ThemeManager.borderRadiusSm
+-                                color: revealBtnMa.pressed ? ThemeManager.accentColor : (revealBtnMa.containsMouse ? ThemeManager.backgroundHoverColor : ThemeManager.secondaryColor)
+-                                border.color: ThemeManager.borderColor
+-                                border.width: 1
+-                                Text {
+-                                    anchors.centerIn: parent
+-                                    text: qsTr("打开位置")
+-                                    color: ThemeManager.textColor
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                }
+-                                MouseArea {
+-                                    id: revealBtnMa
+-                                    anchors.fill: parent
+-                                    cursorShape: Qt.PointingHandCursor
+-                                    hoverEnabled: true
+-                                    onClicked: {
+-                                        var d = ReplayManager.selectedDetail;
+-                                        if (d && d.filePath)
+-                                            ReplayManager.revealInExplorer(d.filePath);
+-                                    }
+-                                }
+-                            }
+-                            Rectangle {
+-                                width: 80
+-                                height: parent.height
+-                                radius: ThemeManager.borderRadiusSm
+-                                color: copyPathBtnMa.pressed ? ThemeManager.accentColor : (copyPathBtnMa.containsMouse ? ThemeManager.backgroundHoverColor : ThemeManager.secondaryColor)
+-                                border.color: ThemeManager.borderColor
+-                                border.width: 1
+-                                Text {
+-                                    anchors.centerIn: parent
+-                                    text: qsTr("复制路径")
+-                                    color: ThemeManager.textColor
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                }
+-                                MouseArea {
+-                                    id: copyPathBtnMa
+-                                    anchors.fill: parent
+-                                    cursorShape: Qt.PointingHandCursor
+-                                    hoverEnabled: true
+-                                    onClicked: {
+-                                        var d = ReplayManager.selectedDetail;
+-                                        if (!d || !d.filePath)
+-                                            return;
+-                                        if (ReplayManager.copyPath(d.filePath))
+-                                            MessagePopupComponent.show(qsTr("路径已复制到剪贴板"), MessageType.Success, true);
+-                                    }
+-                                }
+-                            }
+-                            Rectangle {
+-                                width: ReplayManager.checkedCount > 0 ? 84 : 60
+-                                height: parent.height
+-                                radius: ThemeManager.borderRadiusSm
+-                                color: deleteBtnMa.pressed ? ThemeManager.accentColor : (deleteBtnMa.containsMouse ? ThemeManager.backgroundHoverColor : ThemeManager.secondaryColor)
+-                                border.color: ThemeManager.borderColor
+-                                border.width: 1
+-                                Text {
+-                                    anchors.centerIn: parent
+-                                    text: ReplayManager.checkedCount > 0 ? qsTr("删除(%1)").arg(ReplayManager.checkedCount) : qsTr("删除")
+-                                    color: ThemeManager.errorColor
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                }
+-                                MouseArea {
+-                                    id: deleteBtnMa
+-                                    anchors.fill: parent
+-                                    cursorShape: Qt.PointingHandCursor
+-                                    hoverEnabled: true
+-                                    onClicked: replayColumn.requestDeleteCheckedOrSelected()
+-                                }
+-                            }
+-                        }
+-                    }
+-
+-                    Text {
+-                        anchors.centerIn: parent
+-                        visible: ReplayManager.selectedIndex < 0
+-                        text: qsTr("从左侧选择录像查看详细信息")
+-                        color: ThemeManager.textMutedColor
+-                        font.family: ThemeManager.fontFamilyMain
+-                        font.pixelSize: ThemeManager.fontSizeBody
+-                    }
+-                }
+-            }
+-
+-            // 录像右键菜单（自定义 Popup；modal+透明遮罩保证点空白处关闭）
+-            Popup {
+-                id: replayFolderCtxMenu
+-                width: 168
+-                padding: 5
+-                modal: true
+-                dim: true
+-                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+-                z: 500
+-
+-                Overlay.modal: Rectangle {
+-                    color: "transparent"
+-                }
+-
+-                background: Rectangle {
+-                    color: ThemeManager.secondaryColor
+-                    border.color: ThemeManager.borderColor
+-                    border.width: 1
+-                    radius: 8
+-                    layer.enabled: true
+-                    layer.effect: DropShadow {
+-                        transparentBorder: true
+-                        radius: 12
+-                        samples: 17
+-                        color: ThemeManager.shadowColor
+-                    }
+-                }
+-
+-                contentItem: Column {
+-                    width: parent.width
+-                    spacing: 2
+-
+-                    CustomContextMenuItem {
+-                        label: qsTr("打开目录")
+-                        hoverColor: ThemeManager.accentColor
+-                        labelColor: "#FFFFFF"
+-                        labelHoverColor: "#FFFFFF"
+-                        onClicked: {
+-                            ReplayManager.revealInExplorer(replayColumn.contextTargetPath);
+-                            replayFolderCtxMenu.close();
+-                        }
+-                    }
+-                    CustomContextMenuItem {
+-                        label: qsTr("复制路径")
+-                        hoverColor: ThemeManager.accentColor
+-                        labelColor: "#FFFFFF"
+-                        labelHoverColor: "#FFFFFF"
+-                        onClicked: {
+-                            replayFolderCtxMenu.close();
+-                            if (ReplayManager.copyPath(replayColumn.contextTargetPath))
+-                                MessagePopupComponent.show(qsTr("路径已复制到剪贴板"), MessageType.Success, true);
+-                        }
+-                    }
+-                }
+-            }
+-
+-            Popup {
+-                id: replayFileCtxMenu
+-                width: 168
+-                padding: 5
+-                modal: true
+-                dim: true
+-                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+-                z: 500
+-
+-                Overlay.modal: Rectangle {
+-                    color: "transparent"
+-                }
+-
+-                background: Rectangle {
+-                    color: ThemeManager.secondaryColor
+-                    border.color: ThemeManager.borderColor
+-                    border.width: 1
+-                    radius: 8
+-                    layer.enabled: true
+-                    layer.effect: DropShadow {
+-                        transparentBorder: true
+-                        radius: 12
+-                        samples: 17
+-                        color: ThemeManager.shadowColor
+-                    }
+-                }
+-
+-                contentItem: Column {
+-                    width: parent.width
+-                    spacing: 2
+-
+-                    CustomContextMenuItem {
+-                        label: qsTr("播放")
+-                        enabled: ReplayManager.canPlayReplay(replayColumn.contextTargetPath)
+-                        hoverColor: ThemeManager.accentColor
+-                        labelColor: "#FFFFFF"
+-                        labelHoverColor: "#FFFFFF"
+-                        onClicked: {
+-                            replayFileCtxMenu.close();
+-                            replayColumn.tryPlayReplay(replayColumn.contextTargetPath);
+-                        }
+-                    }
+-                    CustomContextMenuItem {
+-                        label: qsTr("打开文件位置")
+-                        hoverColor: ThemeManager.accentColor
+-                        labelColor: "#FFFFFF"
+-                        labelHoverColor: "#FFFFFF"
+-                        onClicked: {
+-                            ReplayManager.revealInExplorer(replayColumn.contextTargetPath);
+-                            replayFileCtxMenu.close();
+-                        }
+-                    }
+-                    CustomContextMenuItem {
+-                        label: qsTr("复制路径")
+-                        hoverColor: ThemeManager.accentColor
+-                        labelColor: "#FFFFFF"
+-                        labelHoverColor: "#FFFFFF"
+-                        onClicked: {
+-                            replayFileCtxMenu.close();
+-                            if (ReplayManager.copyPath(replayColumn.contextTargetPath))
+-                                MessagePopupComponent.show(qsTr("路径已复制到剪贴板"), MessageType.Success, true);
+-                        }
+-                    }
+-                    CustomContextMenuItem {
+-                        label: qsTr("复制文件")
+-                        hoverColor: ThemeManager.accentColor
+-                        labelColor: "#FFFFFF"
+-                        labelHoverColor: "#FFFFFF"
+-                        onClicked: {
+-                            replayFileCtxMenu.close();
+-                            if (ReplayManager.copyFile(replayColumn.contextTargetPath))
+-                                MessagePopupComponent.show(qsTr("文件已复制到剪贴板"), MessageType.Success, true);
+-                        }
+-                    }
+-                    Rectangle {
+-                        width: parent.width - 10
+-                        height: 1
+-                        x: 5
+-                        color: ThemeManager.borderColor
+-                        opacity: 0.5
+-                    }
+-                    CustomContextMenuItem {
+-                        label: qsTr("删除")
+-                        isDanger: true
+-                        hoverColor: ThemeManager.accentColor
+-                        labelColor: ThemeManager.errorColor
+-                        labelHoverColor: "#FFFFFF"
+-                        onClicked: {
+-                            var path = replayColumn.contextTargetPath;
+-                            replayFileCtxMenu.close();
+-                            replayColumn.requestDeleteReplay(path);
+-                        }
+-                    }
+-                }
+-            }
+-
+-            // Del：勾选批量优先，否则删当前选中（搜索框输入时不拦截）
+-            Shortcut {
+-                sequence: "Delete"
+-                enabled: (ReplayManager.checkedCount > 0 || ReplayManager.selectedIndex >= 0) && !replaySearchInput.activeFocus
+-                onActivated: replayColumn.requestDeleteCheckedOrSelected()
+-            }
+-
+-            Dialog {
+-                id: versionMismatchDialog
+-                title: qsTr("无法观看录像")
+-                modal: true
+-                standardButtons: Dialog.Ok
+-                anchors.centerIn: parent
+-                width: 420
+-                parent: settingsComponent.windowOverlay
+-                padding: 16
+-                z: 520
+-
+-                Overlay.modal: Rectangle {
+-                    color: ThemeManager.alpha("#000000", 0.35)
+-                }
+-
+-                background: Rectangle {
+-                    color: ThemeManager.secondaryColor
+-                    border.color: ThemeManager.borderColor
+-                    border.width: 1
+-                    radius: ThemeManager.borderRadiusMd
+-                }
+-
+-                header: Label {
+-                    text: versionMismatchDialog.title
+-                    color: ThemeManager.textColor
+-                    font.family: ThemeManager.fontFamilyMain
+-                    font.pixelSize: ThemeManager.fontSizeBody
+-                    font.bold: true
+-                    leftPadding: 16
+-                    topPadding: 14
+-                    bottomPadding: 4
+-                }
+-
+-                contentItem: Text {
+-                    text: qsTr("录像版本（%1）与当前游戏版本（%2）不一致，无法观看录像。\n请切换到对应游戏版本后再试。").arg(replayColumn.mismatchReplayVersion).arg(replayColumn.mismatchGameVersion)
+-                    color: ThemeManager.textMutedColor
+-                    font.family: ThemeManager.fontFamilyMain
+-                    font.pixelSize: ThemeManager.fontSizeBody
+-                    wrapMode: Text.WordWrap
+-                }
+-            }
+-
+-            Connections {
+-                target: ReplayManager
+-                function onFolderPathChanged() {
+-                    if (!replayPathInput.activeFocus) {
+-                        replayPathInput.text = SettingsManager.replayPath.trim().length > 0 ? SettingsManager.replayPath : ReplayManager.folderPath;
+-                    }
+-                }
+-                function onErrorOccurred(message) {
+-                    console.warn("[Replay]", message);
+-                    MessagePopupComponent.show(message, MessageType.Error, true);
+-                }
+-                function onVersionMismatch(replayVersion, gameVersion) {
+-                    replayColumn.showVersionMismatch(replayVersion, gameVersion);
+-                }
+-            }
+-
+-            Component.onCompleted: {
+-                ReplayManager.refresh();
+-            }
++        SettingsReplayTab {
++            width: parent ? parent.width : 0
++            compactMode: settingsComponent.compactMode
++            windowOverlay: settingsComponent.windowOverlay
++            replaySettings: settingsComponent.replaySettings
+         }
+     }
+ 
+diff --git a/components/settings/SettingsReplayTab.qml b/components/settings/SettingsReplayTab.qml
+new file mode 100644
+index 0000000..5b9259d
+--- /dev/null
++++ b/components/settings/SettingsReplayTab.qml
+@@ -0,0 +1,1709 @@
++import ".."
++import QtQuick 2.15
++import QtQuick.Layouts 1.15
++import QtQuick.Controls 2.15
++import QtGraphicalEffects 1.15
++import Qt.labs.platform 1.1 as Platform
++import War3Launcher.MessageType 1.0
++import War3Launcher.ThemeManager 1.0
++import War3Launcher.SettingsManager 1.0
++import War3Launcher.ReplayManager 1.0
++
++Column {
++    id: replayColumn
++    property bool compactMode: false
++    property var windowOverlay: null
++    property var replaySettings: null
++    width: parent.width
++    spacing: ThemeManager.spacingMd
++
++    property string contextTargetPath: ""
++    property bool contextTargetIsFolder: false
++
++    property string mismatchReplayVersion: ""
++    property string mismatchGameVersion: ""
++
++    function closeReplayContextMenus() {
++        if (replayFolderCtxMenu.visible)
++            replayFolderCtxMenu.close();
++        if (replayFileCtxMenu.visible)
++            replayFileCtxMenu.close();
++    }
++
++    // 挂到 settingsComponent 上，避免 SettingsPopup 模态层吃掉 PressOutside
++    function openReplayContextMenu(isFolder, filePath, mouseItem, mx, my) {
++        contextTargetIsFolder = !!isFolder;
++        contextTargetPath = filePath || "";
++        if (!mouseItem)
++            return;
++        var host = settingsComponent;
++        var menu = isFolder ? replayFolderCtxMenu : replayFileCtxMenu;
++        closeReplayContextMenus();
++        menu.parent = host;
++        var mapped = mouseItem.mapToItem(host, mx, my);
++        var menuW = menu.width || 168;
++        var menuH = isFolder ? 90 : 220;
++        var maxX = Math.max(8, host.width - menuW - 8);
++        var maxY = Math.max(8, host.height - menuH - 8);
++        menu.x = Math.max(8, Math.min(mapped.x, maxX));
++        menu.y = Math.max(8, Math.min(mapped.y, maxY));
++        menu.open();
++    }
++
++    function showVersionMismatch(replayVer, gameVer) {
++        mismatchReplayVersion = replayVer || "-";
++        mismatchGameVersion = gameVer || ReplayManager.currentGameVersion() || "-";
++        versionMismatchDialog.open();
++    }
++
++    function tryPlayReplay(filePath) {
++        if (!filePath || filePath.length === 0)
++            return;
++        // 版本不符时 C++ 会发出 versionMismatch，由对话框承接
++        ReplayManager.playReplay(filePath);
++    }
++
++    function requestDeleteReplay(filePath) {
++        if (!filePath || filePath.length === 0)
++            return;
++        MessagePopupComponent.showConfirm(qsTranslate("SettingsComponent", "确认删除该录像文件？此操作不可恢复。"), function () {
++            if (ReplayManager.deleteReplay(filePath))
++                MessagePopupComponent.show(qsTranslate("SettingsComponent", "录像已删除"), MessageType.Success, true);
++        });
++    }
++
++    function requestDeleteSelectedReplay() {
++        var d = ReplayManager.selectedDetail;
++        if (!d || !d.filePath || d.isFolder)
++            return;
++        requestDeleteReplay(d.filePath);
++    }
++
++    function requestDeleteCheckedReplays() {
++        var n = ReplayManager.checkedCount;
++        if (n <= 0)
++            return;
++        MessagePopupComponent.showConfirm(qsTranslate("SettingsComponent", "确认删除选中的 %1 个录像文件？此操作不可恢复。").arg(n), function () {
++            var deleted = ReplayManager.deleteCheckedReplays();
++            if (deleted > 0)
++                MessagePopupComponent.show(qsTranslate("SettingsComponent", "已删除 %1 个录像").arg(deleted), MessageType.Success, true);
++        });
++    }
++
++    // Del：有勾选则批量删；否则删当前选中项
++    function requestDeleteCheckedOrSelected() {
++        if (ReplayManager.checkedCount > 0)
++            requestDeleteCheckedReplays();
++        else
++            requestDeleteSelectedReplay();
++    }
++
++    Text {
++        text: qsTranslate("SettingsComponent", "录像设置")
++        color: ThemeManager.textColor
++        font.pixelSize: ThemeManager.fontSizeH2
++        font.family: ThemeManager.fontFamilyMain
++        font.bold: true
++    }
++
++    // --- 1. 路径与目录 ---
++    Row {
++        width: parent.width
++        spacing: ThemeManager.spacingMd
++        height: 50
++
++        Row {
++            width: parent.width * 0.40
++            height: parent.height
++            spacing: 5
++
++            SettingLabelComponent {
++                text: qsTranslate("SettingsComponent", "录像目录")
++            }
++
++            HelpIconComponent {
++                compactMode: replayColumn.compactMode
++                helpText: qsTranslate("SettingsComponent", "默认跟随游戏安装目录下的 Replay / Replays 文件夹。\n可手动指定其它目录；留空则自动恢复默认。")
++            }
++        }
++
++        Row {
++            width: parent.width * 0.55
++            height: parent.height
++            spacing: 6
++
++            Rectangle {
++                width: parent.width - browseReplayButton.width - openReplayFolderButton.width - refreshReplayButton.width - 18
++                height: parent.height
++                radius: ThemeManager.borderRadiusSm
++                color: ThemeManager.tertiaryColor
++                border.color: ThemeManager.borderColor
++                border.width: 1
++                clip: true
++
++                TextInput {
++                    id: replayPathInput
++                    anchors.fill: parent
++                    anchors.leftMargin: 10
++                    anchors.rightMargin: 10
++                    verticalAlignment: Text.AlignVCenter
++                    color: ThemeManager.textColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                    selectByMouse: true
++                    clip: true
++                    text: SettingsManager.replayPath.trim().length > 0 ? SettingsManager.replayPath : ReplayManager.folderPath
++                    onEditingFinished: {
++                        var value = text.trim();
++                        var defaultFolder = ReplayManager.resolveDefaultFolder();
++                        if (value === defaultFolder)
++                            SettingsManager.replayPath = "";
++                        else
++                            SettingsManager.replayPath = value;
++                    }
++                }
++            }
++
++            Rectangle {
++                id: browseReplayButton
++                width: 72
++                height: parent.height
++                radius: ThemeManager.borderRadiusSm
++                color: browseReplayMouse.containsPress ? Qt.darker(ThemeManager.accentColor, 1.2) : (browseReplayMouse.containsMouse ? Qt.lighter(ThemeManager.accentColor, 1.1) : ThemeManager.accentColor)
++
++                Text {
++                    anchors.centerIn: parent
++                    text: qsTranslate("SettingsComponent", "浏览")
++                    color: ThemeManager.textInvertedColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                    font.bold: true
++                }
++
++                MouseArea {
++                    id: browseReplayMouse
++                    anchors.fill: parent
++                    hoverEnabled: true
++                    cursorShape: Qt.PointingHandCursor
++                    onClicked: replayFolderDialog.open()
++                }
++            }
++
++            Rectangle {
++                id: openReplayFolderButton
++                width: 72
++                height: parent.height
++                radius: ThemeManager.borderRadiusSm
++                color: openReplayFolderMouse.containsPress ? Qt.darker(ThemeManager.secondaryColor, 1.15) : (openReplayFolderMouse.containsMouse ? Qt.lighter(ThemeManager.tertiaryColor, 1.08) : ThemeManager.tertiaryColor)
++                border.color: ThemeManager.borderColor
++                border.width: 1
++
++                Text {
++                    anchors.centerIn: parent
++                    text: qsTranslate("SettingsComponent", "打开")
++                    color: ThemeManager.textColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                }
++
++                MouseArea {
++                    id: openReplayFolderMouse
++                    anchors.fill: parent
++                    hoverEnabled: true
++                    cursorShape: Qt.PointingHandCursor
++                    onClicked: ReplayManager.openFolder()
++                }
++            }
++
++            Rectangle {
++                id: refreshReplayButton
++                width: 72
++                height: parent.height
++                radius: ThemeManager.borderRadiusSm
++                color: refreshReplayMouse.containsPress ? Qt.darker(ThemeManager.secondaryColor, 1.15) : (refreshReplayMouse.containsMouse ? Qt.lighter(ThemeManager.tertiaryColor, 1.08) : ThemeManager.tertiaryColor)
++                border.color: ThemeManager.borderColor
++                border.width: 1
++
++                Text {
++                    anchors.centerIn: parent
++                    text: ReplayManager.scanning ? qsTranslate("SettingsComponent", "...") : qsTranslate("SettingsComponent", "刷新")
++                    color: ThemeManager.textColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                }
++
++                MouseArea {
++                    id: refreshReplayMouse
++                    anchors.fill: parent
++                    hoverEnabled: true
++                    cursorShape: Qt.PointingHandCursor
++                    enabled: !ReplayManager.scanning
++                    onClicked: ReplayManager.refresh()
++                }
++            }
++        }
++    }
++
++    Platform.FolderDialog {
++        id: replayFolderDialog
++        title: qsTranslate("SettingsComponent", "选择录像目录")
++        folder: {
++            var p = ReplayManager.folderPath;
++            if (p && p.length > 0)
++                return "file:///" + p.replace(/\\/g, "/");
++            return Platform.StandardPaths.writableLocation(Platform.StandardPaths.HomeLocation);
++        }
++        onAccepted: {
++            var path = String(folder).replace("file:///", "");
++            if (Qt.platform.os === "windows")
++                path = path.replace(/\//g, "\\");
++            SettingsManager.replayPath = path;
++            replayPathInput.text = path;
++            ReplayManager.refresh();
++        }
++    }
++
++    Platform.FileDialog {
++        id: importReplayDialog
++        title: qsTranslate("SettingsComponent", "导入录像文件")
++        fileMode: Platform.FileDialog.OpenFile
++        nameFilters: [qsTranslate("SettingsComponent", "录像文件 (*.w3g)")]
++        onAccepted: {
++            var path = String(file).replace("file:///", "");
++            if (Qt.platform.os === "windows")
++                path = decodeURIComponent(path);
++            ReplayManager.importReplay(path);
++        }
++    }
++
++    // --- 2. 录像行为 ---
++    Row {
++        width: parent.width
++        spacing: ThemeManager.spacingMd
++        height: 50
++
++        Row {
++            width: parent.width * 0.40
++            height: parent.height
++            spacing: 5
++            SettingLabelComponent {
++                text: qsTranslate("SettingsComponent", "自动保存录像")
++            }
++            HelpIconComponent {
++                compactMode: replayColumn.compactMode
++                helpText: qsTranslate("SettingsComponent", "开启后自动保存录像到「录像目录 / 应用名 / 年 / 月 / 日」子文件夹。\n• 游戏结束：对局结束（Socket 关闭）后始终复制 LastReplay.w3g（不受频率影响；文件名时间戳用对局开始时间）\n• N分钟：对局中按间隔复制 TempReplay.w3g（文件名时间戳用保存时刻，避免覆盖）\n命名规则由下方「录像命名方式」选项决定。")
++            }
++        }
++
++        Rectangle {
++            id: autoSaveReplayOuterRow
++            width: parent.width * 0.55
++            height: parent.height
++            radius: ThemeManager.borderRadiusSm
++            color: ThemeManager.tertiaryColor
++            border.color: ThemeManager.borderColor
++            border.width: 1
++
++            Row {
++                id: autoSaveReplayRow
++                anchors {
++                    fill: parent
++                    leftMargin: 10
++                    rightMargin: 10
++                }
++                spacing: 12
++
++                // 未开局：显示所选分钟 MM:00；游戏结束：灰 00:00；开局后：实时倒计时
++                readonly property int selectedMinutes: replaySettings ? replaySettings.saveIntervalMinutes : 0
++                readonly property bool countdownLive: ReplayManager.intervalSaveActive && ReplayManager.intervalCountdownText.length > 0
++                readonly property string countdownDisplay: {
++                    if (!autoSaveReplaySwitch.checked)
++                        return "00:00";
++                    if (selectedMinutes <= 0)
++                        return "00:00";
++                    if (countdownLive)
++                        return ReplayManager.intervalCountdownText;
++                    var mm = selectedMinutes;
++                    return (mm < 10 ? "0" : "") + mm + ":00";
++                }
++                readonly property color countdownColor: {
++                    if (!autoSaveReplaySwitch.checked || selectedMinutes <= 0)
++                        return ThemeManager.textDisabledColor;
++                    if (countdownLive)
++                        return ThemeManager.accentColor;
++                    return ThemeManager.textMutedColor;
++                }
++
++                CustomSwitchComponent {
++                    id: autoSaveReplaySwitch
++                    anchors.verticalCenter: parent.verticalCenter
++                    Binding on checked {
++                        value: replaySettings ? replaySettings.autoSaveReplay : true
++                    }
++                    onToggled: {
++                        if (replaySettings)
++                            replaySettings.autoSaveReplay = newValue;
++                    }
++                }
++
++                Text {
++                    id: autoSaveReplayStatusText
++                    anchors.verticalCenter: parent.verticalCenter
++                    text: autoSaveReplaySwitch.checked ? qsTranslate("SettingsComponent", "开启") : qsTranslate("SettingsComponent", "关闭")
++                    color: ThemeManager.textMutedColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                }
++
++                CustomComboBoxComponent {
++                    id: replaySaveIntervalCombo
++                    width: Math.max(90, autoSaveReplayRow.width - autoSaveReplaySwitch.width - autoSaveReplayStatusText.width - intervalCountdownText.width - autoSaveReplayRow.spacing * 3)
++                    height: parent.height - 12
++                    anchors.verticalCenter: parent.verticalCenter
++                    enabled: autoSaveReplaySwitch.checked
++                    opacity: enabled ? 1.0 : 0.45
++                    // 与 SettingsManager.replaySaveIntervalMinutes 对齐：0/60/50/40/30/20/10
++                    readonly property var intervalMinutes: [0, 60, 50, 40, 30, 20, 10]
++                    model: [qsTranslate("SettingsComponent", "游戏结束"), qsTranslate("SettingsComponent", "60分钟"), qsTranslate("SettingsComponent", "50分钟"), qsTranslate("SettingsComponent", "40分钟"), qsTranslate("SettingsComponent", "30分钟"), qsTranslate("SettingsComponent", "20分钟"), qsTranslate("SettingsComponent", "10分钟")]
++                    currentIndex: {
++                        if (!replaySettings)
++                            return 0;
++                        var m = replaySettings.saveIntervalMinutes;
++                        for (var i = 0; i < intervalMinutes.length; ++i) {
++                            if (intervalMinutes[i] === m)
++                                return i;
++                        }
++                        return 0;
++                    }
++                    onActivated: {
++                        if (!replaySettings)
++                            return;
++                        var minutes = (index >= 0 && index < intervalMinutes.length) ? intervalMinutes[index] : 0;
++                        replaySettings.saveIntervalMinutes = minutes;
++                    }
++
++                    Binding {
++                        target: replaySaveIntervalCombo.popup
++                        property: "parent"
++                        value: replayColumn.compactMode ? replayColumn.windowOverlay : replaySaveIntervalCombo
++                    }
++                    Binding {
++                        target: replaySaveIntervalCombo.popup
++                        property: "x"
++                        value: {
++                            if (!replayColumn.compactMode || !replaySaveIntervalCombo.popup.parent)
++                                return 0;
++                            var g = replaySaveIntervalCombo.mapToGlobal(0, 0);
++                            return replaySaveIntervalCombo.popup.parent.mapFromGlobal(g.x, g.y).x;
++                        }
++                    }
++                    Binding {
++                        target: replaySaveIntervalCombo.popup
++                        property: "y"
++                        value: {
++                            if (!replayColumn.compactMode || !replaySaveIntervalCombo.popup.parent)
++                                return replaySaveIntervalCombo.height + 4;
++                            var g = replaySaveIntervalCombo.mapToGlobal(0, replaySaveIntervalCombo.height + 4);
++                            return replaySaveIntervalCombo.popup.parent.mapFromGlobal(g.x, g.y).y;
++                        }
++                    }
++                }
++
++                // 紧挨 ComboBox 右侧：未开局预览 MM:00 / 局内实时 / 游戏结束灰 00:00
++                Text {
++                    id: intervalCountdownText
++                    anchors.verticalCenter: parent.verticalCenter
++                    width: Math.max(58, implicitWidth)
++                    horizontalAlignment: Text.AlignHCenter
++                    text: autoSaveReplayRow.countdownDisplay
++                    color: autoSaveReplayRow.countdownColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                    font.bold: true
++                    opacity: autoSaveReplaySwitch.checked ? 1.0 : 0.45
++                }
++            }
++        }
++    }
++
++    Row {
++        width: parent.width
++        spacing: ThemeManager.spacingMd
++        height: 50
++
++        Row {
++            width: parent.width * 0.40
++            height: parent.height
++            spacing: 5
++            SettingLabelComponent {
++                text: qsTranslate("SettingsComponent", "录像命名方式")
++            }
++            HelpIconComponent {
++                compactMode: replayColumn.compactMode
++                helpText: qsTranslate("SettingsComponent", "自动保存时的文件命名规则：\n• 按时间：日期时间_地图名\n• 按玩家：日期时间_玩家名\n• 按英雄：日期时间_英雄名\n• 按组合：日期时间_玩家名_英雄名")
++            }
++        }
++
++        CustomComboBoxComponent {
++            id: replayNameModeCombo
++            width: parent.width * 0.55
++            height: parent.height
++            model: [qsTranslate("SettingsComponent", "按时间"), qsTranslate("SettingsComponent", "按玩家"), qsTranslate("SettingsComponent", "按英雄"), qsTranslate("SettingsComponent", "按组合")]
++            currentIndex: replaySettings ? replaySettings.nameMode : 0
++            onActivated: {
++                if (replaySettings)
++                    replaySettings.nameMode = index;
++            }
++
++            // 弹窗模式：下拉挂到窗口 Overlay，避免被 SettingsPopup clip
++            Binding {
++                target: replayNameModeCombo.popup
++                property: "parent"
++                value: replayColumn.compactMode ? replayColumn.windowOverlay : replayNameModeCombo
++            }
++            Binding {
++                target: replayNameModeCombo.popup
++                property: "x"
++                value: {
++                    if (!replayColumn.compactMode || !replayNameModeCombo.popup.parent)
++                        return 0;
++                    var g = replayNameModeCombo.mapToGlobal(0, 0);
++                    return replayNameModeCombo.popup.parent.mapFromGlobal(g.x, g.y).x;
++                }
++            }
++            Binding {
++                target: replayNameModeCombo.popup
++                property: "y"
++                value: {
++                    if (!replayColumn.compactMode || !replayNameModeCombo.popup.parent)
++                        return replayNameModeCombo.height + 4;
++                    var g = replayNameModeCombo.mapToGlobal(0, replayNameModeCombo.height + 4);
++                    return replayNameModeCombo.popup.parent.mapFromGlobal(g.x, g.y).y;
++                }
++            }
++        }
++    }
++
++    Row {
++        width: parent.width
++        spacing: ThemeManager.spacingMd
++        height: 50
++
++        Row {
++            width: parent.width * 0.40
++            height: parent.height
++            spacing: 5
++            SettingLabelComponent {
++                text: qsTranslate("SettingsComponent", "结束后打开录像目录")
++            }
++        }
++
++        Rectangle {
++            width: parent.width * 0.55
++            height: parent.height
++            radius: ThemeManager.borderRadiusSm
++            color: ThemeManager.tertiaryColor
++            border.color: ThemeManager.borderColor
++            border.width: 1
++
++            CustomSwitchComponent {
++                id: openFolderAfterGameSwitch
++                Binding on checked {
++                    value: replaySettings ? replaySettings.openFolderAfterGame : false
++                }
++                anchors {
++                    left: parent.left
++                    leftMargin: 10
++                    verticalCenter: parent.verticalCenter
++                }
++                onToggled: {
++                    if (replaySettings)
++                        replaySettings.openFolderAfterGame = newValue;
++                }
++            }
++
++            Text {
++                anchors {
++                    left: openFolderAfterGameSwitch.right
++                    leftMargin: 15
++                    verticalCenter: parent.verticalCenter
++                }
++                text: openFolderAfterGameSwitch.checked ? qsTranslate("SettingsComponent", "开启") : qsTranslate("SettingsComponent", "关闭")
++                color: ThemeManager.textMutedColor
++                font.family: ThemeManager.fontFamilyMain
++                font.pixelSize: ThemeManager.fontSizeBody
++            }
++        }
++    }
++
++    // --- AI 修改开始 [REPLAY-SPEED-UNLOCK]：增加录像最大播放速率解锁选项 ---
++    Row {
++        width: parent.width
++        spacing: ThemeManager.spacingMd
++        height: 50
++
++        Row {
++            width: parent.width * 0.40
++            height: parent.height
++            spacing: 5
++            SettingLabelComponent {
++                text: qsTranslate("SettingsComponent", "解除最大播放速率")
++            }
++            HelpIconComponent {
++                compactMode: replayColumn.compactMode
++                helpText: qsTranslate("SettingsComponent", "解除魔兽录像播放的最大速率限制。\n开启后支持最高 64x 或 128x 极速快进播放。")
++            }
++        }
++
++        Rectangle {
++            id: unlockReplaySpeedOuterRow
++            width: parent.width * 0.55
++            height: parent.height
++            radius: ThemeManager.borderRadiusSm
++            color: ThemeManager.tertiaryColor
++            border.color: ThemeManager.borderColor
++            border.width: 1
++
++            Row {
++                id: unlockReplaySpeedRow
++                anchors {
++                    fill: parent
++                    leftMargin: 10
++                    rightMargin: 10
++                }
++                spacing: 12
++
++                CustomSwitchComponent {
++                    id: unlockReplaySpeedSwitch
++                    anchors.verticalCenter: parent.verticalCenter
++                    Binding on checked {
++                        value: replaySettings ? replaySettings.unlockReplaySpeed : false
++                    }
++                    onToggled: {
++                        if (replaySettings)
++                            replaySettings.unlockReplaySpeed = newValue;
++                    }
++                }
++
++                Text {
++                    id: unlockReplaySpeedStatusText
++                    anchors.verticalCenter: parent.verticalCenter
++                    text: unlockReplaySpeedSwitch.checked ? qsTranslate("SettingsComponent", "开启") : qsTranslate("SettingsComponent", "关闭")
++                    color: ThemeManager.textMutedColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                }
++
++                CustomComboBoxComponent {
++                    id: maxReplaySpeedCombo
++                    width: Math.min(180, Math.max(120, unlockReplaySpeedRow.width - unlockReplaySpeedSwitch.width - unlockReplaySpeedStatusText.width - unlockReplaySpeedRow.spacing * 2 - 10))
++                    height: parent.height - 12
++                    anchors.verticalCenter: parent.verticalCenter
++                    enabled: unlockReplaySpeedSwitch.checked
++                    opacity: enabled ? 1.0 : 0.45
++                    model: [qsTranslate("SettingsComponent", "64x 速率"), qsTranslate("SettingsComponent", "128x 速率")]
++                    currentIndex: {
++                        if (!replaySettings)
++                            return 0;
++                        return (replaySettings.maxReplaySpeed === 128) ? 1 : 0;
++                    }
++                    onActivated: {
++                        if (!replaySettings)
++                            return;
++                        var spd = (index === 1) ? 128 : 64;
++                        replaySettings.maxReplaySpeed = spd;
++                    }
++
++                    // 弹窗模式：下拉挂到窗口 Overlay，避免被 SettingsPopup clip
++                    Binding {
++                        target: maxReplaySpeedCombo.popup
++                        property: "parent"
++                        value: replayColumn.compactMode ? replayColumn.windowOverlay : maxReplaySpeedCombo
++                    }
++                    Binding {
++                        target: maxReplaySpeedCombo.popup
++                        property: "x"
++                        value: {
++                            if (!replayColumn.compactMode || !maxReplaySpeedCombo.popup.parent)
++                                return 0;
++                            var g = maxReplaySpeedCombo.mapToGlobal(0, 0);
++                            return maxReplaySpeedCombo.popup.parent.mapFromGlobal(g.x, g.y).x;
++                        }
++                    }
++                    Binding {
++                        target: maxReplaySpeedCombo.popup
++                        property: "y"
++                        value: {
++                            if (!replayColumn.compactMode || !maxReplaySpeedCombo.popup.parent)
++                                return maxReplaySpeedCombo.height + 4;
++                            var g = maxReplaySpeedCombo.mapToGlobal(0, maxReplaySpeedCombo.height + 4);
++                            return maxReplaySpeedCombo.popup.parent.mapFromGlobal(g.x, g.y).y;
++                        }
++                    }
++                }
++            }
++        }
++    }
++    // --- AI 修改结束 [REPLAY-SPEED-UNLOCK]：增加录像最大播放速率解锁选项 ---
++
++    // --- 3. 本地录像库（左目录 / 右详情，对齐 0.40 / 0.55） ---
++    Row {
++        width: parent.width
++        spacing: ThemeManager.spacingMd
++        height: 40
++
++        Text {
++            width: parent.width * 0.40
++            anchors.verticalCenter: parent.verticalCenter
++            text: qsTranslate("SettingsComponent", "录像目录")
++            color: ThemeManager.textColor
++            font.family: ThemeManager.fontFamilyMain
++            font.pixelSize: ThemeManager.fontSizeBody
++            font.bold: true
++        }
++
++        Text {
++            width: parent.width * 0.55
++            anchors.verticalCenter: parent.verticalCenter
++            text: {
++                var d = ReplayManager.selectedDetail;
++                if (!d || !d.fileName)
++                    return ReplayManager.statusMessage;
++                return d.fileName;
++            }
++            color: ThemeManager.textMutedColor
++            font.family: ThemeManager.fontFamilyMain
++            font.pixelSize: ThemeManager.fontSizeSmall
++            elide: Text.ElideMiddle
++        }
++    }
++
++    Row {
++        width: parent.width
++        spacing: ThemeManager.spacingMd
++        height: 420
++
++        // 左侧：目录结构 / 文件列表
++        Rectangle {
++            width: parent.width * 0.40
++            height: parent.height
++            radius: ThemeManager.borderRadiusSm
++            color: ThemeManager.tertiaryColor
++            border.color: ThemeManager.borderColor
++            border.width: 1
++            clip: true
++
++            Column {
++                anchors.fill: parent
++                anchors.margins: 8
++                spacing: 8
++
++                Row {
++                    width: parent.width
++                    spacing: 6
++                    height: 34
++
++                    Rectangle {
++                        width: parent.width - importReplayButton.width - 6
++                        height: parent.height
++                        radius: ThemeManager.borderRadiusSm
++                        color: ThemeManager.secondaryColor
++                        border.color: ThemeManager.borderColor
++                        border.width: 1
++
++                        TextInput {
++                            id: replaySearchInput
++                            anchors.fill: parent
++                            anchors.margins: 8
++                            verticalAlignment: Text.AlignVCenter
++                            color: ThemeManager.textColor
++                            font.family: ThemeManager.fontFamilyMain
++                            font.pixelSize: ThemeManager.fontSizeSmall
++                            selectByMouse: true
++                            text: ReplayManager.searchText
++                            onTextChanged: ReplayManager.searchText = text
++
++                            Text {
++                                anchors.fill: parent
++                                verticalAlignment: Text.AlignVCenter
++                                text: qsTranslate("SettingsComponent", "搜索录像...")
++                                color: ThemeManager.textMutedColor
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeSmall
++                                visible: replaySearchInput.text.length === 0 && !replaySearchInput.activeFocus
++                            }
++                        }
++                    }
++
++                    Rectangle {
++                        id: importReplayButton
++                        width: 72
++                        height: parent.height
++                        radius: ThemeManager.borderRadiusSm
++                        color: importReplayMouse.containsPress ? Qt.darker(ThemeManager.accentColor, 1.2) : (importReplayMouse.containsMouse ? Qt.lighter(ThemeManager.accentColor, 1.1) : ThemeManager.accentColor)
++                        Text {
++                            anchors.centerIn: parent
++                            text: qsTranslate("SettingsComponent", "导入")
++                            color: ThemeManager.textInvertedColor
++                            font.family: ThemeManager.fontFamilyMain
++                            font.pixelSize: ThemeManager.fontSizeSmall
++                            font.bold: true
++                        }
++                        MouseArea {
++                            id: importReplayMouse
++                            anchors.fill: parent
++                            hoverEnabled: true
++                            cursorShape: Qt.PointingHandCursor
++                            onClicked: importReplayDialog.open()
++                        }
++                    }
++                }
++
++                // 目录根节点 + 全选/批量删除
++                Rectangle {
++                    width: parent.width
++                    height: 28
++                    radius: 4
++                    color: ThemeManager.alpha(ThemeManager.accentColor, 0.12)
++
++                    Row {
++                        anchors.fill: parent
++                        anchors.leftMargin: 6
++                        anchors.rightMargin: 8
++                        spacing: 6
++
++                        // 全选当前可见录像
++                        Rectangle {
++                            id: replaySelectAllBox
++                            width: 16
++                            height: 16
++                            anchors.verticalCenter: parent.verticalCenter
++                            radius: 3
++                            border.width: 1
++                            border.color: ThemeManager.borderColor
++                            color: ReplayManager.allVisibleChecked ? ThemeManager.accentColor : "transparent"
++
++                            Text {
++                                anchors.centerIn: parent
++                                visible: ReplayManager.allVisibleChecked
++                                text: "✓"
++                                color: ThemeManager.textInvertedColor
++                                font.pixelSize: 11
++                                font.bold: true
++                            }
++
++                            MouseArea {
++                                anchors.fill: parent
++                                cursorShape: Qt.PointingHandCursor
++                                onClicked: ReplayManager.setAllVisibleChecked(!ReplayManager.allVisibleChecked)
++                            }
++                        }
++
++                        Text {
++                            anchors.verticalCenter: parent.verticalCenter
++                            width: parent.width - replaySelectAllBox.width - replayBatchDeleteBtn.width - 18
++                            text: "📁 " + (ReplayManager.folderPath.length > 0 ? ReplayManager.folderPath : qsTranslate("SettingsComponent", "未设置目录"))
++                            color: ThemeManager.textColor
++                            font.family: ThemeManager.fontFamilyMain
++                            font.pixelSize: ThemeManager.fontSizeSmall
++                            elide: Text.ElideMiddle
++                        }
++
++                        Rectangle {
++                            id: replayBatchDeleteBtn
++                            width: ReplayManager.checkedCount > 0 ? 72 : 0
++                            height: 22
++                            anchors.verticalCenter: parent.verticalCenter
++                            radius: 4
++                            visible: ReplayManager.checkedCount > 0
++                            color: batchDeleteMa.containsPress ? Qt.darker(ThemeManager.errorColor, 1.15) : (batchDeleteMa.containsMouse ? Qt.lighter(ThemeManager.errorColor, 1.1) : ThemeManager.errorColor)
++                            Text {
++                                anchors.centerIn: parent
++                                text: qsTranslate("SettingsComponent", "删除(%1)").arg(ReplayManager.checkedCount)
++                                color: ThemeManager.textInvertedColor
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeSmall - 1
++                                font.bold: true
++                            }
++                            MouseArea {
++                                id: batchDeleteMa
++                                anchors.fill: parent
++                                hoverEnabled: true
++                                cursorShape: Qt.PointingHandCursor
++                                onClicked: replayColumn.requestDeleteCheckedReplays()
++                            }
++                        }
++                    }
++                }
++
++                ListView {
++                    id: replayListView
++                    width: parent.width
++                    height: parent.height - 34 - 28 - 16
++                    clip: true
++                    model: ReplayManager
++                    currentIndex: ReplayManager.selectedIndex
++                    boundsBehavior: Flickable.StopAtBounds
++                    focus: true
++                    activeFocusOnTab: true
++                    ScrollBar.vertical: ScrollBar {
++                        policy: ScrollBar.AsNeeded
++                    }
++
++                    // 选中浅蓝色（不用主题色）
++                    readonly property color selectedBg: "#3D7EFF"
++                    readonly property real selectedBgOpacity: 0.28
++
++                    Keys.onDeletePressed: {
++                        replayColumn.requestDeleteCheckedOrSelected();
++                        event.accepted = true;
++                    }
++
++                    delegate: Rectangle {
++                        id: replayDelegate
++                        width: replayListView.width
++                        height: model.isFolder ? 32 : 42
++                        radius: 4
++                        opacity: (!model.isFolder && model.versionMatch === false) ? 0.45 : 1.0
++                        color: {
++                            if (!model.isFolder && model.checked)
++                                return Qt.rgba(0.24, 0.49, 1.0, 0.16);
++                            if (!model.isFolder && ReplayManager.selectedIndex === index)
++                                return Qt.rgba(0.24, 0.49, 1.0, replayListView.selectedBgOpacity);
++                            return "transparent";
++                        }
++
++                        readonly property bool versionOk: model.isFolder || model.versionMatch !== false
++                        readonly property color rowTextColor: versionOk ? ThemeManager.textColor : "#8a8a8a"
++                        readonly property color rowMutedColor: versionOk ? ThemeManager.textMutedColor : "#6e6e6e"
++
++                        Row {
++                            anchors.fill: parent
++                            anchors.leftMargin: 6 + model.depth * 14
++                            anchors.rightMargin: 8
++                            spacing: 4
++
++                            // 行首勾选：仅录像文件
++                            Item {
++                                width: 18
++                                height: parent.height
++                                visible: !model.isFolder
++
++                                Rectangle {
++                                    id: rowCheckBox
++                                    width: 16
++                                    height: 16
++                                    anchors.centerIn: parent
++                                    radius: 3
++                                    border.width: 1
++                                    border.color: ThemeManager.borderColor
++                                    color: model.checked ? ThemeManager.accentColor : "transparent"
++
++                                    Text {
++                                        anchors.centerIn: parent
++                                        visible: model.checked
++                                        text: "✓"
++                                        color: ThemeManager.textInvertedColor
++                                        font.pixelSize: 11
++                                        font.bold: true
++                                    }
++                                }
++
++                                MouseArea {
++                                    anchors.fill: parent
++                                    cursorShape: Qt.PointingHandCursor
++                                    onClicked: {
++                                        ReplayManager.toggleChecked(index);
++                                        mouse.accepted = true;
++                                    }
++                                }
++                            }
++
++                            // 文件夹占位，保持缩进对齐
++                            Item {
++                                width: 18
++                                height: parent.height
++                                visible: model.isFolder
++                            }
++
++                            // 展开符号：仅文件夹且含内容时显示
++                            Item {
++                                width: 16
++                                height: parent.height
++                                Text {
++                                    anchors.centerIn: parent
++                                    visible: model.isFolder && model.hasChildren
++                                    text: model.expanded ? "▼" : "▶"
++                                    color: replayDelegate.rowMutedColor
++                                    font.pixelSize: 9
++                                    font.family: ThemeManager.fontFamilyMain
++                                }
++                            }
++
++                            Text {
++                                anchors.verticalCenter: parent.verticalCenter
++                                text: model.isFolder ? "📁" : "🎬"
++                                font.pixelSize: ThemeManager.fontSizeSmall
++                                opacity: replayDelegate.versionOk ? 1.0 : 0.7
++                            }
++
++                            Column {
++                                width: parent.width - 58
++                                anchors.verticalCenter: parent.verticalCenter
++                                spacing: 1
++                                Text {
++                                    width: parent.width
++                                    text: model.fileName
++                                    color: replayDelegate.rowTextColor
++                                    font.family: ThemeManager.fontFamilyMain
++                                    font.pixelSize: ThemeManager.fontSizeSmall
++                                    font.bold: model.isFolder
++                                    elide: Text.ElideMiddle
++                                }
++                                Text {
++                                    width: parent.width
++                                    visible: !model.isFolder
++                                    text: {
++                                        var bits = [];
++                                        bits.push(model.durationText || "-");
++                                        if (model.versionText)
++                                            bits.push(model.versionText);
++                                        bits.push(model.modifiedText || "");
++                                        if (model.versionMatch === false)
++                                            bits.push(qsTranslate("SettingsComponent", "版本不符"));
++                                        return bits.filter(function (s) {
++                                            return s && s.length;
++                                        }).join(" · ");
++                                    }
++                                    color: model.versionMatch === false ? ThemeManager.errorColor : replayDelegate.rowMutedColor
++                                    font.family: ThemeManager.fontFamilyMain
++                                    font.pixelSize: ThemeManager.fontSizeSmall - 1
++                                    elide: Text.ElideRight
++                                }
++                            }
++                        }
++
++                        MouseArea {
++                            id: delegateMouse
++                            anchors.fill: parent
++                            anchors.leftMargin: 6 + model.depth * 14 + 18
++                            hoverEnabled: true
++                            acceptedButtons: Qt.LeftButton | Qt.RightButton
++                            // 版本不符：禁止播放类交互，仍允许选中查看说明
++                            cursorShape: {
++                                if (model.isFolder)
++                                    return Qt.PointingHandCursor;
++                                if (model.versionMatch === false)
++                                    return Qt.ForbiddenCursor;
++                                return Qt.ArrowCursor;
++                            }
++                            onClicked: {
++                                if (mouse.button === Qt.LeftButton)
++                                    replayColumn.closeReplayContextMenus();
++                                if (model.isFolder) {
++                                    if (mouse.button === Qt.LeftButton)
++                                        ReplayManager.toggleExpanded(index);
++                                    if (mouse.button === Qt.RightButton)
++                                        replayColumn.openReplayContextMenu(true, model.filePath, delegateMouse, mouse.x, mouse.y);
++                                    return;
++                                }
++                                ReplayManager.selectedIndex = index;
++                                replayListView.forceActiveFocus();
++                                if (mouse.button === Qt.RightButton)
++                                    replayColumn.openReplayContextMenu(false, model.filePath, delegateMouse, mouse.x, mouse.y);
++                            }
++                            onDoubleClicked: {
++                                if (model.isFolder && model.hasChildren)
++                                    ReplayManager.toggleExpanded(index);
++                            }
++                        }
++                    }
++
++                    Text {
++                        anchors.centerIn: parent
++                        visible: ReplayManager.filteredCount === 0
++                        text: ReplayManager.folderPath.length === 0 ? qsTranslate("SettingsComponent", "请先设置游戏路径") : qsTranslate("SettingsComponent", "暂无录像文件")
++                        color: ThemeManager.textMutedColor
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeSmall
++                        horizontalAlignment: Text.AlignHCenter
++                    }
++                }
++            }
++        }
++
++        // 右侧：详细信息
++        Rectangle {
++            width: parent.width * 0.55
++            height: parent.height
++            radius: ThemeManager.borderRadiusSm
++            color: ThemeManager.tertiaryColor
++            border.color: ThemeManager.borderColor
++            border.width: 1
++            clip: true
++
++            Column {
++                id: replayDetailColumn
++                anchors.fill: parent
++                anchors.margins: 10
++                spacing: 8
++                visible: ReplayManager.selectedIndex >= 0
++
++                readonly property bool versionOk: {
++                    var d = ReplayManager.selectedDetail;
++                    return !d || d.versionMatch !== false;
++                }
++                readonly property color detailTextColor: versionOk ? ThemeManager.textColor : "#8a8a8a"
++                readonly property color detailMutedColor: versionOk ? ThemeManager.textMutedColor : "#6e6e6e"
++                opacity: versionOk ? 1.0 : 0.72
++
++                Row {
++                    width: parent.width
++                    spacing: 8
++                    height: 28
++
++                    Text {
++                        width: parent.width - playRightBtn.width - 8
++                        anchors.verticalCenter: parent.verticalCenter
++                        text: {
++                            var d = ReplayManager.selectedDetail;
++                            return (d && d.fileName) ? d.fileName : "";
++                        }
++                        color: replayDetailColumn.detailTextColor
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                        font.bold: true
++                        elide: Text.ElideMiddle
++                    }
++
++                    Rectangle {
++                        id: playRightBtn
++                        width: 88
++                        height: parent.height
++                        radius: ThemeManager.borderRadiusSm
++                        opacity: replayDetailColumn.versionOk ? 1.0 : 0.45
++                        color: {
++                            if (!replayDetailColumn.versionOk)
++                                return ThemeManager.backgroundDisabledColor;
++                            if (playRightMouse.containsPress)
++                                return Qt.darker(ThemeManager.accentColor, 1.2);
++                            if (playRightMouse.containsMouse)
++                                return Qt.lighter(ThemeManager.accentColor, 1.1);
++                            return ThemeManager.accentColor;
++                        }
++                        Text {
++                            anchors.centerIn: parent
++                            text: qsTranslate("SettingsComponent", "播放")
++                            color: replayDetailColumn.versionOk ? ThemeManager.textInvertedColor : ThemeManager.textDisabledColor
++                            font.family: ThemeManager.fontFamilyMain
++                            font.pixelSize: ThemeManager.fontSizeSmall
++                            font.bold: true
++                        }
++                        MouseArea {
++                            id: playRightMouse
++                            anchors.fill: parent
++                            hoverEnabled: true
++                            cursorShape: replayDetailColumn.versionOk ? Qt.PointingHandCursor : Qt.ForbiddenCursor
++                            onClicked: {
++                                replayColumn.closeReplayContextMenus();
++                                var d = ReplayManager.selectedDetail;
++                                if (d && d.filePath)
++                                    replayColumn.tryPlayReplay(d.filePath);
++                            }
++                        }
++                    }
++                }
++
++                Text {
++                    width: parent.width
++                    visible: {
++                        var d = ReplayManager.selectedDetail;
++                        return d && d.versionMatch === false;
++                    }
++                    wrapMode: Text.WordWrap
++                    color: ThemeManager.errorColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeSmall
++                    font.bold: true
++                    text: {
++                        var d = ReplayManager.selectedDetail;
++                        if (!d)
++                            return "";
++                        return qsTranslate("SettingsComponent", "版本不一致，无法观看（录像 %1 / 当前游戏 %2）").arg(d.versionText || "-").arg(d.currentVersion || ReplayManager.currentGameVersion() || "-");
++                    }
++                }
++
++                Text {
++                    width: parent.width
++                    wrapMode: Text.WordWrap
++                    color: replayDetailColumn.detailMutedColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeSmall
++                    text: {
++                        var d = ReplayManager.selectedDetail;
++                        if (!d || !d.fileName)
++                            return "";
++                        if (d.parseFailed)
++                            return qsTranslate("SettingsComponent", "解析失败：%1").arg(d.parseError || qsTranslate("SettingsComponent", "未知错误"));
++                        if (!d.parsed)
++                            return qsTranslate("SettingsComponent", "正在解析元数据...");
++                        var parts = [];
++                        parts.push(qsTranslate("SettingsComponent", "游戏时间 %1").arg(d.durationText || "-"));
++                        if (d.mapName)
++                            parts.push(qsTranslate("SettingsComponent", "地图 %1").arg(d.mapName));
++                        if (d.versionText)
++                            parts.push(qsTranslate("SettingsComponent", "版本 %1").arg(d.versionText));
++                        parts.push(qsTranslate("SettingsComponent", "大小 %1").arg(d.fileSizeText || "-"));
++                        return parts.join("  ·  ");
++                    }
++                }
++
++                // 表头
++                Rectangle {
++                    width: parent.width
++                    height: 26
++                    radius: 4
++                    color: ThemeManager.secondaryColor
++                    border.color: ThemeManager.borderColor
++                    border.width: 1
++
++                    Row {
++                        anchors.fill: parent
++                        anchors.leftMargin: 8
++                        anchors.rightMargin: 8
++                        spacing: 4
++                        Text {
++                            width: parent.width * 0.14
++                            anchors.verticalCenter: parent.verticalCenter
++                            text: qsTranslate("SettingsComponent", "玩家")
++                            color: ThemeManager.textMutedColor
++                            font.pixelSize: ThemeManager.fontSizeSmall - 1
++                            font.family: ThemeManager.fontFamilyMain
++                        }
++                        Text {
++                            width: parent.width * 0.12
++                            anchors.verticalCenter: parent.verticalCenter
++                            text: qsTranslate("SettingsComponent", "英雄")
++                            color: ThemeManager.textMutedColor
++                            font.pixelSize: ThemeManager.fontSizeSmall - 1
++                            font.family: ThemeManager.fontFamilyMain
++                        }
++                        Text {
++                            width: parent.width * 0.08
++                            anchors.verticalCenter: parent.verticalCenter
++                            text: qsTranslate("SettingsComponent", "种族")
++                            color: ThemeManager.textMutedColor
++                            font.pixelSize: ThemeManager.fontSizeSmall - 1
++                            font.family: ThemeManager.fontFamilyMain
++                        }
++                        Text {
++                            width: parent.width * 0.10
++                            anchors.verticalCenter: parent.verticalCenter
++                            text: qsTranslate("SettingsComponent", "K/D/A")
++                            color: ThemeManager.textMutedColor
++                            font.pixelSize: ThemeManager.fontSizeSmall - 1
++                            font.family: ThemeManager.fontFamilyMain
++                            horizontalAlignment: Text.AlignHCenter
++                        }
++                        Text {
++                            width: parent.width * 0.10
++                            anchors.verticalCenter: parent.verticalCenter
++                            text: qsTranslate("SettingsComponent", "正/反补")
++                            color: ThemeManager.textMutedColor
++                            font.pixelSize: ThemeManager.fontSizeSmall - 1
++                            font.family: ThemeManager.fontFamilyMain
++                            horizontalAlignment: Text.AlignHCenter
++                        }
++                        Text {
++                            width: parent.width * 0.08
++                            anchors.verticalCenter: parent.verticalCenter
++                            text: qsTranslate("SettingsComponent", "推塔")
++                            color: ThemeManager.textMutedColor
++                            font.pixelSize: ThemeManager.fontSizeSmall - 1
++                            font.family: ThemeManager.fontFamilyMain
++                            horizontalAlignment: Text.AlignHCenter
++                        }
++                        Text {
++                            width: parent.width * 0.10
++                            anchors.verticalCenter: parent.verticalCenter
++                            text: qsTranslate("SettingsComponent", "伤害")
++                            color: ThemeManager.textMutedColor
++                            font.pixelSize: ThemeManager.fontSizeSmall - 1
++                            font.family: ThemeManager.fontFamilyMain
++                            horizontalAlignment: Text.AlignHCenter
++                        }
++                        Text {
++                            width: parent.width * 0.09
++                            anchors.verticalCenter: parent.verticalCenter
++                            text: qsTranslate("SettingsComponent", "金钱")
++                            color: ThemeManager.textMutedColor
++                            font.pixelSize: ThemeManager.fontSizeSmall - 1
++                            font.family: ThemeManager.fontFamilyMain
++                            horizontalAlignment: Text.AlignHCenter
++                        }
++                        Text {
++                            width: parent.width * 0.09
++                            anchors.verticalCenter: parent.verticalCenter
++                            text: qsTranslate("SettingsComponent", "APM")
++                            color: ThemeManager.textMutedColor
++                            font.pixelSize: ThemeManager.fontSizeSmall - 1
++                            font.family: ThemeManager.fontFamilyMain
++                            horizontalAlignment: Text.AlignHCenter
++                        }
++                    }
++                }
++
++                ListView {
++                    id: playerStatsListView
++                    width: parent.width
++                    height: parent.height - 28 - 40 - 26 - 36 - 24
++                    clip: true
++                    boundsBehavior: Flickable.StopAtBounds
++                    ScrollBar.vertical: ScrollBar {
++                        policy: ScrollBar.AsNeeded
++                    }
++                    model: {
++                        var d = ReplayManager.selectedDetail;
++                        return (d && d.playersInfo) ? d.playersInfo : [];
++                    }
++
++                    function fmtStat(v) {
++                        // 详情统计统一用 0，不用 "-"
++                        if (v === undefined || v === null || v < 0)
++                            return "0";
++                        return String(v);
++                    }
++
++                    delegate: Rectangle {
++                        width: playerStatsListView.width
++                        height: 30
++                        color: index % 2 === 0 ? "transparent" : ThemeManager.alpha(ThemeManager.textColor, 0.04)
++                        radius: 3
++
++                        Row {
++                            anchors.fill: parent
++                            anchors.leftMargin: 8
++                            anchors.rightMargin: 8
++                            spacing: 4
++
++                            Row {
++                                width: parent.width * 0.14
++                                spacing: 4
++                                anchors.verticalCenter: parent.verticalCenter
++                                Rectangle {
++                                    width: 8
++                                    height: 8
++                                    radius: 4
++                                    color: modelData.colorHex || "#999"
++                                    anchors.verticalCenter: parent.verticalCenter
++                                }
++                                Text {
++                                    width: parent.width - 12
++                                    text: modelData.name || "-"
++                                    color: ThemeManager.textColor
++                                    font.family: ThemeManager.fontFamilyMain
++                                    font.pixelSize: ThemeManager.fontSizeSmall
++                                    elide: Text.ElideRight
++                                    anchors.verticalCenter: parent.verticalCenter
++                                }
++                            }
++                            Text {
++                                width: parent.width * 0.12
++                                text: modelData.heroText || "-"
++                                color: ThemeManager.textColor
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeSmall - 1
++                                elide: Text.ElideRight
++                                anchors.verticalCenter: parent.verticalCenter
++                            }
++                            Text {
++                                width: parent.width * 0.08
++                                text: modelData.raceText || "-"
++                                color: ThemeManager.textColor
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeSmall - 1
++                                anchors.verticalCenter: parent.verticalCenter
++                            }
++                            Text {
++                                width: parent.width * 0.10
++                                text: playerStatsListView.fmtStat(modelData.kills) + "/" + playerStatsListView.fmtStat(modelData.deaths) + "/" + playerStatsListView.fmtStat(modelData.assists)
++                                color: ThemeManager.textColor
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeSmall - 1
++                                horizontalAlignment: Text.AlignHCenter
++                                anchors.verticalCenter: parent.verticalCenter
++                            }
++                            Text {
++                                width: parent.width * 0.10
++                                text: playerStatsListView.fmtStat(modelData.lastHits) + "/" + playerStatsListView.fmtStat(modelData.denies)
++                                color: ThemeManager.textColor
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeSmall - 1
++                                horizontalAlignment: Text.AlignHCenter
++                                anchors.verticalCenter: parent.verticalCenter
++                            }
++                            Text {
++                                width: parent.width * 0.08
++                                text: playerStatsListView.fmtStat(modelData.towers)
++                                color: ThemeManager.textColor
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeSmall - 1
++                                horizontalAlignment: Text.AlignHCenter
++                                anchors.verticalCenter: parent.verticalCenter
++                            }
++                            Text {
++                                width: parent.width * 0.10
++                                text: playerStatsListView.fmtStat(modelData.damage)
++                                color: ThemeManager.textColor
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeSmall - 1
++                                horizontalAlignment: Text.AlignHCenter
++                                anchors.verticalCenter: parent.verticalCenter
++                            }
++                            Text {
++                                width: parent.width * 0.09
++                                text: playerStatsListView.fmtStat(modelData.gold)
++                                color: ThemeManager.textColor
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeSmall - 1
++                                horizontalAlignment: Text.AlignHCenter
++                                anchors.verticalCenter: parent.verticalCenter
++                            }
++                            Text {
++                                width: parent.width * 0.09
++                                text: String(modelData.apm || 0)
++                                color: (modelData.apm >= 150) ? (ThemeManager.successColor || "#67C23A") : ThemeManager.textColor
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeSmall - 1
++                                font.bold: modelData.apm >= 150
++                                horizontalAlignment: Text.AlignHCenter
++                                anchors.verticalCenter: parent.verticalCenter
++                            }
++                        }
++                    }
++
++                    Text {
++                        anchors.centerIn: parent
++                        visible: playerStatsListView.count === 0
++                        text: qsTranslate("SettingsComponent", "选择左侧录像以查看详情\n（K/D/A、补刀、推塔、伤害将在深度解析后显示）")
++                        horizontalAlignment: Text.AlignHCenter
++                        color: ThemeManager.textMutedColor
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeSmall
++                    }
++                }
++
++                Row {
++                    spacing: 8
++                    height: 28
++                    Rectangle {
++                        width: 80
++                        height: parent.height
++                        radius: ThemeManager.borderRadiusSm
++                        color: revealBtnMa.pressed ? ThemeManager.accentColor : (revealBtnMa.containsMouse ? ThemeManager.backgroundHoverColor : ThemeManager.secondaryColor)
++                        border.color: ThemeManager.borderColor
++                        border.width: 1
++                        Text {
++                            anchors.centerIn: parent
++                            text: qsTranslate("SettingsComponent", "打开位置")
++                            color: ThemeManager.textColor
++                            font.family: ThemeManager.fontFamilyMain
++                            font.pixelSize: ThemeManager.fontSizeSmall
++                        }
++                        MouseArea {
++                            id: revealBtnMa
++                            anchors.fill: parent
++                            cursorShape: Qt.PointingHandCursor
++                            hoverEnabled: true
++                            onClicked: {
++                                var d = ReplayManager.selectedDetail;
++                                if (d && d.filePath)
++                                    ReplayManager.revealInExplorer(d.filePath);
++                            }
++                        }
++                    }
++                    Rectangle {
++                        width: 80
++                        height: parent.height
++                        radius: ThemeManager.borderRadiusSm
++                        color: copyPathBtnMa.pressed ? ThemeManager.accentColor : (copyPathBtnMa.containsMouse ? ThemeManager.backgroundHoverColor : ThemeManager.secondaryColor)
++                        border.color: ThemeManager.borderColor
++                        border.width: 1
++                        Text {
++                            anchors.centerIn: parent
++                            text: qsTranslate("SettingsComponent", "复制路径")
++                            color: ThemeManager.textColor
++                            font.family: ThemeManager.fontFamilyMain
++                            font.pixelSize: ThemeManager.fontSizeSmall
++                        }
++                        MouseArea {
++                            id: copyPathBtnMa
++                            anchors.fill: parent
++                            cursorShape: Qt.PointingHandCursor
++                            hoverEnabled: true
++                            onClicked: {
++                                var d = ReplayManager.selectedDetail;
++                                if (!d || !d.filePath)
++                                    return;
++                                if (ReplayManager.copyPath(d.filePath))
++                                    MessagePopupComponent.show(qsTranslate("SettingsComponent", "路径已复制到剪贴板"), MessageType.Success, true);
++                            }
++                        }
++                    }
++                    Rectangle {
++                        width: ReplayManager.checkedCount > 0 ? 84 : 60
++                        height: parent.height
++                        radius: ThemeManager.borderRadiusSm
++                        color: deleteBtnMa.pressed ? ThemeManager.accentColor : (deleteBtnMa.containsMouse ? ThemeManager.backgroundHoverColor : ThemeManager.secondaryColor)
++                        border.color: ThemeManager.borderColor
++                        border.width: 1
++                        Text {
++                            anchors.centerIn: parent
++                            text: ReplayManager.checkedCount > 0 ? qsTranslate("SettingsComponent", "删除(%1)").arg(ReplayManager.checkedCount) : qsTranslate("SettingsComponent", "删除")
++                            color: ThemeManager.errorColor
++                            font.family: ThemeManager.fontFamilyMain
++                            font.pixelSize: ThemeManager.fontSizeSmall
++                        }
++                        MouseArea {
++                            id: deleteBtnMa
++                            anchors.fill: parent
++                            cursorShape: Qt.PointingHandCursor
++                            hoverEnabled: true
++                            onClicked: replayColumn.requestDeleteCheckedOrSelected()
++                        }
++                    }
++                }
++            }
++
++            Text {
++                anchors.centerIn: parent
++                visible: ReplayManager.selectedIndex < 0
++                text: qsTranslate("SettingsComponent", "从左侧选择录像查看详细信息")
++                color: ThemeManager.textMutedColor
++                font.family: ThemeManager.fontFamilyMain
++                font.pixelSize: ThemeManager.fontSizeBody
++            }
++        }
++    }
++
++    // 录像右键菜单（自定义 Popup；modal+透明遮罩保证点空白处关闭）
++    Popup {
++        id: replayFolderCtxMenu
++        width: 168
++        padding: 5
++        modal: true
++        dim: true
++        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
++        z: 500
++
++        Overlay.modal: Rectangle {
++            color: "transparent"
++        }
++
++        background: Rectangle {
++            color: ThemeManager.secondaryColor
++            border.color: ThemeManager.borderColor
++            border.width: 1
++            radius: 8
++            layer.enabled: true
++            layer.effect: DropShadow {
++                transparentBorder: true
++                radius: 12
++                samples: 17
++                color: ThemeManager.shadowColor
++            }
++        }
++
++        contentItem: Column {
++            width: parent.width
++            spacing: 2
++
++            CustomContextMenuItem {
++                label: qsTranslate("SettingsComponent", "打开目录")
++                hoverColor: ThemeManager.accentColor
++                labelColor: "#FFFFFF"
++                labelHoverColor: "#FFFFFF"
++                onClicked: {
++                    ReplayManager.revealInExplorer(replayColumn.contextTargetPath);
++                    replayFolderCtxMenu.close();
++                }
++            }
++            CustomContextMenuItem {
++                label: qsTranslate("SettingsComponent", "复制路径")
++                hoverColor: ThemeManager.accentColor
++                labelColor: "#FFFFFF"
++                labelHoverColor: "#FFFFFF"
++                onClicked: {
++                    replayFolderCtxMenu.close();
++                    if (ReplayManager.copyPath(replayColumn.contextTargetPath))
++                        MessagePopupComponent.show(qsTranslate("SettingsComponent", "路径已复制到剪贴板"), MessageType.Success, true);
++                }
++            }
++        }
++    }
++
++    Popup {
++        id: replayFileCtxMenu
++        width: 168
++        padding: 5
++        modal: true
++        dim: true
++        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
++        z: 500
++
++        Overlay.modal: Rectangle {
++            color: "transparent"
++        }
++
++        background: Rectangle {
++            color: ThemeManager.secondaryColor
++            border.color: ThemeManager.borderColor
++            border.width: 1
++            radius: 8
++            layer.enabled: true
++            layer.effect: DropShadow {
++                transparentBorder: true
++                radius: 12
++                samples: 17
++                color: ThemeManager.shadowColor
++            }
++        }
++
++        contentItem: Column {
++            width: parent.width
++            spacing: 2
++
++            CustomContextMenuItem {
++                label: qsTranslate("SettingsComponent", "播放")
++                enabled: ReplayManager.canPlayReplay(replayColumn.contextTargetPath)
++                hoverColor: ThemeManager.accentColor
++                labelColor: "#FFFFFF"
++                labelHoverColor: "#FFFFFF"
++                onClicked: {
++                    replayFileCtxMenu.close();
++                    replayColumn.tryPlayReplay(replayColumn.contextTargetPath);
++                }
++            }
++            CustomContextMenuItem {
++                label: qsTranslate("SettingsComponent", "打开文件位置")
++                hoverColor: ThemeManager.accentColor
++                labelColor: "#FFFFFF"
++                labelHoverColor: "#FFFFFF"
++                onClicked: {
++                    ReplayManager.revealInExplorer(replayColumn.contextTargetPath);
++                    replayFileCtxMenu.close();
++                }
++            }
++            CustomContextMenuItem {
++                label: qsTranslate("SettingsComponent", "复制路径")
++                hoverColor: ThemeManager.accentColor
++                labelColor: "#FFFFFF"
++                labelHoverColor: "#FFFFFF"
++                onClicked: {
++                    replayFileCtxMenu.close();
++                    if (ReplayManager.copyPath(replayColumn.contextTargetPath))
++                        MessagePopupComponent.show(qsTranslate("SettingsComponent", "路径已复制到剪贴板"), MessageType.Success, true);
++                }
++            }
++            CustomContextMenuItem {
++                label: qsTranslate("SettingsComponent", "复制文件")
++                hoverColor: ThemeManager.accentColor
++                labelColor: "#FFFFFF"
++                labelHoverColor: "#FFFFFF"
++                onClicked: {
++                    replayFileCtxMenu.close();
++                    if (ReplayManager.copyFile(replayColumn.contextTargetPath))
++                        MessagePopupComponent.show(qsTranslate("SettingsComponent", "文件已复制到剪贴板"), MessageType.Success, true);
++                }
++            }
++            Rectangle {
++                width: parent.width - 10
++                height: 1
++                x: 5
++                color: ThemeManager.borderColor
++                opacity: 0.5
++            }
++            CustomContextMenuItem {
++                label: qsTranslate("SettingsComponent", "删除")
++                isDanger: true
++                hoverColor: ThemeManager.accentColor
++                labelColor: ThemeManager.errorColor
++                labelHoverColor: "#FFFFFF"
++                onClicked: {
++                    var path = replayColumn.contextTargetPath;
++                    replayFileCtxMenu.close();
++                    replayColumn.requestDeleteReplay(path);
++                }
++            }
++        }
++    }
++
++    // Del：勾选批量优先，否则删当前选中（搜索框输入时不拦截）
++    Shortcut {
++        sequence: "Delete"
++        enabled: (ReplayManager.checkedCount > 0 || ReplayManager.selectedIndex >= 0) && !replaySearchInput.activeFocus
++        onActivated: replayColumn.requestDeleteCheckedOrSelected()
++    }
++
++    Dialog {
++        id: versionMismatchDialog
++        title: qsTranslate("SettingsComponent", "无法观看录像")
++        modal: true
++        standardButtons: Dialog.Ok
++        anchors.centerIn: parent
++        width: 420
++        parent: replayColumn.windowOverlay
++        padding: 16
++        z: 520
++
++        Overlay.modal: Rectangle {
++            color: ThemeManager.alpha("#000000", 0.35)
++        }
++
++        background: Rectangle {
++            color: ThemeManager.secondaryColor
++            border.color: ThemeManager.borderColor
++            border.width: 1
++            radius: ThemeManager.borderRadiusMd
++        }
++
++        header: Label {
++            text: versionMismatchDialog.title
++            color: ThemeManager.textColor
++            font.family: ThemeManager.fontFamilyMain
++            font.pixelSize: ThemeManager.fontSizeBody
++            font.bold: true
++            leftPadding: 16
++            topPadding: 14
++            bottomPadding: 4
++        }
++
++        contentItem: Text {
++            text: qsTranslate("SettingsComponent", "录像版本（%1）与当前游戏版本（%2）不一致，无法观看录像。\n请切换到对应游戏版本后再试。").arg(replayColumn.mismatchReplayVersion).arg(replayColumn.mismatchGameVersion)
++            color: ThemeManager.textMutedColor
++            font.family: ThemeManager.fontFamilyMain
++            font.pixelSize: ThemeManager.fontSizeBody
++            wrapMode: Text.WordWrap
++        }
++    }
++
++    Connections {
++        target: ReplayManager
++        function onFolderPathChanged() {
++            if (!replayPathInput.activeFocus) {
++                replayPathInput.text = SettingsManager.replayPath.trim().length > 0 ? SettingsManager.replayPath : ReplayManager.folderPath;
++            }
++        }
++        function onErrorOccurred(message) {
++            console.warn("[Replay]", message);
++            MessagePopupComponent.show(message, MessageType.Error, true);
++        }
++        function onVersionMismatch(replayVersion, gameVersion) {
++            replayColumn.showVersionMismatch(replayVersion, gameVersion);
++        }
++    }
++
++    Component.onCompleted: {
++        ReplayManager.refresh();
++    }
++}
+diff --git a/qml.qrc b/qml.qrc
+index b8c8041..90beee4 100644
+--- a/qml.qrc
++++ b/qml.qrc
+@@ -20,6 +20,7 @@
+         <file>components/settings/SettingsAboutTab.qml</file>
+         <file>components/settings/SettingsAdvancedTab.qml</file>
+         <file>components/settings/SettingsChatTab.qml</file>
++        <file>components/settings/SettingsReplayTab.qml</file>
+         <file>components/ShoppingBagComponent.qml</file>
+         <file>components/ShopComponent.qml</file>
+         <file>utils/QrCode.js</file>

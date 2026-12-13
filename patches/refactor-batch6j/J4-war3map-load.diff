@@ -1,0 +1,112 @@
+diff --git a/include/war3map.h b/include/war3map.h
+index 382eeb6..6627997 100644
+--- a/include/war3map.h
++++ b/include/war3map.h
+@@ -6,6 +6,8 @@
+ #include <QDataStream>
+ 
+ #include <memory>
++#include <functional>
++class QCryptographicHash;
+ #include <qmutex.h>
+ 
+ // =========================================================
+@@ -156,6 +158,12 @@ public:
+     static quint64                                              getTotalCacheMemory();
+     quint64                                                     calculateRamUsage() const;
+ private:
++    void computeMapScriptHashes(const QByteArray &dataCommon, const QByteArray &dataBlizzard,
++                                const QByteArray &dataMapScript, QCryptographicHash &sha1Ctx,
++                                const std::function<QByteArray(const char *)> &readMpqFile,
++                                const std::shared_ptr<War3MapSharedData> &newData);
++    void parseW3iMetadata(const QByteArray &w3iData, const std::shared_ptr<War3MapSharedData> &newData);
++    void parseW3eDimensions(const QByteArray &w3eData, const std::shared_ptr<War3MapSharedData> &newData);
+     // --- 游戏房间设置 ---
+     W3MapSpeed                                                  m_mapSpeed;
+     W3MapVisibility                                             m_mapVisibility;
+diff --git a/src/war3map.cpp b/src/war3map.cpp
+index 5415bdc..aab0935 100644
+--- a/src/war3map.cpp
++++ b/src/war3map.cpp
+@@ -438,6 +438,35 @@ bool War3Map::load(const QString &mapPath, const QString &scriptDir)
+ 
+     QCryptographicHash sha1Ctx(QCryptographicHash::Sha1);
+ 
++    computeMapScriptHashes(dataCommon, dataBlizzard, dataMapScript, sha1Ctx, readMpqFile, newData);
++
++    // 元数据解析
++    LOG_BOT_MAP("   ├─ ℹ 元数据解析 (w3i):");
++    QByteArray w3iData = readMpqFile("war3map.w3i");
++
++    parseW3iMetadata(w3iData, newData);
++
++    QByteArray w3eData = readMpqFile("war3map.w3e");
++    parseW3eDimensions(w3eData, newData);
++
++    SFileCloseArchive(hMpq);
++    newData->valid = true;
++
++    {
++        QMutexLocker locker(&s_cacheMutex);
++        s_cache.insert(cacheKey, newData);
++        m_sharedData = newData;
++    }
++
++    LOG_BOT_MAP("   └─ ✅ [完成] 加载结束");
++    return true;
++}
++
++void War3Map::computeMapScriptHashes(const QByteArray &dataCommon, const QByteArray &dataBlizzard,
++                                     const QByteArray &dataMapScript, QCryptographicHash &sha1Ctx,
++                                     const std::function<QByteArray(const char *)> &readMpqFile,
++                                     const std::shared_ptr<War3MapSharedData> &newData)
++{
+     // 基于 war3 1.26a 反汇编计算 (game.dll + 3B1A20)
+ 
+     // Step 1: 计算基础 Hash
+@@ -495,11 +524,10 @@ bool War3Map::load(const QString &mapPath, const QString &scriptDir)
+ 
+     LOG_BOT_MAP(QString("   ├─ 🔐 校验计算完成: MapCRC=0x%1 | SHA1=%2")
+                     .arg(QString::number(crcVal, 16).toUpper(), QString(newData->mapSHA1Bytes.toHex().toUpper())));
++}
+ 
+-    // 元数据解析
+-    LOG_BOT_MAP("   ├─ ℹ 元数据解析 (w3i):");
+-    QByteArray w3iData = readMpqFile("war3map.w3i");
+-
++void War3Map::parseW3iMetadata(const QByteArray &w3iData, const std::shared_ptr<War3MapSharedData> &newData)
++{
+     if (!w3iData.isEmpty()) {
+         QDataStream in(w3iData);
+         in.setByteOrder(QDataStream::LittleEndian);
+@@ -636,8 +664,10 @@ bool War3Map::load(const QString &mapPath, const QString &scriptDir)
+     } else {
+         LOG_BOT_MAP("   │  └─ ⚠ w3i 缺失");
+     }
++}
+ 
+-    QByteArray w3eData = readMpqFile("war3map.w3e");
++void War3Map::parseW3eDimensions(const QByteArray &w3eData, const std::shared_ptr<War3MapSharedData> &newData)
++{
+     if (!w3eData.isEmpty()) {
+         quint16 trueW = 0, trueH = 0;
+ 
+@@ -649,18 +679,6 @@ bool War3Map::load(const QString &mapPath, const QString &scriptDir)
+     } else {
+         LOG_BOT_MAP("   │  └─ ⚠ w3e 缺失");
+     }
+-
+-    SFileCloseArchive(hMpq);
+-    newData->valid = true;
+-
+-    {
+-        QMutexLocker locker(&s_cacheMutex);
+-        s_cache.insert(cacheKey, newData);
+-        m_sharedData = newData;
+-    }
+-
+-    LOG_BOT_MAP("   └─ ✅ [完成] 加载结束");
+-    return true;
+ }
+ 
+ void War3Map::clearUnusedCache()

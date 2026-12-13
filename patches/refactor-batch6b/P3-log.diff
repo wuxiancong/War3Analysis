@@ -1,0 +1,1762 @@
+diff --git a/components/LogPage.qml b/components/LogPage.qml
+new file mode 100644
+index 0000000..c947a41
+--- /dev/null
++++ b/components/LogPage.qml
+@@ -0,0 +1,866 @@
++import QtQuick 2.15
++import QtQuick.Controls 2.15
++import QtQuick.Layouts 1.15
++import Qt.labs.platform 1.1 as Platform
++import War3Bot.Logger 1.0
++
++ColumnLayout {
++    id: logPage
++    property var rootWindow: null
++    property Item mainRect: null
++    property color clrPrimary: "#4CAF50"
++    property color clrBorder: "#2D2D2D"
++    property color clrTextMain: "#EEEEEE"
++    property color clrTextDim: "#999999"
++    Layout.fillWidth: true
++    Layout.fillHeight: true
++    spacing: 0
++
++    Component.onCompleted: {
++        if (logger.logFiles.length > 0) {
++            logger.loadLogFile(logger.logFiles[0]);
++        }
++    }
++
++    // --- 右键菜单 ---
++    Menu {
++        id: logContextMenu
++        property string fullContent: "" // 当前右键点击行的内容
++
++        background: Rectangle {
++            implicitWidth: 200
++            color: "#2D2D2D"
++            border.color: "#555555"
++            radius: 4
++        }
++
++        // 选项 1：复制选中日志（支持单行与多行）
++        MyMenuItem {
++            visible: logListView.hasSelection
++            text: logListView.selectedRowCount > 1 ? qsTranslate("main", "📋 复制选中的 %1 行 (Ctrl+C)").arg(logListView.selectedRowCount) : qsTranslate("main", "📋 复制选中日志 (Ctrl+C)")
++            onTriggered: {
++                logListView.copySelection();
++            }
++        }
++
++        // 选项 2：仅复制当前右键所在行（当选了多行时提供快捷只复制本行的选项）
++        MyMenuItem {
++            visible: logListView.hasMultiSelection && logContextMenu.fullContent !== ""
++            text: qsTranslate("main", "📄 仅复制当前行")
++            onTriggered: {
++                logger.copyToClipboard(logListView.decodeHtml(logContextMenu.fullContent));
++                rootWindow.showNotification(qsTranslate("main", "已复制当前行内容"));
++            }
++        }
++
++        // 选项 3：复制当前所有日志
++        MyMenuItem {
++            text: qsTranslate("main", "📑 复制当前所有日志 (%1 行)").arg(displayLogModel.count)
++            enabled: displayLogModel.count > 0
++            onTriggered: {
++                var lines = [];
++                for (var i = 0; i < displayLogModel.count; i++) {
++                    lines.push(logListView.decodeHtml(displayLogModel.get(i).content));
++                }
++                logger.copyToClipboard(lines.join("\n"));
++                rootWindow.showNotification(qsTranslate("main", "已复制当前所有 %1 行日志").arg(displayLogModel.count));
++            }
++        }
++
++        // 选项 4：全选
++        MyMenuItem {
++            text: qsTranslate("main", "全选当前日志 (Ctrl+A)")
++            enabled: displayLogModel.count > 0
++            onTriggered: logListView.selectAll()
++        }
++
++        // 选项 5：取消选择
++        MyMenuItem {
++            visible: logListView.hasSelection
++            text: qsTranslate("main", "取消选择 (Esc)")
++            onTriggered: logListView.clearSelection()
++        }
++    }
++
++    // --- 顶部控制栏 ---
++    Rectangle {
++        Layout.fillWidth: true
++        height: 50
++        color: "#161616"
++
++        RowLayout {
++            anchors.fill: parent
++            anchors.leftMargin: 15
++            anchors.rightMargin: 15
++            spacing: 20
++
++            // 1. 日志分类 Tab
++            TabBar {
++                id: logTypeTab
++                Layout.preferredWidth: 320
++                background: Rectangle {
++                    color: "transparent"
++                }
++
++                LogTabBtn {
++                    text: qsTranslate("main", "全部")
++                }   // index 0
++                LogTabBtn {
++                    text: qsTranslate("main", "信息")
++                }   // index 1
++                LogTabBtn {
++                    text: qsTranslate("main", "警告")
++                }   // index 2
++                LogTabBtn {
++                    text: qsTranslate("main", "错误")
++                }   // index 3
++            }
++
++            // 2. 细分过滤 ComboBox
++            ComboBox {
++                id: customLogFilterCombo
++                Layout.preferredWidth: 120
++                Layout.preferredHeight: 35
++
++                model: ListModel {
++                    ListElement {
++                        text: qsTranslate("main", "更多过滤...")
++                        level: -1
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "启动进度")
++                        level: Logger.LOG_PROGRESS
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "运行状态")
++                        level: Logger.LOG_APP_RUN
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "玩家命令")
++                        level: Logger.LOG_CMD_ALL
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "地图命令")
++                        level: Logger.LOG_CMD_MAP
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "游戏延迟")
++                        level: Logger.LOG_CMD_LAT
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "地图校验")
++                        level: Logger.LOG_BOT_MAP
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "信号和槽")
++                        level: Logger.LOG_BOT_LINK
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "机器信息")
++                        level: Logger.LOG_BOT_INFO
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "映射查询")
++                        level: Logger.LOG_BOT_FIND
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "时间管理")
++                        level: Logger.LOG_BOT_TIME
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "超时监控")
++                        level: Logger.LOG_OUT_TIME
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "命令限频")
++                        level: Logger.LOG_CMD_TIME
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "玩家鉴别")
++                        level: Logger.LOG_NET_AUTH
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "端口信息")
++                        level: Logger.LOG_NET_PORT
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "网络数据")
++                        level: Logger.LOG_NET_DATA
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "聊天消息")
++                        level: Logger.LOG_NET_CHAT
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "游戏列表")
++                        level: Logger.LOG_NET_LIST
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "创建主机")
++                        level: Logger.LOG_CMD_HOST
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "玩家加入")
++                        level: Logger.LOG_CMD_JOIN
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "交换位置")
++                        level: Logger.LOG_CMD_SWAP
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "槽位信息")
++                        level: Logger.LOG_SLOT_INFO
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "房间信息")
++                        level: Logger.LOG_ROOM_INFO
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "房间查找")
++                        level: Logger.LOG_ROOM_FIND
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "机器状态")
++                        level: Logger.LOG_BOT_STATE
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "定时检查")
++                        level: Logger.LOG_BOT_CHECK
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "玩家准备")
++                        level: Logger.LOG_CMD_READY
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "玩家离开")
++                        level: Logger.LOG_CMD_LEAVE
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "开始游戏")
++                        level: Logger.LOG_CMD_START
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "取消游戏")
++                        level: Logger.LOG_CMD_CANCEL
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "拒绝命令")
++                        level: Logger.LOG_CMD_INJECT
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "线程信息")
++                        level: Logger.LOG_APP_THREAD
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "内存占用")
++                        level: Logger.LOG_APP_MEMORY
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "自定义包")
++                        level: Logger.LOG_NET_CUSTOM
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "游戏状态")
++                        level: Logger.LOG_GAME_STATE
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "玩家匹配")
++                        level: Logger.LOG_GAME_MATCH
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "玩家状态")
++                        level: Logger.LOG_PLAYER_STATE
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "玩家动作")
++                        level: Logger.LOG_PLAYER_ACTION
++                    }
++                    ListElement {
++                        text: qsTranslate("main", "指定动作")
++                        level: Logger.LOG_DESIGNATE_ACTION
++                    }
++                }
++                textRole: "text"
++                valueRole: "level"
++                currentIndex: 0
++
++                background: Rectangle {
++                    color: customLogFilterCombo.currentIndex !== 0 ? "#222" : "transparent"
++                    radius: 4
++                }
++                contentItem: Text {
++                    text: customLogFilterCombo.currentText
++                    color: customLogFilterCombo.currentIndex !== 0 ? clrPrimary : "#666"
++                    horizontalAlignment: Text.AlignHCenter
++                    verticalAlignment: Text.AlignVCenter
++                    font.pixelSize: rootWindow.scaledFontSize(14)
++                    font.bold: true
++                }
++
++                onActivated: {
++                    var selectedLevel = customLogFilterCombo.model.get(currentIndex).level;
++                    if (selectedLevel !== -1) {
++                        var prevIndex = logTypeTab.currentIndex;
++                        if (prevIndex !== -1 && logTypeTab.itemAt(prevIndex)) {
++                            logTypeTab.itemAt(prevIndex).checked = false;
++                        }
++                        logTypeTab.currentIndex = -1;
++                    } else {
++                        logTypeTab.currentIndex = 0;
++                    }
++                    logController.rebuildFilteredView();
++                }
++
++                popup: Popup {
++                    id: customComboPopup
++                    y: customLogFilterCombo.height + 4
++                    padding: 6
++                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
++                    readonly property int itemH: 34
++                    readonly property int singleColW: 125
++                    readonly property bool needTwoColumns: {
++                        var _trigger = rootWindow.height;
++                        var pos = customLogFilterCombo.mapToItem(mainRect, 0, customLogFilterCombo.height);
++                        var spaceAvailable = mainRect.height - pos.y - 25;
++                        return (customLogFilterCombo.count * itemH + padding * 2) > spaceAvailable;
++                    }
++
++                    width: needTwoColumns ? (singleColW * 2 + padding * 2) : (singleColW + padding * 2)
++                    height: {
++                        var pos = customLogFilterCombo.mapToItem(mainRect, 0, customLogFilterCombo.height);
++                        var maxAvailable = Math.max(100, mainRect.height - pos.y - 25);
++                        var cols = needTwoColumns ? 2 : 1;
++                        var rows = Math.ceil(customLogFilterCombo.count / cols);
++                        return Math.min(rows * itemH + padding * 2, maxAvailable);
++                    }
++                    x: {
++                        var globalX = customLogFilterCombo.mapToItem(mainRect, 0, 0).x;
++                        if (globalX + width > mainRect.width - 15) {
++                            return -(width - customLogFilterCombo.width);
++                        }
++                        return 0;
++                    }
++
++                    background: Rectangle {
++                        color: "#181818"
++                        border.color: clrBorder
++                        border.width: 1
++                        radius: 6
++                    }
++
++                    contentItem: GridView {
++                        id: gridContent
++                        clip: true
++                        cellWidth: customComboPopup.singleColW
++                        cellHeight: customComboPopup.itemH
++                        model: customLogFilterCombo.model
++                        currentIndex: customLogFilterCombo.currentIndex
++                        boundsBehavior: Flickable.StopAtBounds
++
++                        ScrollBar.vertical: ScrollBar {
++                            policy: gridContent.contentHeight > gridContent.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
++                        }
++
++                        delegate: Item {
++                            width: gridContent.cellWidth
++                            height: gridContent.cellHeight
++
++                            Rectangle {
++                                anchors.fill: parent
++                                anchors.margins: 2
++                                radius: 4
++                                color: index === customLogFilterCombo.currentIndex ? Qt.darker(clrPrimary, 2.0) : (itemHoverArea.containsMouse ? "#2A2A2A" : "transparent")
++
++                                Text {
++                                    anchors.centerIn: parent
++                                    text: model.text
++                                    font.pixelSize: rootWindow.scaledFontSize(12)
++                                    font.bold: index === customLogFilterCombo.currentIndex
++                                    color: index === customLogFilterCombo.currentIndex ? clrPrimary : (itemHoverArea.containsMouse ? "white" : "#AAAAAA")
++                                }
++
++                                MouseArea {
++                                    id: itemHoverArea
++                                    anchors.fill: parent
++                                    hoverEnabled: true
++                                    cursorShape: Qt.PointingHandCursor
++                                    onClicked: {
++                                        customLogFilterCombo.currentIndex = index;
++                                        customLogFilterCombo.activated(index);
++                                        customComboPopup.close();
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++
++            Item {
++                Layout.fillWidth: true
++            }
++
++            // 3. 复制按钮
++            Button {
++                id: copyBtn
++                text: qsTranslate("main", "复制当前页")
++                contentItem: Text {
++                    text: copyBtn.text
++                    font.pixelSize: rootWindow.scaledFontSize(12)
++                    color: copyBtn.down ? clrPrimary : "#bbbbbb"
++                    horizontalAlignment: Text.AlignHCenter
++                    verticalAlignment: Text.AlignVCenter
++                }
++                background: Rectangle {
++                    implicitWidth: 80
++                    implicitHeight: 30
++                    color: copyBtn.down ? "#333333" : (copyBtn.hovered ? "#2a2a2a" : "#222222")
++                    border.color: copyBtn.hovered ? clrPrimary : clrBorder
++                    radius: 4
++                }
++                onClicked: {
++                    var lines = [];
++                    for (var i = 0; i < displayLogModel.count; i++) {
++                        lines.push(logListView.decodeHtml(displayLogModel.get(i).content));
++                    }
++                    logger.copyToClipboard(lines.join("\n"));
++                    rootWindow.showNotification(qsTranslate("main", "已复制当前所有日志 (%1 行)").arg(displayLogModel.count));
++                }
++            }
++
++            // 4. 文件选择 ComboBox
++            RowLayout {
++                spacing: 8
++                Text {
++                    text: qsTranslate("main", "当前日志:")
++                    color: clrTextDim
++                    font.pixelSize: rootWindow.scaledFontSize(12)
++                }
++
++                ComboBox {
++                    id: logFileCombo
++                    model: logger ? logger.logFiles : []
++                    Layout.preferredWidth: 150
++                    Layout.preferredHeight: 35
++
++                    contentItem: Text {
++                        text: logFileCombo.currentText
++                        color: clrTextMain
++                        font.pixelSize: rootWindow.scaledFontSize(12)
++                        verticalAlignment: Text.AlignVCenter
++                        leftPadding: 8
++                        rightPadding: 18
++                        elide: Text.ElideRight
++                    }
++                    ToolTip.visible: hovered && logFileCombo.currentText !== ""
++                    ToolTip.text: logFileCombo.currentText
++                    ToolTip.delay: 400
++
++                    background: Rectangle {
++                        color: logFileCombo.down ? "#333333" : (logFileCombo.hovered ? "#2A2A2A" : "#1A1A1A")
++                        border.color: logFileCombo.hovered ? clrPrimary : clrBorder
++                        border.width: 1
++                        radius: 4
++                    }
++
++                    indicator: Text {
++                        anchors.right: parent.right
++                        anchors.rightMargin: 6
++                        anchors.verticalCenter: parent.verticalCenter
++                        text: "▾"
++                        color: logFileCombo.hovered ? clrPrimary : clrTextDim
++                        font.pixelSize: rootWindow.scaledFontSize(11)
++                    }
++
++                    popup: Popup {
++                        y: logFileCombo.height + 4
++                        width: 150
++                        x: -(width - logFileCombo.width)
++                        implicitHeight: Math.min(contentItem.implicitHeight + 12, 300)
++                        padding: 6
++                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
++
++                        background: Rectangle {
++                            color: "#181818"
++                            border.color: clrBorder
++                            border.width: 1
++                            radius: 6
++                        }
++
++                        contentItem: ListView {
++                            clip: true
++                            implicitHeight: contentHeight
++                            model: logFileCombo.popup.visible ? logFileCombo.delegateModel : null
++                            currentIndex: logFileCombo.highlightedIndex
++                            ScrollBar.vertical: ScrollBar {
++                                policy: ScrollBar.AsNeeded
++                            }
++                        }
++                    }
++
++                    delegate: ItemDelegate {
++                        width: logFileCombo.popup.width - 12
++                        height: 32
++                        highlighted: logFileCombo.highlightedIndex === index
++                        contentItem: Text {
++                            text: modelData
++                            color: highlighted ? clrPrimary : (hovered ? "white" : "#AAAAAA")
++                            font.pixelSize: rootWindow.scaledFontSize(12)
++                            verticalAlignment: Text.AlignVCenter
++                            leftPadding: 8
++                            rightPadding: 8
++                            elide: Text.ElideRight
++                        }
++                        background: Rectangle {
++                            radius: 4
++                            color: highlighted ? Qt.darker(clrPrimary, 2.0) : (hovered ? "#2A2A2A" : "transparent")
++                        }
++                    }
++
++                    onActivated: index => {
++                        var selectedFile = textAt(index);
++                        if (typeof logger !== "undefined" && logger !== null) {
++                            rootWindow.showNotification(qsTranslate("main", "加载日志: ") + selectedFile);
++                            logger.loadLogFile(selectedFile);
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    // --- 高性能虚拟化日志展示区 ---
++    Rectangle {
++        Layout.fillWidth: true
++        Layout.fillHeight: true
++        color: "#050505"
++        border.color: clrBorder
++
++        ListModel {
++            id: displayLogModel
++        }
++
++        QtObject {
++            id: logController
++            property var allLogsArray: []
++            readonly property int maxLines: 5000
++
++            function isLevelAccepted(level) {
++                var tabIndex = logTypeTab.currentIndex;
++                var comboIdx = customLogFilterCombo.currentIndex;
++                var customLevel = comboIdx !== -1 ? Number(customLogFilterCombo.model.get(comboIdx).level) : -1;
++
++                if (tabIndex !== -1) {
++                    if (tabIndex === 0)
++                        return true;
++                    if (tabIndex === 1)
++                        return (level === Logger.LOG_INFO);
++                    if (tabIndex === 2)
++                        return (level === Logger.LOG_WARNING);
++                    if (tabIndex === 3)
++                        return (level === Logger.LOG_ERROR || level === Logger.LOG_CRITICAL);
++                } else if (customLevel !== -1) {
++                    return (level === customLevel);
++                }
++                return true;
++            }
++
++            // 日志页不可见时只记 allLogsArray，不动 displayLogModel（切回日志页时整体重建）。
++            // 2026-11-19：原来每行都 append、超过 maxLines 逐行 remove(0)，每秒几百行时 ListView 不停重排 / 重绘
++            // （本机无 GPU，Qt Quick 走 WARP 软件渲染），主线程长时间被占满；配合 Logger::handleFlush
++            // 持锁 emit，导致全进程 83 秒卡死。
++            property bool viewDirty: false
++
++            function appendBatch(logs, levels) {
++                var toDisplay = [];
++                for (var i = 0; i < logs.length; i++) {
++                    var item = {
++                        "content": logs[i],
++                        "level": Number(levels[i])
++                    };
++                    allLogsArray.push(item);
++                    if (isLevelAccepted(item.level)) {
++                        toDisplay.push(item);
++                    }
++                }
++                if (allLogsArray.length > maxLines) {
++                    allLogsArray.splice(0, allLogsArray.length - maxLines);
++                }
++                if (!logListView.visible) {
++                    viewDirty = true;
++                    return;
++                }
++                // 一批比上限还多时只留最后 maxLines 行
++                if (toDisplay.length > maxLines) {
++                    toDisplay = toDisplay.slice(toDisplay.length - maxLines);
++                }
++                // 先一次性删掉会超出上限的旧行，再追加（不再逐行 remove(0)）
++                var excess = displayLogModel.count + toDisplay.length - maxLines;
++                if (excess > 0) {
++                    displayLogModel.remove(0, Math.min(excess, displayLogModel.count));
++                }
++                for (var j = 0; j < toDisplay.length; j++) {
++                    displayLogModel.append(toDisplay[j]);
++                }
++            }
++
++            function rebuildFilteredView() {
++                logListView.clearSelection();
++                displayLogModel.clear();
++                for (var i = 0; i < allLogsArray.length; i++) {
++                    if (isLevelAccepted(allLogsArray[i].level)) {
++                        displayLogModel.append(allLogsArray[i]);
++                    }
++                }
++                Qt.callLater(function () {
++                    logListView.positionViewAtEnd();
++                });
++            }
++        }
++
++        Connections {
++            target: logger
++            function onLogFileLoaded(logs, levels) {
++                logController.allLogsArray = [];
++                logController.appendBatch(logs, levels);
++                logController.rebuildFilteredView();
++            }
++            function onNormalLogsBatched(logs, levels) {
++                logController.appendBatch(logs, levels);
++            }
++            function onErrorLogsBatched(logs, levels) {
++                logController.appendBatch(logs, levels);
++            }
++            function onCmdLogsBatched(logs, levels) {
++                logController.appendBatch(logs, levels);
++            }
++        }
++
++        ListView {
++            id: logListView
++            anchors.fill: parent
++            anchors.margins: 10
++            clip: true
++            model: displayLogModel
++            boundsBehavior: Flickable.StopAtBounds
++            focus: true
++
++            // 隐藏期间积累的日志：重新可见时整体重建一次
++            onVisibleChanged: {
++                if (visible && logController.viewDirty) {
++                    logController.viewDirty = false;
++                    logController.rebuildFilteredView();
++                }
++            }
++
++            // 1. 行选中状态
++            property int selStart: -1
++            property int selEnd: -1
++            readonly property bool hasSelection: selStart !== -1 && selEnd !== -1
++            readonly property bool hasMultiSelection: selectedRowCount > 1
++            readonly property int selectedRowCount: hasSelection ? (Math.abs(selEnd - selStart) + 1) : 0
++
++            function decodeHtml(html) {
++                if (!html)
++                    return "";
++                return html.replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&apos;/g, "'").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&");
++            }
++
++            function isRowSelected(idx) {
++                if (!hasSelection)
++                    return false;
++                return idx >= Math.min(selStart, selEnd) && idx <= Math.max(selStart, selEnd);
++            }
++
++            function clearSelection() {
++                selStart = -1;
++                selEnd = -1;
++            }
++
++            // 全选函数：选中当前过滤视图的所有可见行
++            function selectAll() {
++                if (displayLogModel.count > 0) {
++                    selStart = 0;
++                    selEnd = displayLogModel.count - 1;
++                    rootWindow.showNotification(qsTranslate("main", "已全选当前 %1 行日志").arg(displayLogModel.count));
++                }
++            }
++
++            // 提取纯文本
++            function getSelectedPlainLogs() {
++                if (!hasSelection)
++                    return "";
++                var s = Math.min(selStart, selEnd);
++                var e = Math.max(selStart, selEnd);
++                var lines = [];
++                for (var i = s; i <= e; i++) {
++                    if (i >= 0 && i < displayLogModel.count) {
++                        lines.push(decodeHtml(displayLogModel.get(i).content));
++                    }
++                }
++                return lines.join("\n");
++            }
++
++            function copySelection() {
++                if (hasSelection) {
++                    var text = getSelectedPlainLogs();
++                    if (text.length > 0) {
++                        logger.copyToClipboard(text);
++                        rootWindow.showNotification(qsTranslate("main", "已复制 %1 行日志").arg(selectedRowCount));
++                    }
++                }
++            }
++
++            Shortcut {
++                sequence: StandardKey.SelectAll
++                enabled: logListView.visible
++                onActivated: logListView.selectAll()
++            }
++
++            Shortcut {
++                sequence: StandardKey.Copy
++                enabled: logListView.visible && logListView.hasSelection
++                onActivated: logListView.copySelection()
++            }
++
++            Shortcut {
++                sequence: "Escape"
++                enabled: logListView.visible && logListView.hasSelection
++                onActivated: logListView.clearSelection()
++            }
++
++            onCountChanged: {
++                if (logListView.atYEnd) {
++                    logListView.positionViewAtEnd();
++                }
++            }
++
++            delegate: Rectangle {
++                id: delegateRoot
++                width: logListView.width
++                height: rowTextEdit.implicitHeight + 2
++
++                color: {
++                    if (logListView.isRowSelected(index)) {
++                        return "#264F78"; // VSCode 风格高亮蓝
++                    }
++                    return rowMouseArea.containsMouse ? "#1A1A1A" : "transparent";
++                }
++
++                TextEdit {
++                    id: rowTextEdit
++                    anchors.left: parent.left
++                    anchors.right: parent.right
++                    anchors.verticalCenter: parent.verticalCenter
++                    text: model.content
++                    font.family: "Consolas"
++                    font.pixelSize: rootWindow.scaledFontSize(12)
++                    textFormat: Text.RichText
++                    wrapMode: Text.WrapAnywhere
++                    readOnly: true
++                    selectByMouse: false
++                    selectionColor: Qt.darker(clrPrimary, 1.5)
++                    selectedTextColor: "white"
++                }
++
++                MouseArea {
++                    id: rowMouseArea
++                    anchors.fill: parent
++                    acceptedButtons: Qt.LeftButton | Qt.RightButton
++                    hoverEnabled: true
++
++                    onPressed: mouse => {
++                        logListView.forceActiveFocus();
++                        if (mouse.button === Qt.LeftButton) {
++                            if (mouse.modifiers & Qt.ShiftModifier) {
++                                if (logListView.selStart === -1)
++                                    logListView.selStart = index;
++                                logListView.selEnd = index;
++                            } else {
++                                logListView.selStart = index;
++                                logListView.selEnd = index;
++                            }
++                        }
++                    }
++
++                    onPositionChanged: mouse => {
++                        if (pressed && (mouse.buttons & Qt.LeftButton)) {
++                            var posInList = mapToItem(logListView.contentItem, mouse.x, mouse.y);
++                            var targetIdx = logListView.indexAt(posInList.x, posInList.y);
++                            if (targetIdx !== -1 && targetIdx !== logListView.selEnd) {
++                                logListView.selEnd = targetIdx;
++                            }
++                        }
++                    }
++
++                    onClicked: mouse => {
++                        logListView.forceActiveFocus();
++                        if (mouse.button === Qt.RightButton) {
++                            if (!logListView.isRowSelected(index)) {
++                                logListView.selStart = index;
++                                logListView.selEnd = index;
++                            }
++                            logContextMenu.fullContent = model.content;
++                            logContextMenu.popup();
++                        }
++                    }
++
++                    onDoubleClicked: mouse => {
++                        if (mouse.button === Qt.LeftButton) {
++                            logListView.forceActiveFocus();
++                            logListView.selStart = index;
++                            logListView.selEnd = index;
++                            var plainLine = logListView.decodeHtml(model.content);
++                            logger.copyToClipboard(plainLine);
++                            rootWindow.showNotification(qsTranslate("main", "已复制该行日志"));
++                        }
++                    }
++                }
++            }
++
++            ScrollBar.vertical: ScrollBar {
++                policy: ScrollBar.AsNeeded
++            }
++        }
++    }
++
++    component MyMenuItem: MenuItem {
++        id: menuComp
++        contentItem: Text {
++            text: menuComp.text
++            font.pixelSize: rootWindow.scaledFontSize(12)
++            color: menuComp.enabled ? (menuComp.highlighted ? "white" : "#dddddd") : "#555555"
++            horizontalAlignment: Text.AlignLeft
++            verticalAlignment: Text.AlignVCenter
++            leftPadding: 10
++        }
++        background: Rectangle {
++            implicitWidth: 200
++            implicitHeight: 30
++            color: menuComp.highlighted ? Qt.lighter(clrPrimary, 1.1) : "transparent"
++            radius: 2
++        }
++    }
++
++    component LogTabBtn: TabButton {
++        contentItem: Text {
++            text: parent.text
++            color: parent.checked ? clrPrimary : "#666"
++            horizontalAlignment: Text.AlignHCenter
++            verticalAlignment: Text.AlignVCenter
++            font.pixelSize: rootWindow.scaledFontSize(14)
++            font.bold: true
++        }
++        background: Rectangle {
++            color: parent.checked ? "#222" : "transparent"
++            radius: 4
++        }
++
++        onClicked: {
++            if (customLogFilterCombo.currentIndex !== 0) {
++                customLogFilterCombo.currentIndex = 0;
++            }
++            logController.rebuildFilteredView();
++        }
++    }
++}
+diff --git a/main.qml b/main.qml
+index 0f00d71..915b6ad 100644
+--- a/main.qml
++++ b/main.qml
+@@ -4752,818 +4752,14 @@ Window {
+             }
+ 
+             // === 日志页 ===
+-            ColumnLayout {
+-                Layout.fillWidth: true
+-                Layout.fillHeight: true
+-                spacing: 0
+-
+-                Component.onCompleted: {
+-                    if (logger.logFiles.length > 0) {
+-                        logger.loadLogFile(logger.logFiles[0]);
+-                    }
+-                }
+-
+-                // --- 右键菜单 ---
+-                Menu {
+-                    id: logContextMenu
+-                    property string fullContent: "" // 当前右键点击行的内容
+-
+-                    background: Rectangle {
+-                        implicitWidth: 200
+-                        color: "#2D2D2D"
+-                        border.color: "#555555"
+-                        radius: 4
+-                    }
+-
+-                    // 选项 1：复制选中日志（支持单行与多行）
+-                    MyMenuItem {
+-                        visible: logListView.hasSelection
+-                        text: logListView.selectedRowCount > 1 ? qsTr("📋 复制选中的 %1 行 (Ctrl+C)").arg(logListView.selectedRowCount) : qsTr("📋 复制选中日志 (Ctrl+C)")
+-                        onTriggered: {
+-                            logListView.copySelection();
+-                        }
+-                    }
+-
+-                    // 选项 2：仅复制当前右键所在行（当选了多行时提供快捷只复制本行的选项）
+-                    MyMenuItem {
+-                        visible: logListView.hasMultiSelection && logContextMenu.fullContent !== ""
+-                        text: qsTr("📄 仅复制当前行")
+-                        onTriggered: {
+-                            logger.copyToClipboard(logListView.decodeHtml(logContextMenu.fullContent));
+-                            root.showNotification(qsTr("已复制当前行内容"));
+-                        }
+-                    }
+-
+-                    // 选项 3：复制当前所有日志
+-                    MyMenuItem {
+-                        text: qsTr("📑 复制当前所有日志 (%1 行)").arg(displayLogModel.count)
+-                        enabled: displayLogModel.count > 0
+-                        onTriggered: {
+-                            var lines = [];
+-                            for (var i = 0; i < displayLogModel.count; i++) {
+-                                lines.push(logListView.decodeHtml(displayLogModel.get(i).content));
+-                            }
+-                            logger.copyToClipboard(lines.join("\n"));
+-                            root.showNotification(qsTr("已复制当前所有 %1 行日志").arg(displayLogModel.count));
+-                        }
+-                    }
+-
+-                    // 选项 4：全选
+-                    MyMenuItem {
+-                        text: qsTr("全选当前日志 (Ctrl+A)")
+-                        enabled: displayLogModel.count > 0
+-                        onTriggered: logListView.selectAll()
+-                    }
+-
+-                    // 选项 5：取消选择
+-                    MyMenuItem {
+-                        visible: logListView.hasSelection
+-                        text: qsTr("取消选择 (Esc)")
+-                        onTriggered: logListView.clearSelection()
+-                    }
+-                }
+-
+-                // --- 顶部控制栏 ---
+-                Rectangle {
+-                    Layout.fillWidth: true
+-                    height: 50
+-                    color: "#161616"
+-
+-                    RowLayout {
+-                        anchors.fill: parent
+-                        anchors.leftMargin: 15
+-                        anchors.rightMargin: 15
+-                        spacing: 20
+-
+-                        // 1. 日志分类 Tab
+-                        TabBar {
+-                            id: logTypeTab
+-                            Layout.preferredWidth: 320
+-                            background: Rectangle {
+-                                color: "transparent"
+-                            }
+-
+-                            LogTabBtn {
+-                                text: qsTr("全部")
+-                            }   // index 0
+-                            LogTabBtn {
+-                                text: qsTr("信息")
+-                            }   // index 1
+-                            LogTabBtn {
+-                                text: qsTr("警告")
+-                            }   // index 2
+-                            LogTabBtn {
+-                                text: qsTr("错误")
+-                            }   // index 3
+-                        }
+-
+-                        // 2. 细分过滤 ComboBox
+-                        ComboBox {
+-                            id: customLogFilterCombo
+-                            Layout.preferredWidth: 120
+-                            Layout.preferredHeight: 35
+-
+-                            model: ListModel {
+-                                ListElement {
+-                                    text: qsTr("更多过滤...")
+-                                    level: -1
+-                                }
+-                                ListElement {
+-                                    text: qsTr("启动进度")
+-                                    level: Logger.LOG_PROGRESS
+-                                }
+-                                ListElement {
+-                                    text: qsTr("运行状态")
+-                                    level: Logger.LOG_APP_RUN
+-                                }
+-                                ListElement {
+-                                    text: qsTr("玩家命令")
+-                                    level: Logger.LOG_CMD_ALL
+-                                }
+-                                ListElement {
+-                                    text: qsTr("地图命令")
+-                                    level: Logger.LOG_CMD_MAP
+-                                }
+-                                ListElement {
+-                                    text: qsTr("游戏延迟")
+-                                    level: Logger.LOG_CMD_LAT
+-                                }
+-                                ListElement {
+-                                    text: qsTr("地图校验")
+-                                    level: Logger.LOG_BOT_MAP
+-                                }
+-                                ListElement {
+-                                    text: qsTr("信号和槽")
+-                                    level: Logger.LOG_BOT_LINK
+-                                }
+-                                ListElement {
+-                                    text: qsTr("机器信息")
+-                                    level: Logger.LOG_BOT_INFO
+-                                }
+-                                ListElement {
+-                                    text: qsTr("映射查询")
+-                                    level: Logger.LOG_BOT_FIND
+-                                }
+-                                ListElement {
+-                                    text: qsTr("时间管理")
+-                                    level: Logger.LOG_BOT_TIME
+-                                }
+-                                ListElement {
+-                                    text: qsTr("超时监控")
+-                                    level: Logger.LOG_OUT_TIME
+-                                }
+-                                ListElement {
+-                                    text: qsTr("命令限频")
+-                                    level: Logger.LOG_CMD_TIME
+-                                }
+-                                ListElement {
+-                                    text: qsTr("玩家鉴别")
+-                                    level: Logger.LOG_NET_AUTH
+-                                }
+-                                ListElement {
+-                                    text: qsTr("端口信息")
+-                                    level: Logger.LOG_NET_PORT
+-                                }
+-                                ListElement {
+-                                    text: qsTr("网络数据")
+-                                    level: Logger.LOG_NET_DATA
+-                                }
+-                                ListElement {
+-                                    text: qsTr("聊天消息")
+-                                    level: Logger.LOG_NET_CHAT
+-                                }
+-                                ListElement {
+-                                    text: qsTr("游戏列表")
+-                                    level: Logger.LOG_NET_LIST
+-                                }
+-                                ListElement {
+-                                    text: qsTr("创建主机")
+-                                    level: Logger.LOG_CMD_HOST
+-                                }
+-                                ListElement {
+-                                    text: qsTr("玩家加入")
+-                                    level: Logger.LOG_CMD_JOIN
+-                                }
+-                                ListElement {
+-                                    text: qsTr("交换位置")
+-                                    level: Logger.LOG_CMD_SWAP
+-                                }
+-                                ListElement {
+-                                    text: qsTr("槽位信息")
+-                                    level: Logger.LOG_SLOT_INFO
+-                                }
+-                                ListElement {
+-                                    text: qsTr("房间信息")
+-                                    level: Logger.LOG_ROOM_INFO
+-                                }
+-                                ListElement {
+-                                    text: qsTr("房间查找")
+-                                    level: Logger.LOG_ROOM_FIND
+-                                }
+-                                ListElement {
+-                                    text: qsTr("机器状态")
+-                                    level: Logger.LOG_BOT_STATE
+-                                }
+-                                ListElement {
+-                                    text: qsTr("定时检查")
+-                                    level: Logger.LOG_BOT_CHECK
+-                                }
+-                                ListElement {
+-                                    text: qsTr("玩家准备")
+-                                    level: Logger.LOG_CMD_READY
+-                                }
+-                                ListElement {
+-                                    text: qsTr("玩家离开")
+-                                    level: Logger.LOG_CMD_LEAVE
+-                                }
+-                                ListElement {
+-                                    text: qsTr("开始游戏")
+-                                    level: Logger.LOG_CMD_START
+-                                }
+-                                ListElement {
+-                                    text: qsTr("取消游戏")
+-                                    level: Logger.LOG_CMD_CANCEL
+-                                }
+-                                ListElement {
+-                                    text: qsTr("拒绝命令")
+-                                    level: Logger.LOG_CMD_INJECT
+-                                }
+-                                ListElement {
+-                                    text: qsTr("线程信息")
+-                                    level: Logger.LOG_APP_THREAD
+-                                }
+-                                ListElement {
+-                                    text: qsTr("内存占用")
+-                                    level: Logger.LOG_APP_MEMORY
+-                                }
+-                                ListElement {
+-                                    text: qsTr("自定义包")
+-                                    level: Logger.LOG_NET_CUSTOM
+-                                }
+-                                ListElement {
+-                                    text: qsTr("游戏状态")
+-                                    level: Logger.LOG_GAME_STATE
+-                                }
+-                                ListElement {
+-                                    text: qsTr("玩家匹配")
+-                                    level: Logger.LOG_GAME_MATCH
+-                                }
+-                                ListElement {
+-                                    text: qsTr("玩家状态")
+-                                    level: Logger.LOG_PLAYER_STATE
+-                                }
+-                                ListElement {
+-                                    text: qsTr("玩家动作")
+-                                    level: Logger.LOG_PLAYER_ACTION
+-                                }
+-                                ListElement {
+-                                    text: qsTr("指定动作")
+-                                    level: Logger.LOG_DESIGNATE_ACTION
+-                                }
+-                            }
+-                            textRole: "text"
+-                            valueRole: "level"
+-                            currentIndex: 0
+-
+-                            background: Rectangle {
+-                                color: customLogFilterCombo.currentIndex !== 0 ? "#222" : "transparent"
+-                                radius: 4
+-                            }
+-                            contentItem: Text {
+-                                text: customLogFilterCombo.currentText
+-                                color: customLogFilterCombo.currentIndex !== 0 ? clrPrimary : "#666"
+-                                horizontalAlignment: Text.AlignHCenter
+-                                verticalAlignment: Text.AlignVCenter
+-                                font.pixelSize: root.scaledFontSize(14)
+-                                font.bold: true
+-                            }
+-
+-                            onActivated: {
+-                                var selectedLevel = customLogFilterCombo.model.get(currentIndex).level;
+-                                if (selectedLevel !== -1) {
+-                                    var prevIndex = logTypeTab.currentIndex;
+-                                    if (prevIndex !== -1 && logTypeTab.itemAt(prevIndex)) {
+-                                        logTypeTab.itemAt(prevIndex).checked = false;
+-                                    }
+-                                    logTypeTab.currentIndex = -1;
+-                                } else {
+-                                    logTypeTab.currentIndex = 0;
+-                                }
+-                                logController.rebuildFilteredView();
+-                            }
+-
+-                            popup: Popup {
+-                                id: customComboPopup
+-                                y: customLogFilterCombo.height + 4
+-                                padding: 6
+-                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+-                                readonly property int itemH: 34
+-                                readonly property int singleColW: 125
+-                                readonly property bool needTwoColumns: {
+-                                    var _trigger = root.height;
+-                                    var pos = customLogFilterCombo.mapToItem(mainRect, 0, customLogFilterCombo.height);
+-                                    var spaceAvailable = mainRect.height - pos.y - 25;
+-                                    return (customLogFilterCombo.count * itemH + padding * 2) > spaceAvailable;
+-                                }
+-
+-                                width: needTwoColumns ? (singleColW * 2 + padding * 2) : (singleColW + padding * 2)
+-                                height: {
+-                                    var pos = customLogFilterCombo.mapToItem(mainRect, 0, customLogFilterCombo.height);
+-                                    var maxAvailable = Math.max(100, mainRect.height - pos.y - 25);
+-                                    var cols = needTwoColumns ? 2 : 1;
+-                                    var rows = Math.ceil(customLogFilterCombo.count / cols);
+-                                    return Math.min(rows * itemH + padding * 2, maxAvailable);
+-                                }
+-                                x: {
+-                                    var globalX = customLogFilterCombo.mapToItem(mainRect, 0, 0).x;
+-                                    if (globalX + width > mainRect.width - 15) {
+-                                        return -(width - customLogFilterCombo.width);
+-                                    }
+-                                    return 0;
+-                                }
+-
+-                                background: Rectangle {
+-                                    color: "#181818"
+-                                    border.color: clrBorder
+-                                    border.width: 1
+-                                    radius: 6
+-                                }
+-
+-                                contentItem: GridView {
+-                                    id: gridContent
+-                                    clip: true
+-                                    cellWidth: customComboPopup.singleColW
+-                                    cellHeight: customComboPopup.itemH
+-                                    model: customLogFilterCombo.model
+-                                    currentIndex: customLogFilterCombo.currentIndex
+-                                    boundsBehavior: Flickable.StopAtBounds
+-
+-                                    ScrollBar.vertical: ScrollBar {
+-                                        policy: gridContent.contentHeight > gridContent.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+-                                    }
+-
+-                                    delegate: Item {
+-                                        width: gridContent.cellWidth
+-                                        height: gridContent.cellHeight
+-
+-                                        Rectangle {
+-                                            anchors.fill: parent
+-                                            anchors.margins: 2
+-                                            radius: 4
+-                                            color: index === customLogFilterCombo.currentIndex ? Qt.darker(clrPrimary, 2.0) : (itemHoverArea.containsMouse ? "#2A2A2A" : "transparent")
+-
+-                                            Text {
+-                                                anchors.centerIn: parent
+-                                                text: model.text
+-                                                font.pixelSize: root.scaledFontSize(12)
+-                                                font.bold: index === customLogFilterCombo.currentIndex
+-                                                color: index === customLogFilterCombo.currentIndex ? clrPrimary : (itemHoverArea.containsMouse ? "white" : "#AAAAAA")
+-                                            }
+-
+-                                            MouseArea {
+-                                                id: itemHoverArea
+-                                                anchors.fill: parent
+-                                                hoverEnabled: true
+-                                                cursorShape: Qt.PointingHandCursor
+-                                                onClicked: {
+-                                                    customLogFilterCombo.currentIndex = index;
+-                                                    customLogFilterCombo.activated(index);
+-                                                    customComboPopup.close();
+-                                                }
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        Item {
+-                            Layout.fillWidth: true
+-                        }
+-
+-                        // 3. 复制按钮
+-                        Button {
+-                            id: copyBtn
+-                            text: qsTr("复制当前页")
+-                            contentItem: Text {
+-                                text: copyBtn.text
+-                                font.pixelSize: root.scaledFontSize(12)
+-                                color: copyBtn.down ? clrPrimary : "#bbbbbb"
+-                                horizontalAlignment: Text.AlignHCenter
+-                                verticalAlignment: Text.AlignVCenter
+-                            }
+-                            background: Rectangle {
+-                                implicitWidth: 80
+-                                implicitHeight: 30
+-                                color: copyBtn.down ? "#333333" : (copyBtn.hovered ? "#2a2a2a" : "#222222")
+-                                border.color: copyBtn.hovered ? clrPrimary : clrBorder
+-                                radius: 4
+-                            }
+-                            onClicked: {
+-                                var lines = [];
+-                                for (var i = 0; i < displayLogModel.count; i++) {
+-                                    lines.push(logListView.decodeHtml(displayLogModel.get(i).content));
+-                                }
+-                                logger.copyToClipboard(lines.join("\n"));
+-                                root.showNotification(qsTr("已复制当前所有日志 (%1 行)").arg(displayLogModel.count));
+-                            }
+-                        }
+-
+-                        // 4. 文件选择 ComboBox
+-                        RowLayout {
+-                            spacing: 8
+-                            Text {
+-                                text: qsTr("当前日志:")
+-                                color: clrTextDim
+-                                font.pixelSize: root.scaledFontSize(12)
+-                            }
+-
+-                            ComboBox {
+-                                id: logFileCombo
+-                                model: logger ? logger.logFiles : []
+-                                Layout.preferredWidth: 150
+-                                Layout.preferredHeight: 35
+-
+-                                contentItem: Text {
+-                                    text: logFileCombo.currentText
+-                                    color: clrTextMain
+-                                    font.pixelSize: root.scaledFontSize(12)
+-                                    verticalAlignment: Text.AlignVCenter
+-                                    leftPadding: 8
+-                                    rightPadding: 18
+-                                    elide: Text.ElideRight
+-                                }
+-                                ToolTip.visible: hovered && logFileCombo.currentText !== ""
+-                                ToolTip.text: logFileCombo.currentText
+-                                ToolTip.delay: 400
+-
+-                                background: Rectangle {
+-                                    color: logFileCombo.down ? "#333333" : (logFileCombo.hovered ? "#2A2A2A" : "#1A1A1A")
+-                                    border.color: logFileCombo.hovered ? clrPrimary : clrBorder
+-                                    border.width: 1
+-                                    radius: 4
+-                                }
+-
+-                                indicator: Text {
+-                                    anchors.right: parent.right
+-                                    anchors.rightMargin: 6
+-                                    anchors.verticalCenter: parent.verticalCenter
+-                                    text: "▾"
+-                                    color: logFileCombo.hovered ? clrPrimary : clrTextDim
+-                                    font.pixelSize: root.scaledFontSize(11)
+-                                }
+-
+-                                popup: Popup {
+-                                    y: logFileCombo.height + 4
+-                                    width: 150
+-                                    x: -(width - logFileCombo.width)
+-                                    implicitHeight: Math.min(contentItem.implicitHeight + 12, 300)
+-                                    padding: 6
+-                                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+-
+-                                    background: Rectangle {
+-                                        color: "#181818"
+-                                        border.color: clrBorder
+-                                        border.width: 1
+-                                        radius: 6
+-                                    }
+-
+-                                    contentItem: ListView {
+-                                        clip: true
+-                                        implicitHeight: contentHeight
+-                                        model: logFileCombo.popup.visible ? logFileCombo.delegateModel : null
+-                                        currentIndex: logFileCombo.highlightedIndex
+-                                        ScrollBar.vertical: ScrollBar {
+-                                            policy: ScrollBar.AsNeeded
+-                                        }
+-                                    }
+-                                }
+-
+-                                delegate: ItemDelegate {
+-                                    width: logFileCombo.popup.width - 12
+-                                    height: 32
+-                                    highlighted: logFileCombo.highlightedIndex === index
+-                                    contentItem: Text {
+-                                        text: modelData
+-                                        color: highlighted ? clrPrimary : (hovered ? "white" : "#AAAAAA")
+-                                        font.pixelSize: root.scaledFontSize(12)
+-                                        verticalAlignment: Text.AlignVCenter
+-                                        leftPadding: 8
+-                                        rightPadding: 8
+-                                        elide: Text.ElideRight
+-                                    }
+-                                    background: Rectangle {
+-                                        radius: 4
+-                                        color: highlighted ? Qt.darker(clrPrimary, 2.0) : (hovered ? "#2A2A2A" : "transparent")
+-                                    }
+-                                }
+-
+-                                onActivated: index => {
+-                                    var selectedFile = textAt(index);
+-                                    if (typeof logger !== "undefined" && logger !== null) {
+-                                        root.showNotification(qsTr("加载日志: ") + selectedFile);
+-                                        logger.loadLogFile(selectedFile);
+-                                    }
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
+-
+-                // --- 高性能虚拟化日志展示区 ---
+-                Rectangle {
+-                    Layout.fillWidth: true
+-                    Layout.fillHeight: true
+-                    color: "#050505"
+-                    border.color: clrBorder
+-
+-                    ListModel {
+-                        id: displayLogModel
+-                    }
+-
+-                    QtObject {
+-                        id: logController
+-                        property var allLogsArray: []
+-                        readonly property int maxLines: 5000
+-
+-                        function isLevelAccepted(level) {
+-                            var tabIndex = logTypeTab.currentIndex;
+-                            var comboIdx = customLogFilterCombo.currentIndex;
+-                            var customLevel = comboIdx !== -1 ? Number(customLogFilterCombo.model.get(comboIdx).level) : -1;
+-
+-                            if (tabIndex !== -1) {
+-                                if (tabIndex === 0)
+-                                    return true;
+-                                if (tabIndex === 1)
+-                                    return (level === Logger.LOG_INFO);
+-                                if (tabIndex === 2)
+-                                    return (level === Logger.LOG_WARNING);
+-                                if (tabIndex === 3)
+-                                    return (level === Logger.LOG_ERROR || level === Logger.LOG_CRITICAL);
+-                            } else if (customLevel !== -1) {
+-                                return (level === customLevel);
+-                            }
+-                            return true;
+-                        }
+-
+-                        // 日志页不可见时只记 allLogsArray，不动 displayLogModel（切回日志页时整体重建）。
+-                        // 2026-11-19：原来每行都 append、超过 maxLines 逐行 remove(0)，每秒几百行时 ListView 不停重排 / 重绘
+-                        // （本机无 GPU，Qt Quick 走 WARP 软件渲染），主线程长时间被占满；配合 Logger::handleFlush
+-                        // 持锁 emit，导致全进程 83 秒卡死。
+-                        property bool viewDirty: false
+-
+-                        function appendBatch(logs, levels) {
+-                            var toDisplay = [];
+-                            for (var i = 0; i < logs.length; i++) {
+-                                var item = {
+-                                    "content": logs[i],
+-                                    "level": Number(levels[i])
+-                                };
+-                                allLogsArray.push(item);
+-                                if (isLevelAccepted(item.level)) {
+-                                    toDisplay.push(item);
+-                                }
+-                            }
+-                            if (allLogsArray.length > maxLines) {
+-                                allLogsArray.splice(0, allLogsArray.length - maxLines);
+-                            }
+-                            if (!logListView.visible) {
+-                                viewDirty = true;
+-                                return;
+-                            }
+-                            // 一批比上限还多时只留最后 maxLines 行
+-                            if (toDisplay.length > maxLines) {
+-                                toDisplay = toDisplay.slice(toDisplay.length - maxLines);
+-                            }
+-                            // 先一次性删掉会超出上限的旧行，再追加（不再逐行 remove(0)）
+-                            var excess = displayLogModel.count + toDisplay.length - maxLines;
+-                            if (excess > 0) {
+-                                displayLogModel.remove(0, Math.min(excess, displayLogModel.count));
+-                            }
+-                            for (var j = 0; j < toDisplay.length; j++) {
+-                                displayLogModel.append(toDisplay[j]);
+-                            }
+-                        }
+-
+-                        function rebuildFilteredView() {
+-                            logListView.clearSelection();
+-                            displayLogModel.clear();
+-                            for (var i = 0; i < allLogsArray.length; i++) {
+-                                if (isLevelAccepted(allLogsArray[i].level)) {
+-                                    displayLogModel.append(allLogsArray[i]);
+-                                }
+-                            }
+-                            Qt.callLater(function () {
+-                                logListView.positionViewAtEnd();
+-                            });
+-                        }
+-                    }
+-
+-                    Connections {
+-                        target: logger
+-                        function onLogFileLoaded(logs, levels) {
+-                            logController.allLogsArray = [];
+-                            logController.appendBatch(logs, levels);
+-                            logController.rebuildFilteredView();
+-                        }
+-                        function onNormalLogsBatched(logs, levels) {
+-                            logController.appendBatch(logs, levels);
+-                        }
+-                        function onErrorLogsBatched(logs, levels) {
+-                            logController.appendBatch(logs, levels);
+-                        }
+-                        function onCmdLogsBatched(logs, levels) {
+-                            logController.appendBatch(logs, levels);
+-                        }
+-                    }
+-
+-                    ListView {
+-                        id: logListView
+-                        anchors.fill: parent
+-                        anchors.margins: 10
+-                        clip: true
+-                        model: displayLogModel
+-                        boundsBehavior: Flickable.StopAtBounds
+-                        focus: true
+-
+-                        // 隐藏期间积累的日志：重新可见时整体重建一次
+-                        onVisibleChanged: {
+-                            if (visible && logController.viewDirty) {
+-                                logController.viewDirty = false;
+-                                logController.rebuildFilteredView();
+-                            }
+-                        }
+-
+-                        // 1. 行选中状态
+-                        property int selStart: -1
+-                        property int selEnd: -1
+-                        readonly property bool hasSelection: selStart !== -1 && selEnd !== -1
+-                        readonly property bool hasMultiSelection: selectedRowCount > 1
+-                        readonly property int selectedRowCount: hasSelection ? (Math.abs(selEnd - selStart) + 1) : 0
+-
+-                        function decodeHtml(html) {
+-                            if (!html)
+-                                return "";
+-                            return html.replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&apos;/g, "'").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&");
+-                        }
+-
+-                        function isRowSelected(idx) {
+-                            if (!hasSelection)
+-                                return false;
+-                            return idx >= Math.min(selStart, selEnd) && idx <= Math.max(selStart, selEnd);
+-                        }
+-
+-                        function clearSelection() {
+-                            selStart = -1;
+-                            selEnd = -1;
+-                        }
+-
+-                        // 全选函数：选中当前过滤视图的所有可见行
+-                        function selectAll() {
+-                            if (displayLogModel.count > 0) {
+-                                selStart = 0;
+-                                selEnd = displayLogModel.count - 1;
+-                                root.showNotification(qsTr("已全选当前 %1 行日志").arg(displayLogModel.count));
+-                            }
+-                        }
+-
+-                        // 提取纯文本
+-                        function getSelectedPlainLogs() {
+-                            if (!hasSelection)
+-                                return "";
+-                            var s = Math.min(selStart, selEnd);
+-                            var e = Math.max(selStart, selEnd);
+-                            var lines = [];
+-                            for (var i = s; i <= e; i++) {
+-                                if (i >= 0 && i < displayLogModel.count) {
+-                                    lines.push(decodeHtml(displayLogModel.get(i).content));
+-                                }
+-                            }
+-                            return lines.join("\n");
+-                        }
+-
+-                        function copySelection() {
+-                            if (hasSelection) {
+-                                var text = getSelectedPlainLogs();
+-                                if (text.length > 0) {
+-                                    logger.copyToClipboard(text);
+-                                    root.showNotification(qsTr("已复制 %1 行日志").arg(selectedRowCount));
+-                                }
+-                            }
+-                        }
+-
+-                        Shortcut {
+-                            sequence: StandardKey.SelectAll
+-                            enabled: logListView.visible
+-                            onActivated: logListView.selectAll()
+-                        }
+-
+-                        Shortcut {
+-                            sequence: StandardKey.Copy
+-                            enabled: logListView.visible && logListView.hasSelection
+-                            onActivated: logListView.copySelection()
+-                        }
+-
+-                        Shortcut {
+-                            sequence: "Escape"
+-                            enabled: logListView.visible && logListView.hasSelection
+-                            onActivated: logListView.clearSelection()
+-                        }
+-
+-                        onCountChanged: {
+-                            if (logListView.atYEnd) {
+-                                logListView.positionViewAtEnd();
+-                            }
+-                        }
+-
+-                        delegate: Rectangle {
+-                            id: delegateRoot
+-                            width: logListView.width
+-                            height: rowTextEdit.implicitHeight + 2
+-
+-                            color: {
+-                                if (logListView.isRowSelected(index)) {
+-                                    return "#264F78"; // VSCode 风格高亮蓝
+-                                }
+-                                return rowMouseArea.containsMouse ? "#1A1A1A" : "transparent";
+-                            }
+-
+-                            TextEdit {
+-                                id: rowTextEdit
+-                                anchors.left: parent.left
+-                                anchors.right: parent.right
+-                                anchors.verticalCenter: parent.verticalCenter
+-                                text: model.content
+-                                font.family: "Consolas"
+-                                font.pixelSize: root.scaledFontSize(12)
+-                                textFormat: Text.RichText
+-                                wrapMode: Text.WrapAnywhere
+-                                readOnly: true
+-                                selectByMouse: false
+-                                selectionColor: Qt.darker(clrPrimary, 1.5)
+-                                selectedTextColor: "white"
+-                            }
+-
+-                            MouseArea {
+-                                id: rowMouseArea
+-                                anchors.fill: parent
+-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
+-                                hoverEnabled: true
+-
+-                                onPressed: mouse => {
+-                                    logListView.forceActiveFocus();
+-                                    if (mouse.button === Qt.LeftButton) {
+-                                        if (mouse.modifiers & Qt.ShiftModifier) {
+-                                            if (logListView.selStart === -1)
+-                                                logListView.selStart = index;
+-                                            logListView.selEnd = index;
+-                                        } else {
+-                                            logListView.selStart = index;
+-                                            logListView.selEnd = index;
+-                                        }
+-                                    }
+-                                }
+-
+-                                onPositionChanged: mouse => {
+-                                    if (pressed && (mouse.buttons & Qt.LeftButton)) {
+-                                        var posInList = mapToItem(logListView.contentItem, mouse.x, mouse.y);
+-                                        var targetIdx = logListView.indexAt(posInList.x, posInList.y);
+-                                        if (targetIdx !== -1 && targetIdx !== logListView.selEnd) {
+-                                            logListView.selEnd = targetIdx;
+-                                        }
+-                                    }
+-                                }
+-
+-                                onClicked: mouse => {
+-                                    logListView.forceActiveFocus();
+-                                    if (mouse.button === Qt.RightButton) {
+-                                        if (!logListView.isRowSelected(index)) {
+-                                            logListView.selStart = index;
+-                                            logListView.selEnd = index;
+-                                        }
+-                                        logContextMenu.fullContent = model.content;
+-                                        logContextMenu.popup();
+-                                    }
+-                                }
+-
+-                                onDoubleClicked: mouse => {
+-                                    if (mouse.button === Qt.LeftButton) {
+-                                        logListView.forceActiveFocus();
+-                                        logListView.selStart = index;
+-                                        logListView.selEnd = index;
+-                                        var plainLine = logListView.decodeHtml(model.content);
+-                                        logger.copyToClipboard(plainLine);
+-                                        root.showNotification(qsTr("已复制该行日志"));
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        ScrollBar.vertical: ScrollBar {
+-                            policy: ScrollBar.AsNeeded
+-                        }
+-                    }
+-                }
++            LogPage {
++                id: logPage
++                rootWindow: root
++                mainRect: mainRect
++                clrPrimary: root.clrPrimary
++                clrBorder: root.clrBorder
++                clrTextMain: root.clrTextMain
++                clrTextDim: root.clrTextDim
+             }
+         }
+ 
+@@ -5648,46 +4844,6 @@ Window {
+         }
+     }
+ 
+-    component MyMenuItem: MenuItem {
+-        id: menuComp
+-        contentItem: Text {
+-            text: menuComp.text
+-            font.pixelSize: root.scaledFontSize(12)
+-            color: menuComp.enabled ? (menuComp.highlighted ? "white" : "#dddddd") : "#555555"
+-            horizontalAlignment: Text.AlignLeft
+-            verticalAlignment: Text.AlignVCenter
+-            leftPadding: 10
+-        }
+-        background: Rectangle {
+-            implicitWidth: 200
+-            implicitHeight: 30
+-            color: menuComp.highlighted ? Qt.lighter(clrPrimary, 1.1) : "transparent"
+-            radius: 2
+-        }
+-    }
+-
+-    component LogTabBtn: TabButton {
+-        contentItem: Text {
+-            text: parent.text
+-            color: parent.checked ? clrPrimary : "#666"
+-            horizontalAlignment: Text.AlignHCenter
+-            verticalAlignment: Text.AlignVCenter
+-            font.pixelSize: root.scaledFontSize(14)
+-            font.bold: true
+-        }
+-        background: Rectangle {
+-            color: parent.checked ? "#222" : "transparent"
+-            radius: 4
+-        }
+-
+-        onClicked: {
+-            if (customLogFilterCombo.currentIndex !== 0) {
+-                customLogFilterCombo.currentIndex = 0;
+-            }
+-            logController.rebuildFilteredView();
+-        }
+-    }
+-
+     // --- 通用组件定义 ---
+ 
+     component StyledField: TextField {
+diff --git a/resources.qrc b/resources.qrc
+index bb7398f..c2adbc6 100644
+--- a/resources.qrc
++++ b/resources.qrc
+@@ -7,6 +7,7 @@
+         <file>components/TestProjectsPage.qml</file>
+         <file>components/BotLibraryPage.qml</file>
+         <file>components/PortPage.qml</file>
++        <file>components/LogPage.qml</file>
+         <file>images/heroes.json</file>
+         <!-- AI 修改开始 [DOTA-DATA-MAP]：注册物品合成与全英雄6技能映射数据表 -->
+         <file>images/dota_data.json</file>

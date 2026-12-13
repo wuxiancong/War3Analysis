@@ -1,0 +1,2644 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1aec797..f39fdea 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -580,6 +580,7 @@ set(PROJECT_SOURCES
+     managers/PermissionManager.cpp
+     managers/AiControlManager.h
+     managers/AiControlManager.cpp
++    managers/AiRemoteCommands.cpp
+ 
+     functions/BitrotateFunction.h
+     functions/BnetSrp3Function.h
+diff --git a/managers/AiControlManager.cpp b/managers/AiControlManager.cpp
+index a058a12..2d97e05 100644
+--- a/managers/AiControlManager.cpp
++++ b/managers/AiControlManager.cpp
+@@ -75,25 +75,6 @@ static HWND aiFindWar3Window()
+     return hwnd;
+ }
+ 
+-static bool aiFocusWar3Window()
+-{
+-    HWND hwnd = aiFindWar3Window();
+-    if (!hwnd)
+-        return false;
+-    if (IsIconic(hwnd))
+-        ShowWindow(hwnd, SW_RESTORE);
+-    // 借用前台线程输入队列，保证 SetForegroundWindow 生效
+-    const DWORD fgThread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+-    const DWORD myThread = GetCurrentThreadId();
+-    if (fgThread && fgThread != myThread)
+-        AttachThreadInput(myThread, fgThread, TRUE);
+-    BringWindowToTop(hwnd);
+-    SetForegroundWindow(hwnd);
+-    if (fgThread && fgThread != myThread)
+-        AttachThreadInput(myThread, fgThread, FALSE);
+-    return true;
+-}
+-
+ static bool aiControlWar3Window(const QString &action, QString *outDesc)
+ {
+     HWND hwnd = aiFindWar3Window();
+@@ -213,72 +194,10 @@ static bool aiControlWar3Window(const QString &action, QString *outDesc)
+ }
+ 
+ // 键名 → 虚拟键码；支持 space/enter/esc/tab/back/up/down/left/right/f1-f12/单字符/十进制或 0x 十六进制
+-static int aiParseVirtualKey(const QString &token)
+-{
+-    const QString t = token.trimmed().toLower();
+-    if (t.isEmpty()) return 0;
+-    if (t == QLatin1String("space")) return VK_SPACE;
+-    if (t == QLatin1String("enter") || t == QLatin1String("return")) return VK_RETURN;
+-    if (t == QLatin1String("esc") || t == QLatin1String("escape")) return VK_ESCAPE;
+-    if (t == QLatin1String("tab")) return VK_TAB;
+-    if (t == QLatin1String("back") || t == QLatin1String("backspace")) return VK_BACK;
+-    if (t == QLatin1String("up")) return VK_UP;
+-    if (t == QLatin1String("down")) return VK_DOWN;
+-    if (t == QLatin1String("left")) return VK_LEFT;
+-    if (t == QLatin1String("right")) return VK_RIGHT;
+-    if (t.size() >= 2 && t[0] == QLatin1Char('f')) {
+-        bool ok = false;
+-        const int n = t.mid(1).toInt(&ok);
+-        if (ok && n >= 1 && n <= 12) return VK_F1 + n - 1;
+-    }
+-    if (t.size() == 1) {
+-        const SHORT vk = VkKeyScanW(t[0].unicode());
+-        if (vk != -1) return vk & 0xFF;
+-    }
+-    bool ok = false;
+-    const int v = t.startsWith(QLatin1String("0x")) ? t.mid(2).toInt(&ok, 16) : t.toInt(&ok);
+-    return (ok && v > 0 && v < 256) ? v : 0;
+-}
+-
+-static bool aiPostKeyToWar3(int vk)
+-{
+-    HWND hwnd = aiFindWar3Window();
+-    if (!hwnd || vk <= 0)
+-        return false;
+-    const UINT scan = MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_VSC);
+-    const LPARAM down = 1 | (static_cast<LPARAM>(scan) << 16);
+-    const LPARAM up = down | (static_cast<LPARAM>(1) << 30) | (static_cast<LPARAM>(1) << 31);
+-    PostMessageW(hwnd, WM_KEYDOWN, static_cast<WPARAM>(vk), down);
+-    PostMessageW(hwnd, WM_KEYUP, static_cast<WPARAM>(vk), up);
+-    return true;
+-}
+-
+-static bool aiPostTextToWar3(const QString &text)
+-{
+-    HWND hwnd = aiFindWar3Window();
+-    if (!hwnd)
+-        return false;
+-    for (const QChar ch : text)
+-        PostMessageW(hwnd, WM_CHAR, static_cast<WPARAM>(ch.unicode()), 1);
+-    return true;
+-}
+ 
+-// fx/fy 为客户区 0..1 比例坐标
+-static bool aiPostClickToWar3(double fx, double fy, bool rightButton)
++bool AiControlManager::controlWar3Window(const QString &action, QString *outDesc)
+ {
+-    HWND hwnd = aiFindWar3Window();
+-    if (!hwnd)
+-        return false;
+-    RECT rc{};
+-    GetClientRect(hwnd, &rc);
+-    const int x = static_cast<int>((rc.right - rc.left) * qBound(0.0, fx, 1.0));
+-    const int y = static_cast<int>((rc.bottom - rc.top) * qBound(0.0, fy, 1.0));
+-    const LPARAM pos = MAKELPARAM(x, y);
+-    PostMessageW(hwnd, WM_MOUSEMOVE, 0, pos);
+-    PostMessageW(hwnd, rightButton ? WM_RBUTTONDOWN : WM_LBUTTONDOWN,
+-                 rightButton ? MK_RBUTTON : MK_LBUTTON, pos);
+-    PostMessageW(hwnd, rightButton ? WM_RBUTTONUP : WM_LBUTTONUP, 0, pos);
+-    return true;
++    return aiControlWar3Window(action, outDesc);
+ }
+ #endif // Q_OS_WIN
+ 
+@@ -471,1149 +390,29 @@ QString AiControlManager::handleRemoteCommand(const QString &line)
+         QStringLiteral("📥 [AiControl] RemoteControl 收到: %1").arg(logCmd),
+         0, true);
+ 
+-    if (cmd == QLatin1String("ping"))
+-        return QStringLiteral("OK pong");
+-    if (cmd == QLatin1String("status") || cmd == QLatin1String("state"))
+-        return statusLine();
+-    if (cmd == QLatin1String("reload")) {
+-        reloadConfig();
+-        return QStringLiteral("OK reloaded ") + statusLine();
+-    }
+-    // mode [<ModeAndMap>|default]：本次运行改建房模式（不写配置）；TEST 按游戏版本自动取 TEST / TEST23 / TEST22
+-    if (cmd == QLatin1String("mode") || cmd.startsWith(QLatin1String("mode "))) {
+-        const QString arg = line.trimmed().section(QLatin1Char(' '), 1).trimmed();
+-        if (!arg.isEmpty()) {
+-            if (isRunning())
+-                return QStringLiteral("ERR busy ") + statusLine();
+-            if (arg.compare(QLatin1String("default"), Qt::CaseInsensitive) == 0) {
+-                m_modeOverride.clear();
+-                reloadConfig();
+-            } else {
+-                m_modeOverride = arg.toUpper();
+-                m_modeAndMap = m_modeOverride;
+-            }
+-        }
+-        return QStringLiteral("OK mode=%1 effective=%2 map=%3")
+-            .arg(m_modeAndMap, effectiveModeAndMap(), roomMapFileName());
+-    }
+-    if (cmd == QLatin1String("testmode") || cmd == QLatin1String("debugmode")) {
+-        QStringList parts = line.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+-        if (parts.size() >= 2) {
+-            const QString v = parts[1].toLower();
+-            const bool on = (v == QLatin1String("1") || v == QLatin1String("true")
+-                             || v == QLatin1String("on") || v == QLatin1String("yes"));
+-            const bool off = (v == QLatin1String("0") || v == QLatin1String("false")
+-                              || v == QLatin1String("off") || v == QLatin1String("no"));
+-            if (!on && !off)
+-                return QStringLiteral("ERR usage: testmode on|off");
+-            setTestMode(on);
+-        }
+-        return QStringLiteral("OK testMode=%1 testUser=%2")
+-            .arg(m_testMode ? QStringLiteral("1") : QStringLiteral("0"), m_testUserName);
+-    }
+-    // borderless [on|off|toggle|status]：直接切换运行中 War3 的无边框窗口化全屏
+-    if (cmd == QLatin1String("borderless") || cmd.startsWith(QLatin1String("borderless "))) {
+-#ifdef Q_OS_WIN
+-        const QStringList parts = line.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+-        const QString v = (parts.size() >= 2) ? parts[1].toLower() : QStringLiteral("toggle");
+-        QString act;
+-        if (v == QLatin1String("1") || v == QLatin1String("on") || v == QLatin1String("true"))
+-            act = QStringLiteral("borderless");
+-        else if (v == QLatin1String("0") || v == QLatin1String("off") || v == QLatin1String("false"))
+-            act = QStringLiteral("restore");
+-        else if (v == QLatin1String("toggle"))
+-            act = QStringLiteral("toggle");
+-        else if (v == QLatin1String("status") || v == QLatin1String("state"))
+-            act = QStringLiteral("status");
+-        else
+-            return QStringLiteral("ERR usage: borderless [on|off|toggle|status]");
+-        QString desc;
+-        return aiControlWar3Window(act, &desc) ? (QStringLiteral("OK borderless ") + desc)
+-                                               : (QStringLiteral("ERR borderless: ") + desc);
+-#else
+-        return QStringLiteral("ERR borderless: unsupported platform");
+-#endif
+-    }
+-    // ui front|max|normal|min | ui tab <序号|名称> | ui settingstab <序号> | ui screenshot [路径]
+-    // ui roomview chat|settings|score|close|state（房间内弹窗；state 返回三个弹窗的显示标志）
+-    // 操作 Launcher 自己的主窗口（截图 / 自动化测试用）；war3 游戏窗口用下面的 window 命令
+-    if (cmd == QLatin1String("ui") || cmd.startsWith(QLatin1String("ui "))) {
+-        const QStringList parts = line.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+-        const QString sub = (parts.size() >= 2) ? parts[1].toLower() : QString();
+-        const QString arg = (parts.size() >= 3) ? parts.mid(2).join(QLatin1Char(' ')) : QString();
+-        if (sub == QLatin1String("channel")) {
+-            const QStringList channelParts = arg.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+-            const QString action = channelParts.isEmpty() ? QStringLiteral("list") : channelParts.first().toLower();
+-            const QString channelArg = channelParts.size() > 1
+-                    ? channelParts.mid(1).join(QLatin1Char(' '))
+-                    : QString();
+-            if (action == QLatin1String("list"))
+-                return QStringLiteral("OK ") + ClientManager::instance().channelListText();
+-            if (action != QLatin1String("show") && action != QLatin1String("open")
+-                    && action != QLatin1String("dclick") && action != QLatin1String("send")
+-                    && action != QLatin1String("back"))
+-                return QStringLiteral("ERR usage: ui channel list|show|open <name>|dclick <name>|send <text>|back");
+-            if (action == QLatin1String("dclick") && channelArg.isEmpty())
+-                return QStringLiteral("ERR usage: ui channel dclick <name>");
+-            emit uiChannelRequested(action, channelArg);
+-            return QStringLiteral("OK channel %1 %2").arg(action, channelArg);
+-        }
+-        if (sub == QLatin1String("tab") || sub == QLatin1String("settingstab")) {
+-            if (arg.isEmpty())
+-                return QStringLiteral("ERR usage: ui tab <index|name> | ui settingstab <index>");
+-            emit uiTabRequested(arg, sub == QLatin1String("settingstab"));
+-            return QStringLiteral("OK %1=%2").arg(sub, arg);
+-        }
+-        if (sub == QLatin1String("screenshot") || sub == QLatin1String("shot"))
+-            return UiRemoteHelper::screenshot(arg, QStringLiteral("launcher"));
+-        if (sub == QLatin1String("roomview")) {
+-            // 与房间里的按钮同一路径打开 / 关闭：聊天、修改房间（房主先取快照）、游戏数据
+-            const QString view = arg.toLower();
+-            if (view == QLatin1String("state")) {
+-                const RoomManager &rm = RoomManager::instance();
+-                return QStringLiteral("OK roomview chat=%1 settings=%2 score=%3")
+-                        .arg(rm.isChatPopupVisible() ? 1 : 0)
+-                        .arg(rm.isEditingSettings() ? 1 : 0)
+-                        .arg(rm.isScorePopupVisible() ? 1 : 0);
+-            }
+-            if (view != QLatin1String("chat") && view != QLatin1String("settings")
+-                    && view != QLatin1String("score") && view != QLatin1String("close"))
+-                return QStringLiteral("ERR usage: ui roomview chat|settings|score|close|state");
+-            if (!RoomManager::instance().isInRoom())
+-                return QStringLiteral("ERR not in room");
+-            emit uiRoomViewRequested(view);
+-            return QStringLiteral("OK roomview %1").arg(view);
+-        }
+-        if (sub == QLatin1String("dismiss") || sub == QLatin1String("closewelcome")) {
+-            emit uiDismissRequested();
+-            return QStringLiteral("OK dismiss requested");
+-        }
+-        if (sub == QLatin1String("login")) {
+-            // 只登录战网（与自动化 LoggingIn 步骤同一套凭据：会话 / ini / 测试账号），不建房、不开游戏
+-            // ui login force：即使 socket 已连（如注册会话刚结束）也重新登录
+-            const bool force = (arg == QLatin1String("force"));
+-            if (!force && GlobalConfig::instance().isLauncherLoggedIn() && ClientManager::instance().isConnected())
+-                return QStringLiteral("OK already logged in as %1").arg(GlobalConfig::instance().userName());
+-            QString user;
+-            QString pass;
+-            if (!ensureCredentials(user, pass))
+-                return QStringLiteral("ERR no credentials (TestUserName/TestPassword or UserName/Password or login <user> <pass>)");
+-            const QString host = resolveHost();
+-            const quint16 port = resolvePort();
+-            DebugHelper::recordTreeLog(
+-                LOG_TAG,
+-                QStringLiteral("🧪 [AiControl] ui login：仅登录 %1@%2:%3（不建房）").arg(user, host).arg(port),
+-                0, true);
+-            GlobalConfig::instance().setUserName(user);
+-            GlobalConfig::instance().setSavedPassword(pass);
+-            emit loginCredentialsApplied(user, pass);
+-            ClientManager::instance().login(user, pass, host, port);
+-            return QStringLiteral("OK login %1@%2:%3 requested").arg(user, host).arg(port);
+-        }
+-        if (!sub.isEmpty())
+-            return UiRemoteHelper::windowAction(sub);
+-        return QStringLiteral("ERR usage: ui front|max|normal|min | ui tab <index|name> | ui settingstab <index> | ui screenshot [path]");
+-    }
+-    // window [on|off|borderless|max|min|restore|toggle|status] | windowmode ... | displaymode window|fullscreen
+-    if (cmd == QLatin1String("window") || cmd.startsWith(QLatin1String("window "))
+-        || cmd == QLatin1String("windowmode") || cmd.startsWith(QLatin1String("windowmode "))
+-        || cmd == QLatin1String("displaymode") || cmd.startsWith(QLatin1String("displaymode "))) {
+-        const QStringList parts = line.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+-        const bool isWindowCmd = (parts.size() >= 1 && parts[0].toLower() == QLatin1String("window"));
+-        if (isWindowCmd && parts.size() >= 2) {
+-            const QString v = parts[1].toLower();
+-            if (v == QLatin1String("borderless") || v == QLatin1String("fullwindow") || v == QLatin1String("fs")
+-                || v == QLatin1String("max") || v == QLatin1String("maximize")
+-                || v == QLatin1String("min") || v == QLatin1String("minimize")
+-                || v == QLatin1String("restore") || v == QLatin1String("normal")
+-                || v == QLatin1String("toggle") || v == QLatin1String("status") || v == QLatin1String("state")) {
+-#ifdef Q_OS_WIN
+-                QString desc;
+-                return aiControlWar3Window(v, &desc) ? (QStringLiteral("OK window ") + desc)
+-                                                     : (QStringLiteral("ERR window: ") + desc);
+-#else
+-                return QStringLiteral("ERR window: unsupported platform");
+-#endif
+-            }
+-        }
+-        if (parts.size() >= 2) {
+-            const QString v = parts[1].toLower();
+-            const bool on = (v == QLatin1String("1") || v == QLatin1String("true")
+-                             || v == QLatin1String("on") || v == QLatin1String("yes")
+-                             || v == QLatin1String("window") || v == QLatin1String("windowed"));
+-            const bool off = (v == QLatin1String("0") || v == QLatin1String("false")
+-                              || v == QLatin1String("off") || v == QLatin1String("no")
+-                              || v == QLatin1String("fullscreen") || v == QLatin1String("full")
+-                              || v == QLatin1String("nativefullscr"));
+-            if (!on && !off)
+-                return QStringLiteral("ERR usage: window [on|off|borderless|max|min|restore|toggle|status] | displaymode window|fullscreen");
+-            setWindowMode(on);
+-            if (!applyWindowMode())
+-                return QStringLiteral("ERR windowMode apply failed");
+-        }
+-        return QStringLiteral("OK windowMode=%1 displayMode=%2 (%3)")
+-            .arg(m_windowMode ? QStringLiteral("1") : QStringLiteral("0"))
+-            .arg(SettingsManager::instance().displayMode())
+-            .arg(SettingsManager::instance().displayMode() == 1
+-                     ? QStringLiteral("window")
+-                     : QStringLiteral("fullscreen"));
+-    }
+-    if (cmd == QLatin1String("stop")) {
+-        stopAutomation();
+-        return QStringLiteral("OK stopped ") + statusLine();
+-    }
+-    // versions：列出支持的游戏版本
+-    if (cmd == QLatin1String("versions")) {
+-        return QStringLiteral("OK versions=%1").arg(supportedGameVersions().join(QLatin1Char(',')));
+-    }
+-    // version [完整版本|前缀|auto]：查看 / 切换登录使用的游戏版本
+-    if (cmd == QLatin1String("version") || cmd.startsWith(QLatin1String("version "))
+-        || cmd == QLatin1String("gameversion") || cmd.startsWith(QLatin1String("gameversion "))) {
+-        const QStringList parts = line.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+-        if (parts.size() < 2) {
+-            const QString installed = installedGameVersion();
+-            return QStringLiteral("OK gameVersion=%1 installed=%2 match=%3")
+-                .arg(currentGameVersion(),
+-                     installed.isEmpty() ? QStringLiteral("-") : installed,
+-                     installed == currentGameVersion() ? QStringLiteral("1") : QStringLiteral("0"));
+-        }
+-        return switchGameVersion(parts[1]);
+-    }
++    QString reply;
++    if (handleRcSystemAndUi(line, cmd, reply))
++        return reply;
+ 
+     // move / pick / random / heroes — 对局调试（不要求 Enabled/running；RemoteControl 常开即可）
+     {
+         QStringList parts = line.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+         if (!parts.isEmpty()) {
+             const QString head = parts[0].toLower();
+-            // minimap ping <x> <y> [z]  |  -minimap ping ...  |  /minimap ping ...：小地图信号（Alt+点击 ping）
+-            // minimap move <x> <y>      |  -minimap move ...  |  /minimap move ...：移动本地镜头（SetCameraPosition）
+-            const bool isMinimap = (head == QLatin1String("minimap")
+-                                    || head == QLatin1String("/minimap")
+-                                    || head == QLatin1String("-minimap"));
+-            if (isMinimap) {
+-                const QString sub = parts.size() >= 2 ? parts[1].toLower() : QString();
+-                if (sub == QLatin1String("move")) {
+-                    if (parts.size() < 4)
+-                        return QStringLiteral("ERR usage: minimap move <x> <y>");
+-                    bool okMoveX = false, okMoveY = false;
+-                    const float mx = parts[2].toFloat(&okMoveX);
+-                    const float my = parts[3].toFloat(&okMoveY);
+-                    if (!okMoveX || !okMoveY)
+-                        return QStringLiteral("ERR bad coords");
+-                    if (!setCameraPosition(mx, my))
+-                        return QStringLiteral("ERR minimap move ipc failed (is war3 hooked?)");
+-                    return QStringLiteral("OK minimap move %1 %2").arg(mx).arg(my);
+-                }
+-                if (sub == QLatin1String("look")) {
+-                    AiUnitCommandPayload lookPayload{};
+-                    lookPayload.cmd = AI_UNIT_CMD_MINIMAP_LOOK;
+-                    const QString a1 = parts.size() > 2 ? parts[2].toLower() : QString();
+-                    if (a1 == QLatin1String("on") || a1 == QLatin1String("1")) lookPayload.target = 1;
+-                    else if (a1 == QLatin1String("off") || a1 == QLatin1String("0")) lookPayload.target = 0;
+-                    else lookPayload.target = 2;
+-                    if (!IpcManager::instance().sendIpcBufferMessage(
+-                            MSG_TYPE_AI_UNIT_COMMAND, &lookPayload, sizeof(lookPayload)))
+-                        return QStringLiteral("ERR minimap look ipc failed (is war3 hooked?)");
+-                    return QStringLiteral("OK minimap look target=%1 (result: logs/AiUnit.log)").arg(lookPayload.target);
+-                }
+-                if (sub != QLatin1String("ping"))
+-                    return QStringLiteral("ERR usage: minimap ping <x> <y> [z] | minimap move <x> <y> | minimap look [on|off]");
+-                if (parts.size() < 4)
+-                    return QStringLiteral("ERR usage: minimap ping <x> <y> [z]");
+-                bool okX = false, okY = false, okZ = true;
+-                const float x = parts[2].toFloat(&okX);
+-                const float y = parts[3].toFloat(&okY);
+-                float z = 0.0f;
+-                if (parts.size() >= 5)
+-                    z = parts[4].toFloat(&okZ);
+-                if (!okX || !okY || !okZ)
+-                    return QStringLiteral("ERR bad coords");
+-                if (!sendMinimapAllyPing(x, y, z))
+-                    return QStringLiteral("ERR minimap ping ipc failed (is war3 hooked?)");
+-                return QStringLiteral("OK minimap ping %1 %2 %3").arg(x).arg(y).arg(z);
+-            }
+-
+-            const bool isPick = (head == QLatin1String("pick")
+-                                 || head == QLatin1String("/pick")
+-                                 || head == QLatin1String("-pick"));
+-            if (isPick) {
+-                if (parts.size() < 2)
+-                    return QStringLiteral("ERR usage: pick <abbrev|index>");
+-                if (!pickHero(parts[1]))
+-                    return QStringLiteral("ERR pick failed token=%1 (see heroes)").arg(parts[1]);
+-                unsigned idx = 0;
+-                resolveDotaHeroToken(parts[1].toUtf8().constData(), &idx);
+-                return QStringLiteral("OK pick %1 #%2 %3")
+-                    .arg(parts[1].toLower())
+-                    .arg(idx)
+-                    .arg(QString::fromUtf8(dotaHeroZhNameByIndex(idx)));
+-            }
+-
+-            const bool isShop = (head == QLatin1String("shop")
+-                                 || head == QLatin1String("/shop")
+-                                 || head == QLatin1String("-shop"));
+-            if (isShop) {
+-                if (parts.size() < 2)
+-                    return QStringLiteral("ERR usage: shop <abbrev|1-12> (e.g. shop sentinel_str)");
+-                if (!selectShop(parts[1]))
+-                    return QStringLiteral("ERR shop failed token=%1 (see taverns)").arg(parts[1]);
+-                unsigned idx = 0;
+-                resolveDotaTavernToken(parts[1].toUtf8().constData(), &idx);
+-                return QStringLiteral("OK shop %1 #%2 %3")
+-                    .arg(parts[1].toLower())
+-                    .arg(idx)
+-                    .arg(QString::fromUtf8(dotaTavernZhNameByIndex(idx)));
+-            }
+-
+-            const bool isRandom = (head == QLatin1String("random")
+-                                   || head == QLatin1String("/random")
+-                                   || head == QLatin1String("-random"));
+-            if (isRandom) {
+-                if (!pickRandom())
+-                    return QStringLiteral("ERR random ipc failed");
+-                return QStringLiteral("OK random");
+-            }
+-
+-#ifdef Q_OS_WIN
+-            // ---- 窗口输入类调试命令（由 Launcher 进程向 War3 窗口投递，外部非管理员进程做不到）----
+-            if (head == QLatin1String("focus")) {
+-                return aiFocusWar3Window() ? QStringLiteral("OK focus")
+-                                           : QStringLiteral("ERR focus: war3 window not found");
+-            }
+-            if (head == QLatin1String("key")) {
+-                if (parts.size() < 2)
+-                    return QStringLiteral("ERR usage: key <space|enter|esc|f1..f12|char|vk> [repeat]");
+-                const int vk = aiParseVirtualKey(parts[1]);
+-                const int repeat = (parts.size() >= 3) ? qBound(1, parts[2].toInt(), 50) : 1;
+-                if (vk <= 0)
+-                    return QStringLiteral("ERR key: unknown key %1").arg(parts[1]);
+-                for (int i = 0; i < repeat; ++i) {
+-                    if (!aiPostKeyToWar3(vk))
+-                        return QStringLiteral("ERR key: war3 window not found");
+-                }
+-                return QStringLiteral("OK key %1 vk=%2 x%3").arg(parts[1]).arg(vk).arg(repeat);
+-            }
+-            if (head == QLatin1String("text") || head == QLatin1String("type")) {
+-                const QString text = line.trimmed().mid(parts[0].length()).trimmed();
+-                if (text.isEmpty())
+-                    return QStringLiteral("ERR usage: text <string>");
+-                return aiPostTextToWar3(text) ? QStringLiteral("OK text %1").arg(text)
+-                                              : QStringLiteral("ERR text: war3 window not found");
+-            }
+-            if (head == QLatin1String("click") || head == QLatin1String("rclick")) {
+-                if (parts.size() < 3)
+-                    return QStringLiteral("ERR usage: click|rclick <fx 0..1> <fy 0..1>");
+-                bool okX = false, okY = false;
+-                const double fx = parts[1].toDouble(&okX);
+-                const double fy = parts[2].toDouble(&okY);
+-                if (!okX || !okY)
+-                    return QStringLiteral("ERR click: bad coords");
+-                return aiPostClickToWar3(fx, fy, head == QLatin1String("rclick"))
+-                        ? QStringLiteral("OK %1 %2 %3").arg(head).arg(fx).arg(fy)
+-                        : QStringLiteral("ERR click: war3 window not found");
+-            }
+-            if (head == QLatin1String("killgame")) {
+-                const bool ok = ProcessHelper::instance().forceTerminateAllProcesses(QStringLiteral("war3.exe"));
+-                // 强杀时钩子 DLL 来不及发 MSG_TYPE_GAME_CLOSED / 主 Socket 关闭 IPC，
+-                // Launcher 会一直停在「游戏中」，下一次 start 在 StartingGame 超时。
+-                // 这里主动走与正常退出相同的统一清理（/leave + RoomManager/GameManager 重置，按局去重）。
+-                if (ok) {
+-                    NetworkManager::instance().cleanupAfterGameExitOnce(QStringLiteral("RemoteControl killgame"));
+-                    if (isRunning())
+-                        stopAutomation();
+-                    DebugHelper::recordTreeLog(
+-                        LOG_TAG, QStringLiteral("💀 [AiControl] killgame：已结束 war3.exe 并执行对局退出清理"), 0, true);
+-                }
+-                return ok ? QStringLiteral("OK killgame (cleanup done)") : QStringLiteral("ERR killgame failed");
+-            }
+-#endif
+-            if (head == QLatin1String("quit") || head == QLatin1String("exit")) {
+-                // 先回包再退出，便于脚本化重启 Launcher（管理员进程外部无法结束）
+-                QTimer::singleShot(300, qApp, []() { QCoreApplication::quit(); });
+-                return QStringLiteral("OK quit");
+-            }
+-
+-            // say <text>：向游戏内注入聊天。以 - 开头的按动作包(0x60)发送，地图触发器可收到（如 -time 12、-test 指令）
+-            if (head == QLatin1String("say") || head == QLatin1String("chat")) {
+-                const QString text = line.trimmed().mid(parts[0].length()).trimmed();
+-                if (text.isEmpty())
+-                    return QStringLiteral("ERR usage: say <text>");
+-                InGameChatPayload chatPayload{};
+-                chatPayload.injectMode = text.startsWith(QLatin1Char('-'))
+-                        ? INGAME_CHAT_INJECT_ACTION : INGAME_CHAT_INJECT_GENERAL;
+-                qstrncpy(chatPayload.message, text.toUtf8().constData(), sizeof(chatPayload.message) - 1);
+-                if (!IpcManager::instance().sendIpcBufferMessage(
+-                        MSG_TYPE_INGAME_CHAT_TO_GAME, &chatPayload, sizeof(chatPayload)))
+-                    return QStringLiteral("ERR say ipc failed (is war3 hooked?)");
+-                return QStringLiteral("OK say %1").arg(text);
+-            }
+-
+-            // launch：只启动 war3（带钩子，与登录页「启动游戏」同一链路），不建房、不载图；用于各版本启动冒烟测试
+-            if (head == QLatin1String("launch") && parts.size() == 1) {
+-                MainUIFunction::instance().launchGame(MainUIFunction::Login);
+-                return QStringLiteral("OK launch requested");
+-            }
+-
+-            // loadmap [path]：单机 -loadfile 载入本地地图（带钩子）；省略 path 用 OfflineMapPath
+-            if (head == QLatin1String("loadmap") || head == QLatin1String("map")) {
+-                QString mapArg = line.trimmed().mid(parts[0].length()).trimmed();
+-                if (mapArg.isEmpty())
+-                    mapArg = m_offlineMapPath;
+-                if (mapArg.isEmpty())
+-                    return QStringLiteral("ERR usage: loadmap <path> (or set [AiControl] OfflineMapPath)");
+-                if (!MainUIFunction::instance().launchLocalMap(mapArg))
+-                    return QStringLiteral("ERR loadmap invalid map: %1").arg(mapArg);
+-                return QStringLiteral("OK loadmap %1").arg(mapArg);
+-            }
+-
+-            // login <user> <pass>：写入本次会话凭据（不写回 ini）；随后可 start
+-            if (head == QLatin1String("login") || head == QLatin1String("creds")
+-                || head == QLatin1String("credentials")) {
+-                if (parts.size() < 3)
+-                    return QStringLiteral("ERR usage: login <user> <pass>");
+-                const QString user = parts[1];
+-                const QString pass = parts.mid(2).join(QLatin1Char(' '));
+-                if (user.isEmpty() || pass.isEmpty())
+-                    return QStringLiteral("ERR usage: login <user> <pass>");
+-                setSessionCredentials(user, pass);
+-                return QStringLiteral("OK login user=%1").arg(user);
+-            }
+-
+-            // bindemail [email] [user]：测试账号绑定邮箱（默认 TestEmail / 当前登录用户）
+-            if (head == QLatin1String("bindemail") || head == QLatin1String("email")
+-                || head == QLatin1String("bindmail")) {
+-                QString email;
+-                QString user;
+-                if (parts.size() >= 2 && parts[1].contains(QLatin1Char('@')))
+-                    email = parts[1];
+-                else if (parts.size() >= 2)
+-                    user = parts[1];
+-                if (parts.size() >= 3) {
+-                    if (email.isEmpty() && parts[2].contains(QLatin1Char('@')))
+-                        email = parts[2];
+-                    else if (user.isEmpty())
+-                        user = parts[2];
+-                }
+-                return bindTestEmail(email, user, false);
+-            }
+-
+-            // move [attack|patrol|move] <x> <y>：英雄点地移动（IPC → 0x11；不发聊天）
+-            const bool isMove = (head == QLatin1String("move")
+-                                 || head == QLatin1String("/move")
+-                                 || head == QLatin1String("-move"));
+-            if (isMove) {
+-                uint32_t orderId = 0x000D0003u;
+-                int coordAt = 1;
+-                if (parts.size() >= 2) {
+-                    const QString mode = parts[1].toLower();
+-                    if (mode == QLatin1String("attack")) {
+-                        orderId = 0x000D000Fu;
+-                        coordAt = 2;
+-                    } else if (mode == QLatin1String("patrol")) {
+-                        orderId = 0x000D0016u;
+-                        coordAt = 2;
+-                    } else if (mode == QLatin1String("move")) {
+-                        orderId = 0x000D0012u;
+-                        coordAt = 2;
+-                    }
+-                }
+-                if (parts.size() < coordAt + 2)
+-                    return QStringLiteral("ERR usage: move [attack|patrol|move] <x> <y>");
+-                bool okX = false, okY = false;
+-                const float x = parts[coordAt].toFloat(&okX);
+-                const float y = parts[coordAt + 1].toFloat(&okY);
+-                if (!okX || !okY)
+-                    return QStringLiteral("ERR bad coords");
+-                if (!moveUnit(x, y, orderId))
+-                    return QStringLiteral("ERR move ipc failed (is war3 hooked?)");
+-                return QStringLiteral("OK move order=0x%1 %2 %3")
+-                    .arg(orderId, 8, 16, QLatin1Char('0')).arg(x).arg(y);
+-            }
+-
+-            // ---- AI 单位指令（MSG_TYPE_AI_UNIT_COMMAND；结果写 DLL 日志 logs\AiUnit.log）----
+-            // attack <x> <y>            攻击移动（A 地板，走 UNIT_MOVE 0x11 + 0xD000F）
+-            // attack nearest|enemy [r]  攻击最近的敌方小兵（普通攻击）
+-            // attack ally [r]           攻击最近的友方小兵（普通攻击，不等血量）
+-            // attack 0x<句柄>            攻击指定单位（句柄见 units 输出）
+-            // attack stop               stop，并取消补刀例程
+-            // lasthit|deny [伤害] [超时秒] [范围] [前摇秒] [弹道速度]   只打最后一下
+-            // units [半径]              输出英雄周围单位
+-            const QString bare = head.startsWith(QLatin1Char('/')) || head.startsWith(QLatin1Char('-'))
+-                    ? head.mid(1) : head;
+-            const bool isHeroItemsCmd = (bare == QLatin1String("bag"))
+-                || (head == QLatin1String("-items") || head == QLatin1String("/items"))
+-                || (head == QLatin1String("items") && parts.size() >= 2
+-                    && (parts[1].compare(QLatin1String("bag"), Qt::CaseInsensitive) == 0
+-                        || parts[1].compare(QLatin1String("inv"), Qt::CaseInsensitive) == 0
+-                        || parts[1].compare(QLatin1String("hero"), Qt::CaseInsensitive) == 0));
+-            if (bare == QLatin1String("attack") || bare == QLatin1String("lasthit")
+-                || bare == QLatin1String("deny") || bare == QLatin1String("units")
+-                || bare == QLatin1String("stop") || bare == QLatin1String("hold")
+-                || bare == QLatin1String("lock")
+-                || bare == QLatin1String("killable") || bare == QLatin1String("safe")
+-                || bare == QLatin1String("unsafe") || bare == QLatin1String("humanmode")
+-                || bare == QLatin1String("push") || bare == QLatin1String("back")
+-                || bare == QLatin1String("aggro")
+-                || bare == QLatin1String("learn") || bare == QLatin1String("skill")
+-                || bare == QLatin1String("cast") || bare == QLatin1String("autolearn")
+-                || bare == QLatin1String("skills") || bare == QLatin1String("lhparam")
+-                || bare == QLatin1String("tactic") || bare == QLatin1String("tac")
+-                || bare == QLatin1String("tree") || bare == QLatin1String("trees")
+-                || bare == QLatin1String("eattree") || bare == QLatin1String("tango")
+-                || bare == QLatin1String("cuttree") || bare == QLatin1String("quell")
+-                || bare == QLatin1String("chop")
+-                || isHeroItemsCmd
+-                || bare == QLatin1String("use") || bare == QLatin1String("item")
+-                || bare == QLatin1String("inv")) {
+-                AiUnitCommandPayload unitPayload{};
+-                auto numAt = [&](int i) -> float {
+-                    return (parts.size() > i) ? parts[i].toFloat() : 0.0f;
+-                };
+-                // 填充查树参数：[all|dead] [半径] 或 [半径]
+-                auto fillTreeDump = [&](int startIdx) {
+-                    unitPayload.cmd = AI_UNIT_CMD_DUMP_TREES;
+-                    const QString a1 = parts.size() > startIdx ? parts[startIdx].toLower() : QString();
+-                    if (a1 == QLatin1String("all")) {
+-                        unitPayload.target = 2;
+-                        unitPayload.p3 = numAt(startIdx + 1);
+-                    } else if (a1 == QLatin1String("dead")) {
+-                        unitPayload.target = 1;
+-                        unitPayload.p3 = numAt(startIdx + 1);
+-                    } else {
+-                        unitPayload.target = 0;
+-                        unitPayload.p3 = numAt(startIdx);
+-                    }
+-                };
+-                // 填充吃树/砍树参数：[x y [半径] | 0x<obj1>[:0x<obj2>] | 半径] [fallback]
+-                auto fillTreeAction = [&](bool isCut, int startIdx, const QString &cmdLabel) -> QString {
+-                    unitPayload.cmd = isCut ? AI_UNIT_CMD_CUT_TREE : AI_UNIT_CMD_EAT_TREE;
+-                    bool allowFallback = false;
+-                    QStringList args;
+-                    for (int i = startIdx; i < parts.size(); ++i) {
+-                        if (isCut && parts[i].compare(QLatin1String("fallback"), Qt::CaseInsensitive) == 0) {
+-                            allowFallback = true;
+-                        } else {
+-                            args << parts[i];
+-                        }
+-                    }
+-                    if (args.isEmpty()) {
+-                        unitPayload.target = AI_TREE_SELECT_NEAREST;
+-                        if (allowFallback) unitPayload.p1 = 1.0f;
+-                    } else if (args[0].startsWith(QLatin1String("0x"), Qt::CaseInsensitive)) {
+-                        unitPayload.target = AI_TREE_SELECT_BY_OBJID;
+-                        const QStringList idParts = args[0].split(QLatin1Char(':'));
+-                        bool ok1 = false;
+-                        unitPayload.aux = idParts[0].mid(2).toUInt(&ok1, 16);
+-                        if (!ok1 || (unitPayload.aux == 0 && idParts[0].mid(2) != QLatin1String("0")))
+-                            return QStringLiteral("ERR %1 bad tree obj1 %2").arg(cmdLabel, args[0]);
+-                        if (idParts.size() >= 2) {
+-                            QString hex2 = idParts[1];
+-                            if (hex2.startsWith(QLatin1String("0x"), Qt::CaseInsensitive)) hex2 = hex2.mid(2);
+-                            bool ok2 = false;
+-                            const quint32 obj2 = hex2.toUInt(&ok2, 16);
+-                            if (!ok2) return QStringLiteral("ERR %1 bad tree obj2 %2").arg(cmdLabel, idParts[1]);
+-                            unitPayload.p1 = 1.0f;
+-                            memcpy(&unitPayload.p2, &obj2, sizeof(obj2));
+-                            if (allowFallback) unitPayload.x = 1.0f;
+-                        } else if (allowFallback) {
+-                            unitPayload.p2 = 1.0f;
+-                        }
+-                    } else if (args.size() >= 2) {
+-                        bool okX = false, okY = false;
+-                        const float tx = args[0].toFloat(&okX);
+-                        const float ty = args[1].toFloat(&okY);
+-                        if (!okX || !okY)
+-                            return QStringLiteral("ERR usage: %1 [x y [r] | 0x<obj1> | radius]%2")
+-                                .arg(cmdLabel, isCut ? QStringLiteral(" [fallback]") : QString());
+-                        unitPayload.target = AI_TREE_SELECT_NEAR_POINT;
+-                        unitPayload.x = tx;
+-                        unitPayload.y = ty;
+-                        if (args.size() >= 3) {
+-                            bool okR = false;
+-                            const float r = args[2].toFloat(&okR);
+-                            if (!okR) return QStringLiteral("ERR %1 bad radius %2").arg(cmdLabel, args[2]);
+-                            unitPayload.p3 = r;
+-                        }
+-                        if (allowFallback) unitPayload.p1 = 1.0f;
+-                    } else {
+-                        bool okR = false;
+-                        const float r = args[0].toFloat(&okR);
+-                        if (!okR || r <= 0.0f)
+-                            return QStringLiteral("ERR usage: %1 [x y [r] | 0x<obj1> | radius]%2")
+-                                .arg(cmdLabel, isCut ? QStringLiteral(" [fallback]") : QString());
+-                        unitPayload.target = AI_TREE_SELECT_NEAREST;
+-                        unitPayload.p3 = r;
+-                        if (allowFallback) unitPayload.p1 = 1.0f;
+-                    }
+-                    return QString();
+-                };
+-                // 技能 token：1..4 / q w e r（槽位别名）/ attr|stats / ult / 4 字符 FourCC（首字符在高字节）
+-                auto skillToken = [](const QString &raw, quint32 *out) -> bool {
+-                    const QString t = raw.trimmed();
+-                    const QString low = t.toLower();
+-                    if (low.size() == 1 && low[0] >= QLatin1Char('1') && low[0] <= QLatin1Char('5')) {
+-                        *out = static_cast<quint32>(low[0].unicode() - '0');
+-                        return true;
+-                    }
+-                    const int q = QStringLiteral("qwer").indexOf(low);
+-                    if (low.size() == 1 && q >= 0) { *out = static_cast<quint32>(q + 1); return true; }
+-                    if (low == QLatin1String("attr") || low == QLatin1String("stats") || low == QLatin1String("stat")
+-                        || low == QLatin1String("attribute") || low == QLatin1String("u")) { *out = 5; return true; }
+-                    if (low == QLatin1String("ult") || low == QLatin1String("ulti")) { *out = 4; return true; }
+-                    const QByteArray b = t.toLatin1();
+-                    if (b.size() == 4) {
+-                        *out = (quint32(quint8(b[0])) << 24) | (quint32(quint8(b[1])) << 16)
+-                             | (quint32(quint8(b[2])) << 8) | quint32(quint8(b[3]));
+-                        return true;
+-                    }
+-                    return false;
+-                };
+-                // 把 QStringList 从 startIdx 起转为 argv 调 shared 解析器，避免多处重复写规则
+-                auto parseTail = [&](int startIdx,
+-                                     bool (*helper)(int, const char *const *, AiUnitCommandPayload *, const char **)) -> QString {
+-                    std::vector<QByteArray> bufs;
+-                    std::vector<const char *> ptrs;
+-                    for (int i = startIdx; i < parts.size(); ++i) {
+-                        bufs.push_back(parts[i].toUtf8());
+-                    }
+-                    for (const QByteArray &b : bufs) ptrs.push_back(b.constData());
+-                    const char *hint = nullptr;
+-                    if (!helper(static_cast<int>(ptrs.size()),
+-                                ptrs.empty() ? nullptr : ptrs.data(),
+-                                &unitPayload, &hint)) {
+-                        return QStringLiteral("ERR usage: %1").arg(QLatin1String(hint ? hint : "invalid args"));
+-                    }
+-                    return QString();
+-                };
+-                if (bare == QLatin1String("tactic") || bare == QLatin1String("tac")) {
+-                    // tactic list | status | stop | on|off <技巧|分类|all> | run <技巧> [p1 p2 p3]
+-                    unitPayload.cmd = AI_UNIT_CMD_TACTIC;
+-                    const QString sub = parts.size() > 1 ? parts[1].toLower() : QStringLiteral("list");
+-                    if (sub == QLatin1String("list")) unitPayload.target = AI_TACTIC_SUB_LIST;
+-                    else if (sub == QLatin1String("status")) unitPayload.target = AI_TACTIC_SUB_STATUS;
+-                    else if (sub == QLatin1String("stop")) unitPayload.target = AI_TACTIC_SUB_STOP;
+-                    else if (sub == QLatin1String("on") || sub == QLatin1String("off") || sub == QLatin1String("run")) {
+-                        unitPayload.target = (sub == QLatin1String("on")) ? AI_TACTIC_SUB_ON
+-                                             : (sub == QLatin1String("off") ? AI_TACTIC_SUB_OFF : AI_TACTIC_SUB_RUN);
+-                        if (parts.size() < 3)
+-                            return QStringLiteral("ERR usage: tactic %1 <tactic|category|all>").arg(sub);
+-                        const QByteArray name = parts[2].toLower().toLatin1();
+-                        if (name == "all" && sub != QLatin1String("run")) {
+-                            unitPayload.aux = 0xFFFF;
+-                        } else if (const AiTacticInfo *t = findAiTacticByKey(name.constData())) {
+-                            unitPayload.aux = t->id;
+-                            if (sub != QLatin1String("off") && t->state == AI_TACTIC_CATALOG)
+-                                return QStringLiteral("ERR tactic %1 is catalog-only (missing engine capability, see dota-ai-tactics-library.md)")
+-                                    .arg(parts[2]);
+-                        } else if (sub != QLatin1String("run") && findAiTacticCategory(name.constData()) >= 0) {
+-                            unitPayload.aux = 0x8000u | static_cast<quint32>(findAiTacticCategory(name.constData()));
+-                        } else {
+-                            QStringList keys;
+-                            for (const AiTacticInfo &t : kAiTactics) keys << QString::fromLatin1(t.key);
+-                            return QStringLiteral("ERR unknown tactic %1 (tactics: %2; categories: farm kill escape lasthit ward push teamfight learn roshan defense deception)")
+-                                .arg(parts[2], keys.join(QLatin1Char(' ')));
+-                        }
+-                        unitPayload.p1 = numAt(3);
+-                        unitPayload.p2 = numAt(4);
+-                        unitPayload.p3 = numAt(5);
+-                    } else {
+-                        return QStringLiteral("ERR usage: tactic list|status|stop|on <x>|off <x>|run <x> [p1 p2 p3]");
+-                    }
+-                } else if (bare == QLatin1String("learn") || bare == QLatin1String("skill")) {
+-                    // learn <技能> [nosubmenu]
+-                    unitPayload.cmd = AI_UNIT_CMD_LEARN;
+-                    if (parts.size() < 2 || !skillToken(parts[1], &unitPayload.target))
+-                        return QStringLiteral("ERR usage: learn <1..4|q|w|e|r|attr|FourCC> [nosubmenu]");
+-                    unitPayload.p1 = (parts.size() > 2 && parts[2].toLower() == QLatin1String("nosubmenu")) ? 1.0f : 0.0f;
+-                } else if (bare == QLatin1String("cast")) {
+-                    // cast <技能> [x y | enemy | creep | ally | self | none | 0x<句柄>]
+-                    unitPayload.cmd = AI_UNIT_CMD_CAST;
+-                    if (parts.size() < 2 || !skillToken(parts[1], &unitPayload.target))
+-                        return QStringLiteral("ERR usage: cast <1..4|q|w|e|r|FourCC> [x y|enemy|creep|ally|self|none|0x<handle>]");
+-                    unitPayload.p1 = AI_CAST_TARGET_AUTO;
+-                    if (parts.size() > 2) {
+-                        const QString a2 = parts[2].toLower();
+-                        bool okX = false, okY = false;
+-                        const float cx = parts[2].toFloat(&okX);
+-                        const float cy = parts.size() > 3 ? parts[3].toFloat(&okY) : 0.0f;
+-                        if (a2 == QLatin1String("enemy") || a2 == QLatin1String("hero")) unitPayload.p1 = AI_CAST_TARGET_ENEMY_HERO;
+-                        else if (a2 == QLatin1String("creep")) unitPayload.p1 = AI_CAST_TARGET_ENEMY_CREEP;
+-                        else if (a2 == QLatin1String("ally")) unitPayload.p1 = AI_CAST_TARGET_ALLY_CREEP;
+-                        else if (a2 == QLatin1String("self") || a2 == QLatin1String("me")) unitPayload.p1 = AI_CAST_TARGET_SELF;
+-                        else if (a2 == QLatin1String("none")) unitPayload.p1 = AI_CAST_TARGET_NONE;
+-                        else if (a2.startsWith(QLatin1String("0x"))) {
+-                            bool okH = false;
+-                            unitPayload.aux = a2.mid(2).toUInt(&okH, 16);
+-                            if (!okH || unitPayload.aux == 0) return QStringLiteral("ERR cast bad handle %1").arg(parts[2]);
+-                            unitPayload.p1 = AI_CAST_TARGET_HANDLE;
+-                        } else if (okX && okY) {
+-                            unitPayload.p1 = AI_CAST_TARGET_POINT;
+-                            unitPayload.x = cx;
+-                            unitPayload.y = cy;
+-                        } else {
+-                            return QStringLiteral("ERR cast bad target %1").arg(parts[2]);
+-                        }
+-                    }
+-                } else if (bare == QLatin1String("autolearn")) {
+-                    // autolearn [on|off] [优先级 1234]
+-                    unitPayload.cmd = AI_UNIT_CMD_AUTO_LEARN;
+-                    int idx = 1;
+-                    const QString a1 = parts.size() > 1 ? parts[1].toLower() : QString();
+-                    if (a1 == QLatin1String("on") || a1 == QLatin1String("1")) { unitPayload.target = 1; idx = 2; }
+-                    else if (a1 == QLatin1String("off") || a1 == QLatin1String("0")) { unitPayload.target = 0; idx = 2; }
+-                    else unitPayload.target = (a1.size() > 1 && a1[0].isDigit()) ? 1 : 2;
+-                    unitPayload.p1 = numAt(idx);
+-                } else if (bare == QLatin1String("skills")) {
+-                    unitPayload.cmd = AI_UNIT_CMD_SKILLS;
+-                } else if (bare == QLatin1String("lhparam")) {
+-                    // lhparam [名称 值]：不带参数只输出当前参数
+-                    static const QHash<QString, quint32> kKeys = {
+-                        { QStringLiteral("reaction"), AI_HUMAN_PARAM_REACTION_MS },
+-                        { QStringLiteral("sigma"), AI_HUMAN_PARAM_REACTION_SIGMA },
+-                        { QStringLiteral("stop"), AI_HUMAN_PARAM_STOP_INTERVAL_MS },
+-                        { QStringLiteral("stopjitter"), AI_HUMAN_PARAM_STOP_JITTER_MS },
+-                        { QStringLiteral("feint"), AI_HUMAN_PARAM_FEINT_MS },
+-                        { QStringLiteral("feintrate"), AI_HUMAN_PARAM_FEINT_RATE },
+-                        { QStringLiteral("strafe"), AI_HUMAN_PARAM_STRAFE_MS },
+-                        { QStringLiteral("strafeamp"), AI_HUMAN_PARAM_STRAFE_AMP },
+-                        { QStringLiteral("miss"), AI_HUMAN_PARAM_MISS_RATE },
+-                        { QStringLiteral("apm"), AI_HUMAN_PARAM_APM },
+-                        { QStringLiteral("jitter"), AI_HUMAN_PARAM_CLICK_JITTER },
+-                        { QStringLiteral("idle"), AI_HUMAN_PARAM_IDLE_RATE },
+-                        { QStringLiteral("human"), AI_HUMAN_PARAM_ENABLED },
+-                        { QStringLiteral("enabled"), AI_HUMAN_PARAM_ENABLED },
+-                    };
+-                    unitPayload.cmd = AI_UNIT_CMD_HUMAN_PARAM;
+-                    if (parts.size() > 1) {
+-                        const QString key = parts[1].toLower();
+-                        if (!kKeys.contains(key))
+-                            return QStringLiteral("ERR lhparam keys: reaction sigma stop stopjitter feint feintrate strafe strafeamp miss apm jitter idle human");
+-                        unitPayload.target = kKeys.value(key);
+-                        float v = numAt(2);
+-                        const bool isRate = unitPayload.target == AI_HUMAN_PARAM_FEINT_RATE
+-                                            || unitPayload.target == AI_HUMAN_PARAM_MISS_RATE
+-                                            || unitPayload.target == AI_HUMAN_PARAM_IDLE_RATE;
+-                        if (isRate && v > 1.0f) v /= 100.0f;   // 允许写百分数
+-                        if (key == QLatin1String("human") || key == QLatin1String("enabled")) {
+-                            const QString a2 = parts.size() > 2 ? parts[2].toLower() : QString();
+-                            v = (a2 == QLatin1String("off") || a2 == QLatin1String("0")) ? 0.0f : 1.0f;
+-                        }
+-                        unitPayload.p1 = v;
+-                    }
+-                } else if (bare == QLatin1String("attack")) {
+-                    if (parts.size() < 2)
+-                        return QStringLiteral("ERR usage: attack <x> <y> | nearest [r] | ally [r] | 0x<handle> | stop");
+-                    const QString a1 = parts[1].toLower();
+-                    if (a1 == QLatin1String("stop")) {
+-                        unitPayload.cmd = AI_UNIT_CMD_STOP;
+-                    } else if (a1 == QLatin1String("nearest") || a1 == QLatin1String("enemy")) {
+-                        unitPayload.cmd = AI_UNIT_CMD_ATTACK_NEAREST;
+-                        unitPayload.target = 0;
+-                        unitPayload.p3 = numAt(2);
+-                    } else if (a1 == QLatin1String("ally")) {
+-                        unitPayload.cmd = AI_UNIT_CMD_ATTACK_NEAREST;
+-                        unitPayload.target = 1;
+-                        unitPayload.p3 = numAt(2);
+-                    } else if (a1.startsWith(QLatin1String("0x"))) {
+-                        bool okHandle = false;
+-                        unitPayload.cmd = AI_UNIT_CMD_ATTACK_TARGET;
+-                        unitPayload.target = a1.mid(2).toUInt(&okHandle, 16);
+-                        if (!okHandle || unitPayload.target == 0)
+-                            return QStringLiteral("ERR attack bad handle %1").arg(parts[1]);
+-                    } else {
+-                        if (parts.size() < 3)
+-                            return QStringLiteral("ERR usage: attack <x> <y>");
+-                        bool okX = false, okY = false;
+-                        const float ax = parts[1].toFloat(&okX);
+-                        const float ay = parts[2].toFloat(&okY);
+-                        if (!okX || !okY)
+-                            return QStringLiteral("ERR bad coords");
+-                        if (!moveUnit(ax, ay, 0x000D000Fu))
+-                            return QStringLiteral("ERR attack-move ipc failed (is war3 hooked?)");
+-                        return QStringLiteral("OK attack-move sent %1 %2").arg(ax).arg(ay);
+-                    }
+-                } else if (bare == QLatin1String("units")) {
+-                    unitPayload.cmd = AI_UNIT_CMD_DUMP_UNITS;
+-                    unitPayload.p3 = numAt(1);
+-                } else if (bare == QLatin1String("tree")) {
+-                    // tree cut|eat|share|give|list [参数]
+-                    if (parts.size() < 2)
+-                        return QStringLiteral("ERR usage: tree cut|eat|share|give|list [x y [r] | 0x<obj1> | radius | ally | 0x<handle>] [fallback]");
+-                    const QString sub = parts[1].toLower();
+-                    if (sub == QLatin1String("cut") || sub == QLatin1String("chop") || sub == QLatin1String("quell")) {
+-                        const QString err = fillTreeAction(true, 2, QStringLiteral("tree cut"));
+-                        if (!err.isEmpty()) return err;
+-                    } else if (sub == QLatin1String("eat") || sub == QLatin1String("tango")) {
+-                        const QString err = fillTreeAction(false, 2, QStringLiteral("tree eat"));
+-                        if (!err.isEmpty()) return err;
+-                    } else if (sub == QLatin1String("share")) {
+-                        const QString err = parseTail(2, dotaFillTreeSharePayload);
+-                        if (!err.isEmpty()) return err;
+-                    } else if (sub == QLatin1String("give")) {
+-                        const QString err = parseTail(2, dotaFillTreeGivePayload);
+-                        if (!err.isEmpty()) return err;
+-                    } else if (sub == QLatin1String("list") || sub == QLatin1String("scan") || sub == QLatin1String("dump")) {
+-                        fillTreeDump(2);
+-                    } else {
+-                        return QStringLiteral("ERR usage: tree cut|eat|share|give|list [x y [r] | 0x<obj1> | radius | ally | 0x<handle>] [fallback]");
+-                    }
+-                } else if (bare == QLatin1String("trees")) {
+-                    // trees [半径 | all [半径] | dead [半径]]
+-                    fillTreeDump(1);
+-                } else if (bare == QLatin1String("eattree") || bare == QLatin1String("tango")
+-                           || bare == QLatin1String("cuttree") || bare == QLatin1String("quell")
+-                           || bare == QLatin1String("chop")) {
+-                    // eattree|tango|cuttree|quell|chop [x y [半径] | 0x<obj1>[:0x<obj2>] | 半径] [fallback]
+-                    const bool isCut = (bare == QLatin1String("cuttree")
+-                                        || bare == QLatin1String("quell")
+-                                        || bare == QLatin1String("chop"));
+-                    const QString err = fillTreeAction(isCut, 1, bare);
+-                    if (!err.isEmpty()) return err;
+-                } else if (isHeroItemsCmd) {
+-                    unitPayload.cmd = AI_UNIT_CMD_ITEMS;
+-                } else if (bare == QLatin1String("use") || bare == QLatin1String("item")) {
+-                    const QString err = parseTail(1, dotaFillUseItemPayload);
+-                    if (!err.isEmpty()) return err;
+-                } else if (bare == QLatin1String("inv")) {
+-                    const QString err = parseTail(1, dotaFillInvPayload);
+-                    if (!err.isEmpty()) return err;
+-                } else if (bare == QLatin1String("stop")) {
+-                    unitPayload.cmd = AI_UNIT_CMD_STOP;
+-                } else if (bare == QLatin1String("hold")) {
+-                    unitPayload.cmd = AI_UNIT_CMD_HOLD;
+-                } else if (bare == QLatin1String("lock")) {
+-                    // lock [on|off|state|status]：镜头锁定本地英雄；不带参数为切换，state/status 为查询状态
+-                    unitPayload.cmd = AI_UNIT_CMD_CAMERA_LOCK;
+-                    const QString a1 = parts.size() > 1 ? parts[1].toLower() : QString();
+-                    if (a1 == QLatin1String("on") || a1 == QLatin1String("1")) unitPayload.target = 1;
+-                    else if (a1 == QLatin1String("off") || a1 == QLatin1String("0")) unitPayload.target = 0;
+-                    else if (a1 == QLatin1String("state") || a1 == QLatin1String("status") ||
+-                             a1 == QLatin1String("info") || a1 == QLatin1String("?")) unitPayload.target = 3;
+-                    else unitPayload.target = 2;
+-                } else if (bare == QLatin1String("killable")) {
+-                    unitPayload.cmd = AI_UNIT_CMD_KILLABLE;
+-                    unitPayload.p1 = numAt(1);   // 伤害
+-                    unitPayload.p3 = numAt(2);   // 半径
+-                } else if (bare == QLatin1String("safe")) {
+-                    unitPayload.cmd = AI_UNIT_CMD_SAFE;
+-                    unitPayload.p1 = numAt(1);   // 威胁半径
+-                    unitPayload.p2 = numAt(2);   // 撤退距离
+-                } else if (bare == QLatin1String("unsafe")) {
+-                    // unsafe [on|off|now] [阈值] [撤退距离]
+-                    unitPayload.cmd = AI_UNIT_CMD_UNSAFE;
+-                    const QString a1 = parts.size() > 1 ? parts[1].toLower() : QString();
+-                    if (a1 == QLatin1String("on") || a1 == QLatin1String("1")) {
+-                        unitPayload.target = 1;
+-                        unitPayload.p1 = numAt(2);
+-                        unitPayload.p2 = numAt(3);
+-                    } else if (a1 == QLatin1String("off") || a1 == QLatin1String("0")) {
+-                        unitPayload.target = 0;
+-                    } else if (a1 == QLatin1String("now")) {
+-                        unitPayload.target = 3;
+-                        unitPayload.p1 = numAt(2);
+-                        unitPayload.p2 = numAt(3);
+-                    } else {
+-                        unitPayload.target = 2;
+-                        unitPayload.p1 = numAt(1);
+-                        unitPayload.p2 = numAt(2);
+-                    }
+-                } else if (bare == QLatin1String("humanmode")) {
+-                    // humanmode [hold|scancel|strafe|hybrid|random]
+-                    unitPayload.cmd = AI_UNIT_CMD_HUMAN_MODE;
+-                    const QString a1 = parts.size() > 1 ? parts[1].toLower() : QString();
+-                    if (a1 == QLatin1String("hold") || a1 == QLatin1String("0")) unitPayload.target = 0;
+-                    else if (a1 == QLatin1String("scancel") || a1 == QLatin1String("1")) unitPayload.target = 1;
+-                    else if (a1 == QLatin1String("strafe") || a1 == QLatin1String("2")) unitPayload.target = 2;
+-                    else if (a1 == QLatin1String("random") || a1 == QLatin1String("4")) unitPayload.target = 4;
+-                    else unitPayload.target = 3;
+-                } else if (bare == QLatin1String("push")) {
+-                    unitPayload.cmd = AI_UNIT_CMD_PUSH;
+-                    const QString a1 = parts.size() > 1 ? parts[1].toLower() : QString();
+-                    if (a1 == QLatin1String("on") || a1 == QLatin1String("1")) unitPayload.target = 1;
+-                    else if (a1 == QLatin1String("off") || a1 == QLatin1String("0")) unitPayload.target = 0;
+-                    else unitPayload.target = 2;
+-                } else if (bare == QLatin1String("back")) {
+-                    unitPayload.cmd = AI_UNIT_CMD_BACK;
+-                    const QString a1 = parts.size() > 1 ? parts[1].toLower() : QString();
+-                    if (a1 == QLatin1String("on") || a1 == QLatin1String("1")) unitPayload.target = 1;
+-                    else if (a1 == QLatin1String("off") || a1 == QLatin1String("0")) unitPayload.target = 0;
+-                    else if (a1 == QLatin1String("now")) unitPayload.target = 3;
+-                    else unitPayload.target = 2;
+-                } else if (bare == QLatin1String("aggro")) {
+-                    unitPayload.cmd = AI_UNIT_CMD_AGGRO;
+-                    const QString a1 = parts.size() > 1 ? parts[1].toLower() : QString();
+-                    if (a1 == QLatin1String("draw") || a1 == QLatin1String("pull")) unitPayload.target = 1;
+-                    else if (a1 == QLatin1String("drop") || a1 == QLatin1String("reset")) unitPayload.target = 2;
+-                    else return QStringLiteral("ERR usage: aggro draw | aggro drop");
+-                } else {
+-                    unitPayload.cmd = (bare == QLatin1String("deny")) ? AI_UNIT_CMD_DENY : AI_UNIT_CMD_LASTHIT;
+-                    unitPayload.p1 = numAt(1);   // 伤害
+-                    unitPayload.p2 = numAt(2);   // 超时秒
+-                    unitPayload.p3 = numAt(3);   // 范围
+-                    unitPayload.x = numAt(4);    // 前摇秒
+-                    unitPayload.y = numAt(5);    // 弹道速度
+-                    // 可选：[攻击距离] [移动速度]，打包进 target（低 16 位 / 高 16 位），0 = 用 DLL 默认值
+-                    {
+-                        const quint32 atkRange = static_cast<quint32>(qBound(0.0f, numAt(6), 65535.0f));
+-                        const quint32 moveSpeed = static_cast<quint32>(qBound(0.0f, numAt(7), 65535.0f));
+-                        unitPayload.target = (moveSpeed << 16) | atkRange;
+-                    }
+-                }
+-                DebugHelper::recordTreeLog(
+-                    LOG_TAG,
+-                    QStringLiteral("🎯 [AiControl] AI_UNIT_COMMAND %1 cmd=%2").arg(line.trimmed()).arg(unitPayload.cmd),
+-                    0, true);
+-                if (!IpcManager::instance().sendIpcBufferMessage(
+-                        MSG_TYPE_AI_UNIT_COMMAND, &unitPayload, sizeof(unitPayload)))
+-                    return QStringLiteral("ERR %1 ipc failed (is war3 hooked?)").arg(bare);
+-                // 只表示已转交 DLL；执行结果看 logs\AiUnit.log
+-                return QStringLiteral("OK %1 sent cmd=%2 (result: logs/AiUnit.log)").arg(bare).arg(unitPayload.cmd);
+-            }
+-
+-            // aichat|showchat on|off：游戏内 -move 等是否回显到聊天（默认 off）
+-            if (head == QLatin1String("aichat") || head == QLatin1String("showchat")) {
+-                if (parts.size() < 2)
+-                    return QStringLiteral("ERR usage: aichat on|off (default off; move spam guard)");
+-                const QString v = parts[1].toLower();
+-                const bool on = (v == QLatin1String("on") || v == QLatin1String("1")
+-                                 || v == QLatin1String("true") || v == QLatin1String("yes"));
+-                const bool off = (v == QLatin1String("off") || v == QLatin1String("0")
+-                                  || v == QLatin1String("false") || v == QLatin1String("no"));
+-                if (!on && !off)
+-                    return QStringLiteral("ERR usage: aichat on|off");
+-                m_showAiCommandChat = on;
+-                if (!setAiCommandShowChat(on))
+-                    return QStringLiteral("ERR aichat ipc failed (is war3 hooked?) local=%1")
+-                        .arg(on ? QStringLiteral("on") : QStringLiteral("off"));
+-                return QStringLiteral("OK aichat %1").arg(on ? QStringLiteral("on") : QStringLiteral("off"));
+-            }
+-
+-            // buy <缩写|序号|FourCC> [商店实例]：在物品商店购买（DLL 选中商店 → 0x10 单位码 → 恢复选中）
+-            const bool isBuy = (head == QLatin1String("buy")
+-                                || head == QLatin1String("/buy")
+-                                || head == QLatin1String("-buy"));
+-            if (isBuy) {
+-                if (parts.size() < 2)
+-                    return QStringLiteral("ERR usage: buy <abbrev|index|fourcc> [shopInstance] (see items)");
+-                unsigned itemIndex = 0;
+-                if (!resolveDotaItemToken(parts[1].toUtf8().constData(), &itemIndex))
+-                    return QStringLiteral("ERR buy unknown item token=%1 (see items)").arg(parts[1]);
+-                const DotaItemEntry *item = dotaItemByIndex(itemIndex);
+-                // 货架标价为 0 的是无卷轴合成条目（如动力鞋）：实测直接购买无效，需逐件购买配件后自动合成
+-                if (item->gold == 0)
+-                    return QStringLiteral("ERR buy %1 #%2 %3 is a no-recipe combine (shelf gold=0): buy its components instead")
+-                        .arg(QString::fromLatin1(item->abbrev))
+-                        .arg(itemIndex)
+-                        .arg(QString::fromUtf8(item->zhName));
+-                ItemBuyPayload buyPayload{};
+-                buyPayload.itemIndex = itemIndex;
+-                buyPayload.shopInstance = (parts.size() >= 3) ? parts[2].toUInt() : 0;
+-                DebugHelper::recordTreeLog(
+-                    LOG_TAG,
+-                    QStringLiteral("🛒 [AiControl] buy %1 → #%2 %3 (%4) 实例:%5")
+-                        .arg(parts[1].toLower())
+-                        .arg(itemIndex)
+-                        .arg(QString::fromUtf8(item->zhName), QString::fromLatin1(item->soldUnitId))
+-                        .arg(buyPayload.shopInstance),
+-                    0, true);
+-                if (!IpcManager::instance().sendIpcBufferMessage(
+-                        MSG_TYPE_ITEM_BUY, &buyPayload, sizeof(buyPayload)))
+-                    return QStringLiteral("ERR buy ipc failed (is war3 hooked?)");
+-                // 这里只表示已转交 DLL；是否真的买到要看物品格/金钱（DLL 日志 Heropick3.log）
+-                return QStringLiteral("OK buy sent %1 #%2 %3 %4 gold=%5")
+-                    .arg(QString::fromLatin1(item->abbrev))
+-                    .arg(itemIndex)
+-                    .arg(QString::fromLatin1(item->soldUnitId), QString::fromUtf8(item->zhName))
+-                    .arg(item->gold);
+-            }
+-            if (head == QLatin1String("items") || head == QLatin1String("itemlist")
+-                || head == QLatin1String("buylist")) {
+-                QStringList out;
+-                for (unsigned i = 0; i < kDotaItemCount; ++i) {
+-                    const DotaItemEntry &it = kDotaItems[i];
+-                    const DotaItemShopEntry *shop = dotaItemShopByIndex(it.shops[0]);
+-                    out << QStringLiteral("%1=%2:%3:%4:%5")
+-                               .arg(QString::fromLatin1(it.abbrev), QString::fromLatin1(it.soldUnitId),
+-                                    QString::fromUtf8(it.zhName))
+-                               .arg(it.gold)
+-                               .arg(shop ? QString::fromLatin1(shop->abbrev) : QStringLiteral("?"));
+-                }
+-                return QStringLiteral("OK items ") + out.join(QLatin1Char(' '));
+-            }
+-
+-            if (head == QLatin1String("heroes") || head == QLatin1String("picklist")
+-                || head == QLatin1String("herolist")) {
+-                return QStringLiteral("OK heroes ") + heroAbbrevList(0);
+-            }
+-            if (head == QLatin1String("taverns") || head == QLatin1String("shops")
+-                || head == QLatin1String("shoplist")) {
+-                return QStringLiteral("OK taverns ") + tavernAbbrevList(0);
+-            }
++            if (handleRcGameAndWindow(line, head, parts, reply))
++                return reply;
++            if (handleRcAiUnitCommand(line, head, parts, reply))
++                return reply;
++            if (handleRcCatalogAndBuy(line, head, parts, reply))
++                return reply;
+         }
+     }
+ 
+     if (!m_enabled)
+         return QStringLiteral("ERR disabled");
+ 
+-    // start hold：登录 + 建房后停在房间里，不发 /start（之后可 swap 换阵营，再 startgame 开局）
+-    if (cmd == QLatin1String("start hold") || cmd == QLatin1String("start nostart")
+-        || cmd == QLatin1String("hostonly")) {
+-        if (isRunning())
+-            return QStringLiteral("ERR busy ") + statusLine();
+-        m_runPolicy.holdInRoomOnce = true;
+-        startAutomation();
+-        return QStringLiteral("OK started (hold in room) ") + statusLine();
+-    }
+-    if (cmd == QLatin1String("start") || cmd == QLatin1String("run")
+-        || cmd == QLatin1String("autostart")) {
+-        if (isRunning())
+-            return QStringLiteral("ERR busy ") + statusLine();
+-        m_runPolicy.holdInRoomOnce = false;
+-        startAutomation();
+-        return QStringLiteral("OK started ") + statusLine();
+-    }
+-    // swap <a> <b>：在房间里交换两个槽位（War3Bot 房间指令 /swap，可用来换近卫 / 天灾）
+-    if (cmd.startsWith(QLatin1String("swap "))) {
+-        const QStringList sp = cmd.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+-        bool okA = false, okB = false;
+-        const int a = sp.size() >= 3 ? sp[1].toInt(&okA) : 0;
+-        const int b = sp.size() >= 3 ? sp[2].toInt(&okB) : 0;
+-        if (!okA || !okB || a < 1 || b < 1 || a > 12 || b > 12 || a == b)
+-            return QStringLiteral("ERR usage: swap <slot1> <slot2>  (1..12, e.g. swap 1 7)");
+-        if (!RoomManager::instance().isInRoom())
+-            return QStringLiteral("ERR not in room (use: start hold → swap a b → startgame)");
+-        const QString chat = QStringLiteral("/swap %1 %2").arg(a).arg(b);
+-        requestLobbyChatCommand(chat, QStringLiteral("AiControl Swap"));
+-        return QStringLiteral("OK swap sent %1").arg(chat);
+-    }
+-    // comp <slot> [easy|normal|insane]：在房间里给槽位放电脑（War3Bot /comp，仅调试模式；2026-11-25）
+-    // comps <N> [easy|normal|insane]：AP 一键填 N 台电脑（默认槽 2-5、7-11，共最多 9）
+-    // open / close <slot>：移除电脑 / 关闭槽位
+-    if (cmd.startsWith(QLatin1String("comps ")) || cmd == QLatin1String("comps")) {
+-        const QStringList sp = cmd.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+-        bool ok = false;
+-        const int n = sp.size() >= 2 ? sp[1].toInt(&ok) : 9;
+-        if (!ok || n < 1 || n > 11)
+-            return QStringLiteral("ERR usage: comps <1..11> [easy|normal|insane]");
+-        if (!RoomManager::instance().isInRoom())
+-            return QStringLiteral("ERR not in room (use: start hold → comps 9 → startgame)");
+-        const QString level = sp.size() >= 3 ? sp[2] : QStringLiteral("normal");
+-        static const int kPrefer[] = { 2, 3, 4, 5, 7, 8, 9, 10, 11, 6, 12 };
+-        QStringList done;
+-        for (int i = 0; i < n && i < (int)(sizeof(kPrefer) / sizeof(kPrefer[0])); ++i) {
+-            const int slot = kPrefer[i];
+-            QString chat = QStringLiteral("/comp %1 %2").arg(slot).arg(level);
+-            requestLobbyChatCommand(chat, QStringLiteral("AiControl Comps"));
+-            done << QString::number(slot);
+-        }
+-        return QStringLiteral("OK comps %1 slots=[%2] level=%3").arg(done.size()).arg(done.join(QLatin1Char(','))).arg(level);
+-    }
+-    // holdslot <玩家名> | holdslot <slot> <玩家名> | holdslot <slot>：给即将加入的玩家保留槽位（房主 /hold）
+-    // unholdslot <玩家名|slot>：取消保留（/unhold）。不叫 hold：hold 是对局里的单位指令（原地待命）
+-    if (cmd.startsWith(QLatin1String("holdslot ")) || cmd.startsWith(QLatin1String("unholdslot "))) {
+-        const QStringList sp = line.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+-        if (sp.size() < 2)
+-            return QStringLiteral("ERR usage: holdslot <name> | holdslot <slot> <name> | holdslot <slot> | unholdslot <name|slot>");
+-        if (!RoomManager::instance().isInRoom())
+-            return QStringLiteral("ERR not in room (use: start hold → holdslot <slot> <name>)");
+-        const QString chatCmd = sp[0].compare(QLatin1String("holdslot"), Qt::CaseInsensitive) == 0
+-                ? QStringLiteral("/hold") : QStringLiteral("/unhold");
+-        const QString chat = chatCmd + QLatin1Char(' ') + sp.mid(1).join(QLatin1Char(' '));
+-        requestLobbyChatCommand(chat, QStringLiteral("AiControl Hold Slot"));
+-        return QStringLiteral("OK slot command sent %1").arg(chat);
+-    }
+-    if (cmd.startsWith(QLatin1String("comp ")) || cmd.startsWith(QLatin1String("open ")) || cmd.startsWith(QLatin1String("close "))) {
+-        const QStringList sp = cmd.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+-        bool ok = false;
+-        const int slot = sp.size() >= 2 ? sp[1].toInt(&ok) : 0;
+-        if (!ok || slot < 1 || slot > 12)
+-            return QStringLiteral("ERR usage: comp <slot> [easy|normal|insane] | open <slot> | close <slot>  (slot 1..12)");
+-        if (!RoomManager::instance().isInRoom())
+-            return QStringLiteral("ERR not in room (use: start hold → comp N → startgame)");
+-        QString chat = QStringLiteral("/%1 %2").arg(sp[0]).arg(slot);
+-        if (sp[0] == QLatin1String("comp") && sp.size() >= 3) chat += QLatin1Char(' ') + sp[2];
+-        requestLobbyChatCommand(chat, QStringLiteral("AiControl Slot"));
+-        return QStringLiteral("OK slot command sent %1").arg(chat);
+-    }
+-    if (cmd == QLatin1String("startgame") || cmd == QLatin1String("/start")) {
+-        m_runPolicy.holdInRoomOnce = false;
+-    }
+-    // host [房名]：按配置的模式建房；带房名时仅本次进程内覆盖 RoomName（不写回 ini）
+-    if (cmd == QLatin1String("host") || cmd == QLatin1String("createroom")
+-        || cmd.startsWith(QLatin1String("host ")) || cmd.startsWith(QLatin1String("createroom "))) {
+-        const QString rawName = line.trimmed().section(QLatin1Char(' '), 1).trimmed();
+-        if (!rawName.isEmpty()) {
+-            if (rawName.contains(QLatin1Char('|')))
+-                return QStringLiteral("ERR host: room name cannot contain |");
+-            m_roomName = rawName;
+-        }
+-        // host 只建房：建好后停在房间，开局另发 startgame（否则上一次 startgame 清掉的 hold 会让建房后自动开局）
+-        m_runPolicy.holdInRoomOnce = true;
+-        stepCreateRoom();
+-        return QStringLiteral("OK host %1 ").arg(m_roomName) + statusLine();
+-    }
+-    // room：查询当前房间状态（自动化测试用）
+-    if (cmd == QLatin1String("room")) {
+-        RoomManager &rm = RoomManager::instance();
+-        return QStringLiteral("OK room inRoom=%1 inGame=%2 creating=%3 host=%4 name=%5 roomId=0x%6")
+-            .arg(rm.isInRoom() ? 1 : 0)
+-            .arg(rm.isInGame() ? 1 : 0)
+-            .arg(rm.isCreateActive() ? 1 : 0)
+-            .arg(rm.isOnHost() ? 1 : 0)
+-            .arg(rm.roomName().isEmpty() ? QStringLiteral("-") : rm.roomName())
+-            .arg(QString::number(rm.currentRoomId(), 16).toUpper());
+-    }
+-#ifdef ENABLE_TEST_HOOKS
+-    {
+-        const QString testReply = handleTestRemoteCommand(cmd, line);
+-        if (!testReply.isEmpty()) {
+-            return testReply;
+-        }
+-    }
+-#endif
+-    // leave / unhost：与房间界面「离开房间」按钮同一套规则（自动化测试用，不结束 war3）
+-    //   建房中 -> /unhost(取消建房)；房主且房内只剩自己 -> /unhost；其余 -> /leave
+-    //   unhost 强制走解散（仅房主）。指令先发（携带当前 roomId），再做本地离房清理。
+-    if (cmd == QLatin1String("leave") || cmd == QLatin1String("unhost")) {
+-        RoomManager &rm = RoomManager::instance();
+-        const bool creating = rm.isCreateActive();
+-        if (!rm.isInRoom() && !creating)
+-            return QStringLiteral("ERR %1: not in room ").arg(cmd) + statusLine();
+-        if (rm.isInGame())
+-            return QStringLiteral("ERR %1: game running, use killgame ").arg(cmd) + statusLine();
+-        if (cmd == QLatin1String("unhost") && !rm.isOnHost() && !creating)
+-            return QStringLiteral("ERR unhost: not room host ") + statusLine();
+-
+-        // 与 RoomComponent.qml exitRoomAction 相同口径：已占用槽位 (slotStatus==2) 且能解析出玩家名才算真人
+-        int humans = 0;
+-        const QVariantList slotList = rm.getGameSlots();
+-        for (const QVariant &slotVar : slotList) {
+-            const QVariantMap slot = slotVar.toMap();
+-            if (slot.value(QStringLiteral("slotStatus")).toInt() == 2
+-                && !rm.getPlayerName(slot.value(QStringLiteral("pid")).toInt()).isEmpty())
+-                ++humans;
+-        }
+-
+-        QString sent;
+-        quint8 flag = Flag_QmlLeave;
+-        if (creating) {
+-            sent = QStringLiteral("/unhost");
+-            flag = Flag_QmlCreateCancelBtn;
+-        } else if (rm.isOnHost() && (cmd == QLatin1String("unhost") || humans <= 1)) {
+-            sent = QStringLiteral("/unhost");
+-            flag = Flag_QmlUnhost;
+-        } else {
+-            sent = QStringLiteral("/leave");
+-        }
+-        NetworkManager::instance().handleChatCommand(sent, GlobalConfig::instance().userName(),
+-                                                     QStringLiteral("RemoteControl %1").arg(cmd), flag);
+-        rm.cleanup(true);
+-        return QStringLiteral("OK %1 sent=%2 humans=%3 ").arg(cmd, sent).arg(humans) + statusLine();
+-    }
+-    if (cmd == QLatin1String("startgame") || cmd == QLatin1String("/start")) {
+-        stepStartGame();
+-        return QStringLiteral("OK startgame ") + statusLine();
+-    }
++    if (handleRcRoomAndAutomation(line, cmd, reply))
++        return reply;
+ 
+ #ifdef ENABLE_TEST_HOOKS
+     return QStringLiteral("ERR unknown cmd (ping|status|start|host [name]|room|probe|testfault|uileave|testlaunch|testlaunchfail|testlaunchstate|testdetect|testinject|testregister|testregstatus|testswitch|testcreateview|testwar3exit|settingsdump|leave|unhost|startgame|stop|reload|version|versions|window|borderless|minimap|move|attack|lasthit|deny|units|tree|trees|eattree|cuttree|bag|use|item|inv|learn|cast|autolearn|skills|lhparam|tactic|aichat|pick|shop|buy|random|heroes|taverns|say|loadmap|focus|key|text|click|rclick|killgame|quit)");
+diff --git a/managers/AiControlManager.h b/managers/AiControlManager.h
+index eb396e2..934cc9f 100644
+--- a/managers/AiControlManager.h
++++ b/managers/AiControlManager.h
+@@ -275,6 +275,14 @@ private:
+     int countIdleBots() const;
+     QString statusLine() const;
+     int countCachedBots() const;
++    bool handleRcSystemAndUi(const QString &line, const QString &cmd, QString &reply);
++    bool handleRcGameAndWindow(const QString &line, const QString &head, const QStringList &parts, QString &reply);
++    bool handleRcAiUnitCommand(const QString &line, const QString &head, const QStringList &parts, QString &reply);
++    bool handleRcCatalogAndBuy(const QString &line, const QString &head, const QStringList &parts, QString &reply);
++    bool handleRcRoomAndAutomation(const QString &line, const QString &cmd, QString &reply);
++#ifdef Q_OS_WIN
++    static bool controlWar3Window(const QString &action, QString *outDesc);
++#endif
+ #ifdef ENABLE_TEST_HOOKS
+     QString handleTestRemoteCommand(const QString &cmd, const QString &rawLine);
+ #endif
+diff --git a/managers/AiRemoteCommands.cpp b/managers/AiRemoteCommands.cpp
+new file mode 100644
+index 0000000..d3306d7
+--- /dev/null
++++ b/managers/AiRemoteCommands.cpp
+@@ -0,0 +1,1341 @@
++#include "AiControlManager.h"
++
++#include "../functions/MainUIFunction.h"
++#include "../managers/SettingsManager.h"
++#include "../managers/NetworkManager.h"
++#include "../managers/ClientManager.h"
++#include "../managers/RoomManager.h"
++#include "../managers/IpcManager.h"
++
++#include "../shared/DotaItemShopAbbrev.h"
++#include "../shared/DotaTavernAbbrev.h"
++#include "../shared/DotaHeroAbbrev.h"
++#include "../shared/SharedMemory.h"
++#include "../shared/DotaActiveItemAbbrev.h"
++#include "../shared/AiTactics.h"
++
++#include "../helpers/ProcessHelper.h"
++#include "../helpers/DebugHelper.h"
++#include "../helpers/UiRemoteHelper.h"
++
++#include "../GlobalConfig.h"
++#include "../Protocol.h"
++
++#include <QCoreApplication>
++#include <QTimer>
++
++#ifdef Q_OS_WIN
++#include <windows.h>
++#endif
++
++static const QString LOG_TAG = QStringLiteral("ai_control");
++
++#ifdef Q_OS_WIN
++static HWND aiFindWar3Window()
++{
++    HWND hwnd = FindWindowW(L"Warcraft III", nullptr);
++    if (!hwnd)
++        hwnd = FindWindowW(nullptr, L"Warcraft III");
++    return hwnd;
++}
++
++static bool aiFocusWar3Window()
++{
++    HWND hwnd = aiFindWar3Window();
++    if (!hwnd)
++        return false;
++    if (IsIconic(hwnd))
++        ShowWindow(hwnd, SW_RESTORE);
++    // 借用前台线程输入队列，保证 SetForegroundWindow 生效
++    const DWORD fgThread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
++    const DWORD myThread = GetCurrentThreadId();
++    if (fgThread && fgThread != myThread)
++        AttachThreadInput(myThread, fgThread, TRUE);
++    BringWindowToTop(hwnd);
++    SetForegroundWindow(hwnd);
++    if (fgThread && fgThread != myThread)
++        AttachThreadInput(myThread, fgThread, FALSE);
++    return true;
++}
++
++static int aiParseVirtualKey(const QString &token)
++{
++    const QString t = token.trimmed().toLower();
++    if (t.isEmpty()) return 0;
++    if (t == QLatin1String("space")) return VK_SPACE;
++    if (t == QLatin1String("enter") || t == QLatin1String("return")) return VK_RETURN;
++    if (t == QLatin1String("esc") || t == QLatin1String("escape")) return VK_ESCAPE;
++    if (t == QLatin1String("tab")) return VK_TAB;
++    if (t == QLatin1String("back") || t == QLatin1String("backspace")) return VK_BACK;
++    if (t == QLatin1String("up")) return VK_UP;
++    if (t == QLatin1String("down")) return VK_DOWN;
++    if (t == QLatin1String("left")) return VK_LEFT;
++    if (t == QLatin1String("right")) return VK_RIGHT;
++    if (t.size() >= 2 && t[0] == QLatin1Char('f')) {
++        bool ok = false;
++        const int n = t.mid(1).toInt(&ok);
++        if (ok && n >= 1 && n <= 12) return VK_F1 + n - 1;
++    }
++    if (t.size() == 1) {
++        const SHORT vk = VkKeyScanW(t[0].unicode());
++        if (vk != -1) return vk & 0xFF;
++    }
++    bool ok = false;
++    const int v = t.startsWith(QLatin1String("0x")) ? t.mid(2).toInt(&ok, 16) : t.toInt(&ok);
++    return (ok && v > 0 && v < 256) ? v : 0;
++}
++
++static bool aiPostKeyToWar3(int vk)
++{
++    HWND hwnd = aiFindWar3Window();
++    if (!hwnd || vk <= 0)
++        return false;
++    const UINT scan = MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_VSC);
++    const LPARAM down = 1 | (static_cast<LPARAM>(scan) << 16);
++    const LPARAM up = down | (static_cast<LPARAM>(1) << 30) | (static_cast<LPARAM>(1) << 31);
++    PostMessageW(hwnd, WM_KEYDOWN, static_cast<WPARAM>(vk), down);
++    PostMessageW(hwnd, WM_KEYUP, static_cast<WPARAM>(vk), up);
++    return true;
++}
++
++static bool aiPostTextToWar3(const QString &text)
++{
++    HWND hwnd = aiFindWar3Window();
++    if (!hwnd)
++        return false;
++    for (const QChar ch : text)
++        PostMessageW(hwnd, WM_CHAR, static_cast<WPARAM>(ch.unicode()), 1);
++    return true;
++}
++
++// fx/fy 为客户区 0..1 比例坐标
++static bool aiPostClickToWar3(double fx, double fy, bool rightButton)
++{
++    HWND hwnd = aiFindWar3Window();
++    if (!hwnd)
++        return false;
++    RECT rc{};
++    GetClientRect(hwnd, &rc);
++    const int x = static_cast<int>((rc.right - rc.left) * qBound(0.0, fx, 1.0));
++    const int y = static_cast<int>((rc.bottom - rc.top) * qBound(0.0, fy, 1.0));
++    const LPARAM pos = MAKELPARAM(x, y);
++    PostMessageW(hwnd, WM_MOUSEMOVE, 0, pos);
++    PostMessageW(hwnd, rightButton ? WM_RBUTTONDOWN : WM_LBUTTONDOWN,
++                 rightButton ? MK_RBUTTON : MK_LBUTTON, pos);
++    PostMessageW(hwnd, rightButton ? WM_RBUTTONUP : WM_LBUTTONUP, 0, pos);
++    return true;
++}
++#endif // Q_OS_WIN
++
++bool AiControlManager::handleRcSystemAndUi(const QString &line, const QString &cmd, QString &reply)
++{
++    if (cmd == QLatin1String("ping"))
++        { reply = QStringLiteral("OK pong"); return true; }
++    if (cmd == QLatin1String("status") || cmd == QLatin1String("state"))
++        { reply = statusLine(); return true; }
++    if (cmd == QLatin1String("reload")) {
++        reloadConfig();
++        { reply = QStringLiteral("OK reloaded ") + statusLine(); return true; }
++    }
++    // mode [<ModeAndMap>|default]：本次运行改建房模式（不写配置）；TEST 按游戏版本自动取 TEST / TEST23 / TEST22
++    if (cmd == QLatin1String("mode") || cmd.startsWith(QLatin1String("mode "))) {
++        const QString arg = line.trimmed().section(QLatin1Char(' '), 1).trimmed();
++        if (!arg.isEmpty()) {
++            if (isRunning())
++                { reply = QStringLiteral("ERR busy ") + statusLine(); return true; }
++            if (arg.compare(QLatin1String("default"), Qt::CaseInsensitive) == 0) {
++                m_modeOverride.clear();
++                reloadConfig();
++            } else {
++                m_modeOverride = arg.toUpper();
++                m_modeAndMap = m_modeOverride;
++            }
++        }
++        {
++            reply = QStringLiteral("OK mode=%1 effective=%2 map=%3")
++                .arg(m_modeAndMap, effectiveModeAndMap(), roomMapFileName());
++            return true;
++        }
++    }
++    if (cmd == QLatin1String("testmode") || cmd == QLatin1String("debugmode")) {
++        QStringList parts = line.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
++        if (parts.size() >= 2) {
++            const QString v = parts[1].toLower();
++            const bool on = (v == QLatin1String("1") || v == QLatin1String("true")
++                             || v == QLatin1String("on") || v == QLatin1String("yes"));
++            const bool off = (v == QLatin1String("0") || v == QLatin1String("false")
++                              || v == QLatin1String("off") || v == QLatin1String("no"));
++            if (!on && !off)
++                { reply = QStringLiteral("ERR usage: testmode on|off"); return true; }
++            setTestMode(on);
++        }
++        {
++            reply = QStringLiteral("OK testMode=%1 testUser=%2")
++                .arg(m_testMode ? QStringLiteral("1") : QStringLiteral("0"), m_testUserName);
++            return true;
++        }
++    }
++    // borderless [on|off|toggle|status]：直接切换运行中 War3 的无边框窗口化全屏
++    if (cmd == QLatin1String("borderless") || cmd.startsWith(QLatin1String("borderless "))) {
++#ifdef Q_OS_WIN
++        const QStringList parts = line.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
++        const QString v = (parts.size() >= 2) ? parts[1].toLower() : QStringLiteral("toggle");
++        QString act;
++        if (v == QLatin1String("1") || v == QLatin1String("on") || v == QLatin1String("true"))
++            act = QStringLiteral("borderless");
++        else if (v == QLatin1String("0") || v == QLatin1String("off") || v == QLatin1String("false"))
++            act = QStringLiteral("restore");
++        else if (v == QLatin1String("toggle"))
++            act = QStringLiteral("toggle");
++        else if (v == QLatin1String("status") || v == QLatin1String("state"))
++            act = QStringLiteral("status");
++        else
++            { reply = QStringLiteral("ERR usage: borderless [on|off|toggle|status]"); return true; }
++        QString desc;
++        {
++            reply = controlWar3Window(act, &desc) ? (QStringLiteral("OK borderless ") + desc)
++                                                   : (QStringLiteral("ERR borderless: ") + desc);
++            return true;
++        }
++#else
++        { reply = QStringLiteral("ERR borderless: unsupported platform"); return true; }
++#endif
++    }
++    // ui front|max|normal|min | ui tab <序号|名称> | ui settingstab <序号> | ui screenshot [路径]
++    // ui roomview chat|settings|score|close|state（房间内弹窗；state 返回三个弹窗的显示标志）
++    // 操作 Launcher 自己的主窗口（截图 / 自动化测试用）；war3 游戏窗口用下面的 window 命令
++    if (cmd == QLatin1String("ui") || cmd.startsWith(QLatin1String("ui "))) {
++        const QStringList parts = line.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
++        const QString sub = (parts.size() >= 2) ? parts[1].toLower() : QString();
++        const QString arg = (parts.size() >= 3) ? parts.mid(2).join(QLatin1Char(' ')) : QString();
++        if (sub == QLatin1String("channel")) {
++            const QStringList channelParts = arg.split(QLatin1Char(' '), Qt::SkipEmptyParts);
++            const QString action = channelParts.isEmpty() ? QStringLiteral("list") : channelParts.first().toLower();
++            const QString channelArg = channelParts.size() > 1
++                    ? channelParts.mid(1).join(QLatin1Char(' '))
++                    : QString();
++            if (action == QLatin1String("list"))
++                { reply = QStringLiteral("OK ") + ClientManager::instance().channelListText(); return true; }
++            if (action != QLatin1String("show") && action != QLatin1String("open")
++                    && action != QLatin1String("dclick") && action != QLatin1String("send")
++                    && action != QLatin1String("back"))
++                { reply = QStringLiteral("ERR usage: ui channel list|show|open <name>|dclick <name>|send <text>|back"); return true; }
++            if (action == QLatin1String("dclick") && channelArg.isEmpty())
++                { reply = QStringLiteral("ERR usage: ui channel dclick <name>"); return true; }
++            emit uiChannelRequested(action, channelArg);
++            { reply = QStringLiteral("OK channel %1 %2").arg(action, channelArg); return true; }
++        }
++        if (sub == QLatin1String("tab") || sub == QLatin1String("settingstab")) {
++            if (arg.isEmpty())
++                { reply = QStringLiteral("ERR usage: ui tab <index|name> | ui settingstab <index>"); return true; }
++            emit uiTabRequested(arg, sub == QLatin1String("settingstab"));
++            { reply = QStringLiteral("OK %1=%2").arg(sub, arg); return true; }
++        }
++        if (sub == QLatin1String("screenshot") || sub == QLatin1String("shot"))
++            { reply = UiRemoteHelper::screenshot(arg, QStringLiteral("launcher")); return true; }
++        if (sub == QLatin1String("roomview")) {
++            // 与房间里的按钮同一路径打开 / 关闭：聊天、修改房间（房主先取快照）、游戏数据
++            const QString view = arg.toLower();
++            if (view == QLatin1String("state")) {
++                const RoomManager &rm = RoomManager::instance();
++                {
++                    reply = QStringLiteral("OK roomview chat=%1 settings=%2 score=%3")
++                            .arg(rm.isChatPopupVisible() ? 1 : 0)
++                            .arg(rm.isEditingSettings() ? 1 : 0)
++                            .arg(rm.isScorePopupVisible() ? 1 : 0);
++                    return true;
++                }
++            }
++            if (view != QLatin1String("chat") && view != QLatin1String("settings")
++                    && view != QLatin1String("score") && view != QLatin1String("close"))
++                { reply = QStringLiteral("ERR usage: ui roomview chat|settings|score|close|state"); return true; }
++            if (!RoomManager::instance().isInRoom())
++                { reply = QStringLiteral("ERR not in room"); return true; }
++            emit uiRoomViewRequested(view);
++            { reply = QStringLiteral("OK roomview %1").arg(view); return true; }
++        }
++        if (sub == QLatin1String("dismiss") || sub == QLatin1String("closewelcome")) {
++            emit uiDismissRequested();
++            { reply = QStringLiteral("OK dismiss requested"); return true; }
++        }
++        if (sub == QLatin1String("login")) {
++            // 只登录战网（与自动化 LoggingIn 步骤同一套凭据：会话 / ini / 测试账号），不建房、不开游戏
++            // ui login force：即使 socket 已连（如注册会话刚结束）也重新登录
++            const bool force = (arg == QLatin1String("force"));
++            if (!force && GlobalConfig::instance().isLauncherLoggedIn() && ClientManager::instance().isConnected())
++                { reply = QStringLiteral("OK already logged in as %1").arg(GlobalConfig::instance().userName()); return true; }
++            QString user;
++            QString pass;
++            if (!ensureCredentials(user, pass))
++                { reply = QStringLiteral("ERR no credentials (TestUserName/TestPassword or UserName/Password or login <user> <pass>)"); return true; }
++            const QString host = resolveHost();
++            const quint16 port = resolvePort();
++            DebugHelper::recordTreeLog(
++                LOG_TAG,
++                QStringLiteral("🧪 [AiControl] ui login：仅登录 %1@%2:%3（不建房）").arg(user, host).arg(port),
++                0, true);
++            GlobalConfig::instance().setUserName(user);
++            GlobalConfig::instance().setSavedPassword(pass);
++            emit loginCredentialsApplied(user, pass);
++            ClientManager::instance().login(user, pass, host, port);
++            { reply = QStringLiteral("OK login %1@%2:%3 requested").arg(user, host).arg(port); return true; }
++        }
++        if (!sub.isEmpty())
++            { reply = UiRemoteHelper::windowAction(sub); return true; }
++        { reply = QStringLiteral("ERR usage: ui front|max|normal|min | ui tab <index|name> | ui settingstab <index> | ui screenshot [path]"); return true; }
++    }
++    // window [on|off|borderless|max|min|restore|toggle|status] | windowmode ... | displaymode window|fullscreen
++    if (cmd == QLatin1String("window") || cmd.startsWith(QLatin1String("window "))
++        || cmd == QLatin1String("windowmode") || cmd.startsWith(QLatin1String("windowmode "))
++        || cmd == QLatin1String("displaymode") || cmd.startsWith(QLatin1String("displaymode "))) {
++        const QStringList parts = line.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
++        const bool isWindowCmd = (parts.size() >= 1 && parts[0].toLower() == QLatin1String("window"));
++        if (isWindowCmd && parts.size() >= 2) {
++            const QString v = parts[1].toLower();
++            if (v == QLatin1String("borderless") || v == QLatin1String("fullwindow") || v == QLatin1String("fs")
++                || v == QLatin1String("max") || v == QLatin1String("maximize")
++                || v == QLatin1String("min") || v == QLatin1String("minimize")
++                || v == QLatin1String("restore") || v == QLatin1String("normal")
++                || v == QLatin1String("toggle") || v == QLatin1String("status") || v == QLatin1String("state")) {
++#ifdef Q_OS_WIN
++                QString desc;
++                {
++                    reply = controlWar3Window(v, &desc) ? (QStringLiteral("OK window ") + desc)
++                                                         : (QStringLiteral("ERR window: ") + desc);
++                    return true;
++                }
++#else
++                { reply = QStringLiteral("ERR window: unsupported platform"); return true; }
++#endif
++            }
++        }
++        if (parts.size() >= 2) {
++            const QString v = parts[1].toLower();
++            const bool on = (v == QLatin1String("1") || v == QLatin1String("true")
++                             || v == QLatin1String("on") || v == QLatin1String("yes")
++                             || v == QLatin1String("window") || v == QLatin1String("windowed"));
++            const bool off = (v == QLatin1String("0") || v == QLatin1String("false")
++                              || v == QLatin1String("off") || v == QLatin1String("no")
++                              || v == QLatin1String("fullscreen") || v == QLatin1String("full")
++                              || v == QLatin1String("nativefullscr"));
++            if (!on && !off)
++                { reply = QStringLiteral("ERR usage: window [on|off|borderless|max|min|restore|toggle|status] | displaymode window|fullscreen"); return true; }
++            setWindowMode(on);
++            if (!applyWindowMode())
++                { reply = QStringLiteral("ERR windowMode apply failed"); return true; }
++        }
++        {
++            reply = QStringLiteral("OK windowMode=%1 displayMode=%2 (%3)")
++                .arg(m_windowMode ? QStringLiteral("1") : QStringLiteral("0"))
++                .arg(SettingsManager::instance().displayMode())
++                .arg(SettingsManager::instance().displayMode() == 1
++                         ? QStringLiteral("window")
++                         : QStringLiteral("fullscreen"));
++            return true;
++        }
++    }
++    if (cmd == QLatin1String("stop")) {
++        stopAutomation();
++        { reply = QStringLiteral("OK stopped ") + statusLine(); return true; }
++    }
++    // versions：列出支持的游戏版本
++    if (cmd == QLatin1String("versions")) {
++        { reply = QStringLiteral("OK versions=%1").arg(supportedGameVersions().join(QLatin1Char(','))); return true; }
++    }
++    // version [完整版本|前缀|auto]：查看 / 切换登录使用的游戏版本
++    if (cmd == QLatin1String("version") || cmd.startsWith(QLatin1String("version "))
++        || cmd == QLatin1String("gameversion") || cmd.startsWith(QLatin1String("gameversion "))) {
++        const QStringList parts = line.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
++        if (parts.size() < 2) {
++            const QString installed = installedGameVersion();
++            {
++                reply = QStringLiteral("OK gameVersion=%1 installed=%2 match=%3")
++                    .arg(currentGameVersion(),
++                         installed.isEmpty() ? QStringLiteral("-") : installed,
++                         installed == currentGameVersion() ? QStringLiteral("1") : QStringLiteral("0"));
++                return true;
++            }
++        }
++        { reply = switchGameVersion(parts[1]); return true; }
++    }
++
++    return false;
++}
++
++bool AiControlManager::handleRcGameAndWindow(const QString &line, const QString &head, const QStringList &parts, QString &reply)
++{
++    // minimap ping <x> <y> [z]  |  -minimap ping ...  |  /minimap ping ...：小地图信号（Alt+点击 ping）
++    // minimap move <x> <y>      |  -minimap move ...  |  /minimap move ...：移动本地镜头（SetCameraPosition）
++    const bool isMinimap = (head == QLatin1String("minimap")
++                            || head == QLatin1String("/minimap")
++                            || head == QLatin1String("-minimap"));
++    if (isMinimap) {
++        const QString sub = parts.size() >= 2 ? parts[1].toLower() : QString();
++        if (sub == QLatin1String("move")) {
++            if (parts.size() < 4)
++                { reply = QStringLiteral("ERR usage: minimap move <x> <y>"); return true; }
++            bool okMoveX = false, okMoveY = false;
++            const float mx = parts[2].toFloat(&okMoveX);
++            const float my = parts[3].toFloat(&okMoveY);
++            if (!okMoveX || !okMoveY)
++                { reply = QStringLiteral("ERR bad coords"); return true; }
++            if (!setCameraPosition(mx, my))
++                { reply = QStringLiteral("ERR minimap move ipc failed (is war3 hooked?)"); return true; }
++            { reply = QStringLiteral("OK minimap move %1 %2").arg(mx).arg(my); return true; }
++        }
++        if (sub == QLatin1String("look")) {
++            AiUnitCommandPayload lookPayload{};
++            lookPayload.cmd = AI_UNIT_CMD_MINIMAP_LOOK;
++            const QString a1 = parts.size() > 2 ? parts[2].toLower() : QString();
++            if (a1 == QLatin1String("on") || a1 == QLatin1String("1")) lookPayload.target = 1;
++            else if (a1 == QLatin1String("off") || a1 == QLatin1String("0")) lookPayload.target = 0;
++            else lookPayload.target = 2;
++            if (!IpcManager::instance().sendIpcBufferMessage(
++                    MSG_TYPE_AI_UNIT_COMMAND, &lookPayload, sizeof(lookPayload)))
++                { reply = QStringLiteral("ERR minimap look ipc failed (is war3 hooked?)"); return true; }
++            { reply = QStringLiteral("OK minimap look target=%1 (result: logs/AiUnit.log)").arg(lookPayload.target); return true; }
++        }
++        if (sub != QLatin1String("ping"))
++            { reply = QStringLiteral("ERR usage: minimap ping <x> <y> [z] | minimap move <x> <y> | minimap look [on|off]"); return true; }
++        if (parts.size() < 4)
++            { reply = QStringLiteral("ERR usage: minimap ping <x> <y> [z]"); return true; }
++        bool okX = false, okY = false, okZ = true;
++        const float x = parts[2].toFloat(&okX);
++        const float y = parts[3].toFloat(&okY);
++        float z = 0.0f;
++        if (parts.size() >= 5)
++            z = parts[4].toFloat(&okZ);
++        if (!okX || !okY || !okZ)
++            { reply = QStringLiteral("ERR bad coords"); return true; }
++        if (!sendMinimapAllyPing(x, y, z))
++            { reply = QStringLiteral("ERR minimap ping ipc failed (is war3 hooked?)"); return true; }
++        { reply = QStringLiteral("OK minimap ping %1 %2 %3").arg(x).arg(y).arg(z); return true; }
++    }
++
++    const bool isPick = (head == QLatin1String("pick")
++                         || head == QLatin1String("/pick")
++                         || head == QLatin1String("-pick"));
++    if (isPick) {
++        if (parts.size() < 2)
++            { reply = QStringLiteral("ERR usage: pick <abbrev|index>"); return true; }
++        if (!pickHero(parts[1]))
++            { reply = QStringLiteral("ERR pick failed token=%1 (see heroes)").arg(parts[1]); return true; }
++        unsigned idx = 0;
++        resolveDotaHeroToken(parts[1].toUtf8().constData(), &idx);
++        {
++            reply = QStringLiteral("OK pick %1 #%2 %3")
++                .arg(parts[1].toLower())
++                .arg(idx)
++                .arg(QString::fromUtf8(dotaHeroZhNameByIndex(idx)));
++            return true;
++        }
++    }
++
++    const bool isShop = (head == QLatin1String("shop")
++                         || head == QLatin1String("/shop")
++                         || head == QLatin1String("-shop"));
++    if (isShop) {
++        if (parts.size() < 2)
++            { reply = QStringLiteral("ERR usage: shop <abbrev|1-12> (e.g. shop sentinel_str)"); return true; }
++        if (!selectShop(parts[1]))
++            { reply = QStringLiteral("ERR shop failed token=%1 (see taverns)").arg(parts[1]); return true; }
++        unsigned idx = 0;
++        resolveDotaTavernToken(parts[1].toUtf8().constData(), &idx);
++        {
++            reply = QStringLiteral("OK shop %1 #%2 %3")
++                .arg(parts[1].toLower())
++                .arg(idx)
++                .arg(QString::fromUtf8(dotaTavernZhNameByIndex(idx)));
++            return true;
++        }
++    }
++
++    const bool isRandom = (head == QLatin1String("random")
++                           || head == QLatin1String("/random")
++                           || head == QLatin1String("-random"));
++    if (isRandom) {
++        if (!pickRandom())
++            { reply = QStringLiteral("ERR random ipc failed"); return true; }
++        { reply = QStringLiteral("OK random"); return true; }
++    }
++
++#ifdef Q_OS_WIN
++    // ---- 窗口输入类调试命令（由 Launcher 进程向 War3 窗口投递，外部非管理员进程做不到）----
++    if (head == QLatin1String("focus")) {
++        {
++            reply = aiFocusWar3Window() ? QStringLiteral("OK focus")
++                                       : QStringLiteral("ERR focus: war3 window not found");
++            return true;
++        }
++    }
++    if (head == QLatin1String("key")) {
++        if (parts.size() < 2)
++            { reply = QStringLiteral("ERR usage: key <space|enter|esc|f1..f12|char|vk> [repeat]"); return true; }
++        const int vk = aiParseVirtualKey(parts[1]);
++        const int repeat = (parts.size() >= 3) ? qBound(1, parts[2].toInt(), 50) : 1;
++        if (vk <= 0)
++            { reply = QStringLiteral("ERR key: unknown key %1").arg(parts[1]); return true; }
++        for (int i = 0; i < repeat; ++i) {
++            if (!aiPostKeyToWar3(vk))
++                { reply = QStringLiteral("ERR key: war3 window not found"); return true; }
++        }
++        { reply = QStringLiteral("OK key %1 vk=%2 x%3").arg(parts[1]).arg(vk).arg(repeat); return true; }
++    }
++    if (head == QLatin1String("text") || head == QLatin1String("type")) {
++        const QString text = line.trimmed().mid(parts[0].length()).trimmed();
++        if (text.isEmpty())
++            { reply = QStringLiteral("ERR usage: text <string>"); return true; }
++        {
++            reply = aiPostTextToWar3(text) ? QStringLiteral("OK text %1").arg(text)
++                                          : QStringLiteral("ERR text: war3 window not found");
++            return true;
++        }
++    }
++    if (head == QLatin1String("click") || head == QLatin1String("rclick")) {
++        if (parts.size() < 3)
++            { reply = QStringLiteral("ERR usage: click|rclick <fx 0..1> <fy 0..1>"); return true; }
++        bool okX = false, okY = false;
++        const double fx = parts[1].toDouble(&okX);
++        const double fy = parts[2].toDouble(&okY);
++        if (!okX || !okY)
++            { reply = QStringLiteral("ERR click: bad coords"); return true; }
++        {
++            reply = aiPostClickToWar3(fx, fy, head == QLatin1String("rclick"))
++                    ? QStringLiteral("OK %1 %2 %3").arg(head).arg(fx).arg(fy)
++                    : QStringLiteral("ERR click: war3 window not found");
++            return true;
++        }
++    }
++    if (head == QLatin1String("killgame")) {
++        const bool ok = ProcessHelper::instance().forceTerminateAllProcesses(QStringLiteral("war3.exe"));
++        // 强杀时钩子 DLL 来不及发 MSG_TYPE_GAME_CLOSED / 主 Socket 关闭 IPC，
++        // Launcher 会一直停在「游戏中」，下一次 start 在 StartingGame 超时。
++        // 这里主动走与正常退出相同的统一清理（/leave + RoomManager/GameManager 重置，按局去重）。
++        if (ok) {
++            NetworkManager::instance().cleanupAfterGameExitOnce(QStringLiteral("RemoteControl killgame"));
++            if (isRunning())
++                stopAutomation();
++            DebugHelper::recordTreeLog(
++                LOG_TAG, QStringLiteral("💀 [AiControl] killgame：已结束 war3.exe 并执行对局退出清理"), 0, true);
++        }
++        { reply = ok ? QStringLiteral("OK killgame (cleanup done)") : QStringLiteral("ERR killgame failed"); return true; }
++    }
++#endif
++    if (head == QLatin1String("quit") || head == QLatin1String("exit")) {
++        // 先回包再退出，便于脚本化重启 Launcher（管理员进程外部无法结束）
++        QTimer::singleShot(300, qApp, []() { QCoreApplication::quit(); });
++        { reply = QStringLiteral("OK quit"); return true; }
++    }
++
++    // say <text>：向游戏内注入聊天。以 - 开头的按动作包(0x60)发送，地图触发器可收到（如 -time 12、-test 指令）
++    if (head == QLatin1String("say") || head == QLatin1String("chat")) {
++        const QString text = line.trimmed().mid(parts[0].length()).trimmed();
++        if (text.isEmpty())
++            { reply = QStringLiteral("ERR usage: say <text>"); return true; }
++        InGameChatPayload chatPayload{};
++        chatPayload.injectMode = text.startsWith(QLatin1Char('-'))
++                ? INGAME_CHAT_INJECT_ACTION : INGAME_CHAT_INJECT_GENERAL;
++        qstrncpy(chatPayload.message, text.toUtf8().constData(), sizeof(chatPayload.message) - 1);
++        if (!IpcManager::instance().sendIpcBufferMessage(
++                MSG_TYPE_INGAME_CHAT_TO_GAME, &chatPayload, sizeof(chatPayload)))
++            { reply = QStringLiteral("ERR say ipc failed (is war3 hooked?)"); return true; }
++        { reply = QStringLiteral("OK say %1").arg(text); return true; }
++    }
++
++    // launch：只启动 war3（带钩子，与登录页「启动游戏」同一链路），不建房、不载图；用于各版本启动冒烟测试
++    if (head == QLatin1String("launch") && parts.size() == 1) {
++        MainUIFunction::instance().launchGame(MainUIFunction::Login);
++        { reply = QStringLiteral("OK launch requested"); return true; }
++    }
++
++    // loadmap [path]：单机 -loadfile 载入本地地图（带钩子）；省略 path 用 OfflineMapPath
++    if (head == QLatin1String("loadmap") || head == QLatin1String("map")) {
++        QString mapArg = line.trimmed().mid(parts[0].length()).trimmed();
++        if (mapArg.isEmpty())
++            mapArg = m_offlineMapPath;
++        if (mapArg.isEmpty())
++            { reply = QStringLiteral("ERR usage: loadmap <path> (or set [AiControl] OfflineMapPath)"); return true; }
++        if (!MainUIFunction::instance().launchLocalMap(mapArg))
++            { reply = QStringLiteral("ERR loadmap invalid map: %1").arg(mapArg); return true; }
++        { reply = QStringLiteral("OK loadmap %1").arg(mapArg); return true; }
++    }
++
++    // login <user> <pass>：写入本次会话凭据（不写回 ini）；随后可 start
++    if (head == QLatin1String("login") || head == QLatin1String("creds")
++        || head == QLatin1String("credentials")) {
++        if (parts.size() < 3)
++            { reply = QStringLiteral("ERR usage: login <user> <pass>"); return true; }
++        const QString user = parts[1];
++        const QString pass = parts.mid(2).join(QLatin1Char(' '));
++        if (user.isEmpty() || pass.isEmpty())
++            { reply = QStringLiteral("ERR usage: login <user> <pass>"); return true; }
++        setSessionCredentials(user, pass);
++        { reply = QStringLiteral("OK login user=%1").arg(user); return true; }
++    }
++
++    // bindemail [email] [user]：测试账号绑定邮箱（默认 TestEmail / 当前登录用户）
++    if (head == QLatin1String("bindemail") || head == QLatin1String("email")
++        || head == QLatin1String("bindmail")) {
++        QString email;
++        QString user;
++        if (parts.size() >= 2 && parts[1].contains(QLatin1Char('@')))
++            email = parts[1];
++        else if (parts.size() >= 2)
++            user = parts[1];
++        if (parts.size() >= 3) {
++            if (email.isEmpty() && parts[2].contains(QLatin1Char('@')))
++                email = parts[2];
++            else if (user.isEmpty())
++                user = parts[2];
++        }
++        { reply = bindTestEmail(email, user, false); return true; }
++    }
++
++    // move [attack|patrol|move] <x> <y>：英雄点地移动（IPC → 0x11；不发聊天）
++    const bool isMove = (head == QLatin1String("move")
++                         || head == QLatin1String("/move")
++                         || head == QLatin1String("-move"));
++    if (isMove) {
++        uint32_t orderId = 0x000D0003u;
++        int coordAt = 1;
++        if (parts.size() >= 2) {
++            const QString mode = parts[1].toLower();
++            if (mode == QLatin1String("attack")) {
++                orderId = 0x000D000Fu;
++                coordAt = 2;
++            } else if (mode == QLatin1String("patrol")) {
++                orderId = 0x000D0016u;
++                coordAt = 2;
++            } else if (mode == QLatin1String("move")) {
++                orderId = 0x000D0012u;
++                coordAt = 2;
++            }
++        }
++        if (parts.size() < coordAt + 2)
++            { reply = QStringLiteral("ERR usage: move [attack|patrol|move] <x> <y>"); return true; }
++        bool okX = false, okY = false;
++        const float x = parts[coordAt].toFloat(&okX);
++        const float y = parts[coordAt + 1].toFloat(&okY);
++        if (!okX || !okY)
++            { reply = QStringLiteral("ERR bad coords"); return true; }
++        if (!moveUnit(x, y, orderId))
++            { reply = QStringLiteral("ERR move ipc failed (is war3 hooked?)"); return true; }
++        {
++            reply = QStringLiteral("OK move order=0x%1 %2 %3")
++                .arg(orderId, 8, 16, QLatin1Char('0')).arg(x).arg(y);
++            return true;
++        }
++    }
++    return false;
++}
++
++bool AiControlManager::handleRcAiUnitCommand(const QString &line, const QString &head, const QStringList &parts, QString &reply)
++{
++    // ---- AI 单位指令（MSG_TYPE_AI_UNIT_COMMAND；结果写 DLL 日志 logs\AiUnit.log）----
++    // attack <x> <y>            攻击移动（A 地板，走 UNIT_MOVE 0x11 + 0xD000F）
++    // attack nearest|enemy [r]  攻击最近的敌方小兵（普通攻击）
++    // attack ally [r]           攻击最近的友方小兵（普通攻击，不等血量）
++    // attack 0x<句柄>            攻击指定单位（句柄见 units 输出）
++    // attack stop               stop，并取消补刀例程
++    // lasthit|deny [伤害] [超时秒] [范围] [前摇秒] [弹道速度]   只打最后一下
++    // units [半径]              输出英雄周围单位
++    const QString bare = head.startsWith(QLatin1Char('/')) || head.startsWith(QLatin1Char('-'))
++            ? head.mid(1) : head;
++    const bool isHeroItemsCmd = (bare == QLatin1String("bag"))
++        || (head == QLatin1String("-items") || head == QLatin1String("/items"))
++        || (head == QLatin1String("items") && parts.size() >= 2
++            && (parts[1].compare(QLatin1String("bag"), Qt::CaseInsensitive) == 0
++                || parts[1].compare(QLatin1String("inv"), Qt::CaseInsensitive) == 0
++                || parts[1].compare(QLatin1String("hero"), Qt::CaseInsensitive) == 0));
++    if (bare == QLatin1String("attack") || bare == QLatin1String("lasthit")
++        || bare == QLatin1String("deny") || bare == QLatin1String("units")
++        || bare == QLatin1String("stop") || bare == QLatin1String("hold")
++        || bare == QLatin1String("lock")
++        || bare == QLatin1String("killable") || bare == QLatin1String("safe")
++        || bare == QLatin1String("unsafe") || bare == QLatin1String("humanmode")
++        || bare == QLatin1String("push") || bare == QLatin1String("back")
++        || bare == QLatin1String("aggro")
++        || bare == QLatin1String("learn") || bare == QLatin1String("skill")
++        || bare == QLatin1String("cast") || bare == QLatin1String("autolearn")
++        || bare == QLatin1String("skills") || bare == QLatin1String("lhparam")
++        || bare == QLatin1String("tactic") || bare == QLatin1String("tac")
++        || bare == QLatin1String("tree") || bare == QLatin1String("trees")
++        || bare == QLatin1String("eattree") || bare == QLatin1String("tango")
++        || bare == QLatin1String("cuttree") || bare == QLatin1String("quell")
++        || bare == QLatin1String("chop")
++        || isHeroItemsCmd
++        || bare == QLatin1String("use") || bare == QLatin1String("item")
++        || bare == QLatin1String("inv")) {
++        AiUnitCommandPayload unitPayload{};
++        auto numAt = [&](int i) -> float {
++            return (parts.size() > i) ? parts[i].toFloat() : 0.0f;
++        };
++        // 填充查树参数：[all|dead] [半径] 或 [半径]
++        auto fillTreeDump = [&](int startIdx) {
++            unitPayload.cmd = AI_UNIT_CMD_DUMP_TREES;
++            const QString a1 = parts.size() > startIdx ? parts[startIdx].toLower() : QString();
++            if (a1 == QLatin1String("all")) {
++                unitPayload.target = 2;
++                unitPayload.p3 = numAt(startIdx + 1);
++            } else if (a1 == QLatin1String("dead")) {
++                unitPayload.target = 1;
++                unitPayload.p3 = numAt(startIdx + 1);
++            } else {
++                unitPayload.target = 0;
++                unitPayload.p3 = numAt(startIdx);
++            }
++        };
++        // 填充吃树/砍树参数：[x y [半径] | 0x<obj1>[:0x<obj2>] | 半径] [fallback]
++        auto fillTreeAction = [&](bool isCut, int startIdx, const QString &cmdLabel) -> QString {
++            unitPayload.cmd = isCut ? AI_UNIT_CMD_CUT_TREE : AI_UNIT_CMD_EAT_TREE;
++            bool allowFallback = false;
++            QStringList args;
++            for (int i = startIdx; i < parts.size(); ++i) {
++                if (isCut && parts[i].compare(QLatin1String("fallback"), Qt::CaseInsensitive) == 0) {
++                    allowFallback = true;
++                } else {
++                    args << parts[i];
++                }
++            }
++            if (args.isEmpty()) {
++                unitPayload.target = AI_TREE_SELECT_NEAREST;
++                if (allowFallback) unitPayload.p1 = 1.0f;
++            } else if (args[0].startsWith(QLatin1String("0x"), Qt::CaseInsensitive)) {
++                unitPayload.target = AI_TREE_SELECT_BY_OBJID;
++                const QStringList idParts = args[0].split(QLatin1Char(':'));
++                bool ok1 = false;
++                unitPayload.aux = idParts[0].mid(2).toUInt(&ok1, 16);
++                if (!ok1 || (unitPayload.aux == 0 && idParts[0].mid(2) != QLatin1String("0")))
++                    return QStringLiteral("ERR %1 bad tree obj1 %2").arg(cmdLabel, args[0]);
++                if (idParts.size() >= 2) {
++                    QString hex2 = idParts[1];
++                    if (hex2.startsWith(QLatin1String("0x"), Qt::CaseInsensitive)) hex2 = hex2.mid(2);
++                    bool ok2 = false;
++                    const quint32 obj2 = hex2.toUInt(&ok2, 16);
++                    if (!ok2) return QStringLiteral("ERR %1 bad tree obj2 %2").arg(cmdLabel, idParts[1]);
++                    unitPayload.p1 = 1.0f;
++                    memcpy(&unitPayload.p2, &obj2, sizeof(obj2));
++                    if (allowFallback) unitPayload.x = 1.0f;
++                } else if (allowFallback) {
++                    unitPayload.p2 = 1.0f;
++                }
++            } else if (args.size() >= 2) {
++                bool okX = false, okY = false;
++                const float tx = args[0].toFloat(&okX);
++                const float ty = args[1].toFloat(&okY);
++                if (!okX || !okY)
++                    return QStringLiteral("ERR usage: %1 [x y [r] | 0x<obj1> | radius]%2")
++                        .arg(cmdLabel, isCut ? QStringLiteral(" [fallback]") : QString());
++                unitPayload.target = AI_TREE_SELECT_NEAR_POINT;
++                unitPayload.x = tx;
++                unitPayload.y = ty;
++                if (args.size() >= 3) {
++                    bool okR = false;
++                    const float r = args[2].toFloat(&okR);
++                    if (!okR) return QStringLiteral("ERR %1 bad radius %2").arg(cmdLabel, args[2]);
++                    unitPayload.p3 = r;
++                }
++                if (allowFallback) unitPayload.p1 = 1.0f;
++            } else {
++                bool okR = false;
++                const float r = args[0].toFloat(&okR);
++                if (!okR || r <= 0.0f)
++                    return QStringLiteral("ERR usage: %1 [x y [r] | 0x<obj1> | radius]%2")
++                        .arg(cmdLabel, isCut ? QStringLiteral(" [fallback]") : QString());
++                unitPayload.target = AI_TREE_SELECT_NEAREST;
++                unitPayload.p3 = r;
++                if (allowFallback) unitPayload.p1 = 1.0f;
++            }
++            return QString();
++        };
++        // 技能 token：1..4 / q w e r（槽位别名）/ attr|stats / ult / 4 字符 FourCC（首字符在高字节）
++        auto skillToken = [](const QString &raw, quint32 *out) -> bool {
++            const QString t = raw.trimmed();
++            const QString low = t.toLower();
++            if (low.size() == 1 && low[0] >= QLatin1Char('1') && low[0] <= QLatin1Char('5')) {
++                *out = static_cast<quint32>(low[0].unicode() - '0');
++                return true;
++            }
++            const int q = QStringLiteral("qwer").indexOf(low);
++            if (low.size() == 1 && q >= 0) { *out = static_cast<quint32>(q + 1); return true; }
++            if (low == QLatin1String("attr") || low == QLatin1String("stats") || low == QLatin1String("stat")
++                || low == QLatin1String("attribute") || low == QLatin1String("u")) { *out = 5; return true; }
++            if (low == QLatin1String("ult") || low == QLatin1String("ulti")) { *out = 4; return true; }
++            const QByteArray b = t.toLatin1();
++            if (b.size() == 4) {
++                *out = (quint32(quint8(b[0])) << 24) | (quint32(quint8(b[1])) << 16)
++                     | (quint32(quint8(b[2])) << 8) | quint32(quint8(b[3]));
++                return true;
++            }
++            return false;
++        };
++        // 把 QStringList 从 startIdx 起转为 argv 调 shared 解析器，避免多处重复写规则
++        auto parseTail = [&](int startIdx,
++                             bool (*helper)(int, const char *const *, AiUnitCommandPayload *, const char **)) -> QString {
++            std::vector<QByteArray> bufs;
++            std::vector<const char *> ptrs;
++            for (int i = startIdx; i < parts.size(); ++i) {
++                bufs.push_back(parts[i].toUtf8());
++            }
++            for (const QByteArray &b : bufs) ptrs.push_back(b.constData());
++            const char *hint = nullptr;
++            if (!helper(static_cast<int>(ptrs.size()),
++                        ptrs.empty() ? nullptr : ptrs.data(),
++                        &unitPayload, &hint)) {
++                { reply = QStringLiteral("ERR usage: %1").arg(QLatin1String(hint ? hint : "invalid args")); return true; }
++            }
++            { reply = QString(); return true; }
++        };
++        if (bare == QLatin1String("tactic") || bare == QLatin1String("tac")) {
++            // tactic list | status | stop | on|off <技巧|分类|all> | run <技巧> [p1 p2 p3]
++            unitPayload.cmd = AI_UNIT_CMD_TACTIC;
++            const QString sub = parts.size() > 1 ? parts[1].toLower() : QStringLiteral("list");
++            if (sub == QLatin1String("list")) unitPayload.target = AI_TACTIC_SUB_LIST;
++            else if (sub == QLatin1String("status")) unitPayload.target = AI_TACTIC_SUB_STATUS;
++            else if (sub == QLatin1String("stop")) unitPayload.target = AI_TACTIC_SUB_STOP;
++            else if (sub == QLatin1String("on") || sub == QLatin1String("off") || sub == QLatin1String("run")) {
++                unitPayload.target = (sub == QLatin1String("on")) ? AI_TACTIC_SUB_ON
++                                     : (sub == QLatin1String("off") ? AI_TACTIC_SUB_OFF : AI_TACTIC_SUB_RUN);
++                if (parts.size() < 3)
++                    { reply = QStringLiteral("ERR usage: tactic %1 <tactic|category|all>").arg(sub); return true; }
++                const QByteArray name = parts[2].toLower().toLatin1();
++                if (name == "all" && sub != QLatin1String("run")) {
++                    unitPayload.aux = 0xFFFF;
++                } else if (const AiTacticInfo *t = findAiTacticByKey(name.constData())) {
++                    unitPayload.aux = t->id;
++                    if (sub != QLatin1String("off") && t->state == AI_TACTIC_CATALOG)
++                        {
++                            reply = QStringLiteral("ERR tactic %1 is catalog-only (missing engine capability, see dota-ai-tactics-library.md)")
++                                .arg(parts[2]);
++                            return true;
++                        }
++                } else if (sub != QLatin1String("run") && findAiTacticCategory(name.constData()) >= 0) {
++                    unitPayload.aux = 0x8000u | static_cast<quint32>(findAiTacticCategory(name.constData()));
++                } else {
++                    QStringList keys;
++                    for (const AiTacticInfo &t : kAiTactics) keys << QString::fromLatin1(t.key);
++                    {
++                        reply = QStringLiteral("ERR unknown tactic %1 (tactics: %2; categories: farm kill escape lasthit ward push teamfight learn roshan defense deception)")
++                            .arg(parts[2], keys.join(QLatin1Char(' ')));
++                        return true;
++                    }
++                }
++                unitPayload.p1 = numAt(3);
++                unitPayload.p2 = numAt(4);
++                unitPayload.p3 = numAt(5);
++            } else {
++                { reply = QStringLiteral("ERR usage: tactic list|status|stop|on <x>|off <x>|run <x> [p1 p2 p3]"); return true; }
++            }
++        } else if (bare == QLatin1String("learn") || bare == QLatin1String("skill")) {
++            // learn <技能> [nosubmenu]
++            unitPayload.cmd = AI_UNIT_CMD_LEARN;
++            if (parts.size() < 2 || !skillToken(parts[1], &unitPayload.target))
++                { reply = QStringLiteral("ERR usage: learn <1..4|q|w|e|r|attr|FourCC> [nosubmenu]"); return true; }
++            unitPayload.p1 = (parts.size() > 2 && parts[2].toLower() == QLatin1String("nosubmenu")) ? 1.0f : 0.0f;
++        } else if (bare == QLatin1String("cast")) {
++            // cast <技能> [x y | enemy | creep | ally | self | none | 0x<句柄>]
++            unitPayload.cmd = AI_UNIT_CMD_CAST;
++            if (parts.size() < 2 || !skillToken(parts[1], &unitPayload.target))
++                { reply = QStringLiteral("ERR usage: cast <1..4|q|w|e|r|FourCC> [x y|enemy|creep|ally|self|none|0x<handle>]"); return true; }
++            unitPayload.p1 = AI_CAST_TARGET_AUTO;
++            if (parts.size() > 2) {
++                const QString a2 = parts[2].toLower();
++                bool okX = false, okY = false;
++                const float cx = parts[2].toFloat(&okX);
++                const float cy = parts.size() > 3 ? parts[3].toFloat(&okY) : 0.0f;
++                if (a2 == QLatin1String("enemy") || a2 == QLatin1String("hero")) unitPayload.p1 = AI_CAST_TARGET_ENEMY_HERO;
++                else if (a2 == QLatin1String("creep")) unitPayload.p1 = AI_CAST_TARGET_ENEMY_CREEP;
++                else if (a2 == QLatin1String("ally")) unitPayload.p1 = AI_CAST_TARGET_ALLY_CREEP;
++                else if (a2 == QLatin1String("self") || a2 == QLatin1String("me")) unitPayload.p1 = AI_CAST_TARGET_SELF;
++                else if (a2 == QLatin1String("none")) unitPayload.p1 = AI_CAST_TARGET_NONE;
++                else if (a2.startsWith(QLatin1String("0x"))) {
++                    bool okH = false;
++                    unitPayload.aux = a2.mid(2).toUInt(&okH, 16);
++                    if (!okH || unitPayload.aux == 0) { reply = QStringLiteral("ERR cast bad handle %1").arg(parts[2]); return true; }
++                    unitPayload.p1 = AI_CAST_TARGET_HANDLE;
++                } else if (okX && okY) {
++                    unitPayload.p1 = AI_CAST_TARGET_POINT;
++                    unitPayload.x = cx;
++                    unitPayload.y = cy;
++                } else {
++                    { reply = QStringLiteral("ERR cast bad target %1").arg(parts[2]); return true; }
++                }
++            }
++        } else if (bare == QLatin1String("autolearn")) {
++            // autolearn [on|off] [优先级 1234]
++            unitPayload.cmd = AI_UNIT_CMD_AUTO_LEARN;
++            int idx = 1;
++            const QString a1 = parts.size() > 1 ? parts[1].toLower() : QString();
++            if (a1 == QLatin1String("on") || a1 == QLatin1String("1")) { unitPayload.target = 1; idx = 2; }
++            else if (a1 == QLatin1String("off") || a1 == QLatin1String("0")) { unitPayload.target = 0; idx = 2; }
++            else unitPayload.target = (a1.size() > 1 && a1[0].isDigit()) ? 1 : 2;
++            unitPayload.p1 = numAt(idx);
++        } else if (bare == QLatin1String("skills")) {
++            unitPayload.cmd = AI_UNIT_CMD_SKILLS;
++        } else if (bare == QLatin1String("lhparam")) {
++            // lhparam [名称 值]：不带参数只输出当前参数
++            static const QHash<QString, quint32> kKeys = {
++                { QStringLiteral("reaction"), AI_HUMAN_PARAM_REACTION_MS },
++                { QStringLiteral("sigma"), AI_HUMAN_PARAM_REACTION_SIGMA },
++                { QStringLiteral("stop"), AI_HUMAN_PARAM_STOP_INTERVAL_MS },
++                { QStringLiteral("stopjitter"), AI_HUMAN_PARAM_STOP_JITTER_MS },
++                { QStringLiteral("feint"), AI_HUMAN_PARAM_FEINT_MS },
++                { QStringLiteral("feintrate"), AI_HUMAN_PARAM_FEINT_RATE },
++                { QStringLiteral("strafe"), AI_HUMAN_PARAM_STRAFE_MS },
++                { QStringLiteral("strafeamp"), AI_HUMAN_PARAM_STRAFE_AMP },
++                { QStringLiteral("miss"), AI_HUMAN_PARAM_MISS_RATE },
++                { QStringLiteral("apm"), AI_HUMAN_PARAM_APM },
++                { QStringLiteral("jitter"), AI_HUMAN_PARAM_CLICK_JITTER },
++                { QStringLiteral("idle"), AI_HUMAN_PARAM_IDLE_RATE },
++                { QStringLiteral("human"), AI_HUMAN_PARAM_ENABLED },
++                { QStringLiteral("enabled"), AI_HUMAN_PARAM_ENABLED },
++            };
++            unitPayload.cmd = AI_UNIT_CMD_HUMAN_PARAM;
++            if (parts.size() > 1) {
++                const QString key = parts[1].toLower();
++                if (!kKeys.contains(key))
++                    { reply = QStringLiteral("ERR lhparam keys: reaction sigma stop stopjitter feint feintrate strafe strafeamp miss apm jitter idle human"); return true; }
++                unitPayload.target = kKeys.value(key);
++                float v = numAt(2);
++                const bool isRate = unitPayload.target == AI_HUMAN_PARAM_FEINT_RATE
++                                    || unitPayload.target == AI_HUMAN_PARAM_MISS_RATE
++                                    || unitPayload.target == AI_HUMAN_PARAM_IDLE_RATE;
++                if (isRate && v > 1.0f) v /= 100.0f;   // 允许写百分数
++                if (key == QLatin1String("human") || key == QLatin1String("enabled")) {
++                    const QString a2 = parts.size() > 2 ? parts[2].toLower() : QString();
++                    v = (a2 == QLatin1String("off") || a2 == QLatin1String("0")) ? 0.0f : 1.0f;
++                }
++                unitPayload.p1 = v;
++            }
++        } else if (bare == QLatin1String("attack")) {
++            if (parts.size() < 2)
++                { reply = QStringLiteral("ERR usage: attack <x> <y> | nearest [r] | ally [r] | 0x<handle> | stop"); return true; }
++            const QString a1 = parts[1].toLower();
++            if (a1 == QLatin1String("stop")) {
++                unitPayload.cmd = AI_UNIT_CMD_STOP;
++            } else if (a1 == QLatin1String("nearest") || a1 == QLatin1String("enemy")) {
++                unitPayload.cmd = AI_UNIT_CMD_ATTACK_NEAREST;
++                unitPayload.target = 0;
++                unitPayload.p3 = numAt(2);
++            } else if (a1 == QLatin1String("ally")) {
++                unitPayload.cmd = AI_UNIT_CMD_ATTACK_NEAREST;
++                unitPayload.target = 1;
++                unitPayload.p3 = numAt(2);
++            } else if (a1.startsWith(QLatin1String("0x"))) {
++                bool okHandle = false;
++                unitPayload.cmd = AI_UNIT_CMD_ATTACK_TARGET;
++                unitPayload.target = a1.mid(2).toUInt(&okHandle, 16);
++                if (!okHandle || unitPayload.target == 0)
++                    { reply = QStringLiteral("ERR attack bad handle %1").arg(parts[1]); return true; }
++            } else {
++                if (parts.size() < 3)
++                    { reply = QStringLiteral("ERR usage: attack <x> <y>"); return true; }
++                bool okX = false, okY = false;
++                const float ax = parts[1].toFloat(&okX);
++                const float ay = parts[2].toFloat(&okY);
++                if (!okX || !okY)
++                    { reply = QStringLiteral("ERR bad coords"); return true; }
++                if (!moveUnit(ax, ay, 0x000D000Fu))
++                    { reply = QStringLiteral("ERR attack-move ipc failed (is war3 hooked?)"); return true; }
++                { reply = QStringLiteral("OK attack-move sent %1 %2").arg(ax).arg(ay); return true; }
++            }
++        } else if (bare == QLatin1String("units")) {
++            unitPayload.cmd = AI_UNIT_CMD_DUMP_UNITS;
++            unitPayload.p3 = numAt(1);
++        } else if (bare == QLatin1String("tree")) {
++            // tree cut|eat|share|give|list [参数]
++            if (parts.size() < 2)
++                { reply = QStringLiteral("ERR usage: tree cut|eat|share|give|list [x y [r] | 0x<obj1> | radius | ally | 0x<handle>] [fallback]"); return true; }
++            const QString sub = parts[1].toLower();
++            if (sub == QLatin1String("cut") || sub == QLatin1String("chop") || sub == QLatin1String("quell")) {
++                const QString err = fillTreeAction(true, 2, QStringLiteral("tree cut"));
++                if (!err.isEmpty()) { reply = err; return true; }
++            } else if (sub == QLatin1String("eat") || sub == QLatin1String("tango")) {
++                const QString err = fillTreeAction(false, 2, QStringLiteral("tree eat"));
++                if (!err.isEmpty()) { reply = err; return true; }
++            } else if (sub == QLatin1String("share")) {
++                const QString err = parseTail(2, dotaFillTreeSharePayload);
++                if (!err.isEmpty()) { reply = err; return true; }
++            } else if (sub == QLatin1String("give")) {
++                const QString err = parseTail(2, dotaFillTreeGivePayload);
++                if (!err.isEmpty()) { reply = err; return true; }
++            } else if (sub == QLatin1String("list") || sub == QLatin1String("scan") || sub == QLatin1String("dump")) {
++                fillTreeDump(2);
++            } else {
++                { reply = QStringLiteral("ERR usage: tree cut|eat|share|give|list [x y [r] | 0x<obj1> | radius | ally | 0x<handle>] [fallback]"); return true; }
++            }
++        } else if (bare == QLatin1String("trees")) {
++            // trees [半径 | all [半径] | dead [半径]]
++            fillTreeDump(1);
++        } else if (bare == QLatin1String("eattree") || bare == QLatin1String("tango")
++                   || bare == QLatin1String("cuttree") || bare == QLatin1String("quell")
++                   || bare == QLatin1String("chop")) {
++            // eattree|tango|cuttree|quell|chop [x y [半径] | 0x<obj1>[:0x<obj2>] | 半径] [fallback]
++            const bool isCut = (bare == QLatin1String("cuttree")
++                                || bare == QLatin1String("quell")
++                                || bare == QLatin1String("chop"));
++            const QString err = fillTreeAction(isCut, 1, bare);
++            if (!err.isEmpty()) { reply = err; return true; }
++        } else if (isHeroItemsCmd) {
++            unitPayload.cmd = AI_UNIT_CMD_ITEMS;
++        } else if (bare == QLatin1String("use") || bare == QLatin1String("item")) {
++            const QString err = parseTail(1, dotaFillUseItemPayload);
++            if (!err.isEmpty()) { reply = err; return true; }
++        } else if (bare == QLatin1String("inv")) {
++            const QString err = parseTail(1, dotaFillInvPayload);
++            if (!err.isEmpty()) { reply = err; return true; }
++        } else if (bare == QLatin1String("stop")) {
++            unitPayload.cmd = AI_UNIT_CMD_STOP;
++        } else if (bare == QLatin1String("hold")) {
++            unitPayload.cmd = AI_UNIT_CMD_HOLD;
++        } else if (bare == QLatin1String("lock")) {
++            // lock [on|off|state|status]：镜头锁定本地英雄；不带参数为切换，state/status 为查询状态
++            unitPayload.cmd = AI_UNIT_CMD_CAMERA_LOCK;
++            const QString a1 = parts.size() > 1 ? parts[1].toLower() : QString();
++            if (a1 == QLatin1String("on") || a1 == QLatin1String("1")) unitPayload.target = 1;
++            else if (a1 == QLatin1String("off") || a1 == QLatin1String("0")) unitPayload.target = 0;
++            else if (a1 == QLatin1String("state") || a1 == QLatin1String("status") ||
++                     a1 == QLatin1String("info") || a1 == QLatin1String("?")) unitPayload.target = 3;
++            else unitPayload.target = 2;
++        } else if (bare == QLatin1String("killable")) {
++            unitPayload.cmd = AI_UNIT_CMD_KILLABLE;
++            unitPayload.p1 = numAt(1);   // 伤害
++            unitPayload.p3 = numAt(2);   // 半径
++        } else if (bare == QLatin1String("safe")) {
++            unitPayload.cmd = AI_UNIT_CMD_SAFE;
++            unitPayload.p1 = numAt(1);   // 威胁半径
++            unitPayload.p2 = numAt(2);   // 撤退距离
++        } else if (bare == QLatin1String("unsafe")) {
++            // unsafe [on|off|now] [阈值] [撤退距离]
++            unitPayload.cmd = AI_UNIT_CMD_UNSAFE;
++            const QString a1 = parts.size() > 1 ? parts[1].toLower() : QString();
++            if (a1 == QLatin1String("on") || a1 == QLatin1String("1")) {
++                unitPayload.target = 1;
++                unitPayload.p1 = numAt(2);
++                unitPayload.p2 = numAt(3);
++            } else if (a1 == QLatin1String("off") || a1 == QLatin1String("0")) {
++                unitPayload.target = 0;
++            } else if (a1 == QLatin1String("now")) {
++                unitPayload.target = 3;
++                unitPayload.p1 = numAt(2);
++                unitPayload.p2 = numAt(3);
++            } else {
++                unitPayload.target = 2;
++                unitPayload.p1 = numAt(1);
++                unitPayload.p2 = numAt(2);
++            }
++        } else if (bare == QLatin1String("humanmode")) {
++            // humanmode [hold|scancel|strafe|hybrid|random]
++            unitPayload.cmd = AI_UNIT_CMD_HUMAN_MODE;
++            const QString a1 = parts.size() > 1 ? parts[1].toLower() : QString();
++            if (a1 == QLatin1String("hold") || a1 == QLatin1String("0")) unitPayload.target = 0;
++            else if (a1 == QLatin1String("scancel") || a1 == QLatin1String("1")) unitPayload.target = 1;
++            else if (a1 == QLatin1String("strafe") || a1 == QLatin1String("2")) unitPayload.target = 2;
++            else if (a1 == QLatin1String("random") || a1 == QLatin1String("4")) unitPayload.target = 4;
++            else unitPayload.target = 3;
++        } else if (bare == QLatin1String("push")) {
++            unitPayload.cmd = AI_UNIT_CMD_PUSH;
++            const QString a1 = parts.size() > 1 ? parts[1].toLower() : QString();
++            if (a1 == QLatin1String("on") || a1 == QLatin1String("1")) unitPayload.target = 1;
++            else if (a1 == QLatin1String("off") || a1 == QLatin1String("0")) unitPayload.target = 0;
++            else unitPayload.target = 2;
++        } else if (bare == QLatin1String("back")) {
++            unitPayload.cmd = AI_UNIT_CMD_BACK;
++            const QString a1 = parts.size() > 1 ? parts[1].toLower() : QString();
++            if (a1 == QLatin1String("on") || a1 == QLatin1String("1")) unitPayload.target = 1;
++            else if (a1 == QLatin1String("off") || a1 == QLatin1String("0")) unitPayload.target = 0;
++            else if (a1 == QLatin1String("now")) unitPayload.target = 3;
++            else unitPayload.target = 2;
++        } else if (bare == QLatin1String("aggro")) {
++            unitPayload.cmd = AI_UNIT_CMD_AGGRO;
++            const QString a1 = parts.size() > 1 ? parts[1].toLower() : QString();
++            if (a1 == QLatin1String("draw") || a1 == QLatin1String("pull")) unitPayload.target = 1;
++            else if (a1 == QLatin1String("drop") || a1 == QLatin1String("reset")) unitPayload.target = 2;
++            else { reply = QStringLiteral("ERR usage: aggro draw | aggro drop"); return true; }
++        } else {
++            unitPayload.cmd = (bare == QLatin1String("deny")) ? AI_UNIT_CMD_DENY : AI_UNIT_CMD_LASTHIT;
++            unitPayload.p1 = numAt(1);   // 伤害
++            unitPayload.p2 = numAt(2);   // 超时秒
++            unitPayload.p3 = numAt(3);   // 范围
++            unitPayload.x = numAt(4);    // 前摇秒
++            unitPayload.y = numAt(5);    // 弹道速度
++            // 可选：[攻击距离] [移动速度]，打包进 target（低 16 位 / 高 16 位），0 = 用 DLL 默认值
++            {
++                const quint32 atkRange = static_cast<quint32>(qBound(0.0f, numAt(6), 65535.0f));
++                const quint32 moveSpeed = static_cast<quint32>(qBound(0.0f, numAt(7), 65535.0f));
++                unitPayload.target = (moveSpeed << 16) | atkRange;
++            }
++        }
++        DebugHelper::recordTreeLog(
++            LOG_TAG,
++            QStringLiteral("🎯 [AiControl] AI_UNIT_COMMAND %1 cmd=%2").arg(line.trimmed()).arg(unitPayload.cmd),
++            0, true);
++        if (!IpcManager::instance().sendIpcBufferMessage(
++                MSG_TYPE_AI_UNIT_COMMAND, &unitPayload, sizeof(unitPayload)))
++            { reply = QStringLiteral("ERR %1 ipc failed (is war3 hooked?)").arg(bare); return true; }
++        // 只表示已转交 DLL；执行结果看 logs\AiUnit.log
++        { reply = QStringLiteral("OK %1 sent cmd=%2 (result: logs/AiUnit.log)").arg(bare).arg(unitPayload.cmd); return true; }
++    }
++
++    // aichat|showchat on|off：游戏内 -move 等是否回显到聊天（默认 off）
++    return false;
++}
++
++bool AiControlManager::handleRcCatalogAndBuy(const QString &line, const QString &head, const QStringList &parts, QString &reply)
++{
++    if (head == QLatin1String("aichat") || head == QLatin1String("showchat")) {
++        if (parts.size() < 2)
++            { reply = QStringLiteral("ERR usage: aichat on|off (default off; move spam guard)"); return true; }
++        const QString v = parts[1].toLower();
++        const bool on = (v == QLatin1String("on") || v == QLatin1String("1")
++                         || v == QLatin1String("true") || v == QLatin1String("yes"));
++        const bool off = (v == QLatin1String("off") || v == QLatin1String("0")
++                          || v == QLatin1String("false") || v == QLatin1String("no"));
++        if (!on && !off)
++            { reply = QStringLiteral("ERR usage: aichat on|off"); return true; }
++        m_showAiCommandChat = on;
++        if (!setAiCommandShowChat(on))
++            {
++                reply = QStringLiteral("ERR aichat ipc failed (is war3 hooked?) local=%1")
++                    .arg(on ? QStringLiteral("on") : QStringLiteral("off"));
++                return true;
++            }
++        { reply = QStringLiteral("OK aichat %1").arg(on ? QStringLiteral("on") : QStringLiteral("off")); return true; }
++    }
++
++    // buy <缩写|序号|FourCC> [商店实例]：在物品商店购买（DLL 选中商店 → 0x10 单位码 → 恢复选中）
++    const bool isBuy = (head == QLatin1String("buy")
++                        || head == QLatin1String("/buy")
++                        || head == QLatin1String("-buy"));
++    if (isBuy) {
++        if (parts.size() < 2)
++            { reply = QStringLiteral("ERR usage: buy <abbrev|index|fourcc> [shopInstance] (see items)"); return true; }
++        unsigned itemIndex = 0;
++        if (!resolveDotaItemToken(parts[1].toUtf8().constData(), &itemIndex))
++            { reply = QStringLiteral("ERR buy unknown item token=%1 (see items)").arg(parts[1]); return true; }
++        const DotaItemEntry *item = dotaItemByIndex(itemIndex);
++        // 货架标价为 0 的是无卷轴合成条目（如动力鞋）：实测直接购买无效，需逐件购买配件后自动合成
++        if (item->gold == 0)
++            {
++                reply = QStringLiteral("ERR buy %1 #%2 %3 is a no-recipe combine (shelf gold=0): buy its components instead")
++                    .arg(QString::fromLatin1(item->abbrev))
++                    .arg(itemIndex)
++                    .arg(QString::fromUtf8(item->zhName));
++                return true;
++            }
++        ItemBuyPayload buyPayload{};
++        buyPayload.itemIndex = itemIndex;
++        buyPayload.shopInstance = (parts.size() >= 3) ? parts[2].toUInt() : 0;
++        DebugHelper::recordTreeLog(
++            LOG_TAG,
++            QStringLiteral("🛒 [AiControl] buy %1 → #%2 %3 (%4) 实例:%5")
++                .arg(parts[1].toLower())
++                .arg(itemIndex)
++                .arg(QString::fromUtf8(item->zhName), QString::fromLatin1(item->soldUnitId))
++                .arg(buyPayload.shopInstance),
++            0, true);
++        if (!IpcManager::instance().sendIpcBufferMessage(
++                MSG_TYPE_ITEM_BUY, &buyPayload, sizeof(buyPayload)))
++            { reply = QStringLiteral("ERR buy ipc failed (is war3 hooked?)"); return true; }
++        // 这里只表示已转交 DLL；是否真的买到要看物品格/金钱（DLL 日志 Heropick3.log）
++        {
++            reply = QStringLiteral("OK buy sent %1 #%2 %3 %4 gold=%5")
++                .arg(QString::fromLatin1(item->abbrev))
++                .arg(itemIndex)
++                .arg(QString::fromLatin1(item->soldUnitId), QString::fromUtf8(item->zhName))
++                .arg(item->gold);
++            return true;
++        }
++    }
++    if (head == QLatin1String("items") || head == QLatin1String("itemlist")
++        || head == QLatin1String("buylist")) {
++        QStringList out;
++        for (unsigned i = 0; i < kDotaItemCount; ++i) {
++            const DotaItemEntry &it = kDotaItems[i];
++            const DotaItemShopEntry *shop = dotaItemShopByIndex(it.shops[0]);
++            out << QStringLiteral("%1=%2:%3:%4:%5")
++                       .arg(QString::fromLatin1(it.abbrev), QString::fromLatin1(it.soldUnitId),
++                            QString::fromUtf8(it.zhName))
++                       .arg(it.gold)
++                       .arg(shop ? QString::fromLatin1(shop->abbrev) : QStringLiteral("?"));
++        }
++        { reply = QStringLiteral("OK items ") + out.join(QLatin1Char(' ')); return true; }
++    }
++
++    if (head == QLatin1String("heroes") || head == QLatin1String("picklist")
++        || head == QLatin1String("herolist")) {
++        { reply = QStringLiteral("OK heroes ") + heroAbbrevList(0); return true; }
++    }
++    if (head == QLatin1String("taverns") || head == QLatin1String("shops")
++        || head == QLatin1String("shoplist")) {
++        { reply = QStringLiteral("OK taverns ") + tavernAbbrevList(0); return true; }
++    }
++    return false;
++}
++
++bool AiControlManager::handleRcRoomAndAutomation(const QString &line, const QString &cmd, QString &reply)
++{
++    // start hold：登录 + 建房后停在房间里，不发 /start（之后可 swap 换阵营，再 startgame 开局）
++    if (cmd == QLatin1String("start hold") || cmd == QLatin1String("start nostart")
++        || cmd == QLatin1String("hostonly")) {
++        if (isRunning())
++            { reply = QStringLiteral("ERR busy ") + statusLine(); return true; }
++        m_runPolicy.holdInRoomOnce = true;
++        startAutomation();
++        { reply = QStringLiteral("OK started (hold in room) ") + statusLine(); return true; }
++    }
++    if (cmd == QLatin1String("start") || cmd == QLatin1String("run")
++        || cmd == QLatin1String("autostart")) {
++        if (isRunning())
++            { reply = QStringLiteral("ERR busy ") + statusLine(); return true; }
++        m_runPolicy.holdInRoomOnce = false;
++        startAutomation();
++        { reply = QStringLiteral("OK started ") + statusLine(); return true; }
++    }
++    // swap <a> <b>：在房间里交换两个槽位（War3Bot 房间指令 /swap，可用来换近卫 / 天灾）
++    if (cmd.startsWith(QLatin1String("swap "))) {
++        const QStringList sp = cmd.split(QLatin1Char(' '), Qt::SkipEmptyParts);
++        bool okA = false, okB = false;
++        const int a = sp.size() >= 3 ? sp[1].toInt(&okA) : 0;
++        const int b = sp.size() >= 3 ? sp[2].toInt(&okB) : 0;
++        if (!okA || !okB || a < 1 || b < 1 || a > 12 || b > 12 || a == b)
++            { reply = QStringLiteral("ERR usage: swap <slot1> <slot2>  (1..12, e.g. swap 1 7)"); return true; }
++        if (!RoomManager::instance().isInRoom())
++            { reply = QStringLiteral("ERR not in room (use: start hold → swap a b → startgame)"); return true; }
++        const QString chat = QStringLiteral("/swap %1 %2").arg(a).arg(b);
++        requestLobbyChatCommand(chat, QStringLiteral("AiControl Swap"));
++        { reply = QStringLiteral("OK swap sent %1").arg(chat); return true; }
++    }
++    // comp <slot> [easy|normal|insane]：在房间里给槽位放电脑（War3Bot /comp，仅调试模式；2026-11-25）
++    // comps <N> [easy|normal|insane]：AP 一键填 N 台电脑（默认槽 2-5、7-11，共最多 9）
++    // open / close <slot>：移除电脑 / 关闭槽位
++    if (cmd.startsWith(QLatin1String("comps ")) || cmd == QLatin1String("comps")) {
++        const QStringList sp = cmd.split(QLatin1Char(' '), Qt::SkipEmptyParts);
++        bool ok = false;
++        const int n = sp.size() >= 2 ? sp[1].toInt(&ok) : 9;
++        if (!ok || n < 1 || n > 11)
++            { reply = QStringLiteral("ERR usage: comps <1..11> [easy|normal|insane]"); return true; }
++        if (!RoomManager::instance().isInRoom())
++            { reply = QStringLiteral("ERR not in room (use: start hold → comps 9 → startgame)"); return true; }
++        const QString level = sp.size() >= 3 ? sp[2] : QStringLiteral("normal");
++        static const int kPrefer[] = { 2, 3, 4, 5, 7, 8, 9, 10, 11, 6, 12 };
++        QStringList done;
++        for (int i = 0; i < n && i < (int)(sizeof(kPrefer) / sizeof(kPrefer[0])); ++i) {
++            const int slot = kPrefer[i];
++            QString chat = QStringLiteral("/comp %1 %2").arg(slot).arg(level);
++            requestLobbyChatCommand(chat, QStringLiteral("AiControl Comps"));
++            done << QString::number(slot);
++        }
++        { reply = QStringLiteral("OK comps %1 slots=[%2] level=%3").arg(done.size()).arg(done.join(QLatin1Char(','))).arg(level); return true; }
++    }
++    // holdslot <玩家名> | holdslot <slot> <玩家名> | holdslot <slot>：给即将加入的玩家保留槽位（房主 /hold）
++    // unholdslot <玩家名|slot>：取消保留（/unhold）。不叫 hold：hold 是对局里的单位指令（原地待命）
++    if (cmd.startsWith(QLatin1String("holdslot ")) || cmd.startsWith(QLatin1String("unholdslot "))) {
++        const QStringList sp = line.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
++        if (sp.size() < 2)
++            { reply = QStringLiteral("ERR usage: holdslot <name> | holdslot <slot> <name> | holdslot <slot> | unholdslot <name|slot>"); return true; }
++        if (!RoomManager::instance().isInRoom())
++            { reply = QStringLiteral("ERR not in room (use: start hold → holdslot <slot> <name>)"); return true; }
++        const QString chatCmd = sp[0].compare(QLatin1String("holdslot"), Qt::CaseInsensitive) == 0
++                ? QStringLiteral("/hold") : QStringLiteral("/unhold");
++        const QString chat = chatCmd + QLatin1Char(' ') + sp.mid(1).join(QLatin1Char(' '));
++        requestLobbyChatCommand(chat, QStringLiteral("AiControl Hold Slot"));
++        { reply = QStringLiteral("OK slot command sent %1").arg(chat); return true; }
++    }
++    if (cmd.startsWith(QLatin1String("comp ")) || cmd.startsWith(QLatin1String("open ")) || cmd.startsWith(QLatin1String("close "))) {
++        const QStringList sp = cmd.split(QLatin1Char(' '), Qt::SkipEmptyParts);
++        bool ok = false;
++        const int slot = sp.size() >= 2 ? sp[1].toInt(&ok) : 0;
++        if (!ok || slot < 1 || slot > 12)
++            { reply = QStringLiteral("ERR usage: comp <slot> [easy|normal|insane] | open <slot> | close <slot>  (slot 1..12)"); return true; }
++        if (!RoomManager::instance().isInRoom())
++            { reply = QStringLiteral("ERR not in room (use: start hold → comp N → startgame)"); return true; }
++        QString chat = QStringLiteral("/%1 %2").arg(sp[0]).arg(slot);
++        if (sp[0] == QLatin1String("comp") && sp.size() >= 3) chat += QLatin1Char(' ') + sp[2];
++        requestLobbyChatCommand(chat, QStringLiteral("AiControl Slot"));
++        { reply = QStringLiteral("OK slot command sent %1").arg(chat); return true; }
++    }
++    if (cmd == QLatin1String("startgame") || cmd == QLatin1String("/start")) {
++        m_runPolicy.holdInRoomOnce = false;
++    }
++    // host [房名]：按配置的模式建房；带房名时仅本次进程内覆盖 RoomName（不写回 ini）
++    if (cmd == QLatin1String("host") || cmd == QLatin1String("createroom")
++        || cmd.startsWith(QLatin1String("host ")) || cmd.startsWith(QLatin1String("createroom "))) {
++        const QString rawName = line.trimmed().section(QLatin1Char(' '), 1).trimmed();
++        if (!rawName.isEmpty()) {
++            if (rawName.contains(QLatin1Char('|')))
++                { reply = QStringLiteral("ERR host: room name cannot contain |"); return true; }
++            m_roomName = rawName;
++        }
++        // host 只建房：建好后停在房间，开局另发 startgame（否则上一次 startgame 清掉的 hold 会让建房后自动开局）
++        m_runPolicy.holdInRoomOnce = true;
++        stepCreateRoom();
++        { reply = QStringLiteral("OK host %1 ").arg(m_roomName) + statusLine(); return true; }
++    }
++    // room：查询当前房间状态（自动化测试用）
++    if (cmd == QLatin1String("room")) {
++        RoomManager &rm = RoomManager::instance();
++        {
++            reply = QStringLiteral("OK room inRoom=%1 inGame=%2 creating=%3 host=%4 name=%5 roomId=0x%6")
++                .arg(rm.isInRoom() ? 1 : 0)
++                .arg(rm.isInGame() ? 1 : 0)
++                .arg(rm.isCreateActive() ? 1 : 0)
++                .arg(rm.isOnHost() ? 1 : 0)
++                .arg(rm.roomName().isEmpty() ? QStringLiteral("-") : rm.roomName())
++                .arg(QString::number(rm.currentRoomId(), 16).toUpper());
++            return true;
++        }
++    }
++#ifdef ENABLE_TEST_HOOKS
++    {
++        const QString testReply = handleTestRemoteCommand(cmd, line);
++        if (!testReply.isEmpty()) {
++            { reply = testReply; return true; }
++        }
++    }
++#endif
++    // leave / unhost：与房间界面「离开房间」按钮同一套规则（自动化测试用，不结束 war3）
++    //   建房中 -> /unhost(取消建房)；房主且房内只剩自己 -> /unhost；其余 -> /leave
++    //   unhost 强制走解散（仅房主）。指令先发（携带当前 roomId），再做本地离房清理。
++    if (cmd == QLatin1String("leave") || cmd == QLatin1String("unhost")) {
++        RoomManager &rm = RoomManager::instance();
++        const bool creating = rm.isCreateActive();
++        if (!rm.isInRoom() && !creating)
++            { reply = QStringLiteral("ERR %1: not in room ").arg(cmd) + statusLine(); return true; }
++        if (rm.isInGame())
++            { reply = QStringLiteral("ERR %1: game running, use killgame ").arg(cmd) + statusLine(); return true; }
++        if (cmd == QLatin1String("unhost") && !rm.isOnHost() && !creating)
++            { reply = QStringLiteral("ERR unhost: not room host ") + statusLine(); return true; }
++
++        // 与 RoomComponent.qml exitRoomAction 相同口径：已占用槽位 (slotStatus==2) 且能解析出玩家名才算真人
++        int humans = 0;
++        const QVariantList slotList = rm.getGameSlots();
++        for (const QVariant &slotVar : slotList) {
++            const QVariantMap slot = slotVar.toMap();
++            if (slot.value(QStringLiteral("slotStatus")).toInt() == 2
++                && !rm.getPlayerName(slot.value(QStringLiteral("pid")).toInt()).isEmpty())
++                ++humans;
++        }
++
++        QString sent;
++        quint8 flag = Flag_QmlLeave;
++        if (creating) {
++            sent = QStringLiteral("/unhost");
++            flag = Flag_QmlCreateCancelBtn;
++        } else if (rm.isOnHost() && (cmd == QLatin1String("unhost") || humans <= 1)) {
++            sent = QStringLiteral("/unhost");
++            flag = Flag_QmlUnhost;
++        } else {
++            sent = QStringLiteral("/leave");
++        }
++        NetworkManager::instance().handleChatCommand(sent, GlobalConfig::instance().userName(),
++                                                     QStringLiteral("RemoteControl %1").arg(cmd), flag);
++        rm.cleanup(true);
++        { reply = QStringLiteral("OK %1 sent=%2 humans=%3 ").arg(cmd, sent).arg(humans) + statusLine(); return true; }
++    }
++    if (cmd == QLatin1String("startgame") || cmd == QLatin1String("/start")) {
++        stepStartGame();
++        { reply = QStringLiteral("OK startgame ") + statusLine(); return true; }
++    }
++    return false;
++}

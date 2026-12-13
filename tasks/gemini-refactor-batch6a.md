@@ -87,3 +87,20 @@
 - QML 巨型文件：Launcher `components/SettingsComponent.qml`（10,046 行，4a 只拆了第一页）其余设置页；War3Bot `main.qml`（9,285 行）的监控 / 房间子页。→ 预定 Batch 6b。
 - `war3hook_lobby.cpp`（6,078 行）、`war3hook_ui.cpp`（5,701 行）的拆分：Claude 还在这两个文件里修旧版本 bug，等修完再排。
 - 打野 / 对线 AI 文件（`war3hook_ai*`）：另有会话在改，不排。
+
+## 完成说明
+
+四个巨型函数（`logBNCSPacketDetails`、`logW3GSPacketDetails`、`Client::handleW3GSPacket`、`Client::settleMatchResult`）已全部完成零可见行为变化的机械拆分，四份补丁在干净基线上按序 `git apply` 与全量编译（0 error / 0 新增 warning）及字符串/语句双维度等价验证均已通过。
+
+- **已核对基线**：
+  - `War3Launcher`：`e93114e`（L1 → L2 按序 `git apply` 通过；`ENABLE_TEST_HOOKS=ON` 与 `OFF` 双配置编译 `War3Hook` + `War3Launcher` 通过；`ENABLED_LOG` 关闭下三份 proto TU 独立编译通过，未改动的 `war3hook_process.cpp` 既有问题已记录于 `DESIGN.md`）
+  - `War3Bot`：`a068cfe`（B1 → B2 按序 `git apply` 通过；Release 全量编译 `War3Bot` 通过）
+- **交付清单**（`D:\Qt\workspace\War3Analysis\patches\refactor-batch6a\`）：
+  - `L1-proto-bncs.diff`（524,180 B）
+  - `L2-proto-w3gs.diff`（151,293 B）
+  - `B1-handle-w3gs.diff`（113,713 B）
+  - `B2-settle-match.diff`（5,981 B）
+  - `tools/verify_batch6a.py`（5,637 B）
+  - `DESIGN.md`（13,743 B）
+  - `README.md`（4,500 B）
+- **清理与安全核验**：`C:\War3Build\b6a` 已删除（不存在）；交付物敏感串扫描命中 0；主仓库工作区与 `War3Launcher stash@{0}` 未被改动。

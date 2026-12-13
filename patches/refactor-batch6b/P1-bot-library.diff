@@ -1,0 +1,1462 @@
+diff --git a/components/BotLibraryPage.qml b/components/BotLibraryPage.qml
+new file mode 100644
+index 0000000..10672f8
+--- /dev/null
++++ b/components/BotLibraryPage.qml
+@@ -0,0 +1,729 @@
++import QtQuick 2.15
++import QtQuick.Controls 2.15
++import QtQuick.Layouts 1.15
++
++Item {
++    id: botLibraryPage
++    property var rootWindow: null
++    property color clrPrimary: "#4CAF50"
++    property color clrDanger: "#F44336"
++    property color clrBorder: "#2D2D2D"
++    property color clrTextDim: "#999999"
++
++    property var botInfoMap: ({})
++    function getInformation(user) {
++        if (!user || !botInfoMap)
++            return "";
++        return botInfoMap[user] || "";
++    }
++
++    // 1. 分页核心属性
++    property int currentPage: 1
++    property int pageSize: Math.max(1, Math.floor(botListView.height / 52))
++    property int totalPages: Math.max(1, Math.ceil(botListView.count / pageSize))
++    readonly property int toolbarControlHeight: 44 + rootWindow.fontSizeLevel * 2
++
++    // 当列表总页数发生变化
++    onTotalPagesChanged: {
++        if (currentPage > totalPages) {
++            currentPage = Math.max(1, totalPages);
++        }
++    }
++
++    onVisibleChanged: {
++        if (visible) {
++            console.log("进入机器人库，正在刷新...");
++            war3bot.refreshBotModel(false);
++        }
++    }
++
++    Timer {
++        interval: 3000
++        running: true
++        repeat: false
++        onTriggered: {
++            war3bot.refreshBotModel(false);
++            console.log("在3秒后，刷新机器人列表。");
++        }
++    }
++
++    ColumnLayout {
++        anchors.fill: parent
++        spacing: 15
++        RowLayout {
++            Text {
++                text: qsTranslate("main", "机器人列表 (#") + war3bot.listNumber + ")"
++                color: "white"
++                font.bold: true
++                font.pixelSize: rootWindow.scaledFontSize(18)
++                Layout.fillWidth: true
++            }
++
++            Rectangle {
++                Layout.preferredWidth: 120
++                height: botLibraryPage.toolbarControlHeight
++                color: "#1A1A1A"
++                radius: 4
++                border.color: clrBorder
++                Row {
++                    anchors.centerIn: parent
++                    spacing: 6
++                    Text {
++                        text: "🗺"
++                        font.pixelSize: rootWindow.scaledFontSize(12)
++                    }
++                    Column {
++                        Text {
++                            text: qsTranslate("main", "地图缓存")
++                            color: clrTextDim
++                            font.pixelSize: rootWindow.scaledFontSize(8)
++                        }
++                        Text {
++                            text: war3bot.mapMemory || "0.0 MB"
++                            color: "#FF9800"
++                            font.pixelSize: rootWindow.scaledFontSize(11)
++                            font.bold: true
++                            font.family: "Consolas"
++                        }
++                    }
++                }
++            }
++
++            Rectangle {
++                Layout.preferredWidth: 120
++                height: botLibraryPage.toolbarControlHeight
++                color: "#1A1A1A"
++                radius: 4
++                border.color: clrBorder
++                Row {
++                    anchors.centerIn: parent
++                    spacing: 6
++                    Text {
++                        text: "💻"
++                        font.pixelSize: rootWindow.scaledFontSize(12)
++                    }
++                    Column {
++                        Text {
++                            text: qsTranslate("main", "主线程")
++                            color: clrTextDim
++                            font.pixelSize: rootWindow.scaledFontSize(8)
++                        }
++                        Text {
++                            text: war3bot.mainThreadId
++                            color: "#00BCD4"
++                            font.pixelSize: rootWindow.scaledFontSize(11)
++                            font.family: "Consolas"
++                        }
++                    }
++                }
++            }
++
++            // 2. 分页按钮控制区
++            RowLayout {
++                spacing: 8
++
++                CusButton {
++                    text: qsTranslate("main", "上一页")
++                    Layout.preferredHeight: botLibraryPage.toolbarControlHeight
++                    Layout.minimumHeight: botLibraryPage.toolbarControlHeight
++                    enabled: botLibraryPage.currentPage > 1
++                    onClicked: botLibraryPage.currentPage--
++                }
++
++                Text {
++                    text: botLibraryPage.currentPage + " / " + botLibraryPage.totalPages
++                    color: clrTextDim
++                    font.pixelSize: rootWindow.scaledFontSize(13)
++                    font.bold: true
++                    horizontalAlignment: Text.AlignHCenter
++                    Layout.preferredWidth: 50
++                }
++
++                CusButton {
++                    text: qsTranslate("main", "下一页")
++                    Layout.preferredHeight: botLibraryPage.toolbarControlHeight
++                    Layout.minimumHeight: botLibraryPage.toolbarControlHeight
++                    enabled: botLibraryPage.currentPage < botLibraryPage.totalPages
++                    onClicked: botLibraryPage.currentPage++
++                }
++
++                // --- 输入框 ---
++                Rectangle {
++                    Layout.preferredWidth: 110
++                    Layout.preferredHeight: botLibraryPage.toolbarControlHeight
++                    Layout.minimumHeight: botLibraryPage.toolbarControlHeight
++                    color: "#1A1A1A"
++                    radius: 4
++                    border.color: clrBorder
++
++                    TextInput {
++                        id: jumpInput
++                        anchors.fill: parent
++                        anchors.margins: 5
++                        color: "white"
++                        font.pixelSize: rootWindow.scaledFontSize(12)
++                        verticalAlignment: TextInput.AlignVCenter
++                        clip: true
++                        selectByMouse: true
++                        selectionColor: clrPrimary
++                        selectedTextColor: "#000000"
++
++                        onTextChanged: {
++                            if (text.trim() === "") {
++                                war3bot.botListModel.searchBots("");
++                                botLibraryPage.currentPage = 1;
++                            }
++                        }
++
++                        Text {
++                            text: qsTranslate("main", "输入页码或账号")
++                            color: clrTextDim
++                            font.pixelSize: rootWindow.scaledFontSize(12)
++                            visible: !jumpInput.text && !jumpInput.activeFocus
++                            anchors.verticalCenter: parent.verticalCenter
++                        }
++                    }
++                }
++
++                CusButton {
++                    text: qsTranslate("main", "跳页")
++                    Layout.preferredHeight: botLibraryPage.toolbarControlHeight
++                    Layout.minimumHeight: botLibraryPage.toolbarControlHeight
++                    onClicked: {
++                        let inputStr = jumpInput.text.trim();
++                        let inputVal = Number(inputStr);
++                        if (inputStr === "" || isNaN(inputVal) || inputVal <= 0 || inputVal > botLibraryPage.totalPages) {
++                            rootWindow.showNotification("⚠ " + qsTranslate("main", "请输入有效的页码 (1 - ") + botLibraryPage.totalPages + ")");
++                            return;
++                        }
++                        botLibraryPage.currentPage = inputVal;
++                        rootWindow.showNotification("📄 " + qsTranslate("main", "已跳转至第 ") + inputVal + qsTranslate("main", " 页"));
++                    }
++                }
++
++                CusButton {
++                    text: qsTranslate("main", "搜索")
++                    Layout.preferredHeight: botLibraryPage.toolbarControlHeight
++                    Layout.minimumHeight: botLibraryPage.toolbarControlHeight
++                    onClicked: {
++                        let inputStr = jumpInput.text.trim();
++
++                        if (inputStr === "") {
++                            rootWindow.showNotification("⚠ " + qsTranslate("main", "请输入要搜索的内容"));
++                            return;
++                        }
++
++                        war3bot.botListModel.searchBots(inputStr);
++                        botLibraryPage.currentPage = 1;
++
++                        if (botListView.count === 0) {
++                            rootWindow.showNotification("❌ " + qsTranslate("main", "未找到账号: ") + inputStr + qsTranslate("main", "，已恢复显示"));
++                            jumpInput.text = "";
++                        } else {
++                            rootWindow.showNotification("✅ " + qsTranslate("main", "已过滤包含: ") + inputStr);
++                        }
++                    }
++                }
++            }
++
++            CusButton {
++                text: qsTranslate("main", "刷新列表")
++                Layout.preferredHeight: botLibraryPage.toolbarControlHeight
++                Layout.minimumHeight: botLibraryPage.toolbarControlHeight
++                onClicked: {
++                    war3bot.refreshBotModel(true);
++                    rootWindow.showNotification("🔄 " + qsTranslate("main", "正在刷新列表"));
++                }
++            }
++        }
++
++        Rectangle {
++            Layout.fillWidth: true
++            Layout.fillHeight: true
++            color: "#0A0A0A"
++            radius: 10
++            border.color: clrBorder
++
++            ColumnLayout {
++                anchors.fill: parent
++                spacing: 0
++
++                Rectangle {
++                    Layout.fillWidth: true
++                    height: 40
++                    color: "#161616"
++
++                    RowLayout {
++                        anchors.fill: parent
++                        anchors.leftMargin: 20
++                        anchors.rightMargin: 20
++                        spacing: botListView.colSpacing
++
++                        // 1. 账号（对齐下方带图标的文本起始点）
++                        RowLayout {
++                            Layout.preferredWidth: botListView.colWidthUser
++                            Layout.maximumWidth: botListView.colWidthUser
++                            spacing: 8
++                            Item {
++                                width: 14
++                                height: 1
++                            } // 对应下方 👤 图标宽度占位
++                            Text {
++                                text: qsTranslate("main", "账号")
++                                color: clrTextDim
++                                font.pixelSize: rootWindow.scaledFontSize(11)
++                                font.bold: true
++                                Layout.fillWidth: true
++                            }
++                        }
++
++                        // 2. 密码（对齐下方带图标的文本起始点）
++                        RowLayout {
++                            Layout.preferredWidth: botListView.colWidthPass
++                            Layout.maximumWidth: botListView.colWidthPass
++                            spacing: 8
++                            Item {
++                                width: 14
++                                height: 1
++                            } // 对应下方 🔑 图标宽度占位
++                            Text {
++                                text: qsTranslate("main", "密码")
++                                color: clrTextDim
++                                font.pixelSize: rootWindow.scaledFontSize(11)
++                                font.bold: true
++                                Layout.fillWidth: true
++                            }
++                        }
++
++                        // 3. 操作（水平居中对齐下方操作按钮）
++                        Text {
++                            text: qsTranslate("main", "操作")
++                            color: clrTextDim
++                            font.pixelSize: rootWindow.scaledFontSize(11)
++                            font.bold: true
++                            Layout.preferredWidth: botListView.colWidthAction
++                            Layout.maximumWidth: botListView.colWidthAction
++                            horizontalAlignment: Text.AlignHCenter
++                        }
++
++                        // 4. 线程
++                        Text {
++                            text: qsTranslate("main", "线程")
++                            color: clrTextDim
++                            font.pixelSize: rootWindow.scaledFontSize(11)
++                            font.bold: true
++                            Layout.preferredWidth: botListView.colWidthThread
++                            Layout.maximumWidth: botListView.colWidthThread
++                            horizontalAlignment: Text.AlignHCenter
++                        }
++
++                        // 5. 端口
++                        Text {
++                            text: qsTranslate("main", "端口")
++                            color: clrTextDim
++                            font.pixelSize: rootWindow.scaledFontSize(11)
++                            font.bold: true
++                            Layout.preferredWidth: botListView.colWidthPort
++                            Layout.maximumWidth: botListView.colWidthPort
++                            horizontalAlignment: Text.AlignHCenter
++                        }
++
++                        // 6. CPU
++                        Text {
++                            text: qsTranslate("main", "CPU")
++                            color: clrTextDim
++                            font.pixelSize: rootWindow.scaledFontSize(11)
++                            font.bold: true
++                            Layout.preferredWidth: botListView.colWidthCpu
++                            Layout.maximumWidth: botListView.colWidthCpu
++                            horizontalAlignment: Text.AlignHCenter
++                        }
++
++                        // 7. RAM
++                        Text {
++                            text: qsTranslate("main", "RAM")
++                            color: clrTextDim
++                            font.pixelSize: rootWindow.scaledFontSize(11)
++                            font.bold: true
++                            Layout.preferredWidth: botListView.colWidthRam
++                            Layout.maximumWidth: botListView.colWidthRam
++                            horizontalAlignment: Text.AlignHCenter
++                        }
++
++                        // 8. 提示
++                        Text {
++                            text: qsTranslate("main", "提示")
++                            color: clrTextDim
++                            font.pixelSize: rootWindow.scaledFontSize(11)
++                            font.bold: true
++                            Layout.preferredWidth: botListView.colWidthInfo
++                            Layout.maximumWidth: botListView.colWidthInfo
++                            horizontalAlignment: Text.AlignHCenter
++                        }
++
++                        // 弹性占位
++                        Item {
++                            Layout.fillWidth: true
++                        }
++
++                        // 9. 状态
++                        Text {
++                            text: qsTranslate("main", "状态")
++                            color: clrTextDim
++                            font.pixelSize: rootWindow.scaledFontSize(11)
++                            font.bold: true
++                            Layout.preferredWidth: botListView.colWidthStatus
++                            Layout.maximumWidth: botListView.colWidthStatus
++                            horizontalAlignment: Text.AlignHCenter
++                        }
++                    }
++
++                    // 表头底部分割线
++                    Rectangle {
++                        anchors.bottom: parent.bottom
++                        width: parent.width
++                        height: 1
++                        color: clrBorder
++                    }
++                }
++
++                ListView {
++                    id: botListView
++                    Layout.fillWidth: true
++                    Layout.fillHeight: true
++                    Layout.topMargin: 4
++                    Layout.bottomMargin: 4
++                    Layout.leftMargin: 0
++                    Layout.rightMargin: 0
++                    clip: true
++                    model: war3bot.botListModel
++                    interactive: false
++                    Connections {
++                        target: botLibraryPage
++                        function onCurrentPageChanged() {
++                            botListView.positionViewAtBeginning();
++                        }
++                    }
++
++                    readonly property int colSpacing: 15
++                    readonly property int colWidthUser: 130
++                    readonly property int colWidthPass: 120
++                    readonly property int colWidthAction: 70
++                    readonly property int colWidthThread: 85
++                    readonly property int colWidthPort: 60
++                    readonly property int colWidthCpu: 60
++                    readonly property int colWidthRam: 75
++                    readonly property int colWidthInfo: 115
++                    readonly property int colWidthStatus: 90
++
++                    property bool globalIsProcessing: false
++
++                    delegate: Rectangle {
++                        id: botDelegateRoot
++                        width: botListView.width
++
++                        // 3. 判断当前 item 是否属于当前页
++                        readonly property bool inCurrentPage: index >= (botLibraryPage.currentPage - 1) * botLibraryPage.pageSize && index < botLibraryPage.currentPage * botLibraryPage.pageSize
++                        readonly property int pageIndex: index % botLibraryPage.pageSize
++
++                        property bool isProcessing: false
++                        property string botState: model.state
++
++                        onBotStateChanged: {
++                            if (botDelegateRoot.isProcessing) {
++                                timeoutTimer.stop();
++                                bufferTimer.start();
++                            }
++                        }
++
++                        Timer {
++                            id: timeoutTimer
++                            interval: 10000
++                            onTriggered: {
++                                bufferTimer.stop();
++                                botDelegateRoot.isProcessing = false;
++                                botListView.globalIsProcessing = false;
++                            }
++                        }
++
++                        Timer {
++                            id: bufferTimer
++                            interval: 1000
++                            repeat: false
++                            onTriggered: {
++                                botDelegateRoot.isProcessing = false;
++                                botListView.globalIsProcessing = false;
++                            }
++                        }
++
++                        visible: inCurrentPage
++                        height: inCurrentPage ? 52 : 0
++                        color: pageIndex % 2 == 0 ? "transparent" : "#0AFFFFFF"
++
++                        Rectangle {
++                            anchors.bottom: parent.bottom
++                            anchors.horizontalCenter: parent.horizontalCenter
++                            width: parent.width - 40
++                            height: 1
++                            color: clrBorder
++                            opacity: 0.2
++                        }
++
++                        RowLayout {
++                            anchors.fill: parent
++                            anchors.leftMargin: 20
++                            anchors.rightMargin: 20
++                            spacing: botListView.colSpacing
++
++                            // 1. 用户名
++                            RowLayout {
++                                Layout.preferredWidth: botListView.colWidthUser
++                                Layout.maximumWidth: botListView.colWidthUser
++                                spacing: 8
++                                Text {
++                                    text: "👤"
++                                    opacity: 0.5
++                                    font.pixelSize: rootWindow.scaledFontSize(10)
++                                }
++                                Text {
++                                    text: model.username
++                                    color: "white"
++                                    font.bold: true
++                                    font.pixelSize: rootWindow.scaledFontSize(13)
++                                    elide: Text.ElideRight
++                                    Layout.fillWidth: true
++                                }
++                            }
++
++                            // 2. 密码
++                            RowLayout {
++                                Layout.preferredWidth: botListView.colWidthPass
++                                Layout.maximumWidth: botListView.colWidthPass
++                                spacing: 8
++                                Text {
++                                    text: "🔑"
++                                    opacity: 0.3
++                                    font.pixelSize: rootWindow.scaledFontSize(10)
++                                }
++                                Text {
++                                    text: model.password
++                                    color: clrTextDim
++                                    font.family: "Consolas"
++                                    font.pixelSize: rootWindow.scaledFontSize(12)
++                                    elide: Text.ElideRight
++                                    Layout.fillWidth: true
++                                }
++                            }
++
++                            // 3. 操作按钮
++                            Item {
++                                Layout.preferredWidth: botListView.colWidthAction
++                                Layout.preferredHeight: 26
++
++                                readonly property bool isActive: ["已离线", "已断开", "未注册"].indexOf(model.state) === -1
++                                readonly property bool isLocked: ["游戏中", "启动中", "清理中", "连接中", "创建中"].indexOf(model.state) !== -1
++                                readonly property bool isDisabled: isLocked || botDelegateRoot.isProcessing || botListView.globalIsProcessing
++
++                                CusButton {
++                                    anchors.centerIn: parent
++                                    width: 65
++                                    height: 24
++
++                                    text: parent.isActive ? qsTranslate("main", "退出") : qsTranslate("main", "登录")
++
++                                    overrideColor: parent.isDisabled ? "#444444" : (parent.isActive ? clrDanger : clrPrimary)
++                                    enabled: !parent.isDisabled
++
++                                    onClicked: {
++                                        if (parent.isActive) {
++                                            war3bot.getGameCreateInfo(model.username);
++                                        } else {
++                                            botDelegateRoot.isProcessing = true;
++                                            botListView.globalIsProcessing = true;
++                                            timeoutTimer.start();
++
++                                            war3bot.connectBot(model.username, model.password);
++                                            rootWindow.showNotification("🚀 " + qsTranslate("main", "发起连接: ") + model.username);
++                                        }
++                                    }
++
++                                    ToolTip.visible: hovered && parent.isDisabled
++                                    ToolTip.text: parent.isLocked ? (model.state === "游戏中" ? qsTranslate("main", "游戏中禁止强制退出") : qsTranslate("main", "当前状态(%1)禁止操作").arg(model.state)) : (botListView.globalIsProcessing ? qsTranslate("main", "其他队列正在处理中...") : qsTranslate("main", "指令已发送，请等待..."))
++                                    ToolTip.delay: 500
++                                }
++                            }
++
++                            // 4. 线程信息
++                            ColumnLayout {
++                                Layout.preferredWidth: botListView.colWidthThread
++                                spacing: 2
++                                Layout.alignment: Qt.AlignVCenter
++
++                                Text {
++                                    text: model.assignedThreadName || " "
++                                    color: model.assignedThreadName ? "#666" : "transparent"
++                                    font.pixelSize: rootWindow.scaledFontSize(8)
++                                    font.bold: true
++                                    Layout.alignment: Qt.AlignHCenter
++                                }
++                                Rectangle {
++                                    height: 18
++                                    width: 75
++                                    color: model.assignedThreadCode ? "#0F200F" : "transparent"
++                                    radius: 4
++                                    border.width: 1
++                                    border.color: model.assignedThreadCode ? "#204020" : "transparent"
++                                    Layout.alignment: Qt.AlignHCenter
++                                    Text {
++                                        anchors.centerIn: parent
++                                        text: model.assignedThreadCode || " "
++                                        color: model.assignedThreadCode ? clrPrimary : "#444"
++                                        font.pixelSize: rootWindow.scaledFontSize(10)
++                                        font.family: "Consolas"
++                                        font.bold: true
++                                    }
++                                }
++                            }
++
++                            // 5. 端口信息
++                            ColumnLayout {
++                                Layout.preferredWidth: botListView.colWidthPort
++                                spacing: 2
++                                Layout.alignment: Qt.AlignVCenter
++
++                                Text {
++                                    text: " "
++                                    color: model.port > 0 ? "#666" : "transparent"
++                                    font.pixelSize: rootWindow.scaledFontSize(8)
++                                    font.bold: true
++                                    Layout.alignment: Qt.AlignHCenter
++                                }
++                                Rectangle {
++                                    height: 18
++                                    width: 60
++                                    color: model.port > 0 ? "#2A1D0A" : "transparent"
++                                    radius: 4
++                                    border.width: 1
++                                    border.color: model.port > 0 ? "#4D3B1A" : "transparent"
++                                    Layout.alignment: Qt.AlignHCenter
++                                    Text {
++                                        anchors.centerIn: parent
++                                        text: model.port > 0 ? model.port : " "
++                                        color: model.port > 0 ? "#FF9800" : "#444"
++                                        font.pixelSize: rootWindow.scaledFontSize(10)
++                                        font.family: "Consolas"
++                                        font.bold: true
++                                    }
++                                }
++                            }
++
++                            // 6. CPU 使用率
++                            Text {
++                                text: (model.cpuUsage !== undefined ? model.cpuUsage : "0.0") + "%"
++                                color: model.cpuUsage > 50.0 ? "#F44336" : "#4CAF50" // 超过 50% 变红
++                                font.pixelSize: rootWindow.scaledFontSize(11)
++                                font.family: "Consolas"
++                                font.bold: true
++                                Layout.preferredWidth: botListView.colWidthCpu
++                                Layout.maximumWidth: botListView.colWidthCpu
++                                horizontalAlignment: Text.AlignHCenter
++                            }
++
++                            // 7. RAM 使用量
++                            Text {
++                                text: (model.ramUsage !== undefined ? model.ramUsage : "0 Mb")
++                                color: "#2196F3"
++                                font.pixelSize: rootWindow.scaledFontSize(11)
++                                font.family: "Consolas"
++                                font.bold: true
++                                Layout.preferredWidth: botListView.colWidthRam
++                                Layout.maximumWidth: botListView.colWidthRam
++                                horizontalAlignment: Text.AlignHCenter
++                            }
++
++                            // 8.提示信息
++                            Text {
++                                text: botLibraryPage.getInformation(model.username)
++                                color: "#FF9800" // 橙色/警告色，倒计时醒目直观
++                                font.pixelSize: rootWindow.scaledFontSize(11)
++                                font.bold: true
++                                Layout.preferredWidth: botListView.colWidthInfo
++                                Layout.maximumWidth: botListView.colWidthInfo
++                                horizontalAlignment: Text.AlignHCenter
++                                elide: Text.ElideRight
++                            }
++
++                            // 弹性占位
++                            Item {
++                                Layout.fillWidth: true
++                            }
++
++                            // 9. 状态标签
++                            Rectangle {
++                                Layout.preferredWidth: botListView.colWidthStatus
++                                height: 24
++                                radius: 12
++                                Layout.alignment: Qt.AlignVCenter
++                                color: {
++                                    let s = model.state;
++                                    // 已断开 / 已离线 / 未注册 显示灰色背景 (15%透明度)
++                                    if (s === "已断开" || s === "已离线" || s === "未注册")
++                                        return "#26757575";
++                                    if (s === "空闲的")
++                                        return "#262E7D32";
++                                    if (["连接中", "创建中", "等待中", "启动中"].includes(s))
++                                        return "#26F57C00";
++                                    return "#261976D2";
++                                }
++                                border.width: 1
++                                border.color: {
++                                    let s = model.state;
++                                    // 已断开 / 已离线 / 未注册 显示灰色文字与边框
++                                    if (s === "已断开" || s === "已离线" || s === "未注册")
++                                        return "#757575";
++                                    if (s === "空闲的")
++                                        return "#2E7D32";
++                                    if (["连接中", "创建中", "等待中", "启动中"].includes(s))
++                                        return "#F57C00";
++                                    return "#1976D2";
++                                }
++                                Text {
++                                    anchors.centerIn: parent
++                                    text: model.state
++                                    color: parent.border.color
++                                    font.pixelSize: rootWindow.scaledFontSize(11)
++                                    font.bold: true
++                                }
++                            }
++                        }
++                    }
++
++                    ScrollBar.vertical: ScrollBar {
++                        policy: ScrollBar.AlwaysOff
++                    }
++                }
++            }
++        }
++    }
++
++    component CusButton: Button {
++        id: btn
++        property color overrideColor: "#2A2A2A"
++        property bool scaleFont: true
++        opacity: enabled ? 1.0 : 0.6
++        contentItem: Text {
++            text: btn.text
++            color: btn.enabled ? "white" : "#999999"
++            font.bold: true
++            font.pixelSize: btn.scaleFont ? rootWindow.scaledFontSize(13) : rootWindow.dialogFontSize(13)
++            horizontalAlignment: Text.AlignHCenter
++            verticalAlignment: Text.AlignVCenter
++        }
++        background: Rectangle {
++            implicitHeight: 42
++            radius: 6
++            color: btn.pressed ? Qt.darker(overrideColor, 1.2) : (btn.hovered ? Qt.lighter(overrideColor, 1.1) : overrideColor)
++            border.color: Qt.darker(overrideColor, 1.5)
++        }
++    }
++}
+diff --git a/main.qml b/main.qml
+index e9a6a7d..319dca2 100644
+--- a/main.qml
++++ b/main.qml
+@@ -828,704 +828,13 @@ Window {
+             }
+ 
+             // === 机器人库 ===
+-            Item {
++            BotLibraryPage {
+                 id: botLibraryPage
+-
+-                property var botInfoMap: ({})
+-                function getInformation(user) {
+-                    if (!user || !botInfoMap)
+-                        return "";
+-                    return botInfoMap[user] || "";
+-                }
+-
+-                // 1. 分页核心属性
+-                property int currentPage: 1
+-                property int pageSize: Math.max(1, Math.floor(botListView.height / 52))
+-                property int totalPages: Math.max(1, Math.ceil(botListView.count / pageSize))
+-                readonly property int toolbarControlHeight: 44 + root.fontSizeLevel * 2
+-
+-                // 当列表总页数发生变化
+-                onTotalPagesChanged: {
+-                    if (currentPage > totalPages) {
+-                        currentPage = Math.max(1, totalPages);
+-                    }
+-                }
+-
+-                onVisibleChanged: {
+-                    if (visible) {
+-                        console.log("进入机器人库，正在刷新...");
+-                        war3bot.refreshBotModel(false);
+-                    }
+-                }
+-
+-                Timer {
+-                    interval: 3000
+-                    running: true
+-                    repeat: false
+-                    onTriggered: {
+-                        war3bot.refreshBotModel(false);
+-                        console.log("在3秒后，刷新机器人列表。");
+-                    }
+-                }
+-
+-                ColumnLayout {
+-                    anchors.fill: parent
+-                    spacing: 15
+-                    RowLayout {
+-                        Text {
+-                            text: qsTr("机器人列表 (#") + war3bot.listNumber + ")"
+-                            color: "white"
+-                            font.bold: true
+-                            font.pixelSize: root.scaledFontSize(18)
+-                            Layout.fillWidth: true
+-                        }
+-
+-                        Rectangle {
+-                            Layout.preferredWidth: 120
+-                            height: botLibraryPage.toolbarControlHeight
+-                            color: "#1A1A1A"
+-                            radius: 4
+-                            border.color: clrBorder
+-                            Row {
+-                                anchors.centerIn: parent
+-                                spacing: 6
+-                                Text {
+-                                    text: "🗺"
+-                                    font.pixelSize: root.scaledFontSize(12)
+-                                }
+-                                Column {
+-                                    Text {
+-                                        text: qsTr("地图缓存")
+-                                        color: clrTextDim
+-                                        font.pixelSize: root.scaledFontSize(8)
+-                                    }
+-                                    Text {
+-                                        text: war3bot.mapMemory || "0.0 MB"
+-                                        color: "#FF9800"
+-                                        font.pixelSize: root.scaledFontSize(11)
+-                                        font.bold: true
+-                                        font.family: "Consolas"
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        Rectangle {
+-                            Layout.preferredWidth: 120
+-                            height: botLibraryPage.toolbarControlHeight
+-                            color: "#1A1A1A"
+-                            radius: 4
+-                            border.color: clrBorder
+-                            Row {
+-                                anchors.centerIn: parent
+-                                spacing: 6
+-                                Text {
+-                                    text: "💻"
+-                                    font.pixelSize: root.scaledFontSize(12)
+-                                }
+-                                Column {
+-                                    Text {
+-                                        text: qsTr("主线程")
+-                                        color: clrTextDim
+-                                        font.pixelSize: root.scaledFontSize(8)
+-                                    }
+-                                    Text {
+-                                        text: war3bot.mainThreadId
+-                                        color: "#00BCD4"
+-                                        font.pixelSize: root.scaledFontSize(11)
+-                                        font.family: "Consolas"
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        // 2. 分页按钮控制区
+-                        RowLayout {
+-                            spacing: 8
+-
+-                            CusButton {
+-                                text: qsTr("上一页")
+-                                Layout.preferredHeight: botLibraryPage.toolbarControlHeight
+-                                Layout.minimumHeight: botLibraryPage.toolbarControlHeight
+-                                enabled: botLibraryPage.currentPage > 1
+-                                onClicked: botLibraryPage.currentPage--
+-                            }
+-
+-                            Text {
+-                                text: botLibraryPage.currentPage + " / " + botLibraryPage.totalPages
+-                                color: clrTextDim
+-                                font.pixelSize: root.scaledFontSize(13)
+-                                font.bold: true
+-                                horizontalAlignment: Text.AlignHCenter
+-                                Layout.preferredWidth: 50
+-                            }
+-
+-                            CusButton {
+-                                text: qsTr("下一页")
+-                                Layout.preferredHeight: botLibraryPage.toolbarControlHeight
+-                                Layout.minimumHeight: botLibraryPage.toolbarControlHeight
+-                                enabled: botLibraryPage.currentPage < botLibraryPage.totalPages
+-                                onClicked: botLibraryPage.currentPage++
+-                            }
+-
+-                            // --- 输入框 ---
+-                            Rectangle {
+-                                Layout.preferredWidth: 110
+-                                Layout.preferredHeight: botLibraryPage.toolbarControlHeight
+-                                Layout.minimumHeight: botLibraryPage.toolbarControlHeight
+-                                color: "#1A1A1A"
+-                                radius: 4
+-                                border.color: clrBorder
+-
+-                                TextInput {
+-                                    id: jumpInput
+-                                    anchors.fill: parent
+-                                    anchors.margins: 5
+-                                    color: "white"
+-                                    font.pixelSize: root.scaledFontSize(12)
+-                                    verticalAlignment: TextInput.AlignVCenter
+-                                    clip: true
+-                                    selectByMouse: true
+-                                    selectionColor: clrPrimary
+-                                    selectedTextColor: "#000000"
+-
+-                                    onTextChanged: {
+-                                        if (text.trim() === "") {
+-                                            war3bot.botListModel.searchBots("");
+-                                            botLibraryPage.currentPage = 1;
+-                                        }
+-                                    }
+-
+-                                    Text {
+-                                        text: qsTr("输入页码或账号")
+-                                        color: clrTextDim
+-                                        font.pixelSize: root.scaledFontSize(12)
+-                                        visible: !jumpInput.text && !jumpInput.activeFocus
+-                                        anchors.verticalCenter: parent.verticalCenter
+-                                    }
+-                                }
+-                            }
+-
+-                            CusButton {
+-                                text: qsTr("跳页")
+-                                Layout.preferredHeight: botLibraryPage.toolbarControlHeight
+-                                Layout.minimumHeight: botLibraryPage.toolbarControlHeight
+-                                onClicked: {
+-                                    let inputStr = jumpInput.text.trim();
+-                                    let inputVal = Number(inputStr);
+-                                    if (inputStr === "" || isNaN(inputVal) || inputVal <= 0 || inputVal > botLibraryPage.totalPages) {
+-                                        root.showNotification("⚠ " + qsTr("请输入有效的页码 (1 - ") + botLibraryPage.totalPages + ")");
+-                                        return;
+-                                    }
+-                                    botLibraryPage.currentPage = inputVal;
+-                                    root.showNotification("📄 " + qsTr("已跳转至第 ") + inputVal + qsTr(" 页"));
+-                                }
+-                            }
+-
+-                            CusButton {
+-                                text: qsTr("搜索")
+-                                Layout.preferredHeight: botLibraryPage.toolbarControlHeight
+-                                Layout.minimumHeight: botLibraryPage.toolbarControlHeight
+-                                onClicked: {
+-                                    let inputStr = jumpInput.text.trim();
+-
+-                                    if (inputStr === "") {
+-                                        root.showNotification("⚠ " + qsTr("请输入要搜索的内容"));
+-                                        return;
+-                                    }
+-
+-                                    war3bot.botListModel.searchBots(inputStr);
+-                                    botLibraryPage.currentPage = 1;
+-
+-                                    if (botListView.count === 0) {
+-                                        root.showNotification("❌ " + qsTr("未找到账号: ") + inputStr + qsTr("，已恢复显示"));
+-                                        jumpInput.text = "";
+-                                    } else {
+-                                        root.showNotification("✅ " + qsTr("已过滤包含: ") + inputStr);
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        CusButton {
+-                            text: qsTr("刷新列表")
+-                            Layout.preferredHeight: botLibraryPage.toolbarControlHeight
+-                            Layout.minimumHeight: botLibraryPage.toolbarControlHeight
+-                            onClicked: {
+-                                war3bot.refreshBotModel(true);
+-                                root.showNotification("🔄 " + qsTr("正在刷新列表"));
+-                            }
+-                        }
+-                    }
+-
+-                    Rectangle {
+-                        Layout.fillWidth: true
+-                        Layout.fillHeight: true
+-                        color: "#0A0A0A"
+-                        radius: 10
+-                        border.color: clrBorder
+-
+-                        ColumnLayout {
+-                            anchors.fill: parent
+-                            spacing: 0
+-
+-                            Rectangle {
+-                                Layout.fillWidth: true
+-                                height: 40
+-                                color: "#161616"
+-
+-                                RowLayout {
+-                                    anchors.fill: parent
+-                                    anchors.leftMargin: 20
+-                                    anchors.rightMargin: 20
+-                                    spacing: botListView.colSpacing
+-
+-                                    // 1. 账号（对齐下方带图标的文本起始点）
+-                                    RowLayout {
+-                                        Layout.preferredWidth: botListView.colWidthUser
+-                                        Layout.maximumWidth: botListView.colWidthUser
+-                                        spacing: 8
+-                                        Item {
+-                                            width: 14
+-                                            height: 1
+-                                        } // 对应下方 👤 图标宽度占位
+-                                        Text {
+-                                            text: qsTr("账号")
+-                                            color: clrTextDim
+-                                            font.pixelSize: root.scaledFontSize(11)
+-                                            font.bold: true
+-                                            Layout.fillWidth: true
+-                                        }
+-                                    }
+-
+-                                    // 2. 密码（对齐下方带图标的文本起始点）
+-                                    RowLayout {
+-                                        Layout.preferredWidth: botListView.colWidthPass
+-                                        Layout.maximumWidth: botListView.colWidthPass
+-                                        spacing: 8
+-                                        Item {
+-                                            width: 14
+-                                            height: 1
+-                                        } // 对应下方 🔑 图标宽度占位
+-                                        Text {
+-                                            text: qsTr("密码")
+-                                            color: clrTextDim
+-                                            font.pixelSize: root.scaledFontSize(11)
+-                                            font.bold: true
+-                                            Layout.fillWidth: true
+-                                        }
+-                                    }
+-
+-                                    // 3. 操作（水平居中对齐下方操作按钮）
+-                                    Text {
+-                                        text: qsTr("操作")
+-                                        color: clrTextDim
+-                                        font.pixelSize: root.scaledFontSize(11)
+-                                        font.bold: true
+-                                        Layout.preferredWidth: botListView.colWidthAction
+-                                        Layout.maximumWidth: botListView.colWidthAction
+-                                        horizontalAlignment: Text.AlignHCenter
+-                                    }
+-
+-                                    // 4. 线程
+-                                    Text {
+-                                        text: qsTr("线程")
+-                                        color: clrTextDim
+-                                        font.pixelSize: root.scaledFontSize(11)
+-                                        font.bold: true
+-                                        Layout.preferredWidth: botListView.colWidthThread
+-                                        Layout.maximumWidth: botListView.colWidthThread
+-                                        horizontalAlignment: Text.AlignHCenter
+-                                    }
+-
+-                                    // 5. 端口
+-                                    Text {
+-                                        text: qsTr("端口")
+-                                        color: clrTextDim
+-                                        font.pixelSize: root.scaledFontSize(11)
+-                                        font.bold: true
+-                                        Layout.preferredWidth: botListView.colWidthPort
+-                                        Layout.maximumWidth: botListView.colWidthPort
+-                                        horizontalAlignment: Text.AlignHCenter
+-                                    }
+-
+-                                    // 6. CPU
+-                                    Text {
+-                                        text: qsTr("CPU")
+-                                        color: clrTextDim
+-                                        font.pixelSize: root.scaledFontSize(11)
+-                                        font.bold: true
+-                                        Layout.preferredWidth: botListView.colWidthCpu
+-                                        Layout.maximumWidth: botListView.colWidthCpu
+-                                        horizontalAlignment: Text.AlignHCenter
+-                                    }
+-
+-                                    // 7. RAM
+-                                    Text {
+-                                        text: qsTr("RAM")
+-                                        color: clrTextDim
+-                                        font.pixelSize: root.scaledFontSize(11)
+-                                        font.bold: true
+-                                        Layout.preferredWidth: botListView.colWidthRam
+-                                        Layout.maximumWidth: botListView.colWidthRam
+-                                        horizontalAlignment: Text.AlignHCenter
+-                                    }
+-
+-                                    // 8. 提示
+-                                    Text {
+-                                        text: qsTr("提示")
+-                                        color: clrTextDim
+-                                        font.pixelSize: root.scaledFontSize(11)
+-                                        font.bold: true
+-                                        Layout.preferredWidth: botListView.colWidthInfo
+-                                        Layout.maximumWidth: botListView.colWidthInfo
+-                                        horizontalAlignment: Text.AlignHCenter
+-                                    }
+-
+-                                    // 弹性占位
+-                                    Item {
+-                                        Layout.fillWidth: true
+-                                    }
+-
+-                                    // 9. 状态
+-                                    Text {
+-                                        text: qsTr("状态")
+-                                        color: clrTextDim
+-                                        font.pixelSize: root.scaledFontSize(11)
+-                                        font.bold: true
+-                                        Layout.preferredWidth: botListView.colWidthStatus
+-                                        Layout.maximumWidth: botListView.colWidthStatus
+-                                        horizontalAlignment: Text.AlignHCenter
+-                                    }
+-                                }
+-
+-                                // 表头底部分割线
+-                                Rectangle {
+-                                    anchors.bottom: parent.bottom
+-                                    width: parent.width
+-                                    height: 1
+-                                    color: clrBorder
+-                                }
+-                            }
+-
+-                            ListView {
+-                                id: botListView
+-                                Layout.fillWidth: true
+-                                Layout.fillHeight: true
+-                                Layout.topMargin: 4
+-                                Layout.bottomMargin: 4
+-                                Layout.leftMargin: 0
+-                                Layout.rightMargin: 0
+-                                clip: true
+-                                model: war3bot.botListModel
+-                                interactive: false
+-                                Connections {
+-                                    target: botLibraryPage
+-                                    function onCurrentPageChanged() {
+-                                        botListView.positionViewAtBeginning();
+-                                    }
+-                                }
+-
+-                                readonly property int colSpacing: 15
+-                                readonly property int colWidthUser: 130
+-                                readonly property int colWidthPass: 120
+-                                readonly property int colWidthAction: 70
+-                                readonly property int colWidthThread: 85
+-                                readonly property int colWidthPort: 60
+-                                readonly property int colWidthCpu: 60
+-                                readonly property int colWidthRam: 75
+-                                readonly property int colWidthInfo: 115
+-                                readonly property int colWidthStatus: 90
+-
+-                                property bool globalIsProcessing: false
+-
+-                                delegate: Rectangle {
+-                                    id: botDelegateRoot
+-                                    width: botListView.width
+-
+-                                    // 3. 判断当前 item 是否属于当前页
+-                                    readonly property bool inCurrentPage: index >= (botLibraryPage.currentPage - 1) * botLibraryPage.pageSize && index < botLibraryPage.currentPage * botLibraryPage.pageSize
+-                                    readonly property int pageIndex: index % botLibraryPage.pageSize
+-
+-                                    property bool isProcessing: false
+-                                    property string botState: model.state
+-
+-                                    onBotStateChanged: {
+-                                        if (botDelegateRoot.isProcessing) {
+-                                            timeoutTimer.stop();
+-                                            bufferTimer.start();
+-                                        }
+-                                    }
+-
+-                                    Timer {
+-                                        id: timeoutTimer
+-                                        interval: 10000
+-                                        onTriggered: {
+-                                            bufferTimer.stop();
+-                                            botDelegateRoot.isProcessing = false;
+-                                            botListView.globalIsProcessing = false;
+-                                        }
+-                                    }
+-
+-                                    Timer {
+-                                        id: bufferTimer
+-                                        interval: 1000
+-                                        repeat: false
+-                                        onTriggered: {
+-                                            botDelegateRoot.isProcessing = false;
+-                                            botListView.globalIsProcessing = false;
+-                                        }
+-                                    }
+-
+-                                    visible: inCurrentPage
+-                                    height: inCurrentPage ? 52 : 0
+-                                    color: pageIndex % 2 == 0 ? "transparent" : "#0AFFFFFF"
+-
+-                                    Rectangle {
+-                                        anchors.bottom: parent.bottom
+-                                        anchors.horizontalCenter: parent.horizontalCenter
+-                                        width: parent.width - 40
+-                                        height: 1
+-                                        color: clrBorder
+-                                        opacity: 0.2
+-                                    }
+-
+-                                    RowLayout {
+-                                        anchors.fill: parent
+-                                        anchors.leftMargin: 20
+-                                        anchors.rightMargin: 20
+-                                        spacing: botListView.colSpacing
+-
+-                                        // 1. 用户名
+-                                        RowLayout {
+-                                            Layout.preferredWidth: botListView.colWidthUser
+-                                            Layout.maximumWidth: botListView.colWidthUser
+-                                            spacing: 8
+-                                            Text {
+-                                                text: "👤"
+-                                                opacity: 0.5
+-                                                font.pixelSize: root.scaledFontSize(10)
+-                                            }
+-                                            Text {
+-                                                text: model.username
+-                                                color: "white"
+-                                                font.bold: true
+-                                                font.pixelSize: root.scaledFontSize(13)
+-                                                elide: Text.ElideRight
+-                                                Layout.fillWidth: true
+-                                            }
+-                                        }
+-
+-                                        // 2. 密码
+-                                        RowLayout {
+-                                            Layout.preferredWidth: botListView.colWidthPass
+-                                            Layout.maximumWidth: botListView.colWidthPass
+-                                            spacing: 8
+-                                            Text {
+-                                                text: "🔑"
+-                                                opacity: 0.3
+-                                                font.pixelSize: root.scaledFontSize(10)
+-                                            }
+-                                            Text {
+-                                                text: model.password
+-                                                color: clrTextDim
+-                                                font.family: "Consolas"
+-                                                font.pixelSize: root.scaledFontSize(12)
+-                                                elide: Text.ElideRight
+-                                                Layout.fillWidth: true
+-                                            }
+-                                        }
+-
+-                                        // 3. 操作按钮
+-                                        Item {
+-                                            Layout.preferredWidth: botListView.colWidthAction
+-                                            Layout.preferredHeight: 26
+-
+-                                            readonly property bool isActive: ["已离线", "已断开", "未注册"].indexOf(model.state) === -1
+-                                            readonly property bool isLocked: ["游戏中", "启动中", "清理中", "连接中", "创建中"].indexOf(model.state) !== -1
+-                                            readonly property bool isDisabled: isLocked || botDelegateRoot.isProcessing || botListView.globalIsProcessing
+-
+-                                            CusButton {
+-                                                anchors.centerIn: parent
+-                                                width: 65
+-                                                height: 24
+-
+-                                                text: parent.isActive ? qsTr("退出") : qsTr("登录")
+-
+-                                                overrideColor: parent.isDisabled ? "#444444" : (parent.isActive ? clrDanger : clrPrimary)
+-                                                enabled: !parent.isDisabled
+-
+-                                                onClicked: {
+-                                                    if (parent.isActive) {
+-                                                        war3bot.getGameCreateInfo(model.username);
+-                                                    } else {
+-                                                        botDelegateRoot.isProcessing = true;
+-                                                        botListView.globalIsProcessing = true;
+-                                                        timeoutTimer.start();
+-
+-                                                        war3bot.connectBot(model.username, model.password);
+-                                                        root.showNotification("🚀 " + qsTr("发起连接: ") + model.username);
+-                                                    }
+-                                                }
+-
+-                                                ToolTip.visible: hovered && parent.isDisabled
+-                                                ToolTip.text: parent.isLocked ? (model.state === "游戏中" ? qsTr("游戏中禁止强制退出") : qsTr("当前状态(%1)禁止操作").arg(model.state)) : (botListView.globalIsProcessing ? qsTr("其他队列正在处理中...") : qsTr("指令已发送，请等待..."))
+-                                                ToolTip.delay: 500
+-                                            }
+-                                        }
+-
+-                                        // 4. 线程信息
+-                                        ColumnLayout {
+-                                            Layout.preferredWidth: botListView.colWidthThread
+-                                            spacing: 2
+-                                            Layout.alignment: Qt.AlignVCenter
+-
+-                                            Text {
+-                                                text: model.assignedThreadName || " "
+-                                                color: model.assignedThreadName ? "#666" : "transparent"
+-                                                font.pixelSize: root.scaledFontSize(8)
+-                                                font.bold: true
+-                                                Layout.alignment: Qt.AlignHCenter
+-                                            }
+-                                            Rectangle {
+-                                                height: 18
+-                                                width: 75
+-                                                color: model.assignedThreadCode ? "#0F200F" : "transparent"
+-                                                radius: 4
+-                                                border.width: 1
+-                                                border.color: model.assignedThreadCode ? "#204020" : "transparent"
+-                                                Layout.alignment: Qt.AlignHCenter
+-                                                Text {
+-                                                    anchors.centerIn: parent
+-                                                    text: model.assignedThreadCode || " "
+-                                                    color: model.assignedThreadCode ? clrPrimary : "#444"
+-                                                    font.pixelSize: root.scaledFontSize(10)
+-                                                    font.family: "Consolas"
+-                                                    font.bold: true
+-                                                }
+-                                            }
+-                                        }
+-
+-                                        // 5. 端口信息
+-                                        ColumnLayout {
+-                                            Layout.preferredWidth: botListView.colWidthPort
+-                                            spacing: 2
+-                                            Layout.alignment: Qt.AlignVCenter
+-
+-                                            Text {
+-                                                text: " "
+-                                                color: model.port > 0 ? "#666" : "transparent"
+-                                                font.pixelSize: root.scaledFontSize(8)
+-                                                font.bold: true
+-                                                Layout.alignment: Qt.AlignHCenter
+-                                            }
+-                                            Rectangle {
+-                                                height: 18
+-                                                width: 60
+-                                                color: model.port > 0 ? "#2A1D0A" : "transparent"
+-                                                radius: 4
+-                                                border.width: 1
+-                                                border.color: model.port > 0 ? "#4D3B1A" : "transparent"
+-                                                Layout.alignment: Qt.AlignHCenter
+-                                                Text {
+-                                                    anchors.centerIn: parent
+-                                                    text: model.port > 0 ? model.port : " "
+-                                                    color: model.port > 0 ? "#FF9800" : "#444"
+-                                                    font.pixelSize: root.scaledFontSize(10)
+-                                                    font.family: "Consolas"
+-                                                    font.bold: true
+-                                                }
+-                                            }
+-                                        }
+-
+-                                        // 6. CPU 使用率
+-                                        Text {
+-                                            text: (model.cpuUsage !== undefined ? model.cpuUsage : "0.0") + "%"
+-                                            color: model.cpuUsage > 50.0 ? "#F44336" : "#4CAF50" // 超过 50% 变红
+-                                            font.pixelSize: root.scaledFontSize(11)
+-                                            font.family: "Consolas"
+-                                            font.bold: true
+-                                            Layout.preferredWidth: botListView.colWidthCpu
+-                                            Layout.maximumWidth: botListView.colWidthCpu
+-                                            horizontalAlignment: Text.AlignHCenter
+-                                        }
+-
+-                                        // 7. RAM 使用量
+-                                        Text {
+-                                            text: (model.ramUsage !== undefined ? model.ramUsage : "0 Mb")
+-                                            color: "#2196F3"
+-                                            font.pixelSize: root.scaledFontSize(11)
+-                                            font.family: "Consolas"
+-                                            font.bold: true
+-                                            Layout.preferredWidth: botListView.colWidthRam
+-                                            Layout.maximumWidth: botListView.colWidthRam
+-                                            horizontalAlignment: Text.AlignHCenter
+-                                        }
+-
+-                                        // 8.提示信息
+-                                        Text {
+-                                            text: botLibraryPage.getInformation(model.username)
+-                                            color: "#FF9800" // 橙色/警告色，倒计时醒目直观
+-                                            font.pixelSize: root.scaledFontSize(11)
+-                                            font.bold: true
+-                                            Layout.preferredWidth: botListView.colWidthInfo
+-                                            Layout.maximumWidth: botListView.colWidthInfo
+-                                            horizontalAlignment: Text.AlignHCenter
+-                                            elide: Text.ElideRight
+-                                        }
+-
+-                                        // 弹性占位
+-                                        Item {
+-                                            Layout.fillWidth: true
+-                                        }
+-
+-                                        // 9. 状态标签
+-                                        Rectangle {
+-                                            Layout.preferredWidth: botListView.colWidthStatus
+-                                            height: 24
+-                                            radius: 12
+-                                            Layout.alignment: Qt.AlignVCenter
+-                                            color: {
+-                                                let s = model.state;
+-                                                // 已断开 / 已离线 / 未注册 显示灰色背景 (15%透明度)
+-                                                if (s === "已断开" || s === "已离线" || s === "未注册")
+-                                                    return "#26757575";
+-                                                if (s === "空闲的")
+-                                                    return "#262E7D32";
+-                                                if (["连接中", "创建中", "等待中", "启动中"].includes(s))
+-                                                    return "#26F57C00";
+-                                                return "#261976D2";
+-                                            }
+-                                            border.width: 1
+-                                            border.color: {
+-                                                let s = model.state;
+-                                                // 已断开 / 已离线 / 未注册 显示灰色文字与边框
+-                                                if (s === "已断开" || s === "已离线" || s === "未注册")
+-                                                    return "#757575";
+-                                                if (s === "空闲的")
+-                                                    return "#2E7D32";
+-                                                if (["连接中", "创建中", "等待中", "启动中"].includes(s))
+-                                                    return "#F57C00";
+-                                                return "#1976D2";
+-                                            }
+-                                            Text {
+-                                                anchors.centerIn: parent
+-                                                text: model.state
+-                                                color: parent.border.color
+-                                                font.pixelSize: root.scaledFontSize(11)
+-                                                font.bold: true
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-
+-                                ScrollBar.vertical: ScrollBar {
+-                                    policy: ScrollBar.AlwaysOff
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
++                rootWindow: root
++                clrPrimary: root.clrPrimary
++                clrDanger: root.clrDanger
++                clrBorder: root.clrBorder
++                clrTextDim: root.clrTextDim
+             }
+ 
+             // === 监听端口 ===
+diff --git a/resources.qrc b/resources.qrc
+index c8fa152..077363c 100644
+--- a/resources.qrc
++++ b/resources.qrc
+@@ -5,6 +5,7 @@
+         <file>components/DarkModalDialog.qml</file>
+         <file>components/DbAdminPage.qml</file>
+         <file>components/TestProjectsPage.qml</file>
++        <file>components/BotLibraryPage.qml</file>
+         <file>images/heroes.json</file>
+         <!-- AI 修改开始 [DOTA-DATA-MAP]：注册物品合成与全英雄6技能映射数据表 -->
+         <file>images/dota_data.json</file>

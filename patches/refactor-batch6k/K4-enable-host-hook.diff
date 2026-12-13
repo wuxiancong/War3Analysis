@@ -1,0 +1,172 @@
+diff --git a/hooker/war3hook_lobby_glue.cpp b/hooker/war3hook_lobby_glue.cpp
+index f22c9af..66a824d 100644
+--- a/hooker/war3hook_lobby_glue.cpp
++++ b/hooker/war3hook_lobby_glue.cpp
+@@ -1368,31 +1368,13 @@ __attribute__((naked)) void __stdcall jumpWhenCallGameCustomGameEnableHost() {
+ }
+ #endif
+ 
+-int __stdcall doSomeThingsBeforeCallGameCustomGameEnableHost(void *netProviderBNET)
+-{
+-    PERF_FUNCTION();
+-    // 1. 安全检查
+-    if (!netProviderBNET || !isReadable(netProviderBNET, sizeof(void*))) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 非法指针");
+-        return 0;
+-    }
+-
+-    g_netProviderBNET = netProviderBNET;
+-
+-#ifdef SET_NET_ROUTER_TO_CLIENT
+-    g_netProviderBNETDestructor = (void*)(*(DWORD*)g_netProviderBNET);
+-#endif
+-
+-    DWORD *netClientObjectPtr = (DWORD*)(g_gameDllBaseAddress + g_offsetForGameNetClientGlobalObject);
+-    g_gameNetClientGlobalObject = (void*)*netClientObjectPtr;
+-
+-    checkNetClientObject(g_gameNetClientGlobalObject, L"附加主机功能前");
+-
+ #ifdef SET_NET_ROUTER_LISTENER
++static bool enableHostSetNetRouterListener()
++{
+     g_setNetRouterListener = (void*)(g_gameDllBaseAddress + g_offsetForGameSetNetRouterListener[1]);
+     if (!g_setNetRouterListener || !isReadable(g_setNetRouterListener, sizeof(void*))) {
+         WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 函数地址无效");
+-        return 0;
++        return false;
+     }
+     WriteAsyncLogTo(g_wlogWar3HookPath, L"✅ [EnableHost] SetNetRouterListener, 对象: 0x%p", g_setNetRouterListener);
+ 
+@@ -1452,25 +1434,17 @@ int __stdcall doSomeThingsBeforeCallGameCustomGameEnableHost(void *netProviderBN
+                 : "eax", "ebx", "ecx", "edx", "esi", "edi", "memory"
+                 );
+ #endif
+-#endif
+-
+-#if defined(INI_NET_ROUTER_TO_CLIENT) || defined(SET_NET_CLIENT_HOST_MODE)
+-
+-    DWORD *counterAddress = (DWORD*)(g_gameDllBaseAddress + g_offsetForGameCounterIDGlobalAddress + 0x18);
+-    if (!counterAddress || !isReadable(counterAddress, sizeof(void*))) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 全局地址无效");
+-        return 0;
+-    }
+-    g_gameCounter = *counterAddress + 1;
+-
++    return true;
++}
+ #endif
+ 
+ #ifdef INI_NET_ROUTER_TO_CLIENT
+-
++static bool enableHostInitNetRouterToClient()
++{
+     g_originalGameIniNetRouterToClient = (GameIniNetClientHostModeFunc*)((DWORD)g_gameDllBaseAddress + g_offsetForGameIniNetRouterToClient[1]);
+     if (!g_originalGameIniNetRouterToClient || !isReadable(g_originalGameIniNetRouterToClient, sizeof(void*))) {
+         WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 非法指针");
+-        return 0;
++        return false;
+     }
+ 
+     WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ️ [EnableHost] %s执行 Host 模式 NetRouter 初始化", TREE_ITEM);
+@@ -1556,20 +1530,23 @@ int __stdcall doSomeThingsBeforeCallGameCustomGameEnableHost(void *netProviderBN
+                 : "eax", "ebx", "ecx", "edx", "edi", "esi", "memory"
+                 );
+ #endif
++    return true;
++}
+ #endif
+ 
+ #ifdef SET_NET_CLIENT_HOST_MODE
+-
++static bool enableHostSetNetClientHostMode(void *netProviderBNET)
++{
+     g_netProviderBNET2B4 = (void*)(*(DWORD*)((char*)netProviderBNET + 0x2B4));
+     if (!g_netProviderBNET2B4 || !isReadable(g_netProviderBNET2B4, sizeof(void*))) {
+         WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 非法指针");
+-        return 0;
++        return false;
+     }
+ 
+     g_originalGameSetNetClientHostMode = (GameSetNetClientHostModeFunc*)(*(DWORD*)(*(DWORD*)g_netProviderBNET2B4 + 0x8));
+     if (!g_originalGameSetNetClientHostMode || !isReadable(g_originalGameSetNetClientHostMode, sizeof(void*))) {
+         WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 函数地址无效");
+-        return 0;
++        return false;
+     }
+ 
+     WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ️ [EnableHost] %s执行 Host 模式 NetClient 创建", TREE_ITEM);
+@@ -1651,13 +1628,17 @@ int __stdcall doSomeThingsBeforeCallGameCustomGameEnableHost(void *netProviderBN
+                 : "eax", "ebx", "ecx", "edx", "edi", "esi", "memory"
+                 );
+ #endif
++    return true;
++}
+ #endif
+ 
+ #ifdef SET_NET_ROUTER_TO_CLIENT
++static bool enableHostSetNetRouterToClient()
++{
+     g_originalGameSetNetRouterToClient = (void*)(g_gameDllBaseAddress + g_offsetForGameSetNetRouterToClient[1]);
+     if (!g_originalGameSetNetRouterToClient || !isReadable(g_originalGameSetNetRouterToClient, sizeof(void*))) {
+         WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 函数地址无效");
+-        return 0;
++        return false;
+     }
+ 
+     WriteAsyncLogTo(g_wlogWar3HookPath, L"✅ [EnableHost] SetNetRouterToClient, 函数: 0x%p", g_originalGameSetNetRouterToClient);
+@@ -1719,6 +1700,55 @@ int __stdcall doSomeThingsBeforeCallGameCustomGameEnableHost(void *netProviderBN
+                 : "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "memory"
+                 );
+ #endif
++    return true;
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameCustomGameEnableHost(void *netProviderBNET)
++{
++    PERF_FUNCTION();
++    // 1. 安全检查
++    if (!netProviderBNET || !isReadable(netProviderBNET, sizeof(void*))) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 非法指针");
++        return 0;
++    }
++
++    g_netProviderBNET = netProviderBNET;
++
++#ifdef SET_NET_ROUTER_TO_CLIENT
++    g_netProviderBNETDestructor = (void*)(*(DWORD*)g_netProviderBNET);
++#endif
++
++    DWORD *netClientObjectPtr = (DWORD*)(g_gameDllBaseAddress + g_offsetForGameNetClientGlobalObject);
++    g_gameNetClientGlobalObject = (void*)*netClientObjectPtr;
++
++    checkNetClientObject(g_gameNetClientGlobalObject, L"附加主机功能前");
++
++#ifdef SET_NET_ROUTER_LISTENER
++    if (!enableHostSetNetRouterListener()) return 0;
++#endif
++
++#if defined(INI_NET_ROUTER_TO_CLIENT) || defined(SET_NET_CLIENT_HOST_MODE)
++
++    DWORD *counterAddress = (DWORD*)(g_gameDllBaseAddress + g_offsetForGameCounterIDGlobalAddress + 0x18);
++    if (!counterAddress || !isReadable(counterAddress, sizeof(void*))) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 全局地址无效");
++        return 0;
++    }
++    g_gameCounter = *counterAddress + 1;
++
++#endif
++
++#ifdef INI_NET_ROUTER_TO_CLIENT
++    if (!enableHostInitNetRouterToClient()) return 0;
++#endif
++
++#ifdef SET_NET_CLIENT_HOST_MODE
++    if (!enableHostSetNetClientHostMode(netProviderBNET)) return 0;
++#endif
++
++#ifdef SET_NET_ROUTER_TO_CLIENT
++    if (!enableHostSetNetRouterToClient()) return 0;
+ #endif
+ 
+ #ifndef DISABLED_TEST

@@ -1,0 +1,130 @@
+diff --git a/include/client.h b/include/client.h
+index 8012f12..52560c7 100644
+--- a/include/client.h
++++ b/include/client.h
+@@ -963,6 +963,12 @@ private:
+   void handleW3GS_MapPartOk(quint8 currentPid, const QByteArray &payload);
+   void handleW3GS_MapPartNotOk(quint8 currentPid, const QByteArray &payload);
+   void handleW3GS_PongToHost(quint8 currentPid, const QByteArray &payload);
++  struct MatchSettlementContext;
++  bool collectMatchPlayerStats(MatchSettlementContext &ctx);
++  void calculateAndApplyMatchSettlement(quint8 winnerTeam, MatchSettlementContext &ctx);
++  void broadcastMatchResultPacket(const MatchSettlementContext &ctx);
++  void logMatchSettlementReport(quint8 winnerTeam, const MatchSettlementContext &ctx) const;
++  void reportMatchSettlementToApi(quint8 winnerTeam, const MatchSettlementContext &ctx);
+   QByteArray createPlatformPacket(PacketType type, const void *payload, quint16 payloadSize);                                                                                                                   // 组装平台自定义封包
+   void handleW3GSUdpPacket(const QByteArray &data, const QHostAddress &sender, quint16 senderPort);                                                                                                             // 解析局域网游戏广播 UDP 封包
+   void handlePlatformUdpPacket(const QByteArray &data, const QHostAddress &sender, quint16 senderPort);                                                                                                         // 解析平台发现控制 UDP 封包
+diff --git a/src/client.cpp b/src/client.cpp
+index 2a32959..336ce4c 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -7252,6 +7252,15 @@ bool isEligibleLadderMode(const QString &rawMode)
+ 
+ } // namespace
+ 
++struct Client::MatchSettlementContext {
++    QString ladderMode;
++    bool debugMode = false;
++    int durationSec = 60;
++    quint32 numMatchId = 0;
++    QVector<PlayerMatchStats> playerStatsList;
++    MatchSettlementResult settlement;
++};
++
+ void Client::settleMatchResult(quint8 winnerTeam)
+ {
+     if (m_matchSettled) {
+@@ -7271,6 +7280,21 @@ void Client::settleMatchResult(quint8 winnerTeam)
+         return;
+     }
+ 
++    MatchSettlementContext ctx;
++    ctx.ladderMode = ladderMode;
++    ctx.debugMode = debugMode;
++
++    if (!collectMatchPlayerStats(ctx)) {
++        return;
++    }
++    calculateAndApplyMatchSettlement(winnerTeam, ctx);
++    broadcastMatchResultPacket(ctx);
++    logMatchSettlementReport(winnerTeam, ctx);
++    reportMatchSettlementToApi(winnerTeam, ctx);
++}
++
++bool Client::collectMatchPlayerStats(MatchSettlementContext &ctx)
++{
+     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+     int durationSec = static_cast<int>(qMax(qint64(60), (nowMs - m_matchStartTime) / 1000));
+     if (m_dotaWinnerMinutes > 0 || m_dotaWinnerSeconds > 0) {
+@@ -7354,9 +7378,23 @@ void Client::settleMatchResult(quint8 winnerTeam)
+ 
+     if (playerStatsList.isEmpty()) {
+         LOG_PLAYER_ACTION("⚠ [天梯结算] 未检测到当局有效玩家，跳过天梯结算");
+-        return;
++        return false;
+     }
+ 
++    ctx.durationSec = durationSec;
++    ctx.numMatchId = numMatchId;
++    ctx.playerStatsList = std::move(playerStatsList);
++    return true;
++}
++
++void Client::calculateAndApplyMatchSettlement(quint8 winnerTeam, MatchSettlementContext &ctx)
++{
++    const quint32 numMatchId = ctx.numMatchId;
++    const int durationSec = ctx.durationSec;
++    const QString &ladderMode = ctx.ladderMode;
++    const bool debugMode = ctx.debugMode;
++    const QVector<PlayerMatchStats> &playerStatsList = ctx.playerStatsList;
++
+     // 1. 调用天梯积分引擎计算（写入真实模式，供本地 MySQL / API 对齐）
+     MatchSettlementResult settlement = LadderScoreEngine::calculate(
+         numMatchId, winnerTeam, durationSec, ladderMode, playerStatsList);
+@@ -7407,6 +7445,13 @@ void Client::settleMatchResult(quint8 winnerTeam)
+         DbManager::instance().applyMatchSettlement(settlement);
+     }
+ 
++    ctx.settlement = std::move(settlement);
++}
++
++void Client::broadcastMatchResultPacket(const MatchSettlementContext &ctx)
++{
++    const MatchSettlementResult &settlement = ctx.settlement;
++
+     // 3. 构建并广播结算协议包 S_C_MATCH_RESULT
+     SCMatchResultPacket pkt;
+     memset(&pkt, 0, sizeof(pkt));
+@@ -7454,6 +7499,14 @@ void Client::settleMatchResult(quint8 winnerTeam)
+         }
+     }
+ 
++}
++
++void Client::logMatchSettlementReport(quint8 winnerTeam, const MatchSettlementContext &ctx) const
++{
++    const quint32 numMatchId = ctx.numMatchId;
++    const int durationSec = ctx.durationSec;
++    const MatchSettlementResult &settlement = ctx.settlement;
++
+     // 4. 打印终局精美战报日志
+     LOG_GAME_MATCH("┌────────────────────────────────────────────────────────");
+     LOG_GAME_MATCH(QString("🏆 [DotA 天梯战报] 比赛 #%1 | 胜利方: %2 | 时长: %3 分钟")
+@@ -7476,6 +7529,16 @@ void Client::settleMatchResult(quint8 winnerTeam)
+     }
+     LOG_GAME_MATCH("└────────────────────────────────────────────────────────");
+ 
++}
++
++void Client::reportMatchSettlementToApi(quint8 winnerTeam, const MatchSettlementContext &ctx)
++{
++    const quint32 numMatchId = ctx.numMatchId;
++    const QString &ladderMode = ctx.ladderMode;
++    const int durationSec = ctx.durationSec;
++    const bool debugMode = ctx.debugMode;
++    const MatchSettlementResult &settlement = ctx.settlement;
++
+     // 5. 异步特权安全上报至 War3Angular Web API (带 HMAC-SHA256 签名体系)
+     QJsonObject apiPayload;
+     apiPayload["matchId"] = static_cast<qint64>(numMatchId);

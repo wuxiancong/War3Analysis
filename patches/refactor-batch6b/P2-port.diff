@@ -1,0 +1,704 @@
+diff --git a/components/PortPage.qml b/components/PortPage.qml
+new file mode 100644
+index 0000000..a0d7f16
+--- /dev/null
++++ b/components/PortPage.qml
+@@ -0,0 +1,350 @@
++import QtQuick 2.15
++import QtQuick.Controls 2.15
++import QtQuick.Layouts 1.15
++
++Item {
++    id: portPage
++    property var rootWindow: null
++    property color clrBorder: "#2D2D2D"
++    property color clrSuccess: "#4CAF50"
++    property color clrTextDim: "#999999"
++    property var botLibraryPageRef: null
++    property var botDisconnectDialog: null
++    property var massDisconnectDialog: null
++
++    // 左列系统端口分页属性
++    property int sysCurrentPage: 1
++    property int sysItemHeight: 35
++    // 动态行数 = 容器高度 / 单行高度（至少为 1 行）
++    property int sysPageSize: Math.max(1, Math.floor(sysPortListContainer.height / sysItemHeight))
++    property int sysTotalCount: war3bot.systemPortModel ? war3bot.systemPortModel.rowCount() : 0
++    property int sysTotalPages: Math.max(1, Math.ceil(sysTotalCount / sysPageSize))
++
++    // 页数缩减时的边界保护
++    onSysTotalPagesChanged: {
++        if (sysCurrentPage > sysTotalPages) {
++            sysCurrentPage = Math.max(1, sysTotalPages);
++        }
++    }
++
++    // 右列机器人端口分页属性
++    property int botCurrentPage: 1
++    property int botItemHeight: 35
++    property int botPageSize: Math.max(1, Math.floor(botPortListContainer.height / botItemHeight))
++    property int botTotalCount: war3bot.botPortModel ? war3bot.botPortModel.rowCount() : 0
++    property int botTotalPages: Math.max(1, Math.ceil(botTotalCount / botPageSize))
++
++    onBotTotalPagesChanged: {
++        if (botCurrentPage > botTotalPages) {
++            botCurrentPage = Math.max(1, botTotalPages);
++        }
++    }
++
++    Connections {
++        target: war3bot
++
++        function onDataChanged() {
++            portPage.sysTotalCount = war3bot.systemPortModel ? war3bot.systemPortModel.rowCount() : 0;
++            portPage.botTotalCount = war3bot.botPortModel ? war3bot.botPortModel.rowCount() : 0;
++        }
++
++        function onShowInformation(userName, information) {
++            var map = portPage.botLibraryPageRef.botInfoMap;
++            if (map[userName] !== information) {
++                map[userName] = information;
++                portPage.botLibraryPageRef.botInfoMap = Object.assign({}, map); // 触发 QML 响应式刷新
++            }
++        }
++
++        function onMassDisconnectDetected(count, reason) {
++            massDisconnectDialog.alertTitle = qsTranslate("main", "战网连接突发中断警告");
++            massDisconnectDialog.alertReason = reason;
++            massDisconnectDialog.disconnectedCount = count;
++            massDisconnectDialog.open();
++        }
++
++        // 掉线的 Bot 陆续回到在线：更新弹窗进度，全部恢复后自动关闭
++        function onMassDisconnectRecovered(remaining, total) {
++            if (!massDisconnectDialog.visible) return; // opened 要等 200ms 打开动画结束，期间的掉线更新会丢
++            if (remaining <= 0) {
++                massDisconnectDialog.close();
++                if (total <= 0) return; // 服务停止清空了掉线集合：只关弹窗，不报「已全部重新上线」
++                rootWindow.showNotification("✅ " + qsTranslate("main", "掉线的 %1 台机器人已全部重新上线").arg(total));
++            } else {
++                massDisconnectDialog.disconnectedCount = remaining;
++                massDisconnectDialog.alertReason = (total - remaining) > 0
++                    ? qsTranslate("main", "正在恢复：已重新上线 %1 台，仍有 %2 台未上线").arg(total - remaining).arg(remaining)
++                    : qsTranslate("main", "已掉线 %1 台机器人，战网恢复后将自动重连").arg(remaining);
++            }
++        }
++
++        function onGameCreateInfoReady(userName, info) {
++            botDisconnectDialog.targetUser = info.userName || userName || "";
++            botDisconnectDialog.botState = info.gameState || "未知";
++            botDisconnectDialog.roomName = info.roomName || "无";
++            botDisconnectDialog.hostName = info.hostName || "无";
++            botDisconnectDialog.playerCount = (info.currentPlayers || 0) + " / " + (info.maxPlayers || 10);
++            botDisconnectDialog.isBusy = info.isBusy || false;
++
++            // 打开对话框
++            botDisconnectDialog.open();
++        }
++    }
++
++    RowLayout {
++        anchors.fill: parent
++        anchors.margins: 10
++        spacing: 20
++
++        // --- 左列：OS 端口监控 ---
++        ColumnLayout {
++            Layout.fillWidth: true
++            Layout.fillHeight: true
++            spacing: 10
++
++            RowLayout {
++                Text {
++                    text: "🖥 " + qsTranslate("main", "系统端口负载")
++                    color: "white"
++                    font.bold: true
++                    font.pixelSize: rootWindow.scaledFontSize(16)
++                }
++                Rectangle {
++                    height: 16
++                    width: 1
++                    color: clrBorder
++                }
++                Text {
++                    text: qsTranslate("main", "范围: ") + war3bot.portStart + "-" + war3bot.portEnd
++                    color: clrTextDim
++                    font.pixelSize: rootWindow.scaledFontSize(11)
++                }
++
++                Item {
++                    Layout.fillWidth: true
++                } // 弹性占位，把分页按钮推到右边
++
++                // 左列分页控件
++                RowLayout {
++                    spacing: 5
++                    CusButton {
++                        text: qsTranslate("main", "上一页")
++                        Layout.preferredHeight: 25
++                        enabled: portPage.sysCurrentPage > 1
++                        onClicked: portPage.sysCurrentPage--
++                    }
++                    Text {
++                        text: portPage.sysCurrentPage + " / " + portPage.sysTotalPages
++                        color: clrTextDim
++                        font.pixelSize: rootWindow.scaledFontSize(12)
++                        font.bold: true
++                        Layout.preferredWidth: 40
++                        horizontalAlignment: Text.AlignHCenter
++                    }
++                    CusButton {
++                        text: qsTranslate("main", "下一页")
++                        Layout.preferredHeight: 25
++                        enabled: portPage.sysCurrentPage < portPage.sysTotalPages
++                        onClicked: portPage.sysCurrentPage++
++                    }
++                }
++            }
++
++            Rectangle {
++                id: sysPortListContainer
++                Layout.fillWidth: true
++                Layout.fillHeight: true
++                color: "#0D0D0D"
++                radius: 8
++                border.color: clrBorder
++                ListView {
++                    id: sysPortList
++                    anchors.fill: parent
++                    anchors.margins: 2
++                    clip: true
++                    model: war3bot.systemPortModel
++                    interactive: false
++                    Connections {
++                        target: portPage
++                        function onSysCurrentPageChanged() {
++                            sysPortList.positionViewAtBeginning();
++                        }
++                    }
++
++                    delegate: Rectangle {
++                        id: sysDelegate
++                        width: sysPortList.width
++
++                        // 分页核心逻辑
++                        readonly property bool inCurrentPage: index >= (portPage.sysCurrentPage - 1) * portPage.sysPageSize && index < portPage.sysCurrentPage * portPage.sysPageSize
++                        readonly property int pageIndex: index % portPage.sysPageSize
++
++                        visible: inCurrentPage
++                        height: inCurrentPage ? portPage.sysItemHeight : 0
++                        color: pageIndex % 2 === 0 ? "transparent" : "#141414"
++
++                        RowLayout {
++                            anchors.fill: parent
++                            anchors.leftMargin: 15
++                            anchors.rightMargin: 15
++                            Text {
++                                text: "Port: " + model.port
++                                color: "#FF9800"
++                                font.family: "Consolas"
++                                font.bold: true
++                                Layout.preferredWidth: 100
++                            }
++                            Text {
++                                text: model.isMyBot ? qsTranslate("main", "机器人占用 (") + model.owner + ")" : qsTranslate("main", "外部程序占用")
++                                color: model.isMyBot ? clrSuccess : "#666"
++                                font.pixelSize: rootWindow.scaledFontSize(11)
++                                Layout.fillWidth: true
++                            }
++                            Rectangle {
++                                width: 8
++                                height: 8
++                                radius: 4
++                                color: model.isMyBot ? clrSuccess : "#FF5722"
++                            }
++                        }
++                    }
++                }
++            }
++        }
++
++        // --- 右列：机器人随机端口映射 ---
++        ColumnLayout {
++            Layout.fillWidth: true
++            Layout.fillHeight: true
++            spacing: 10
++
++            RowLayout {
++                Text {
++                    text: "🤖 " + qsTranslate("main", "机器人端口映射")
++                    color: "white"
++                    font.bold: true
++                    font.pixelSize: rootWindow.scaledFontSize(16)
++                }
++
++                Item {
++                    Layout.fillWidth: true
++                } // 弹性占位，把按钮推到右边
++
++                // 右列分页控件
++                RowLayout {
++                    spacing: 5
++                    CusButton {
++                        text: qsTranslate("main", "上一页")
++                        Layout.preferredHeight: 25
++                        enabled: portPage.botCurrentPage > 1
++                        onClicked: portPage.botCurrentPage--
++                    }
++                    Text {
++                        text: portPage.botCurrentPage + " / " + portPage.botTotalPages
++                        color: clrTextDim
++                        font.pixelSize: rootWindow.scaledFontSize(12)
++                        font.bold: true
++                        Layout.preferredWidth: 40
++                        horizontalAlignment: Text.AlignHCenter
++                    }
++                    CusButton {
++                        text: qsTranslate("main", "下一页")
++                        Layout.preferredHeight: 25
++                        enabled: portPage.botCurrentPage < portPage.botTotalPages
++                        onClicked: portPage.botCurrentPage++
++                    }
++                }
++
++                CusButton {
++                    text: qsTranslate("main", "重新分配")
++                    Layout.preferredHeight: 25
++                    onClicked: {
++                        war3bot.refreshBotModel();
++                        rootWindow.showNotification(qsTranslate("main", "已尝试刷新端口映射"));
++                    }
++                }
++            }
++
++            Rectangle {
++                id: botPortListContainer
++                Layout.fillWidth: true
++                Layout.fillHeight: true
++                color: "#0D0D0D"
++                radius: 8
++                border.color: clrBorder
++                ListView {
++                    id: botPortList
++                    anchors.fill: parent
++                    anchors.margins: 2
++                    clip: true
++                    model: war3bot.botPortModel
++                    ScrollBar.vertical: ScrollBar {}
++                    delegate: Rectangle {
++                        id: botDelegate
++                        width: botPortList.width
++
++                        // 分页核心逻辑
++                        readonly property bool inCurrentPage: index >= (portPage.botCurrentPage - 1) * portPage.botPageSize && index < portPage.botCurrentPage * portPage.botPageSize
++                        readonly property int pageIndex: index % portPage.botPageSize
++
++                        visible: inCurrentPage
++                        height: inCurrentPage ? portPage.botItemHeight : 0
++                        color: pageIndex % 2 === 0 ? "transparent" : "#141414"
++
++                        RowLayout {
++                            anchors.fill: parent
++                            anchors.leftMargin: 15
++                            anchors.rightMargin: 15
++                            Text {
++                                text: model.username
++                                color: "white"
++                                font.bold: true
++                                font.pixelSize: rootWindow.scaledFontSize(12)
++                                Layout.preferredWidth: 150
++                                elide: Text.ElideRight
++                            }
++                            Text {
++                                text: model.connected ? (model.port !== 0 ? model.port : qsTranslate("main", "分配中...")) : qsTranslate("main", "已离线")
++                                color: model.connected ? clrSuccess : "#616161"
++                                font.family: "Consolas"
++                                font.pixelSize: rootWindow.scaledFontSize(13)
++                                font.bold: true
++                                Layout.fillWidth: true
++                                horizontalAlignment: Text.AlignRight
++                            }
++                            // 信号指示灯
++                            Rectangle {
++                                width: 12
++                                height: 12
++                                radius: 6
++                                color: model.connected ? clrSuccess : "#616161"
++                                opacity: 0.8
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    component CusButton: Button {
++        id: btn
++        property color overrideColor: "#2A2A2A"
++        property bool scaleFont: true
++        opacity: enabled ? 1.0 : 0.6
++        contentItem: Text {
++            text: btn.text
++            color: btn.enabled ? "white" : "#999999"
++            font.bold: true
++            font.pixelSize: btn.scaleFont ? rootWindow.scaledFontSize(13) : rootWindow.dialogFontSize(13)
++            horizontalAlignment: Text.AlignHCenter
++            verticalAlignment: Text.AlignVCenter
++        }
++        background: Rectangle {
++            implicitHeight: 42
++            radius: 6
++            color: btn.pressed ? Qt.darker(overrideColor, 1.2) : (btn.hovered ? Qt.lighter(overrideColor, 1.1) : overrideColor)
++            border.color: Qt.darker(overrideColor, 1.5)
++        }
++    }
++}
+diff --git a/main.qml b/main.qml
+index 319dca2..0f00d71 100644
+--- a/main.qml
++++ b/main.qml
+@@ -838,323 +838,15 @@ Window {
+             }
+ 
+             // === 监听端口 ===
+-            Item {
++            PortPage {
+                 id: portPage
+-
+-                // 左列系统端口分页属性
+-                property int sysCurrentPage: 1
+-                property int sysItemHeight: 35
+-                // 动态行数 = 容器高度 / 单行高度（至少为 1 行）
+-                property int sysPageSize: Math.max(1, Math.floor(sysPortListContainer.height / sysItemHeight))
+-                property int sysTotalCount: war3bot.systemPortModel ? war3bot.systemPortModel.rowCount() : 0
+-                property int sysTotalPages: Math.max(1, Math.ceil(sysTotalCount / sysPageSize))
+-
+-                // 页数缩减时的边界保护
+-                onSysTotalPagesChanged: {
+-                    if (sysCurrentPage > sysTotalPages) {
+-                        sysCurrentPage = Math.max(1, sysTotalPages);
+-                    }
+-                }
+-
+-                // 右列机器人端口分页属性
+-                property int botCurrentPage: 1
+-                property int botItemHeight: 35
+-                property int botPageSize: Math.max(1, Math.floor(botPortListContainer.height / botItemHeight))
+-                property int botTotalCount: war3bot.botPortModel ? war3bot.botPortModel.rowCount() : 0
+-                property int botTotalPages: Math.max(1, Math.ceil(botTotalCount / botPageSize))
+-
+-                onBotTotalPagesChanged: {
+-                    if (botCurrentPage > botTotalPages) {
+-                        botCurrentPage = Math.max(1, botTotalPages);
+-                    }
+-                }
+-
+-                Connections {
+-                    target: war3bot
+-
+-                    function onDataChanged() {
+-                        portPage.sysTotalCount = war3bot.systemPortModel ? war3bot.systemPortModel.rowCount() : 0;
+-                        portPage.botTotalCount = war3bot.botPortModel ? war3bot.botPortModel.rowCount() : 0;
+-                    }
+-
+-                    function onShowInformation(userName, information) {
+-                        var map = botLibraryPage.botInfoMap;
+-                        if (map[userName] !== information) {
+-                            map[userName] = information;
+-                            botLibraryPage.botInfoMap = Object.assign({}, map); // 触发 QML 响应式刷新
+-                        }
+-                    }
+-
+-                    function onMassDisconnectDetected(count, reason) {
+-                        massDisconnectDialog.alertTitle = qsTr("战网连接突发中断警告");
+-                        massDisconnectDialog.alertReason = reason;
+-                        massDisconnectDialog.disconnectedCount = count;
+-                        massDisconnectDialog.open();
+-                    }
+-
+-                    // 掉线的 Bot 陆续回到在线：更新弹窗进度，全部恢复后自动关闭
+-                    function onMassDisconnectRecovered(remaining, total) {
+-                        if (!massDisconnectDialog.visible) return; // opened 要等 200ms 打开动画结束，期间的掉线更新会丢
+-                        if (remaining <= 0) {
+-                            massDisconnectDialog.close();
+-                            if (total <= 0) return; // 服务停止清空了掉线集合：只关弹窗，不报「已全部重新上线」
+-                            root.showNotification("✅ " + qsTr("掉线的 %1 台机器人已全部重新上线").arg(total));
+-                        } else {
+-                            massDisconnectDialog.disconnectedCount = remaining;
+-                            massDisconnectDialog.alertReason = (total - remaining) > 0
+-                                ? qsTr("正在恢复：已重新上线 %1 台，仍有 %2 台未上线").arg(total - remaining).arg(remaining)
+-                                : qsTr("已掉线 %1 台机器人，战网恢复后将自动重连").arg(remaining);
+-                        }
+-                    }
+-
+-                    function onGameCreateInfoReady(userName, info) {
+-                        botDisconnectDialog.targetUser = info.userName || userName || "";
+-                        botDisconnectDialog.botState = info.gameState || "未知";
+-                        botDisconnectDialog.roomName = info.roomName || "无";
+-                        botDisconnectDialog.hostName = info.hostName || "无";
+-                        botDisconnectDialog.playerCount = (info.currentPlayers || 0) + " / " + (info.maxPlayers || 10);
+-                        botDisconnectDialog.isBusy = info.isBusy || false;
+-
+-                        // 打开对话框
+-                        botDisconnectDialog.open();
+-                    }
+-                }
+-
+-                RowLayout {
+-                    anchors.fill: parent
+-                    anchors.margins: 10
+-                    spacing: 20
+-
+-                    // --- 左列：OS 端口监控 ---
+-                    ColumnLayout {
+-                        Layout.fillWidth: true
+-                        Layout.fillHeight: true
+-                        spacing: 10
+-
+-                        RowLayout {
+-                            Text {
+-                                text: "🖥 " + qsTr("系统端口负载")
+-                                color: "white"
+-                                font.bold: true
+-                                font.pixelSize: root.scaledFontSize(16)
+-                            }
+-                            Rectangle {
+-                                height: 16
+-                                width: 1
+-                                color: clrBorder
+-                            }
+-                            Text {
+-                                text: qsTr("范围: ") + war3bot.portStart + "-" + war3bot.portEnd
+-                                color: clrTextDim
+-                                font.pixelSize: root.scaledFontSize(11)
+-                            }
+-
+-                            Item {
+-                                Layout.fillWidth: true
+-                            } // 弹性占位，把分页按钮推到右边
+-
+-                            // 左列分页控件
+-                            RowLayout {
+-                                spacing: 5
+-                                CusButton {
+-                                    text: qsTr("上一页")
+-                                    Layout.preferredHeight: 25
+-                                    enabled: portPage.sysCurrentPage > 1
+-                                    onClicked: portPage.sysCurrentPage--
+-                                }
+-                                Text {
+-                                    text: portPage.sysCurrentPage + " / " + portPage.sysTotalPages
+-                                    color: clrTextDim
+-                                    font.pixelSize: root.scaledFontSize(12)
+-                                    font.bold: true
+-                                    Layout.preferredWidth: 40
+-                                    horizontalAlignment: Text.AlignHCenter
+-                                }
+-                                CusButton {
+-                                    text: qsTr("下一页")
+-                                    Layout.preferredHeight: 25
+-                                    enabled: portPage.sysCurrentPage < portPage.sysTotalPages
+-                                    onClicked: portPage.sysCurrentPage++
+-                                }
+-                            }
+-                        }
+-
+-                        Rectangle {
+-                            id: sysPortListContainer
+-                            Layout.fillWidth: true
+-                            Layout.fillHeight: true
+-                            color: "#0D0D0D"
+-                            radius: 8
+-                            border.color: clrBorder
+-                            ListView {
+-                                id: sysPortList
+-                                anchors.fill: parent
+-                                anchors.margins: 2
+-                                clip: true
+-                                model: war3bot.systemPortModel
+-                                interactive: false
+-                                Connections {
+-                                    target: portPage
+-                                    function onSysCurrentPageChanged() {
+-                                        sysPortList.positionViewAtBeginning();
+-                                    }
+-                                }
+-
+-                                delegate: Rectangle {
+-                                    id: sysDelegate
+-                                    width: sysPortList.width
+-
+-                                    // 分页核心逻辑
+-                                    readonly property bool inCurrentPage: index >= (portPage.sysCurrentPage - 1) * portPage.sysPageSize && index < portPage.sysCurrentPage * portPage.sysPageSize
+-                                    readonly property int pageIndex: index % portPage.sysPageSize
+-
+-                                    visible: inCurrentPage
+-                                    height: inCurrentPage ? portPage.sysItemHeight : 0
+-                                    color: pageIndex % 2 === 0 ? "transparent" : "#141414"
+-
+-                                    RowLayout {
+-                                        anchors.fill: parent
+-                                        anchors.leftMargin: 15
+-                                        anchors.rightMargin: 15
+-                                        Text {
+-                                            text: "Port: " + model.port
+-                                            color: "#FF9800"
+-                                            font.family: "Consolas"
+-                                            font.bold: true
+-                                            Layout.preferredWidth: 100
+-                                        }
+-                                        Text {
+-                                            text: model.isMyBot ? qsTr("机器人占用 (") + model.owner + ")" : qsTr("外部程序占用")
+-                                            color: model.isMyBot ? clrSuccess : "#666"
+-                                            font.pixelSize: root.scaledFontSize(11)
+-                                            Layout.fillWidth: true
+-                                        }
+-                                        Rectangle {
+-                                            width: 8
+-                                            height: 8
+-                                            radius: 4
+-                                            color: model.isMyBot ? clrSuccess : "#FF5722"
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-                    }
+-
+-                    // --- 右列：机器人随机端口映射 ---
+-                    ColumnLayout {
+-                        Layout.fillWidth: true
+-                        Layout.fillHeight: true
+-                        spacing: 10
+-
+-                        RowLayout {
+-                            Text {
+-                                text: "🤖 " + qsTr("机器人端口映射")
+-                                color: "white"
+-                                font.bold: true
+-                                font.pixelSize: root.scaledFontSize(16)
+-                            }
+-
+-                            Item {
+-                                Layout.fillWidth: true
+-                            } // 弹性占位，把按钮推到右边
+-
+-                            // 右列分页控件
+-                            RowLayout {
+-                                spacing: 5
+-                                CusButton {
+-                                    text: qsTr("上一页")
+-                                    Layout.preferredHeight: 25
+-                                    enabled: portPage.botCurrentPage > 1
+-                                    onClicked: portPage.botCurrentPage--
+-                                }
+-                                Text {
+-                                    text: portPage.botCurrentPage + " / " + portPage.botTotalPages
+-                                    color: clrTextDim
+-                                    font.pixelSize: root.scaledFontSize(12)
+-                                    font.bold: true
+-                                    Layout.preferredWidth: 40
+-                                    horizontalAlignment: Text.AlignHCenter
+-                                }
+-                                CusButton {
+-                                    text: qsTr("下一页")
+-                                    Layout.preferredHeight: 25
+-                                    enabled: portPage.botCurrentPage < portPage.botTotalPages
+-                                    onClicked: portPage.botCurrentPage++
+-                                }
+-                            }
+-
+-                            CusButton {
+-                                text: qsTr("重新分配")
+-                                Layout.preferredHeight: 25
+-                                onClicked: {
+-                                    war3bot.refreshBotModel();
+-                                    showNotification(qsTr("已尝试刷新端口映射"));
+-                                }
+-                            }
+-                        }
+-
+-                        Rectangle {
+-                            id: botPortListContainer
+-                            Layout.fillWidth: true
+-                            Layout.fillHeight: true
+-                            color: "#0D0D0D"
+-                            radius: 8
+-                            border.color: clrBorder
+-                            ListView {
+-                                id: botPortList
+-                                anchors.fill: parent
+-                                anchors.margins: 2
+-                                clip: true
+-                                model: war3bot.botPortModel
+-                                ScrollBar.vertical: ScrollBar {}
+-                                delegate: Rectangle {
+-                                    id: botDelegate
+-                                    width: botPortList.width
+-
+-                                    // 分页核心逻辑
+-                                    readonly property bool inCurrentPage: index >= (portPage.botCurrentPage - 1) * portPage.botPageSize && index < portPage.botCurrentPage * portPage.botPageSize
+-                                    readonly property int pageIndex: index % portPage.botPageSize
+-
+-                                    visible: inCurrentPage
+-                                    height: inCurrentPage ? portPage.botItemHeight : 0
+-                                    color: pageIndex % 2 === 0 ? "transparent" : "#141414"
+-
+-                                    RowLayout {
+-                                        anchors.fill: parent
+-                                        anchors.leftMargin: 15
+-                                        anchors.rightMargin: 15
+-                                        Text {
+-                                            text: model.username
+-                                            color: "white"
+-                                            font.bold: true
+-                                            font.pixelSize: root.scaledFontSize(12)
+-                                            Layout.preferredWidth: 150
+-                                            elide: Text.ElideRight
+-                                        }
+-                                        Text {
+-                                            text: model.connected ? (model.port !== 0 ? model.port : qsTr("分配中...")) : qsTr("已离线")
+-                                            color: model.connected ? clrSuccess : "#616161"
+-                                            font.family: "Consolas"
+-                                            font.pixelSize: root.scaledFontSize(13)
+-                                            font.bold: true
+-                                            Layout.fillWidth: true
+-                                            horizontalAlignment: Text.AlignRight
+-                                        }
+-                                        // 信号指示灯
+-                                        Rectangle {
+-                                            width: 12
+-                                            height: 12
+-                                            radius: 6
+-                                            color: model.connected ? clrSuccess : "#616161"
+-                                            opacity: 0.8
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
++                rootWindow: root
++                clrBorder: root.clrBorder
++                clrSuccess: root.clrSuccess
++                clrTextDim: root.clrTextDim
++                botLibraryPageRef: botLibraryPage
++                botDisconnectDialog: botDisconnectDialog
++                massDisconnectDialog: massDisconnectDialog
+             }
+ 
+             // === 设置页 ===
+diff --git a/resources.qrc b/resources.qrc
+index 077363c..bb7398f 100644
+--- a/resources.qrc
++++ b/resources.qrc
+@@ -6,6 +6,7 @@
+         <file>components/DbAdminPage.qml</file>
+         <file>components/TestProjectsPage.qml</file>
+         <file>components/BotLibraryPage.qml</file>
++        <file>components/PortPage.qml</file>
+         <file>images/heroes.json</file>
+         <!-- AI 修改开始 [DOTA-DATA-MAP]：注册物品合成与全英雄6技能映射数据表 -->
+         <file>images/dota_data.json</file>

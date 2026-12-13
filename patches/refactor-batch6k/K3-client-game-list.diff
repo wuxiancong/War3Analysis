@@ -1,0 +1,638 @@
+diff --git a/managers/ClientManager.cpp b/managers/ClientManager.cpp
+index 58727e8..375c325 100644
+--- a/managers/ClientManager.cpp
++++ b/managers/ClientManager.cpp
+@@ -1111,7 +1111,38 @@ void ClientManager::handleGameList(const QByteArray &data)
+     QVariantList roomListForQml;
+     QSet<QString> currentBatchRoomKeys; // 用于追踪当前批次所有活跃房间
+ 
+-    // 安全读取以 \0 结尾的字符串
++    // 4. 循环解析每个游戏条目
++    for (quint32 i = 0; i < count; ++i) {
++        if (!parseGameListEntry(data, i, count, preserveRoomListDuringLogin, logFile, currentPos,
++                                waitingCount, startedCount, fullCount, closedCount, otherCount,
++                                roomListForQml, currentBatchRoomKeys)) {
++            break;
++        }
++    }
++
++    if (preserveRoomListDuringLogin) {
++        DebugHelper::recordTreeLog(
++            logFile,
++            QString("⏸ [重登录状态诊断] 已解析服务器返回的 %1 间房间，但保留当前 %2 间房间模型")
++                .arg(roomListForQml.size())
++                .arg(m_currentRoomList.size()),
++            0,
++            true);
++        return;
++    }
++
++    m_currentRoomList = roomListForQml;
++    publishGameList(roomListForQml);
++
++    DebugHelper::recordTreeLog(logFile, QString("└─ ✅ 房间列表更新完成，已广播 gameListUpdated 信号 (有效载入: %1 间)")
++                                            .arg(roomListForQml.size()), 0, true);
++}
++
++bool ClientManager::parseGameListEntry(const QByteArray &data, quint32 i, quint32 count, bool preserveRoomListDuringLogin,
++                                       const QString &logFile, int &currentPos,
++                                       int &waitingCount, int &startedCount, int &fullCount, int &closedCount, int &otherCount,
++                                       QVariantList &roomListForQml, QSet<QString> &currentBatchRoomKeys)
++{
+     auto readString = [&](int &pos) -> QByteArray {
+         if (pos >= data.size()) return QByteArray();
+         int start = pos;
+@@ -1120,317 +1151,297 @@ void ClientManager::handleGameList(const QByteArray &data)
+         if (pos < data.size()) pos++; // 安全跳过 \0
+         return res;
+     };
++    // 固定头部长度检查 (32 字节)
++    if (currentPos + 32 > data.size()) {
++        DebugHelper::recordTreeLog(logFile, QString("├─ ⚠ 数据提前截断，无法解析第 %1 个房间头部").arg(i + 1), 1);
++        return false;
++    }
+ 
+-    // 4. 循环解析每个游戏条目
+-    for (quint32 i = 0; i < count; ++i) {
+-        // 固定头部长度检查 (32 字节)
+-        if (currentPos + 32 > data.size()) {
+-            DebugHelper::recordTreeLog(logFile, QString("├─ ⚠ 数据提前截断，无法解析第 %1 个房间头部").arg(i + 1), 1);
+-            break;
+-        }
++    const char *headerPtr = data.constData() + currentPos;
+ 
+-        const char *headerPtr = data.constData() + currentPos;
+-
+-        // --- A. 解析固定头部 ---
+-        quint16 rawPort = 0;
+-        memcpy(&rawPort, headerPtr + 10, sizeof(quint16));
+-        quint16 port   = qFromBigEndian<quint16>(rawPort);
+-        quint32 status = qFromLittleEndian<quint32>(headerPtr + 24);
+-
+-        QString ipStr = QString("%1.%2.%3.%4")
+-                            .arg(static_cast<quint8>(headerPtr[12]))
+-                            .arg(static_cast<quint8>(headerPtr[13]))
+-                            .arg(static_cast<quint8>(headerPtr[14]))
+-                            .arg(static_cast<quint8>(headerPtr[15]));
+-
+-        currentPos += 32;
+-
+-        // --- B. 解析变长字符串 ---
+-        QString roomName   = QString::fromLocal8Bit(readString(currentPos)).trimmed();
+-        QString roomPass   = QString::fromLocal8Bit(readString(currentPos)).trimmed();
+-        QByteArray statRaw = readString(currentPos);
+-
+-        RoomStatus roomStatus = parseStatus(status);
+-
+-        if (roomStatus == RoomStatus::Waiting) {
+-            bool previouslyReportedStarted = false;
+-            for (const QVariant &previousRoomValue : qAsConst(m_currentRoomList)) {
+-                const QVariantMap previousRoom = previousRoomValue.toMap();
+-                if (previousRoom.value("name").toString() == roomName
+-                        && previousRoom.value("isStarted").toBool()) {
+-                    previouslyReportedStarted = true;
+-                    DebugHelper::recordTreeLog(
+-                        logFile,
+-                        QString("⚠ [服务器房间状态回退] 房间[%1]当前解析为等待中，但此前服务器回报为游戏中；本次原始状态=0x%2，房主=[%3]，认证保护=%4")
+-                            .arg(roomName)
+-                            .arg(status, 8, 16, QLatin1Char('0'))
+-                            .arg(previousRoom.value("host").toString())
+-                            .arg(preserveRoomListDuringLogin ? "是" : "否"),
+-                        0,
+-                        true);
+-                    break;
+-                }
+-            }
+-            if (!previouslyReportedStarted && preserveRoomListDuringLogin) {
++    // --- A. 解析固定头部 ---
++    quint16 rawPort = 0;
++    memcpy(&rawPort, headerPtr + 10, sizeof(quint16));
++    quint16 port   = qFromBigEndian<quint16>(rawPort);
++    quint32 status = qFromLittleEndian<quint32>(headerPtr + 24);
++
++    QString ipStr = QString("%1.%2.%3.%4")
++                        .arg(static_cast<quint8>(headerPtr[12]))
++                        .arg(static_cast<quint8>(headerPtr[13]))
++                        .arg(static_cast<quint8>(headerPtr[14]))
++                        .arg(static_cast<quint8>(headerPtr[15]));
++
++    currentPos += 32;
++
++    // --- B. 解析变长字符串 ---
++    QString roomName   = QString::fromLocal8Bit(readString(currentPos)).trimmed();
++    QString roomPass   = QString::fromLocal8Bit(readString(currentPos)).trimmed();
++    QByteArray statRaw = readString(currentPos);
++
++    RoomStatus roomStatus = parseStatus(status);
++
++    if (roomStatus == RoomStatus::Waiting) {
++        bool previouslyReportedStarted = false;
++        for (const QVariant &previousRoomValue : qAsConst(m_currentRoomList)) {
++            const QVariantMap previousRoom = previousRoomValue.toMap();
++            if (previousRoom.value("name").toString() == roomName
++                    && previousRoom.value("isStarted").toBool()) {
++                previouslyReportedStarted = true;
+                 DebugHelper::recordTreeLog(
+                     logFile,
+-                    QString("🔎 [服务器等待状态回执] 房间[%1]原始状态=0x%2，解析为等待中；认证保护=%3")
++                    QString("⚠ [服务器房间状态回退] 房间[%1]当前解析为等待中，但此前服务器回报为游戏中；本次原始状态=0x%2，房主=[%3]，认证保护=%4")
+                         .arg(roomName)
+                         .arg(status, 8, 16, QLatin1Char('0'))
++                        .arg(previousRoom.value("host").toString())
+                         .arg(preserveRoomListDuringLogin ? "是" : "否"),
+                     0,
+                     true);
++                break;
+             }
+         }
+-
+-        // 统计计数与文本
+-        switch (roomStatus) {
+-        case RoomStatus::Waiting:
+-            waitingCount++;
+-            break;
+-        case RoomStatus::Started:
+-            startedCount++;
+-            break;
+-        case RoomStatus::Full:
+-            fullCount++;
+-            break;
+-        case RoomStatus::Closed:
+-            closedCount++;
+-            break;
+-        default:
+-            otherCount++;
+-            break;
++        if (!previouslyReportedStarted && preserveRoomListDuringLogin) {
++            DebugHelper::recordTreeLog(
++                logFile,
++                QString("🔎 [服务器等待状态回执] 房间[%1]原始状态=0x%2，解析为等待中；认证保护=%3")
++                    .arg(roomName)
++                    .arg(status, 8, 16, QLatin1Char('0'))
++                    .arg(preserveRoomListDuringLogin ? "是" : "否"),
++                0,
++                true);
+         }
++    }
+ 
+-        QString statusString = statusToString(roomStatus);
+-
+-        // 根据当前过滤模式进行过滤拦截
+-        if (m_currentFilter == GameFilter::WaitingOnly) {
+-            // 等待中：只保留 等待中 和 房间已满（未开局）
+-            if (roomStatus != RoomStatus::Waiting && roomStatus != RoomStatus::Full) {
+-                continue; // 过滤掉已开局/已关闭的房间，不推给 UI
+-            }
+-        } else if (m_currentFilter == GameFilter::StartedOnly) {
+-            // 游戏中：只保留 已开始
+-            if (roomStatus != RoomStatus::Started) {
+-                continue; // 过滤掉未开局的房间
+-            }
+-        }
+-        // 如果是 GameFilter::All，则不过滤，全部放行
+-
+-        // --- C. 初始化房间信息结构 ---
+-        RoomInfo room;
+-        room.id       = static_cast<quint32>(qHash(roomName) & 0x7FFFFFFF);
+-        if (room.id == 0) room.id = i + 1;
+-
+-        room.name     = roomName;
+-        room.passWord = roomPass;
+-        room.ip       = ipStr;
+-        room.port     = port;
+-        room.mode     = extractModeFromName(roomName);
+-        room.status   = statusString;
+-
+-        // --- D. 安全解析 StatString ---
+-        if (statRaw.size() > 9) {
+-            int freeSlots = statRaw.at(0) - '0';
+-            room.players  = QString("%1/10").arg(qMax(0, 10 - freeSlots));
+-
+-            QByteArray decoded = decodeStatString(statRaw.mid(9));
+-            if (decoded.size() > 13) {
+-                int p = 13;
+-                // 提取地图名
+-                QByteArray mapPath;
+-                while (p < decoded.size() && decoded.at(p) != '\0') {
+-                    mapPath.append(decoded.at(p++));
+-                }
+-                room.map = QString::fromLocal8Bit(mapPath).section('\\', -1).trimmed();
++    // 统计计数与文本
++    switch (roomStatus) {
++    case RoomStatus::Waiting:
++        waitingCount++;
++        return false;
++    case RoomStatus::Started:
++        startedCount++;
++        return false;
++    case RoomStatus::Full:
++        fullCount++;
++        return false;
++    case RoomStatus::Closed:
++        closedCount++;
++        return false;
++    default:
++        otherCount++;
++        return false;
++    }
+ 
+-                // 安全跳过 \0 提取房主名
+-                if (p < decoded.size() && decoded.at(p) == '\0') {
+-                    p++;
+-                }
++    QString statusString = statusToString(roomStatus);
+ 
+-                QByteArray hostName;
+-                while (p < decoded.size() && decoded.at(p) != '\0') {
+-                    hostName.append(decoded.at(p++));
+-                }
+-                room.host = QString::fromLocal8Bit(hostName).trimmed();
+-            }
++    // 根据当前过滤模式进行过滤拦截
++    if (m_currentFilter == GameFilter::WaitingOnly) {
++        // 等待中：只保留 等待中 和 房间已满（未开局）
++        if (roomStatus != RoomStatus::Waiting && roomStatus != RoomStatus::Full) {
++            return true; // 过滤掉已开局/已关闭的房间，不推给 UI
+         }
++    } else if (m_currentFilter == GameFilter::StartedOnly) {
++        // 游戏中：只保留 已开始
++        if (roomStatus != RoomStatus::Started) {
++            return true; // 过滤掉未开局的房间
++        }
++    }
++    // 如果是 GameFilter::All，则不过滤，全部放行
++
++    // --- C. 初始化房间信息结构 ---
++    RoomInfo room;
++    room.id       = static_cast<quint32>(qHash(roomName) & 0x7FFFFFFF);
++    if (room.id == 0) room.id = i + 1;
++
++    room.name     = roomName;
++    room.passWord = roomPass;
++    room.ip       = ipStr;
++    room.port     = port;
++    room.mode     = extractModeFromName(roomName);
++    room.status   = statusString;
++
++    // --- D. 安全解析 StatString ---
++    if (statRaw.size() > 9) {
++        int freeSlots = statRaw.at(0) - '0';
++        room.players  = QString("%1/10").arg(qMax(0, 10 - freeSlots));
++
++        QByteArray decoded = decodeStatString(statRaw.mid(9));
++        if (decoded.size() > 13) {
++            int p = 13;
++            // 提取地图名
++            QByteArray mapPath;
++            while (p < decoded.size() && decoded.at(p) != '\0') {
++                mapPath.append(decoded.at(p++));
++            }
++            room.map = QString::fromLocal8Bit(mapPath).section('\\', -1).trimmed();
+ 
+-        // --- 智能 IP 纠偏与详细诊断 ---
+-        bool botMatched     = false;
+-        bool isLocal = false;
++            // 安全跳过 \0 提取房主名
++            if (p < decoded.size() && decoded.at(p) == '\0') {
++                p++;
++            }
+ 
+-        for (const BotInfo &bot : qAsConst(m_cachedBotInfos)) {
+-            bool portMatch = (bot.port > 0 && bot.port == room.port);
+-            bool hostMatch = (!bot.hostName.isEmpty() && bot.hostName.compare(room.host, Qt::CaseInsensitive) == 0);
+-            bool nameMatch = (!bot.roomName.isEmpty() && bot.roomName.compare(room.name, Qt::CaseInsensitive) == 0);
+-
+-            // 端口一致但房主/房名冲突
+-            if (portMatch && (!hostMatch || !nameMatch)) {
+-                DebugHelper::recordTreeLog(logFile, QString("┌─ ⚠ [Bot匹配预警] 发现端口重合但元信息不匹配 (Port: %1)").arg(room.port), 1);
+-                DebugHelper::recordTreeLog(logFile, QString("│   ├─ 候选 Bot : [%1] (状态: %2)").arg(bot.userName, NetworkManager::instance().botStateToString(bot.botState)), 2);
+-                DebugHelper::recordTreeLog(logFile, QString("│   ├─ 房主比对 : 房间=[%1] vs Bot=[%2] -> [%3]")
+-                                                        .arg(room.host, bot.hostName, hostMatch ? "✅一致" : "❌冲突"), 2);
+-                DebugHelper::recordTreeLog(logFile, QString("│   └─ 房名比对 : 房间=[%1] vs Bot=[%2] -> [%3]")
+-                                                        .arg(room.name, bot.roomName, nameMatch ? "✅一致" : "❌冲突"), 2, true);
++            QByteArray hostName;
++            while (p < decoded.size() && decoded.at(p) != '\0') {
++                hostName.append(decoded.at(p++));
+             }
++            room.host = QString::fromLocal8Bit(hostName).trimmed();
++        }
++    }
+ 
+-            // 三项元信息精确命中
+-            if (portMatch && hostMatch && nameMatch) {
+-                botMatched     = true;
+-                isLocal = bot.isLocal;
+-                room.server = bot.serverName;
+-                DebugHelper::recordTreeLog(logFile,
+-                    QString("├─ [服务器标签诊断] 房间[%1] 房主[%2] 端口[%3] 广播IP[%4] 命中Bot[%5] 标签=[%6]")
+-                        .arg(room.name, room.host).arg(room.port)
+-                        .arg(ipStr, bot.userName,
+-                             bot.serverName.isEmpty() ? QStringLiteral("<空>") : bot.serverName), 1);
++    // --- 智能 IP 纠偏与详细诊断 ---
++    bool botMatched     = false;
++    bool isLocal = false;
+ 
+-                DebugHelper::recordTreeLog(logFile, QString("┌─ 🎯 [Bot节点精确命中] 房间 \"%1\" 匹配到关联机器人").arg(room.name), 1);
+-                DebugHelper::recordTreeLog(logFile, QString("│   ├─ 🤖 目标 Bot   : %1 (当前状态: %2)").arg(bot.userName, NetworkManager::instance().botStateToString(bot.botState)), 2);
+-                DebugHelper::recordTreeLog(logFile, QString("│   ├─ 👑 房主绑定   : %1 (校验通过: %2)").arg(bot.hostName, room.host), 2);
+-                DebugHelper::recordTreeLog(logFile, QString("│   ├─ 🔌 监听端口   : %1 (与房间一致)").arg(bot.port), 2);
+-                DebugHelper::recordTreeLog(logFile, QString("│   ├─ 📍 节点属性   : %1 (isLocal=%2 | 上报时间: %3)")
+-                                                        .arg(bot.isLocal ? "🏠 局域网/内网节点" : "🌐 公网独立节点", bot.isLocal ? "true" : "false", bot.updateTime.toString("HH:mm:ss.zzz")), 2);
+-
+-                // 执行局域网 IP 纠偏
+-                if (bot.isLocal && !bot.address.isEmpty()) {
+-                    QString oldIp = ipStr;
+-                    ipStr = bot.address;
+-
+-                    DebugHelper::recordTreeLog(logFile, QString("│   ├─ 🔄 纠偏动作   : 执行公网 IP 替换 (标记为局域网地址)"), 2);
+-                    DebugHelper::recordTreeLog(logFile, QString("│   └─ 🚀 最终端点   : %1:%2 ➔ 【%3:%4】(局域网直连)")
+-                                                            .arg(oldIp).arg(room.port).arg(ipStr).arg(bot.port), 2, true);
+-
+-                    // 只缓存端点；仅当该房间正是本机正在进入 / 所在的房间时才写入全局 connect 重定向。
+-                    // 列表里其它 Bot 房间、以及离房回到大厅后的任何列表刷新都不能写，否则 cleanup 清掉的缓存会被重新置位。
+-                    m_lanRoomRedirects.insert(room.name.trimmed().toLower(), qMakePair(bot.address, bot.port));
+-                    const bool isMyRoom = RoomManager::instance().isConnectRedirectTargetRoom(room.name);
+-                    if (isMyRoom) {
+-                        IpcManager::instance().setConnectRedirect(true, bot.address, bot.port);
+-                    } else {
+-                        DebugHelper::recordTreeLog(logFile, QString("│   ├─ ℹ [共享内存] 非本机所在房间 (本地相位: %1)，仅缓存端点，不写全局重定向")
+-                                                                .arg(RoomManager::phaseToString(RoomManager::instance().phase())), 2);
+-                    }
+-                    auto *sharedData = IpcManager::instance().m_pSharedData;
+-                    if (isMyRoom && sharedData) {
+-                        DebugHelper::recordTreeLog(logFile, QString("│   ├─ 🔗 [共享内存] 已同步局域网重定向端点"), 2);
+-                        DebugHelper::recordTreeLog(logFile, QString("│   │   ├─ Redirect IP   : %1 (DWORD: 0x%2)").arg(sharedData->redirect_ip, QString::number(sharedData->redirect_ip_dword, 16).toUpper()), 3);
+-                        DebugHelper::recordTreeLog(logFile, QString("│   │   ├─ Redirect Port : %1").arg(sharedData->redirect_port), 3);
+-                        DebugHelper::recordTreeLog(logFile, QString("│   │   └─ Redirect State: 已激活 (enable=true)"), 3, true);
+-                    } else if (isMyRoom) {
+-                        DebugHelper::recordTreeLog(logFile, "│   ├─ ⚠ [共享内存] IpcManager::m_pSharedData 为空，已仅缓存重定向端点", 2, true);
+-                    }
++    for (const BotInfo &bot : qAsConst(m_cachedBotInfos)) {
++        bool portMatch = (bot.port > 0 && bot.port == room.port);
++        bool hostMatch = (!bot.hostName.isEmpty() && bot.hostName.compare(room.host, Qt::CaseInsensitive) == 0);
++        bool nameMatch = (!bot.roomName.isEmpty() && bot.roomName.compare(room.name, Qt::CaseInsensitive) == 0);
+ 
+-                } else {
+-                    DebugHelper::recordTreeLog(logFile, QString("│   └─ ℹ 纠偏跳过   : 节点非局域网模式或地址为空，维持原公网 IP [%1:%2]")
+-                                                            .arg(ipStr).arg(room.port), 2, true);
+-                }
+-                break;
+-            }
++        // 端口一致但房主/房名冲突
++        if (portMatch && (!hostMatch || !nameMatch)) {
++            DebugHelper::recordTreeLog(logFile, QString("┌─ ⚠ [Bot匹配预警] 发现端口重合但元信息不匹配 (Port: %1)").arg(room.port), 1);
++            DebugHelper::recordTreeLog(logFile, QString("│   ├─ 候选 Bot : [%1] (状态: %2)").arg(bot.userName, NetworkManager::instance().botStateToString(bot.botState)), 2);
++            DebugHelper::recordTreeLog(logFile, QString("│   ├─ 房主比对 : 房间=[%1] vs Bot=[%2] -> [%3]")
++                                                    .arg(room.host, bot.hostName, hostMatch ? "✅一致" : "❌冲突"), 2);
++            DebugHelper::recordTreeLog(logFile, QString("│   └─ 房名比对 : 房间=[%1] vs Bot=[%2] -> [%3]")
++                                                    .arg(room.name, bot.roomName, nameMatch ? "✅一致" : "❌冲突"), 2, true);
+         }
+ 
+-        if (!botMatched) {
+-            const QString mappedRoomServer = GlobalConfig::instance().serverNameForAddress(ipStr);
+-            room.server = mappedRoomServer;
++        // 三项元信息精确命中
++        if (portMatch && hostMatch && nameMatch) {
++            botMatched     = true;
++            isLocal = bot.isLocal;
++            room.server = bot.serverName;
+             DebugHelper::recordTreeLog(logFile,
+-                QString("├─ [服务器标签诊断] 房间[%1] 房主[%2] 端口[%3] 广播IP[%4] 未命中 Bot 缓存[%5]；本地 IP 映射=[%6]")
+-                    .arg(room.name, room.host).arg(room.port).arg(ipStr).arg(m_cachedBotInfos.size())
+-                    .arg(mappedRoomServer.isEmpty() ? QStringLiteral("<未命中>") : mappedRoomServer), 1);
+-            // 如果原生 IP 属于 192.168.x.x / 10.x.x.x / 127.0.0.1，判定为局域网
+-            isLocal = NetworkManager::instance().isPrivateOrLocalIp(ipStr);
+-
+-            if (!m_cachedBotInfos.isEmpty()) {
+-                DebugHelper::recordTreeLog(logFile, QString("├─ ℹ [Bot比对] 未匹配到托管 Bot (房间: \"%1\", 房主: \"%2\", 端口: %3) | 保持原生端点: %4:%3 (isLocal=%5)")
+-                                                        .arg(room.name, room.host).arg(room.port).arg(ipStr, isLocal ? "true" : "false"), 1);
+-            }
+-        }
++                QString("├─ [服务器标签诊断] 房间[%1] 房主[%2] 端口[%3] 广播IP[%4] 命中Bot[%5] 标签=[%6]")
++                    .arg(room.name, room.host).arg(room.port)
++                    .arg(ipStr, bot.userName,
++                         bot.serverName.isEmpty() ? QStringLiteral("<空>") : bot.serverName), 1);
++
++            DebugHelper::recordTreeLog(logFile, QString("┌─ 🎯 [Bot节点精确命中] 房间 \"%1\" 匹配到关联机器人").arg(room.name), 1);
++            DebugHelper::recordTreeLog(logFile, QString("│   ├─ 🤖 目标 Bot   : %1 (当前状态: %2)").arg(bot.userName, NetworkManager::instance().botStateToString(bot.botState)), 2);
++            DebugHelper::recordTreeLog(logFile, QString("│   ├─ 👑 房主绑定   : %1 (校验通过: %2)").arg(bot.hostName, room.host), 2);
++            DebugHelper::recordTreeLog(logFile, QString("│   ├─ 🔌 监听端口   : %1 (与房间一致)").arg(bot.port), 2);
++            DebugHelper::recordTreeLog(logFile, QString("│   ├─ 📍 节点属性   : %1 (isLocal=%2 | 上报时间: %3)")
++                                                    .arg(bot.isLocal ? "🏠 局域网/内网节点" : "🌐 公网独立节点", bot.isLocal ? "true" : "false", bot.updateTime.toString("HH:mm:ss.zzz")), 2);
++
++            // 执行局域网 IP 纠偏
++            if (bot.isLocal && !bot.address.isEmpty()) {
++                QString oldIp = ipStr;
++                ipStr = bot.address;
++
++                DebugHelper::recordTreeLog(logFile, QString("│   ├─ 🔄 纠偏动作   : 执行公网 IP 替换 (标记为局域网地址)"), 2);
++                DebugHelper::recordTreeLog(logFile, QString("│   └─ 🚀 最终端点   : %1:%2 ➔ 【%3:%4】(局域网直连)")
++                                                        .arg(oldIp).arg(room.port).arg(ipStr).arg(bot.port), 2, true);
++
++                // 只缓存端点；仅当该房间正是本机正在进入 / 所在的房间时才写入全局 connect 重定向。
++                // 列表里其它 Bot 房间、以及离房回到大厅后的任何列表刷新都不能写，否则 cleanup 清掉的缓存会被重新置位。
++                m_lanRoomRedirects.insert(room.name.trimmed().toLower(), qMakePair(bot.address, bot.port));
++                const bool isMyRoom = RoomManager::instance().isConnectRedirectTargetRoom(room.name);
++                if (isMyRoom) {
++                    IpcManager::instance().setConnectRedirect(true, bot.address, bot.port);
++                } else {
++                    DebugHelper::recordTreeLog(logFile, QString("│   ├─ ℹ [共享内存] 非本机所在房间 (本地相位: %1)，仅缓存端点，不写全局重定向")
++                                                            .arg(RoomManager::phaseToString(RoomManager::instance().phase())), 2);
++                }
++                auto *sharedData = IpcManager::instance().m_pSharedData;
++                if (isMyRoom && sharedData) {
++                    DebugHelper::recordTreeLog(logFile, QString("│   ├─ 🔗 [共享内存] 已同步局域网重定向端点"), 2);
++                    DebugHelper::recordTreeLog(logFile, QString("│   │   ├─ Redirect IP   : %1 (DWORD: 0x%2)").arg(sharedData->redirect_ip, QString::number(sharedData->redirect_ip_dword, 16).toUpper()), 3);
++                    DebugHelper::recordTreeLog(logFile, QString("│   │   ├─ Redirect Port : %1").arg(sharedData->redirect_port), 3);
++                    DebugHelper::recordTreeLog(logFile, QString("│   │   └─ Redirect State: 已激活 (enable=true)"), 3, true);
++                } else if (isMyRoom) {
++                    DebugHelper::recordTreeLog(logFile, "│   ├─ ⚠ [共享内存] IpcManager::m_pSharedData 为空，已仅缓存重定向端点", 2, true);
++                }
+ 
+-        room.ip             = ipStr;
+-        room.isLocal        = isLocal;
+-
+-        // --- E. 接入 PingHelper 继承平滑 Ping 并提取 ---
+-        QString roomKey = PingHelper::instance().makeRoomKey(room.name, room.host);
+-        currentBatchRoomKeys.insert(roomKey);
+-
+-        int currentPing = PingHelper::instance().getRoomPing(room.name, room.host, 0);
+-        QString pingDisplay = (currentPing > 0) ? QString("%1 ms").arg(currentPing) : "待探测 (0 ms)";
+-
+-        // --- F. 输出包含 Ping 信息的树状分支日志 ---
+-        DebugHelper::recordTreeLog(logFile, QString("├─ 🏠 房名: %1 | 👤 房主: %2 | 🗺 地图: %3 | 👥 人数: %4 | ⚡ 延迟: %5 | 🌐 端点: %6:%7 (%8)")
+-                                                .arg(room.name.isEmpty() ? "空" : room.name, room.host.isEmpty() ? "(未知)" : room.host, room.map.isEmpty() ? "(未知)" : room.map, room.players, pingDisplay, room.ip)
+-                                                .arg(room.port).arg(room.isLocal ? "🏠 局域网" : "🌐 公网"), 1);
+-
+-        // --- G. 构造 QML 传输字典 ---
+-        QVariantMap qmlMap;
+-        qmlMap["id"]             = room.id;
+-        qmlMap["name"]           = room.name;
+-        qmlMap["host"]           = room.host;
+-        qmlMap["map"]            = room.map;
+-        qmlMap["mode"]           = room.mode;
+-        qmlMap["players"]        = room.players;
+-        qmlMap["status"]         = room.status;
+-        qmlMap["ip"]             = room.ip;
+-        qmlMap["port"]           = room.port;
+-        qmlMap["server"]         = room.server.isEmpty() ? "—" : room.server;
+-        qmlMap["isLocal"]        = room.isLocal;
+-        qmlMap["isStarted"]      = (roomStatus == RoomStatus::Started);
+-        DebugHelper::recordTreeLog(logFile,
+-            QString("📤 [服务器标签诊断] QML 房间[%1] 房主[%2] 服务器列=[%3]")
+-                .arg(room.name, room.host, qmlMap["server"].toString()), 0, true);
+-        qmlMap["hasPassword"]    = !room.passWord.isEmpty();
+-        qmlMap["ping"]           = currentPing;
+-        roomListForQml.append(qmlMap);
+-
+-        const QString passwordKey = room.name.trimmed().toLower();
+-        if (!passwordKey.isEmpty()) {
+-            if (room.passWord.isEmpty()) {
+-                m_roomPasswords.remove(passwordKey);
+             } else {
+-                m_roomPasswords.insert(passwordKey, room.passWord);
++                DebugHelper::recordTreeLog(logFile, QString("│   └─ ℹ 纠偏跳过   : 节点非局域网模式或地址为空，维持原公网 IP [%1:%2]")
++                                                        .arg(ipStr).arg(room.port), 2, true);
+             }
++            break;
+         }
++    }
+ 
+-        QString filterModeStr = (m_currentFilter == GameFilter::WaitingOnly) ? "仅等待中" :
+-                                    (m_currentFilter == GameFilter::StartedOnly) ? "仅已开始" : "全部模式";
+-
+-        DebugHelper::recordTreeLog(logFile, "==================== 📋 [房间列表回执诊断] ====================", 0);
+-        DebugHelper::recordTreeLog(logFile, QString("│ 🎯 客户端请求过滤 : 【%1】").arg(filterModeStr), 1);
+-        DebugHelper::recordTreeLog(logFile, QString("│ 📦 服务器返回总计 : %1 间").arg(count), 1);
+-        DebugHelper::recordTreeLog(logFile, QString("│ ├─ ⏳ 房间中等待 (Bit & 0x04) : %1 间").arg(waitingCount), 1);
+-        DebugHelper::recordTreeLog(logFile, QString("│ ├─ ⚔ 游戏中/已开局 (Bit & 0x08) : %1 间").arg(startedCount), 1);
+-        DebugHelper::recordTreeLog(logFile, QString("│ ├─ 🈵 人数已满房间 (Bit & 0x02) : %1 间").arg(fullCount), 1);
+-        if (closedCount > 0) {
+-            DebugHelper::recordTreeLog(logFile, QString("│ ├─ 🚪 即将关闭房间 (Bit & 0x20) : %1 间").arg(closedCount), 1);
++    if (!botMatched) {
++        const QString mappedRoomServer = GlobalConfig::instance().serverNameForAddress(ipStr);
++        room.server = mappedRoomServer;
++        DebugHelper::recordTreeLog(logFile,
++            QString("├─ [服务器标签诊断] 房间[%1] 房主[%2] 端口[%3] 广播IP[%4] 未命中 Bot 缓存[%5]；本地 IP 映射=[%6]")
++                .arg(room.name, room.host).arg(room.port).arg(ipStr).arg(m_cachedBotInfos.size())
++                .arg(mappedRoomServer.isEmpty() ? QStringLiteral("<未命中>") : mappedRoomServer), 1);
++        // 如果原生 IP 属于 192.168.x.x / 10.x.x.x / 127.0.0.1，判定为局域网
++        isLocal = NetworkManager::instance().isPrivateOrLocalIp(ipStr);
++
++        if (!m_cachedBotInfos.isEmpty()) {
++            DebugHelper::recordTreeLog(logFile, QString("├─ ℹ [Bot比对] 未匹配到托管 Bot (房间: \"%1\", 房主: \"%2\", 端口: %3) | 保持原生端点: %4:%3 (isLocal=%5)")
++                                                    .arg(room.name, room.host).arg(room.port).arg(ipStr, isLocal ? "true" : "false"), 1);
+         }
+-        DebugHelper::recordTreeLog(logFile, QString("│ └─ ❓ 其它未知状态             : %1 间").arg(otherCount), 1);
+-        DebugHelper::recordTreeLog(logFile, "================================================================", 0, true);
++    }
+ 
+-        // 发送延迟探测
+-        if (!preserveRoomListDuringLogin && !room.ip.isEmpty()) {
+-            quint16 srvPort = GlobalConfig::instance().serverPort();
+-            NetworkManager::instance().sendRoomPing(room.host, QString(), room.ip, srvPort, room.name);
++    room.ip             = ipStr;
++    room.isLocal        = isLocal;
++
++    // --- E. 接入 PingHelper 继承平滑 Ping 并提取 ---
++    QString roomKey = PingHelper::instance().makeRoomKey(room.name, room.host);
++    currentBatchRoomKeys.insert(roomKey);
++
++    int currentPing = PingHelper::instance().getRoomPing(room.name, room.host, 0);
++    QString pingDisplay = (currentPing > 0) ? QString("%1 ms").arg(currentPing) : "待探测 (0 ms)";
++
++    // --- F. 输出包含 Ping 信息的树状分支日志 ---
++    DebugHelper::recordTreeLog(logFile, QString("├─ 🏠 房名: %1 | 👤 房主: %2 | 🗺 地图: %3 | 👥 人数: %4 | ⚡ 延迟: %5 | 🌐 端点: %6:%7 (%8)")
++                                            .arg(room.name.isEmpty() ? "空" : room.name, room.host.isEmpty() ? "(未知)" : room.host, room.map.isEmpty() ? "(未知)" : room.map, room.players, pingDisplay, room.ip)
++                                            .arg(room.port).arg(room.isLocal ? "🏠 局域网" : "🌐 公网"), 1);
++
++    // --- G. 构造 QML 传输字典 ---
++    QVariantMap qmlMap;
++    qmlMap["id"]             = room.id;
++    qmlMap["name"]           = room.name;
++    qmlMap["host"]           = room.host;
++    qmlMap["map"]            = room.map;
++    qmlMap["mode"]           = room.mode;
++    qmlMap["players"]        = room.players;
++    qmlMap["status"]         = room.status;
++    qmlMap["ip"]             = room.ip;
++    qmlMap["port"]           = room.port;
++    qmlMap["server"]         = room.server.isEmpty() ? "—" : room.server;
++    qmlMap["isLocal"]        = room.isLocal;
++    qmlMap["isStarted"]      = (roomStatus == RoomStatus::Started);
++    DebugHelper::recordTreeLog(logFile,
++        QString("📤 [服务器标签诊断] QML 房间[%1] 房主[%2] 服务器列=[%3]")
++            .arg(room.name, room.host, qmlMap["server"].toString()), 0, true);
++    qmlMap["hasPassword"]    = !room.passWord.isEmpty();
++    qmlMap["ping"]           = currentPing;
++    roomListForQml.append(qmlMap);
++
++    const QString passwordKey = room.name.trimmed().toLower();
++    if (!passwordKey.isEmpty()) {
++        if (room.passWord.isEmpty()) {
++            m_roomPasswords.remove(passwordKey);
++        } else {
++            m_roomPasswords.insert(passwordKey, room.passWord);
+         }
+     }
+ 
+-    if (preserveRoomListDuringLogin) {
+-        DebugHelper::recordTreeLog(
+-            logFile,
+-            QString("⏸ [重登录状态诊断] 已解析服务器返回的 %1 间房间，但保留当前 %2 间房间模型")
+-                .arg(roomListForQml.size())
+-                .arg(m_currentRoomList.size()),
+-            0,
+-            true);
+-        return;
+-    }
++    QString filterModeStr = (m_currentFilter == GameFilter::WaitingOnly) ? "仅等待中" :
++                                (m_currentFilter == GameFilter::StartedOnly) ? "仅已开始" : "全部模式";
+ 
+-    m_currentRoomList = roomListForQml;
+-    publishGameList(roomListForQml);
++    DebugHelper::recordTreeLog(logFile, "==================== 📋 [房间列表回执诊断] ====================", 0);
++    DebugHelper::recordTreeLog(logFile, QString("│ 🎯 客户端请求过滤 : 【%1】").arg(filterModeStr), 1);
++    DebugHelper::recordTreeLog(logFile, QString("│ 📦 服务器返回总计 : %1 间").arg(count), 1);
++    DebugHelper::recordTreeLog(logFile, QString("│ ├─ ⏳ 房间中等待 (Bit & 0x04) : %1 间").arg(waitingCount), 1);
++    DebugHelper::recordTreeLog(logFile, QString("│ ├─ ⚔ 游戏中/已开局 (Bit & 0x08) : %1 间").arg(startedCount), 1);
++    DebugHelper::recordTreeLog(logFile, QString("│ ├─ 🈵 人数已满房间 (Bit & 0x02) : %1 间").arg(fullCount), 1);
++    if (closedCount > 0) {
++        DebugHelper::recordTreeLog(logFile, QString("│ ├─ 🚪 即将关闭房间 (Bit & 0x20) : %1 间").arg(closedCount), 1);
++    }
++    DebugHelper::recordTreeLog(logFile, QString("│ └─ ❓ 其它未知状态             : %1 间").arg(otherCount), 1);
++    DebugHelper::recordTreeLog(logFile, "================================================================", 0, true);
+ 
+-    DebugHelper::recordTreeLog(logFile, QString("└─ ✅ 房间列表更新完成，已广播 gameListUpdated 信号 (有效载入: %1 间)")
+-                                            .arg(roomListForQml.size()), 0, true);
++    // 发送延迟探测
++    if (!preserveRoomListDuringLogin && !room.ip.isEmpty()) {
++        quint16 srvPort = GlobalConfig::instance().serverPort();
++        NetworkManager::instance().sendRoomPing(room.host, QString(), room.ip, srvPort, room.name);
++    }
++    return true;
+ }
+ 
+ void ClientManager::handleChatEvent(const QByteArray &data)
+@@ -2493,4 +2504,4 @@ QString ClientManager::statusToString(RoomStatus status)
+     case RoomStatus::Closed:   return tr("已关闭");
+     default:                   return tr("未知");
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/managers/ClientManager.h b/managers/ClientManager.h
+index 2320d95..e359875 100644
+--- a/managers/ClientManager.h
++++ b/managers/ClientManager.h
+@@ -140,6 +140,10 @@ private slots:
+                             const QString &hostName, const QString &clientId, const QString &roomName);
+ 
+ private:
++    bool parseGameListEntry(const QByteArray &data, quint32 i, quint32 count, bool preserveRoomListDuringLogin,
++                            const QString &logFile, int &currentPos,
++                            int &waitingCount, int &startedCount, int &fullCount, int &closedCount, int &otherCount,
++                            QVariantList &roomListForQml, QSet<QString> &currentBatchRoomKeys);
+     explicit ClientManager(QObject *parent = nullptr);
+     ~ClientManager();
+     // 封包工具

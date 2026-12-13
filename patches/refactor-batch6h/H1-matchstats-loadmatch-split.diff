@@ -1,0 +1,3725 @@
+diff --git a/src/matchstatsprovider.cpp b/src/matchstatsprovider.cpp
+index 200c255..eed9220 100644
+--- a/src/matchstatsprovider.cpp
++++ b/src/matchstatsprovider.cpp
+@@ -651,73 +651,57 @@ QVariantList MatchStatsProvider::scanMatches()
+     return list;
+ }
+ 
+-QVariantMap MatchStatsProvider::loadMatch(const QString &path)
++
++namespace {
++
++struct MatchRegexes {
++    const QRegularExpression mapEventRe{"^Data:(Level|Hero|Assist|Tower|Rax|RuneUse|RuneStore|Courier|AegisOn|AegisOff|Roshan|Throne|Tree)(.*)=(-?\\d+)$"};
++    const QRegularExpression itemSyncRe{"^Data:(PUI|DRI|DR)_?(\\d+)=(-?\\d+)$"};
++    const QRegularExpression slotStatRe{"^Data:([A-Za-z_]+?)(\\d+)=(-?\\d+)$"};
++    const QRegularExpression summaryRe{"^Data:CK(\\d+)D(\\d+)N(\\d+)=(\\d+)$"};
++    const QRegularExpression swapRe{"^Data:SWAP_(\\d+)=(\\d+)$"};
++    const QRegularExpression modeRe{"^Data:Mode(.*)=(-?\\d+)$"};
++    const QRegularExpression globalRe{"^Data:([A-Za-z_]+)=(-?\\d+)$"};
++    const QRegularExpression slotInfoRe{"^(\\d+):(\\w+)=(-?\\d+)$"};
++};
++
++const MatchRegexes &matchRegexes()
+ {
++    static const MatchRegexes kRe;
++    return kRe;
++}
++
++struct MatchBuildContext {
++    // 共享输入与输出
+     QVariantMap out;
+     QJsonObject root;
+     bool isLiveMatch = false;
+     QString liveBotName;
+-
+-    if (path.startsWith(QStringLiteral("__live__:"))) {
+-        QStringList parts = path.split(QLatin1Char(':'));
+-        if (parts.size() >= 3) {
+-            liveBotName = parts.at(1);
+-            int pid = parts.at(2).toInt();
+-            if (BotManager::instance()) {
+-                auto bot = BotManager::instance()->getBotByBotUserName(liveBotName, false);
+-                if (bot && bot->client && bot->client->isLiveMatchActive()) {
+-                    root = bot->client->buildLiveMatchJsonObject(static_cast<quint8>(pid));
+-                    isLiveMatch = true;
+-                }
+-            }
+-        }
+-        if (!isLiveMatch) {
+-            out[QStringLiteral("error")] = QStringLiteral("实时对局已结束或无法读取: %1").arg(path);
+-            return out;
+-        }
+-    } else {
+-        if (!readArchive(path, root)) {
+-            out[QStringLiteral("error")] = QStringLiteral("无法读取或解压档案: %1").arg(path);
+-            return out;
+-        }
+-    }
+-    out = buildMeta(root, path);
+-    if (isLiveMatch) {
+-        out[QStringLiteral("isLive")] = true;
+-        out[QStringLiteral("liveBot")] = liveBotName;
+-    }
+-
+-    const QJsonArray actions = root.value("actions").toArray();
+-    qint64 lastT = 0;
+-    for (const QJsonValue &v : actions) {
+-        lastT = qMax<qint64>(lastT, static_cast<qint64>(v.toArray().at(0).toDouble()));
+-    }
+-    const qint64 durationMs = qMax<qint64>(out.value("durationMs").toLongLong(), lastT);
+-    out["durationMs"] = durationMs;
+-    out["durationText"] = formatDuration(durationMs);
+-    const int seconds = static_cast<int>(qMin<qint64>(durationMs / 1000 + 1, 36000));
+-
+-    static const QRegularExpression mapEventRe("^Data:(Level|Hero|Assist|Tower|Rax|RuneUse|RuneStore|Courier|AegisOn|AegisOff|Roshan|Throne|Tree)(.*)=(-?\\d+)$");
+-    static const QRegularExpression itemSyncRe("^Data:(PUI|DRI|DR)_?(\\d+)=(-?\\d+)$");
+-    static const QRegularExpression slotStatRe("^Data:([A-Za-z_]+?)(\\d+)=(-?\\d+)$");
+-    static const QRegularExpression summaryRe("^Data:CK(\\d+)D(\\d+)N(\\d+)=(\\d+)$");
+-    static const QRegularExpression swapRe("^Data:SWAP_(\\d+)=(\\d+)$");
+-    static const QRegularExpression modeRe("^Data:Mode(.*)=(-?\\d+)$");
+-    static const QRegularExpression globalRe("^Data:([A-Za-z_]+)=(-?\\d+)$");
+-    static const QRegularExpression slotInfoRe("^(\\d+):(\\w+)=(-?\\d+)$");
+-    
+-    QVector<int> perSecEff(seconds, 0);
++    QJsonArray actions;
++    qint64 durationMs = 0;
++    int seconds = 1;
++
++    const QRegularExpression &mapEventRe = matchRegexes().mapEventRe;
++    const QRegularExpression &itemSyncRe = matchRegexes().itemSyncRe;
++    const QRegularExpression &slotStatRe = matchRegexes().slotStatRe;
++    const QRegularExpression &summaryRe = matchRegexes().summaryRe;
++    const QRegularExpression &swapRe = matchRegexes().swapRe;
++    const QRegularExpression &modeRe = matchRegexes().modeRe;
++    const QRegularExpression &globalRe = matchRegexes().globalRe;
++    const QRegularExpression &slotInfoRe = matchRegexes().slotInfoRe;
++
++    // 主体统计与事件容器
++    QVector<int> perSecEff;
+     QMap<int, int> catCount;
+     QVariantList moves, stats, events, slotList, packets;
+     QMap<int, QVariantMap> slotMap;
+-    QMap<QString, QVector<QPair<qint64, qint64>>> seriesEvents; // key -> [(t,value)] for当前玩家
++    QMap<QString, QVector<QPair<qint64, qint64>>> seriesEvents;
+     QMap<QString, qint64> counters;
+     qint64 clockStartMs = -1;
+     QVector<qint64> effTimes;
+     QString lastEffSig;
+     int repeatCount = 0, effTotal = 0, itemInstantCount = 0, skillInstantCount = 0, respawnCount = 0;
+     int tpScrollCount = 0, blinkDaggerCount = 0, buyItemCount = 0, puiSyncCount = 0, driSyncCount = 0;
+-    // 反作弊行为审计辅助统计：同坐标精确重复、瞬移接秒控
+     QHash<QString, int> exactCoordCounts;
+     int exactCoordRepeatCount = 0;
+     QString exactCoordMaxKey;
+@@ -726,142 +710,21 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+     int instantComboCount = 0;
+     qint64 firstInstantComboMs = -1;
+     QVariantMap teleportBreakdown;
+-    auto bumpTpType = [&](const QString &typeName) {
+-        teleportBreakdown[typeName] = teleportBreakdown.value(typeName).toInt() + 1;
+-    };
+     double minX = 1e18, maxX = -1e18, minY = 1e18, maxY = -1e18, distance = 0, px = 0, py = 0;
+     bool hasPrev = false;
+-    QVector<double> distSec(qMax(1, seconds), 0.0);
+-    const int playerPid = out.value("pid").toInt();
+-
+-    QString heroCode = out.value(QStringLiteral("hero")).toString();
+-    QVector<QPair<qint64, QString>> driEvents; // (时间戳ms, 物品FourCC)
++    QVector<double> distSec;
++    int playerPid = 0;
++    QString heroCode;
++    QVector<QPair<qint64, QString>> driEvents;
+     QMap<int, QString> playerNamesByPid;
+     QMap<int, QString> playerHeroesByPid;
+-    QVector<QPair<qint64, QString>> puiEvents; // (时间戳ms, 物品FourCC) 用于合并紧接购买指令后的获得同步
+-    {
+-        const QString selfName = out.value(QStringLiteral("player")).toString();
+-        if (playerPid > 0 && !selfName.isEmpty()) {
+-            playerNamesByPid.insert(playerPid, selfName);
+-        }
+-        const QString selfHeroName = out.value(QStringLiteral("heroName")).toString();
+-        if (playerPid > 0 && !selfHeroName.isEmpty() && selfHeroName != QStringLiteral("未选择英雄")) {
+-            playerHeroesByPid.insert(playerPid, selfHeroName);
+-        }
+-        // 1. 从归档或直播 JSON 的 players 字典读取房间内所有玩家的真实名称
+-        if (root.contains(QStringLiteral("players")) && root.value(QStringLiteral("players")).isObject()) {
+-            const QJsonObject pObj = root.value(QStringLiteral("players")).toObject();
+-            for (auto pit = pObj.constBegin(); pit != pObj.constEnd(); ++pit) {
+-                const int kPid = pit.key().toInt();
+-                const QString kName = pit.value().toString();
+-                if (kPid > 0 && !kName.isEmpty()) {
+-                    playerNamesByPid.insert(kPid, kName);
+-                }
+-            }
+-        }
+-        // 2. 从已扫描缓存 (m_cache) 中检索同一 matchId 下其他玩家归档文件的真实名字与英雄
+-        QString rawMatchId = out.value(QStringLiteral("matchId")).toString();
+-        if (rawMatchId.startsWith(QStringLiteral("🔴 [LIVE] "))) {
+-            rawMatchId = rawMatchId.mid(QStringLiteral("🔴 [LIVE] ").length());
+-        }
+-        if (m_cache.isEmpty()) {
+-            scanMatches();
+-        }
+-        for (auto cit = m_cache.constBegin(); cit != m_cache.constEnd(); ++cit) {
+-            const QVariantMap &cMeta = cit.value().second;
+-            if (cMeta.value(QStringLiteral("matchId")).toString() == rawMatchId) {
+-                const int cPid = cMeta.value(QStringLiteral("pid")).toInt();
+-                const QString cPlayer = cMeta.value(QStringLiteral("player")).toString();
+-                const QString cHeroName = cMeta.value(QStringLiteral("heroName")).toString();
+-                if (cPid > 0 && !cPlayer.isEmpty() && !playerNamesByPid.contains(cPid)) {
+-                    playerNamesByPid.insert(cPid, cPlayer);
+-                }
+-                if (cPid > 0 && !cHeroName.isEmpty() && cHeroName != QStringLiteral("未选择英雄") && !playerHeroesByPid.contains(cPid)) {
+-                    playerHeroesByPid.insert(cPid, cHeroName);
+-                }
+-            }
+-        }
+-        // 3. 从活跃 BotManager 实例中的 Client 实时补充房间玩家映射表
+-        if (BotManager::instance()) {
+-            const auto &bots = BotManager::instance()->getAllBots();
+-            for (const auto &bot : bots) {
+-                if (bot && bot->client) {
+-                    if ((isLiveMatch && bot->userName == liveBotName) || bot->client->currentMatchId() == rawMatchId) {
+-                        const QMap<int, QString> liveMap = bot->client->getDotaPlayerNameMap();
+-                        for (auto lit = liveMap.constBegin(); lit != liveMap.constEnd(); ++lit) {
+-                            if (lit.key() > 0 && !lit.value().isEmpty()) {
+-                                playerNamesByPid.insert(lit.key(), lit.value());
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-        }
+-    }
+-    
+-    for (const QJsonValue &rv : actions) {
+-        const QJsonArray r = rv.toArray();
+-        if (r.size() < 6) continue;
+-        const qint64 rt = static_cast<qint64>(r.at(0).toDouble());
+-        const int rid = r.at(1).toInt();
+-        if (rid != 0x6B) continue;
+-        const QString rext = r.at(5).toString();
+-        QRegularExpressionMatch im = itemSyncRe.match(rext);
+-        if (im.hasMatch()) {
+-            const QString syncKind = im.captured(1);
+-            const int spid = im.captured(2).toInt();
+-            const qint64 itemVal = im.captured(3).toLongLong();
+-            if (itemVal != 0 && (spid == playerPid || playerPid == 0) && (syncKind == QLatin1String("DRI") || syncKind == QLatin1String("DR"))) {
+-                driEvents.append(qMakePair(rt, fourCCFromInt(itemVal)));
+-            }
+-            if (itemVal != 0 && (spid == playerPid || playerPid == 0) && syncKind == QLatin1String("PUI")) {
+-                puiEvents.append(qMakePair(rt, fourCCFromInt(itemVal)));
+-            }
+-            continue;
+-        }
+-        QRegularExpressionMatch sm = slotInfoRe.match(rext);
+-        if (sm.hasMatch() && sm.captured(2) == QLatin1String("9")) {
+-            const int slotPid = sm.captured(1).toInt();
+-            const QString hCode = heroText(QString::number(sm.captured(3).toUInt(), 16));
+-            if (!hCode.isEmpty()) {
+-                if (slotPid == playerPid && heroCode.isEmpty()) {
+-                    heroCode = hCode;
+-                }
+-                const QString hName = heroInfo(hCode).value(QStringLiteral("name")).toString();
+-                if (!hName.isEmpty()) {
+-                    playerHeroesByPid.insert(slotPid, hName);
+-                }
+-            }
+-        }
+-    }
++    QVector<QPair<qint64, QString>> puiEvents;
+ 
+-    auto formatActor = [&](int pid) -> QString {
+-        if (pid == 0) return QStringLiteral("近卫小兵/防御塔");
+-        if (pid == 6) return QStringLiteral("天灾小兵/防御塔");
+-        if (pid == 12) return QStringLiteral("中立生物(野怪/肉山)");
+-        QString realName = playerNamesByPid.value(pid);
+-        if (realName.isEmpty() && (pid == playerPid || playerPid == 0)) {
+-            realName = out.value(QStringLiteral("player")).toString();
+-        }
+-        const QString hName = playerHeroesByPid.value(pid);
+-        if (!realName.isEmpty() && !hName.isEmpty()) {
+-            return QStringLiteral("%1(%2)").arg(realName, hName);
+-        }
+-        if (!realName.isEmpty()) {
+-            return realName;
+-        }
+-        if (!hName.isEmpty()) {
+-            return QStringLiteral("玩家%1(%2)").arg(pid).arg(hName);
+-        }
+-        return QStringLiteral("玩家%1").arg(pid);
+-    };
+-    
+-    QVariantList skillSlots = dotaHeroDefaultSkills(heroCode);
+-    QVector<QChar> invokerOrbs; // 维护头顶最后 3 个元素球 ('Q', 'W', 'E')
+-    // int invokerNextSlot = 2; // 升级为 DotA 1 原版移位流 (新技能进格1，旧技能推入格2)
+-    if (heroCode == QLatin1String("H00U")) {
+-        setupInvokerSlots(skillSlots);
+-    }
++    // 技能槽位与背包状态
++    QVariantList skillSlots;
++    QVector<QChar> invokerOrbs;
++    QVariantList skillTimeline;
++    QVariantList inventoryTimeline;
+     struct InvSlotItem {
+         QString code;
+         QString shopCode;
+@@ -873,14 +736,12 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+         quint32 handleId = 0; // 物品实体句柄 ID，用于追踪换格
+     };
+     InvSlotItem invSlots[6];
+-    int lastUsedInvSlot = 0; // 1..6，记录最近使用的格子以精确匹配同种物品消耗
+-    qint64 lastUsedInvSlotT = -100000; // 最近使用指令的时间戳 (ms)
+-    int lastAcquiredSlot = -1; // 0..5，记录最近获得或移动的槽位
++    int lastUsedInvSlot = 0;
++    qint64 lastUsedInvSlotT = -100000;
++    int lastAcquiredSlot = -1;
+     qint64 lastAcquiredSlotT = -100000;
+     qint64 lastBuyOrderT = -10000;
+     QString lastBuyRealCode;
+-
+-    // 记录主动使用消耗品历史，防止 DRI 重复扣除
+     struct ConsumedRecord {
+         qint64 t;
+         int slot;
+@@ -888,7 +749,6 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+         quint32 handleId;
+     };
+     QVector<ConsumedRecord> consumedHistory;
+-
+     struct MorphRecord {
+         qint64 t;
+         int slot;
+@@ -896,7 +756,91 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+     };
+     QVector<MorphRecord> recentMorphHistory;
+ 
+-    auto buildInvSnapshot = [&]() -> QVariantList {
++    // 运动学与英雄状态
++    bool isScourge = false;
++    double homeFountainX = -6864.0;
++    double homeFountainY = -6792.0;
++    double simX = -6864.0, simY = -6792.0;
++    double simTargetX = -6864.0, simTargetY = -6792.0;
++    qint64 simT = 0;
++    bool simInited = false, simMoving = false;
++    double simAngle = 0.78539816;
++    int heroLevel = 1;
++    bool isHeroDead = false;
++    qint64 deathTimeMs = -1;
++    bool orbActive = false;
++    qint64 orbStartT = 0;
++    double orbStartX = 0.0, orbStartY = 0.0, orbDirX = 1.0, orbDirY = 0.0;
++    bool xMarkActive = false;
++    qint64 xMarkT = 0;
++    double xMarkX = 0.0, xMarkY = 0.0;
++
++    // 当前动作行上下文 (processAllActions 每次迭代重置)
++    int actIdx = 0;
++    QJsonArray row;
++    qint64 t = 0;
++    int id = 0;
++    double x = 0.0;
++    double y = 0.0;
++    QString ext;
++    quint32 orderId = 0;
++    bool isItemMovSlot = false;
++    bool isUseSlot = false;
++    bool isBuyItem = false;
++    bool isStop = false;
++    int invSlot = 0;
++    QString invHotkey;
++    QString orderCode;
++    bool isItemInstant = false;
++    bool isSkillInstant = false;
++    bool shouldAddMove = false;
++    int instantType = 0;
++    double moveX = 0.0;
++    double moveY = 0.0;
++    QString skillDesc;
++    QString eventText;
++    QString eventIcon;
++
++    // 后处理时间序列 / 经济 / 行为指标输出
++    QVariantMap series;
++    QVariantMap labels;
++    QVariantList boardKeys;
++    QVariantList cum, apm, cats;
++    QVariantMap metrics;
++    double peak = 0, mean = 0, sd = 0;
++    double cv = 0, intervalEntropy = 0, sub40msRatio = 0;
++    int sub40msCount = 0, sub80msBurstMax = 0, peak1sActions = 0, maxIdleSec = 0;
++    qint64 firstSub40BurstMs = -1, maxIdleStartSec = 0;
++
++    void bumpTpType(const QString &typeName)
++    {
++        teleportBreakdown[typeName] = teleportBreakdown.value(typeName).toInt() + 1;
++    }
++
++    QString formatActor(int pid) const
++    {
++        if (pid == 0) return QStringLiteral("近卫小兵/防御塔");
++        if (pid == 6) return QStringLiteral("天灾小兵/防御塔");
++        if (pid == 12) return QStringLiteral("中立生物(野怪/肉山)");
++        QString realName = playerNamesByPid.value(pid);
++        if (realName.isEmpty() && (pid == playerPid || playerPid == 0)) {
++            realName = out.value(QStringLiteral("player")).toString();
++        }
++        const QString hName = playerHeroesByPid.value(pid);
++        if (!realName.isEmpty() && !hName.isEmpty()) {
++            return QStringLiteral("%1(%2)").arg(realName, hName);
++        }
++        if (!realName.isEmpty()) {
++            return realName;
++        }
++        if (!hName.isEmpty()) {
++            return QStringLiteral("玩家%1(%2)").arg(pid).arg(hName);
++        }
++        return QStringLiteral("玩家%1").arg(pid);
++    }
++
++    QVariantList buildInvSnapshot() const
++    {
+         QVariantList list;
+         for (int i = 0; i < 6; ++i) {
+             list.append(QVariantMap{
+@@ -911,14 +855,10 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+             });
+         }
+         return list;
+-    };
+-
+-    QVariantList skillTimeline;
+-    QVariantList inventoryTimeline;
+-    skillTimeline.append(QVariantMap{{QStringLiteral("t"), qint64(0)}, {QStringLiteral("skills"), skillSlots}});
+-    inventoryTimeline.append(QVariantMap{{QStringLiteral("t"), qint64(0)}, {QStringLiteral("slots"), buildInvSnapshot()}});
++    }
+ 
+-    auto applyInventoryAcquire = [&](qint64 acquireT, const QString &rawCode, QString &outCombinedName, QString &outCombinedCode, int &outPlacedSlot, bool &outIsMorph) {
++    void applyInventoryAcquire(qint64 acquireT, const QString &rawCode, QString &outCombinedName, QString &outCombinedCode, int &outPlacedSlot, bool &outIsMorph)
++    {
+         outIsMorph = false;
+         outPlacedSlot = 0;
+         if (rawCode.isEmpty() || rawCode == QLatin1String("0")) return;
+@@ -1099,9 +1039,10 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+             }
+         }
+         inventoryTimeline.append(QVariantMap{{QStringLiteral("t"), acquireT}, {QStringLiteral("slots"), buildInvSnapshot()}});
+-    };
++    }
+ 
+-    auto applyInventoryRemove = [&](qint64 removeT, const QString &rawCode) -> bool {
++    bool applyInventoryRemove(qint64 removeT, const QString &rawCode)
++    {
+         const QVariantMap info = dotaItemInfo(rawCode);
+         const QString realCode = info.value(QStringLiteral("realCode"), rawCode).toString();
+ 
+@@ -1163,34 +1104,10 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+             return true;
+         }
+         return false;
+-    };
+-    
+-    // 阵营出生泉水坐标：近卫(1..5)为左下角(-6864, -6792)，天灾(7..11)为右上角(6400, 6096)
+-    const bool isScourge = (playerPid >= 6 && playerPid <= 11);
+-    const double homeFountainX = isScourge ? 6400.0 : -6864.0;
+-    const double homeFountainY = isScourge ? 6096.0 : -6792.0;
+-
+-    // 实时运动学与技能上下文追踪状态
+-    double simX = homeFountainX, simY = homeFountainY;
+-    double simTargetX = homeFountainX, simTargetY = homeFountainY;
+-    qint64 simT = 0;
+-    bool simInited = false, simMoving = false;
+-    double simAngle = isScourge ? -2.35619449 : 0.78539816; // 默认朝向河道中心
+-    int heroLevel = 1;
+-    bool isHeroDead = false;
+-    qint64 deathTimeMs = -1;
+-
+-    // 仙女龙(N00B)幻象法球飞行状态追踪 (0x11+0xD02B6 发射 -> 0x10+0xD00D9/0xD0114 传送)
+-    bool orbActive = false;
+-    qint64 orbStartT = 0;
+-    double orbStartX = 0.0, orbStartY = 0.0, orbDirX = 1.0, orbDirY = 0.0;
+-
+-    // 舰队统帅(H06S) X标记状态追踪 (0x12+0xD0265 标记 -> 4秒内或 0x10+0xD0265 回到标记点)
+-    bool xMarkActive = false;
+-    qint64 xMarkT = 0;
+-    double xMarkX = 0.0, xMarkY = 0.0;
++    }
+ 
+-    auto advanceSimTo = [&](qint64 nowT) {
++    void advanceSimTo(qint64 nowT)
++    {
+         if (!simInited) {
+             simT = nowT;
+             return;
+@@ -1216,61 +1133,143 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+             }
+         }
+         simT = nowT;
+-    };
+-    
+-    for (int actIdx = 0; actIdx < actions.size(); ++actIdx) {
+-        const QJsonValue &rowVal = actions.at(actIdx);
+-        const QJsonArray row = rowVal.toArray();
+-        if (row.size() < 5) continue;
+-        const qint64 t = static_cast<qint64>(row.at(0).toDouble());
+-        const int id = row.at(1).toInt();
+-        const double x = row.at(2).toDouble();
+-        const double y = row.at(3).toDouble();
+-        const QString ext = row.size() > 5 ? row.at(5).toString() : QString();
+-        const quint32 orderId = row.size() > 6 ? static_cast<quint32>(row.at(6).toDouble()) : 0;
+-
+-        advanceSimTo(t);
+-
+-        // 若舰队统帅对自己释放的 X 标记超过 4 秒且未主动提前拉回，则自动在 t >= xMarkT + 4000 时回传
+-        if (xMarkActive && t >= xMarkT + 4000) {
+-            const qint64 returnT = xMarkT + 4000;
+-            moves.append(QVariant(QVariantList{returnT, xMarkX, xMarkY, 0x10, 2}));
+-            simX = xMarkX; simY = xMarkY; simTargetX = xMarkX; simTargetY = xMarkY;
+-            simMoving = false; simT = t;
+-            xMarkActive = false;
+-            skillInstantCount++;
+-            bumpTpType(QStringLiteral("船长X标记回传"));
+-        }
++    }
+ 
+-        // 若英雄处于死亡状态，且当前收到复活选定单位(0x16，距死亡>=2.5s)或复活后首次移动指令，插入死亡复活回泉水节点(instantType=3)
+-        if (isHeroDead && ((id == 0x16 && t - deathTimeMs >= 2500) || (id >= 0x10 && id <= 0x12 && t - deathTimeMs >= 1500))) {
+-            moves.append(QVariant(QVariantList{t, homeFountainX, homeFountainY, 0x16, 3}));
+-            simX = homeFountainX; simY = homeFountainY;
+-            simTargetX = homeFountainX; simTargetY = homeFountainY;
+-            simMoving = false; simInited = true;
+-            isHeroDead = false;
+-            respawnCount++;
+-            bumpTpType(QStringLiteral("死亡复活回泉水"));
+-        }
+-
+-        const bool isItemMovSlot = (id >= 0x10 && id <= 0x15) && isMovSlotOrder(orderId);
+-        const bool isUseSlot = (id >= 0x10 && id <= 0x15) && isUseSlotOrder(orderId);
+-        const bool isBuyItem = isBuyItemOrder(id, orderId);
+-        const bool isStop = isStopOrder(id, orderId);
+-        const int invSlot = inventorySlotFromOrder(orderId);
+-        const QString invHotkey = dotaInvHotkey(invSlot);
+-        const QString orderCode = orderId > 0 ? heroText(QString::number(orderId, 16)) : QString();
+-
+-        bool isItemInstant = false;
+-        bool isSkillInstant = false;
+-        bool shouldAddMove = false;
+-        int instantType = 0; // -1:停止, 0:普通移动, 1:物品瞬移(TP/跳刀/推推), 2:技能瞬移/位移, 3:死亡复活回泉水
+-        double moveX = x;
+-        double moveY = y;
+-        QString skillDesc;
+-        QString eventText;
+-        QString eventIcon;
++    void initMetadata(const QString &path)
++    {
++        out = buildMeta(root, path);
++        if (isLiveMatch) {
++            out[QStringLiteral("isLive")] = true;
++            out[QStringLiteral("liveBot")] = liveBotName;
++        }
++        actions = root.value("actions").toArray();
++        qint64 lastT = 0;
++        for (const QJsonValue &v : actions) {
++            lastT = qMax<qint64>(lastT, static_cast<qint64>(v.toArray().at(0).toDouble()));
++        }
++        durationMs = qMax<qint64>(out.value("durationMs").toLongLong(), lastT);
++        out["durationMs"] = durationMs;
++        out["durationText"] = formatDuration(durationMs);
++        seconds = static_cast<int>(qMin<qint64>(durationMs / 1000 + 1, 36000));
++        perSecEff.fill(0, seconds);
++        distSec.fill(0.0, qMax(1, seconds));
++        playerPid = out.value("pid").toInt();
++        heroCode = out.value(QStringLiteral("hero")).toString();
++    }
+ 
++    void resolveRoomPlayersAndPrescan(MatchStatsProvider *provider, const QHash<QString, QPair<qint64, QVariantMap>> &m_cache)
++    {
++        {
++            const QString selfName = out.value(QStringLiteral("player")).toString();
++            if (playerPid > 0 && !selfName.isEmpty()) {
++                playerNamesByPid.insert(playerPid, selfName);
++            }
++            const QString selfHeroName = out.value(QStringLiteral("heroName")).toString();
++            if (playerPid > 0 && !selfHeroName.isEmpty() && selfHeroName != QStringLiteral("未选择英雄")) {
++                playerHeroesByPid.insert(playerPid, selfHeroName);
++            }
++            // 1. 从归档或直播 JSON 的 players 字典读取房间内所有玩家的真实名称
++            if (root.contains(QStringLiteral("players")) && root.value(QStringLiteral("players")).isObject()) {
++                const QJsonObject pObj = root.value(QStringLiteral("players")).toObject();
++                for (auto pit = pObj.constBegin(); pit != pObj.constEnd(); ++pit) {
++                    const int kPid = pit.key().toInt();
++                    const QString kName = pit.value().toString();
++                    if (kPid > 0 && !kName.isEmpty()) {
++                        playerNamesByPid.insert(kPid, kName);
++                    }
++                }
++            }
++            // 2. 从已扫描缓存 (m_cache) 中检索同一 matchId 下其他玩家归档文件的真实名字与英雄
++            QString rawMatchId = out.value(QStringLiteral("matchId")).toString();
++            if (rawMatchId.startsWith(QStringLiteral("🔴 [LIVE] "))) {
++                rawMatchId = rawMatchId.mid(QStringLiteral("🔴 [LIVE] ").length());
++            }
++            if (m_cache.isEmpty()) {
++                provider->scanMatches();
++            }
++            for (auto cit = m_cache.constBegin(); cit != m_cache.constEnd(); ++cit) {
++                const QVariantMap &cMeta = cit.value().second;
++                if (cMeta.value(QStringLiteral("matchId")).toString() == rawMatchId) {
++                    const int cPid = cMeta.value(QStringLiteral("pid")).toInt();
++                    const QString cPlayer = cMeta.value(QStringLiteral("player")).toString();
++                    const QString cHeroName = cMeta.value(QStringLiteral("heroName")).toString();
++                    if (cPid > 0 && !cPlayer.isEmpty() && !playerNamesByPid.contains(cPid)) {
++                        playerNamesByPid.insert(cPid, cPlayer);
++                    }
++                    if (cPid > 0 && !cHeroName.isEmpty() && cHeroName != QStringLiteral("未选择英雄") && !playerHeroesByPid.contains(cPid)) {
++                        playerHeroesByPid.insert(cPid, cHeroName);
++                    }
++                }
++            }
++            // 3. 从活跃 BotManager 实例中的 Client 实时补充房间玩家映射表
++            if (BotManager::instance()) {
++                const auto &bots = BotManager::instance()->getAllBots();
++                for (const auto &bot : bots) {
++                    if (bot && bot->client) {
++                        if ((isLiveMatch && bot->userName == liveBotName) || bot->client->currentMatchId() == rawMatchId) {
++                            const QMap<int, QString> liveMap = bot->client->getDotaPlayerNameMap();
++                            for (auto lit = liveMap.constBegin(); lit != liveMap.constEnd(); ++lit) {
++                                if (lit.key() > 0 && !lit.value().isEmpty()) {
++                                    playerNamesByPid.insert(lit.key(), lit.value());
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        
++        for (const QJsonValue &rv : actions) {
++            const QJsonArray r = rv.toArray();
++            if (r.size() < 6) continue;
++            const qint64 rt = static_cast<qint64>(r.at(0).toDouble());
++            const int rid = r.at(1).toInt();
++            if (rid != 0x6B) continue;
++            const QString rext = r.at(5).toString();
++            QRegularExpressionMatch im = itemSyncRe.match(rext);
++            if (im.hasMatch()) {
++                const QString syncKind = im.captured(1);
++                const int spid = im.captured(2).toInt();
++                const qint64 itemVal = im.captured(3).toLongLong();
++                if (itemVal != 0 && (spid == playerPid || playerPid == 0) && (syncKind == QLatin1String("DRI") || syncKind == QLatin1String("DR"))) {
++                    driEvents.append(qMakePair(rt, fourCCFromInt(itemVal)));
++                }
++                if (itemVal != 0 && (spid == playerPid || playerPid == 0) && syncKind == QLatin1String("PUI")) {
++                    puiEvents.append(qMakePair(rt, fourCCFromInt(itemVal)));
++                }
++                continue;
++            }
++            QRegularExpressionMatch sm = slotInfoRe.match(rext);
++            if (sm.hasMatch() && sm.captured(2) == QLatin1String("9")) {
++                const int slotPid = sm.captured(1).toInt();
++                const QString hCode = heroText(QString::number(sm.captured(3).toUInt(), 16));
++                if (!hCode.isEmpty()) {
++                    if (slotPid == playerPid && heroCode.isEmpty()) {
++                        heroCode = hCode;
++                    }
++                    const QString hName = heroInfo(hCode).value(QStringLiteral("name")).toString();
++                    if (!hName.isEmpty()) {
++                        playerHeroesByPid.insert(slotPid, hName);
++                    }
++                }
++            }
++        }
++        skillSlots = dotaHeroDefaultSkills(heroCode);
++        if (heroCode == QLatin1String("H00U")) {
++            setupInvokerSlots(skillSlots);
++        }
++        skillTimeline.append(QVariantMap{{QStringLiteral("t"), qint64(0)}, {QStringLiteral("skills"), skillSlots}});
++        inventoryTimeline.append(QVariantMap{{QStringLiteral("t"), qint64(0)}, {QStringLiteral("slots"), buildInvSnapshot()}});
++        isScourge = (playerPid >= 6 && playerPid <= 11);
++        homeFountainX = isScourge ? 6400.0 : -6864.0;
++        homeFountainY = isScourge ? 6096.0 : -6792.0;
++        simX = homeFountainX; simY = homeFountainY;
++        simTargetX = homeFountainX; simTargetY = homeFountainY;
++        simAngle = isScourge ? -2.35619449 : 0.78539816;
++    }
++
++    void handleActionBuyStopMoveSlot()
++    {
+         if (isBuyItem) {
+             buyItemCount++;
+             const QString itemWithCost = dotaItemNameWithCost(orderCode);
+@@ -1386,786 +1385,803 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+                                 .arg(invSlot).arg(invHotkey)
+                                 .arg(srcSlot < 0 ? QStringLiteral(" [源格未决，已跳过]") : QString());
+             }
+-        } else if (isUseSlot) {
+-            lastUsedInvSlot = invSlot;
+-            lastUsedInvSlotT = t;
+-            const int useSlotIdx = invSlot - 1;
++        }
++    }
+ 
+-            // UseSlot 是引擎对「该格真实物品」的权威声明：若模型中同类/同码物品在别格，先校准到 useSlot
+-            auto healInvSlotToUse = [&](const auto &matchFn) -> bool {
+-                if (useSlotIdx < 0 || useSlotIdx >= 6)
+-                    return false;
+-                if (matchFn(invSlots[useSlotIdx]))
+-                    return false;
+-                for (int s = 0; s < 6; ++s) {
+-                    if (s == useSlotIdx)
+-                        continue;
+-                    if (!matchFn(invSlots[s]))
+-                        continue;
+-                    std::swap(invSlots[s], invSlots[useSlotIdx]);
+-                    if (lastAcquiredSlot == s)
+-                        lastAcquiredSlot = useSlotIdx;
+-                    else if (lastAcquiredSlot == useSlotIdx)
+-                        lastAcquiredSlot = s;
+-                    inventoryTimeline.append(QVariantMap{{QStringLiteral("t"), t}, {QStringLiteral("slots"), buildInvSnapshot()}});
+-                    return true;
+-                }
++    void handleActionUseSlot()
++    {
++        lastUsedInvSlot = invSlot;
++        lastUsedInvSlotT = t;
++        const int useSlotIdx = invSlot - 1;
++
++        // UseSlot 是引擎对「该格真实物品」的权威声明：若模型中同类/同码物品在别格，先校准到 useSlot
++        auto healInvSlotToUse = [&](const auto &matchFn) -> bool {
++            if (useSlotIdx < 0 || useSlotIdx >= 6)
+                 return false;
+-            };
+-
+-            InvSlotItem slotItem = (useSlotIdx >= 0 && useSlotIdx < 6) ? invSlots[useSlotIdx] : InvSlotItem();
+-
+-            bool isImmediateConsumable = false;
+-            bool isConfirmedTpScroll = false;
+-            QString consumedCode;
+-            for (const auto &de : qAsConst(driEvents)) {
+-                const qint64 dt = de.first - t;
+-                const QString deType = dotaItemInfo(de.second).value(QStringLiteral("type")).toString();
+-                if (dt >= -100 && dt <= 650) {
+-                    if (deType != QLatin1String("tp") && de.second != QLatin1String("I05I")) {
+-                        isImmediateConsumable = true;
+-                        consumedCode = de.second;
+-                        break;
+-                    }
+-                } else if (dt > 1200 && dt <= 5800 && (deType == QLatin1String("tp") || de.second == QLatin1String("I05I"))) {
+-                    // 吟唱 3~5 秒后消耗 I05I (1227896137) = 回城卷轴(TP)传送完成
+-                    isConfirmedTpScroll = true;
++            if (matchFn(invSlots[useSlotIdx]))
++                return false;
++            for (int s = 0; s < 6; ++s) {
++                if (s == useSlotIdx)
++                    continue;
++                if (!matchFn(invSlots[s]))
++                    continue;
++                std::swap(invSlots[s], invSlots[useSlotIdx]);
++                if (lastAcquiredSlot == s)
++                    lastAcquiredSlot = useSlotIdx;
++                else if (lastAcquiredSlot == useSlotIdx)
++                    lastAcquiredSlot = s;
++                inventoryTimeline.append(QVariantMap{{QStringLiteral("t"), t}, {QStringLiteral("slots"), buildInvSnapshot()}});
++                return true;
++            }
++            return false;
++        };
++
++        InvSlotItem slotItem = (useSlotIdx >= 0 && useSlotIdx < 6) ? invSlots[useSlotIdx] : InvSlotItem();
++
++        bool isImmediateConsumable = false;
++        bool isConfirmedTpScroll = false;
++        QString consumedCode;
++        for (const auto &de : qAsConst(driEvents)) {
++            const qint64 dt = de.first - t;
++            const QString deType = dotaItemInfo(de.second).value(QStringLiteral("type")).toString();
++            if (dt >= -100 && dt <= 650) {
++                if (deType != QLatin1String("tp") && de.second != QLatin1String("I05I")) {
++                    isImmediateConsumable = true;
++                    consumedCode = de.second;
++                    break;
+                 }
++            } else if (dt > 1200 && dt <= 5800 && (deType == QLatin1String("tp") || de.second == QLatin1String("I05I"))) {
++                // 吟唱 3~5 秒后消耗 I05I (1227896137) = 回城卷轴(TP)传送完成
++                isConfirmedTpScroll = true;
+             }
++        }
++
++        // 消耗品：按 DRI 物编把真实物品校准到 UseSlot 格
++        if (isImmediateConsumable && !consumedCode.isEmpty()) {
++            healInvSlotToUse([&](const InvSlotItem &it) {
++                return it.code == consumedCode || isSameItemToggleFamily(it.code, consumedCode);
++            });
++            slotItem = (useSlotIdx >= 0 && useSlotIdx < 6) ? invSlots[useSlotIdx] : InvSlotItem();
++        }
+ 
+-            // 消耗品：按 DRI 物编把真实物品校准到 UseSlot 格
+-            if (isImmediateConsumable && !consumedCode.isEmpty()) {
+-                healInvSlotToUse([&](const InvSlotItem &it) {
+-                    return it.code == consumedCode || isSameItemToggleFamily(it.code, consumedCode);
++        // UseSlot 点地/目标：引擎声明该格有对应物品；模型错位时把唯一匹配的瞬移物校准过来
++        if (id == 0x11 || id == 0x12) {
++            if (isConfirmedTpScroll
++                && slotItem.type != QLatin1String("tp")
++                && slotItem.type != QLatin1String("travel")
++                && slotItem.code != QLatin1String("I05I")) {
++                healInvSlotToUse([](const InvSlotItem &it) {
++                    return it.type == QLatin1String("tp") || it.type == QLatin1String("travel") || it.code == QLatin1String("I05I");
+                 });
+                 slotItem = (useSlotIdx >= 0 && useSlotIdx < 6) ? invSlots[useSlotIdx] : InvSlotItem();
+-            }
+-
+-            // UseSlot 点地/目标：引擎声明该格有对应物品；模型错位时把唯一匹配的瞬移物校准过来
+-            if (id == 0x11 || id == 0x12) {
+-                if (isConfirmedTpScroll
+-                    && slotItem.type != QLatin1String("tp")
+-                    && slotItem.type != QLatin1String("travel")
+-                    && slotItem.code != QLatin1String("I05I")) {
++            } else if (id == 0x11 && !isImmediateConsumable
++                       && slotItem.type != QLatin1String("blink")
++                       && slotItem.type != QLatin1String("force")
++                       && slotItem.type != QLatin1String("tp")
++                       && slotItem.type != QLatin1String("travel")) {
++                if (!healInvSlotToUse([](const InvSlotItem &it) {
++                        return it.type == QLatin1String("blink");
++                    })) {
+                     healInvSlotToUse([](const InvSlotItem &it) {
+-                        return it.type == QLatin1String("tp") || it.type == QLatin1String("travel") || it.code == QLatin1String("I05I");
++                        return it.type == QLatin1String("force");
+                     });
+-                    slotItem = (useSlotIdx >= 0 && useSlotIdx < 6) ? invSlots[useSlotIdx] : InvSlotItem();
+-                } else if (id == 0x11 && !isImmediateConsumable
+-                           && slotItem.type != QLatin1String("blink")
+-                           && slotItem.type != QLatin1String("force")
+-                           && slotItem.type != QLatin1String("tp")
+-                           && slotItem.type != QLatin1String("travel")) {
+-                    if (!healInvSlotToUse([](const InvSlotItem &it) {
+-                            return it.type == QLatin1String("blink");
+-                        })) {
+-                        healInvSlotToUse([](const InvSlotItem &it) {
+-                            return it.type == QLatin1String("force");
+-                        });
+-                    }
+-                    slotItem = (useSlotIdx >= 0 && useSlotIdx < 6) ? invSlots[useSlotIdx] : InvSlotItem();
+-                }
+-            }
+-
+-            const QString slotItemName = !slotItem.name.isEmpty()
+-                ? slotItem.name
+-                : (!consumedCode.isEmpty() ? dotaItemName(consumedCode) : QStringLiteral("未知物品"));
+-
+-            const int slotIdx = invSlot - 1;
+-            const bool isConsumable = !slotItem.code.isEmpty() && (
+-                slotItem.type == QLatin1String("consumable")
+-                || slotItem.type == QLatin1String("tp")
+-                || slotItem.code == QLatin1String("I05I")   // 回城卷轴
+-                || slotItem.code == QLatin1String("I05A")
+-                || slotItem.code == QLatin1String("h08H")
+-                || slotItem.code == QLatin1String("I05F")   // 治疗药膏 (大药)
+-                || slotItem.code == QLatin1String("I056")
+-                || slotItem.code == QLatin1String("h029")
+-                || slotItem.code == QLatin1String("I05D")   // 净化药水
+-                || slotItem.code == QLatin1String("I042")
+-                || slotItem.code == QLatin1String("h028")
+-                || slotItem.code == QLatin1String("I05C")   // 艾西菲的远古祭祀 (吃树)
+-                || slotItem.code == QLatin1String("I0Q6")
+-                || slotItem.code == QLatin1String("h02A")
+-                || slotItem.code == QLatin1String("I05G")   // 侦察守卫 (假眼)
+-                || slotItem.code == QLatin1String("I058")
+-                || slotItem.code == QLatin1String("h02C")
+-                || slotItem.code == QLatin1String("I05H")   // 岗哨守卫 (真眼)
+-                || slotItem.code == QLatin1String("I059")
+-                || slotItem.code == QLatin1String("h02D")
+-                || slotItem.code == QLatin1String("I0GH")   // 显影之尘 (粉)
+-                || slotItem.code == QLatin1String("I0GI")
+-                || slotItem.code == QLatin1String("h076")
+-                || slotItem.code == QLatin1String("I0QU")   // 诡计之雾
+-                || slotItem.code == QLatin1String("I0QV")
+-                || slotItem.code == QLatin1String("I05J")   // 魔棒
+-                || slotItem.code == QLatin1String("I00K")   // 魔杖
+-                || slotItem.code.startsWith(QLatin1String("I0A")) // 魔瓶
+-                || slotItem.name.contains(QStringLiteral("药膏"))
+-                || slotItem.name.contains(QStringLiteral("净化药水"))
+-                || slotItem.name.contains(QStringLiteral("祭祀"))
+-                || slotItem.name.contains(QStringLiteral("守卫"))
+-                || slotItem.name.contains(QStringLiteral("显影之尘"))
+-                || slotItem.name.contains(QStringLiteral("回城"))
+-            );
+-
+-            if (isConsumable && slotIdx >= 0 && slotIdx < 6 && !invSlots[slotIdx].code.isEmpty()) {
+-                consumedHistory.append(ConsumedRecord{t, slotIdx, slotItem.code, slotItem.handleId});
+-                if (invSlots[slotIdx].charges > 1) {
+-                    invSlots[slotIdx].charges -= 1;
+-                } else {
+-                    invSlots[slotIdx] = InvSlotItem();
+                 }
+-                inventoryTimeline.append(QVariantMap{{QStringLiteral("t"), t}, {QStringLiteral("slots"), buildInvSnapshot()}});
+-            } else if (isConfirmedTpScroll && slotItem.code.isEmpty()) {
+-                for (int s = 0; s < 6; ++s) {
+-                    if (invSlots[s].type == QLatin1String("tp") || invSlots[s].type == QLatin1String("travel") || invSlots[s].code == QLatin1String("I05I")) {
+-                        consumedHistory.append(ConsumedRecord{t, s, invSlots[s].code, invSlots[s].handleId});
+-                        if (invSlots[s].charges > 1) {
+-                            invSlots[s].charges -= 1;
+-                        } else {
+-                            invSlots[s] = InvSlotItem();
+-                        }
+-                        inventoryTimeline.append(QVariantMap{{QStringLiteral("t"), t}, {QStringLiteral("slots"), buildInvSnapshot()}});
+-                        break;
++                slotItem = (useSlotIdx >= 0 && useSlotIdx < 6) ? invSlots[useSlotIdx] : InvSlotItem();
++            }
++        }
++
++        const QString slotItemName = !slotItem.name.isEmpty()
++            ? slotItem.name
++            : (!consumedCode.isEmpty() ? dotaItemName(consumedCode) : QStringLiteral("未知物品"));
++
++        const int slotIdx = invSlot - 1;
++        const bool isConsumable = !slotItem.code.isEmpty() && (
++            slotItem.type == QLatin1String("consumable")
++            || slotItem.type == QLatin1String("tp")
++            || slotItem.code == QLatin1String("I05I")   // 回城卷轴
++            || slotItem.code == QLatin1String("I05A")
++            || slotItem.code == QLatin1String("h08H")
++            || slotItem.code == QLatin1String("I05F")   // 治疗药膏 (大药)
++            || slotItem.code == QLatin1String("I056")
++            || slotItem.code == QLatin1String("h029")
++            || slotItem.code == QLatin1String("I05D")   // 净化药水
++            || slotItem.code == QLatin1String("I042")
++            || slotItem.code == QLatin1String("h028")
++            || slotItem.code == QLatin1String("I05C")   // 艾西菲的远古祭祀 (吃树)
++            || slotItem.code == QLatin1String("I0Q6")
++            || slotItem.code == QLatin1String("h02A")
++            || slotItem.code == QLatin1String("I05G")   // 侦察守卫 (假眼)
++            || slotItem.code == QLatin1String("I058")
++            || slotItem.code == QLatin1String("h02C")
++            || slotItem.code == QLatin1String("I05H")   // 岗哨守卫 (真眼)
++            || slotItem.code == QLatin1String("I059")
++            || slotItem.code == QLatin1String("h02D")
++            || slotItem.code == QLatin1String("I0GH")   // 显影之尘 (粉)
++            || slotItem.code == QLatin1String("I0GI")
++            || slotItem.code == QLatin1String("h076")
++            || slotItem.code == QLatin1String("I0QU")   // 诡计之雾
++            || slotItem.code == QLatin1String("I0QV")
++            || slotItem.code == QLatin1String("I05J")   // 魔棒
++            || slotItem.code == QLatin1String("I00K")   // 魔杖
++            || slotItem.code.startsWith(QLatin1String("I0A")) // 魔瓶
++            || slotItem.name.contains(QStringLiteral("药膏"))
++            || slotItem.name.contains(QStringLiteral("净化药水"))
++            || slotItem.name.contains(QStringLiteral("祭祀"))
++            || slotItem.name.contains(QStringLiteral("守卫"))
++            || slotItem.name.contains(QStringLiteral("显影之尘"))
++            || slotItem.name.contains(QStringLiteral("回城"))
++        );
++
++        if (isConsumable && slotIdx >= 0 && slotIdx < 6 && !invSlots[slotIdx].code.isEmpty()) {
++            consumedHistory.append(ConsumedRecord{t, slotIdx, slotItem.code, slotItem.handleId});
++            if (invSlots[slotIdx].charges > 1) {
++                invSlots[slotIdx].charges -= 1;
++            } else {
++                invSlots[slotIdx] = InvSlotItem();
++            }
++            inventoryTimeline.append(QVariantMap{{QStringLiteral("t"), t}, {QStringLiteral("slots"), buildInvSnapshot()}});
++        } else if (isConfirmedTpScroll && slotItem.code.isEmpty()) {
++            for (int s = 0; s < 6; ++s) {
++                if (invSlots[s].type == QLatin1String("tp") || invSlots[s].type == QLatin1String("travel") || invSlots[s].code == QLatin1String("I05I")) {
++                    consumedHistory.append(ConsumedRecord{t, s, invSlots[s].code, invSlots[s].handleId});
++                    if (invSlots[s].charges > 1) {
++                        invSlots[s].charges -= 1;
++                    } else {
++                        invSlots[s] = InvSlotItem();
+                     }
++                    inventoryTimeline.append(QVariantMap{{QStringLiteral("t"), t}, {QStringLiteral("slots"), buildInvSnapshot()}});
++                    break;
+                 }
+             }
++        }
+ 
+-            if (slotItem.type == QLatin1String("blink") && id == 0x11 && (x != 0.0 || y != 0.0)) {
+-                // 科勒的匕首(跳刀 I04H)：DotA 6.83d 机制为最大距离 1200，超过 1200 时实际落点为 960 码
+-                if (simInited) {
+-                    const double dx = x - simX;
+-                    const double dy = y - simY;
+-                    const double d = qSqrt(dx * dx + dy * dy);
+-                    if (d > 1200.0) {
+-                        moveX = qBound(-7500.0, simX + (dx / d) * 960.0, 7500.0);
+-                        moveY = qBound(-7500.0, simY + (dy / d) * 960.0, 7500.0);
+-                    }
++        if (slotItem.type == QLatin1String("blink") && id == 0x11 && (x != 0.0 || y != 0.0)) {
++            // 科勒的匕首(跳刀 I04H)：DotA 6.83d 机制为最大距离 1200，超过 1200 时实际落点为 960 码
++            if (simInited) {
++                const double dx = x - simX;
++                const double dy = y - simY;
++                const double d = qSqrt(dx * dx + dy * dy);
++                if (d > 1200.0) {
++                    moveX = qBound(-7500.0, simX + (dx / d) * 960.0, 7500.0);
++                    moveY = qBound(-7500.0, simY + (dy / d) * 960.0, 7500.0);
+                 }
+-                isItemInstant = true;
+-                shouldAddMove = true;
+-                instantType = 1;
+-                blinkDaggerCount++;
+-                bumpTpType(QStringLiteral("跳刀闪烁"));
+-                skillDesc = QStringLiteral("⚡ [物品瞬移] 跳刀闪烁 [%1] UseSlot%2(%3) → (%4, %5)")
+-                                .arg(slotItemName).arg(invSlot).arg(invHotkey).arg(qRound(moveX)).arg(qRound(moveY));
+-                eventText = skillDesc;
+-                eventIcon = QStringLiteral("⚡");
+-            } else if ((slotItem.type == QLatin1String("tp") || slotItem.type == QLatin1String("travel") || isConfirmedTpScroll)
+-                       && (id == 0x11 || id == 0x12) && (x != 0.0 || y != 0.0) && !isImmediateConsumable) {
+-                // 回城卷轴(TP I05I) 或 远行鞋(飞鞋 I06B)
+-                isItemInstant = true;
+-                shouldAddMove = true;
+-                instantType = 1;
+-                tpScrollCount++;
+-                bumpTpType(QStringLiteral("TP传送(回城/飞鞋)"));
+-                skillDesc = QStringLiteral("⚡ [物品传送] TP传送 [%1] UseSlot%2(%3) → (%4, %5)")
+-                                .arg(slotItem.name.isEmpty() ? QStringLiteral("回城卷轴") : slotItemName)
+-                                .arg(invSlot).arg(invHotkey).arg(qRound(moveX)).arg(qRound(moveY));
+-                eventText = skillDesc;
+-                eventIcon = QStringLiteral("⚡");
+-            } else if (slotItem.type == QLatin1String("force") && (id == 0x11 || id == 0x12) && (x != 0.0 || y != 0.0)) {
+-                // 原力法杖(推推棒)
+-                isItemInstant = true;
+-                shouldAddMove = true;
+-                instantType = 1;
+-                bumpTpType(QStringLiteral("推推棒位移"));
+-                skillDesc = QStringLiteral("⚡ [物品位移] 推推棒 [%1] UseSlot%2(%3) → (%4, %5)")
+-                                .arg(slotItemName).arg(invSlot).arg(invHotkey).arg(qRound(moveX)).arg(qRound(moveY));
++            }
++            isItemInstant = true;
++            shouldAddMove = true;
++            instantType = 1;
++            blinkDaggerCount++;
++            bumpTpType(QStringLiteral("跳刀闪烁"));
++            skillDesc = QStringLiteral("⚡ [物品瞬移] 跳刀闪烁 [%1] UseSlot%2(%3) → (%4, %5)")
++                            .arg(slotItemName).arg(invSlot).arg(invHotkey).arg(qRound(moveX)).arg(qRound(moveY));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("⚡");
++        } else if ((slotItem.type == QLatin1String("tp") || slotItem.type == QLatin1String("travel") || isConfirmedTpScroll)
++                   && (id == 0x11 || id == 0x12) && (x != 0.0 || y != 0.0) && !isImmediateConsumable) {
++            // 回城卷轴(TP I05I) 或 远行鞋(飞鞋 I06B)
++            isItemInstant = true;
++            shouldAddMove = true;
++            instantType = 1;
++            tpScrollCount++;
++            bumpTpType(QStringLiteral("TP传送(回城/飞鞋)"));
++            skillDesc = QStringLiteral("⚡ [物品传送] TP传送 [%1] UseSlot%2(%3) → (%4, %5)")
++                            .arg(slotItem.name.isEmpty() ? QStringLiteral("回城卷轴") : slotItemName)
++                            .arg(invSlot).arg(invHotkey).arg(qRound(moveX)).arg(qRound(moveY));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("⚡");
++        } else if (slotItem.type == QLatin1String("force") && (id == 0x11 || id == 0x12) && (x != 0.0 || y != 0.0)) {
++            // 原力法杖(推推棒)
++            isItemInstant = true;
++            shouldAddMove = true;
++            instantType = 1;
++            bumpTpType(QStringLiteral("推推棒位移"));
++            skillDesc = QStringLiteral("⚡ [物品位移] 推推棒 [%1] UseSlot%2(%3) → (%4, %5)")
++                            .arg(slotItemName).arg(invSlot).arg(invHotkey).arg(qRound(moveX)).arg(qRound(moveY));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("⚡");
++        } else {
++            // 普通物品使用（速度之鞋/动力鞋切假腿、相位鞋、魔杖、吃树、插眼等），绝不产生英雄全图瞬移
++            shouldAddMove = false;
++            if (isArmletItem(slotItem.code)) {
++                const QString nextState = isArmletActiveCode(slotItem.code)
++                    ? QStringLiteral("（关闭）") : QStringLiteral("（开启）");
++                skillDesc = QStringLiteral("🔄 切换臂章: UseSlot%1(%2) [%3 ➜ %4]")
++                                .arg(invSlot).arg(invHotkey).arg(slotItemName).arg(nextState);
+                 eventText = skillDesc;
+-                eventIcon = QStringLiteral("⚡");
++                eventIcon = QStringLiteral("🔄");
++            } else if (x != 0.0 || y != 0.0) {
++                skillDesc = QStringLiteral("🧪 使用物品 [%1] UseSlot%2(%3) → (%4, %5)")
++                                .arg(slotItemName).arg(invSlot).arg(invHotkey).arg(qRound(x)).arg(qRound(y));
+             } else {
+-                // 普通物品使用（速度之鞋/动力鞋切假腿、相位鞋、魔杖、吃树、插眼等），绝不产生英雄全图瞬移
+-                shouldAddMove = false;
+-                if (isArmletItem(slotItem.code)) {
+-                    const QString nextState = isArmletActiveCode(slotItem.code)
+-                        ? QStringLiteral("（关闭）") : QStringLiteral("（开启）");
+-                    skillDesc = QStringLiteral("🔄 切换臂章: UseSlot%1(%2) [%3 ➜ %4]")
+-                                    .arg(invSlot).arg(invHotkey).arg(slotItemName).arg(nextState);
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("🔄");
+-                } else if (x != 0.0 || y != 0.0) {
+-                    skillDesc = QStringLiteral("🧪 使用物品 [%1] UseSlot%2(%3) → (%4, %5)")
+-                                    .arg(slotItemName).arg(invSlot).arg(invHotkey).arg(qRound(x)).arg(qRound(y));
+-                } else {
+-                    skillDesc = QStringLiteral("🧪 使用物品 [%1] UseSlot%2(%3)")
+-                                    .arg(slotItemName).arg(invSlot).arg(invHotkey);
+-                }
+-            }
+-        } else if (id == 0x10) {
+-            // === 0x10 无目标技能指令与学习技能识别 ===
+-            bool handledSkillLearnOrSelect = false;
+-            if (!orderCode.isEmpty() && orderId >= 0x41000000u && orderId <= 0x7A7A7A7Au && !isBuyItem) {
+-                // 1. 检查是否为选择英雄指令 (如 0x10 + Edem)
+-                const QVariantMap pickedHero = heroInfo(orderCode);
+-                if (!pickedHero.isEmpty()) {
+-                    if (heroCode.isEmpty()) {
+-                        heroCode = orderCode;
+-                        skillSlots = dotaHeroDefaultSkills(heroCode);
+-                        if (heroCode == QLatin1String("H00U")) {
+-                            setupInvokerSlots(skillSlots);
+-                        }
+-                        skillTimeline.append(QVariantMap{{QStringLiteral("t"), t}, {QStringLiteral("skills"), skillSlots}});
+-                    }
+-                    const QString hName = pickedHero.value(QStringLiteral("name"), orderCode).toString();
+-                    skillDesc = QStringLiteral("🦸 选择英雄: %1 (%2)").arg(hName, orderCode);
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("🦸");
+-                    handledSkillLearnOrSelect = true;
+-                } else {
+-                    // 2. 检查是否为学习英雄技能指令 (如 0x10 + A022 / AEbl / A0KY / A2WE / Aamk)
+-                    int matchedSlotIdx = -1;
+-                    for (int s = 0; s < skillSlots.size(); ++s) {
+-                        const QVariantMap sm = skillSlots.at(s).toMap();
+-                        if (sm.value(QStringLiteral("code")).toString() == orderCode) {
+-                            matchedSlotIdx = s;
+-                            break;
+-                        }
+-                    }
+-                    const QVariantMap abilInfo = dotaAbilityInfo(orderCode);
+-                    if (matchedSlotIdx >= 0 || !abilInfo.isEmpty()) {
+-                        int newLv = 1;
+-                        int slotNum = abilInfo.value(QStringLiteral("slot")).toInt();
+-                        QString skillName = abilInfo.value(QStringLiteral("name"), orderCode).toString();
+-                        QString hotkey = abilInfo.value(QStringLiteral("hotkey")).toString();
+-
+-                        if (matchedSlotIdx >= 0) {
+-                            QVariantMap sm = skillSlots.at(matchedSlotIdx).toMap();
+-                            newLv = sm.value(QStringLiteral("level")).toInt() + 1;
+-                            sm[QStringLiteral("level")] = newLv;
+-                            slotNum = sm.value(QStringLiteral("slot")).toInt();
+-                            skillName = sm.value(QStringLiteral("name"), skillName).toString();
+-                            hotkey = sm.value(QStringLiteral("hotkey"), hotkey).toString();
+-                            skillSlots[matchedSlotIdx] = sm;
+-
+-                            // 联动解锁绑定的额外衍生技能（如学习仙女龙幻象法球 A0S9 自动解锁 5 格灵动之翼 A0SA）
+-                            for (int es = 0; es < skillSlots.size(); ++es) {
+-                                QVariantMap esm = skillSlots.at(es).toMap();
+-                                if (esm.value(QStringLiteral("parentCode")).toString() == orderCode) {
+-                                    esm[QStringLiteral("level")] = newLv;
+-                                    skillSlots[es] = esm;
+-                                }
+-                            }
+-                            skillTimeline.append(QVariantMap{{QStringLiteral("t"), t}, {QStringLiteral("skills"), skillSlots}});
+-                        }
+-
+-                        QString slotLabel;
+-                        if (orderCode == QLatin1String("Aamk") || orderCode == QLatin1String("A0NR") || skillName == QStringLiteral("属性附加")) {
+-                            slotLabel = QStringLiteral("属性附加");
+-                        } else if (slotNum >= 1 && slotNum <= 3) {
+-                            slotLabel = QStringLiteral("%1技能").arg(slotNum);
+-                        } else if (slotNum == 4) {
+-                            slotLabel = QStringLiteral("4技能(大招)");
+-                        } else {
+-                            slotLabel = QStringLiteral("技能");
+-                        }
+-                        const QString hkSuffix = hotkey.isEmpty() ? QString() : QStringLiteral("[%1]").arg(hotkey);
+-                        skillDesc = QStringLiteral("📘 学习%1: %2%3 (等级 %4) [%5]")
+-                                        .arg(slotLabel, skillName, hkSuffix).arg(newLv).arg(orderCode);
+-                        eventText = QStringLiteral("📘 学习%1: %2%3 (等级 %4)")
+-                                        .arg(slotLabel, skillName, hkSuffix).arg(newLv);
+-                        eventIcon = QStringLiteral("📘");
+-                        handledSkillLearnOrSelect = true;
+-                    }
+-                }
++                skillDesc = QStringLiteral("🧪 使用物品 [%1] UseSlot%2(%3)")
++                                .arg(slotItemName).arg(invSlot).arg(invHotkey);
+             }
+-            if (handledSkillLearnOrSelect) {
+-                // 已由英雄选择或技能学习逻辑处理
+-            } else
+-            if (orderId == 0xD00C4u || orderId == 0xD022Eu || orderId == 0xD0277u || orderId == 0xD026Cu) {
+-                shouldAddMove = false;
++        }
++    }
++
++    void handleAction0x10()
++    {
++        // === 0x10 无目标技能指令与学习技能识别 ===
++        bool handledSkillLearnOrSelect = false;
++        if (!orderCode.isEmpty() && orderId >= 0x41000000u && orderId <= 0x7A7A7A7Au && !isBuyItem) {
++            // 1. 检查是否为选择英雄指令 (如 0x10 + Edem)
++            const QVariantMap pickedHero = heroInfo(orderCode);
++            if (!pickedHero.isEmpty()) {
+                 if (heroCode.isEmpty()) {
+-                    heroCode = QStringLiteral("H00U");
+-                    setupInvokerSlots(skillSlots);
++                    heroCode = orderCode;
++                    skillSlots = dotaHeroDefaultSkills(heroCode);
++                    if (heroCode == QLatin1String("H00U")) {
++                        setupInvokerSlots(skillSlots);
++                    }
++                    skillTimeline.append(QVariantMap{{QStringLiteral("t"), t}, {QStringLiteral("skills"), skillSlots}});
+                 }
+-
+-                if (orderId == 0xD00C4u) {
+-                    // 冰元素 (Q)
+-                    invokerOrbs.append('Q');
+-                    if (invokerOrbs.size() > 3) invokerOrbs.removeFirst();
+-                    QString orbStr;
+-                    for (QChar c : invokerOrbs) orbStr.append(c);
+-                    skillDesc = QStringLiteral("❄️ 切换冰元素 (Quas - Q) [当前元素: %1]").arg(orbStr);
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("❄️");
+-                } else if (orderId == 0xD022Eu) {
+-                    // 雷元素 (W)
+-                    invokerOrbs.append('W');
+-                    if (invokerOrbs.size() > 3) invokerOrbs.removeFirst();
+-                    QString orbStr;
+-                    for (QChar c : invokerOrbs) orbStr.append(c);
+-                    skillDesc = QStringLiteral("⚡ 切换雷元素 (Wex - W) [当前元素: %1]").arg(orbStr);
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("⚡");
+-                } else if (orderId == 0xD0277u) {
+-                    // 火元素 (E)
+-                    invokerOrbs.append('E');
+-                    if (invokerOrbs.size() > 3) invokerOrbs.removeFirst();
+-                    QString orbStr;
+-                    for (QChar c : invokerOrbs) orbStr.append(c);
+-                    skillDesc = QStringLiteral("🔥 切换火元素 (Exort - E) [当前元素: %1]").arg(orbStr);
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("🔥");
+-                } else if (orderId == 0xD026Cu) {
+-                    // 元素祈唤 (R)
+-                    int countQ = 0, countW = 0, countE = 0;
+-                    QString comboStr;
+-                    for (QChar c : invokerOrbs) {
+-                        comboStr.append(c);
+-                        if (c == 'Q') countQ++;
+-                        else if (c == 'W') countW++;
+-                        else if (c == 'E') countE++;
++                const QString hName = pickedHero.value(QStringLiteral("name"), orderCode).toString();
++                skillDesc = QStringLiteral("🦸 选择英雄: %1 (%2)").arg(hName, orderCode);
++                eventText = skillDesc;
++                eventIcon = QStringLiteral("🦸");
++                handledSkillLearnOrSelect = true;
++            } else {
++                // 2. 检查是否为学习英雄技能指令 (如 0x10 + A022 / AEbl / A0KY / A2WE / Aamk)
++                int matchedSlotIdx = -1;
++                for (int s = 0; s < skillSlots.size(); ++s) {
++                    const QVariantMap sm = skillSlots.at(s).toMap();
++                    if (sm.value(QStringLiteral("code")).toString() == orderCode) {
++                        matchedSlotIdx = s;
++                        break;
+                     }
+-
+-                    const InvokerSpellDef sp = getInvokerSpell(countQ, countW, countE);
+-                    if (sp.code && sp.code[0] != '\0') {
+-                        setupInvokerSlots(skillSlots);
+-
+-                        const QString newCode = QString::fromLatin1(sp.code);
+-                        const QString s1Code = skillSlots.at(4).toMap().value(QStringLiteral("code")).toString();
+-                        const QString s2Code = skillSlots.at(5).toMap().value(QStringLiteral("code")).toString();
+-
+-                        if (newCode == s1Code) {
+-                            // 规则1：若新合成的技能就是当前第一格技能，原版 DotA 1 直接忽略(保持不变)
+-                        } else {
+-                            // 构造新技能对象 (进入第一格 / 主槽位)
+-                            // 注意：卡尔10个技能各有不同专属快捷键 (Y, V, G, X, B, F, C, Z, D, T)，不是固定的 D/F
+-                            QVariantMap newSlot1;
+-                            newSlot1[QStringLiteral("slot")] = 5;
+-                            newSlot1[QStringLiteral("code")] = newCode;
+-                            newSlot1[QStringLiteral("name")] = QString::fromUtf8(sp.name);
+-                            newSlot1[QStringLiteral("hotkey")] = QString::fromLatin1(sp.hotkey);
+-                            newSlot1[QStringLiteral("origHotkey")] = QString::fromLatin1(sp.hotkey);
+-                            newSlot1[QStringLiteral("icon")] = QString::fromUtf8(sp.icon);
+-                            newSlot1[QStringLiteral("isExtra")] = true;
+-                            newSlot1[QStringLiteral("maxLevel")] = 0;
+-                            newSlot1[QStringLiteral("level")] = 1;
+-
+-                            // 规则2 & 3 (DotA 1 移位流)：旧第一格技能顺延推入第二格；最老第二格技能被顶替淘汰；若新技能已在第二格则实现两格对调
+-                            // 移入第二格时保持该技能原有的自身专属快捷键，不要覆盖为 F！
+-                            if (!s1Code.isEmpty()) {
+-                                QVariantMap oldSlot1 = skillSlots.at(4).toMap();
+-                                oldSlot1[QStringLiteral("slot")] = 6;
+-                                oldSlot1[QStringLiteral("isExtra")] = true;
+-                                oldSlot1[QStringLiteral("maxLevel")] = 0;
+-                                skillSlots[5] = oldSlot1;
++                }
++                const QVariantMap abilInfo = dotaAbilityInfo(orderCode);
++                if (matchedSlotIdx >= 0 || !abilInfo.isEmpty()) {
++                    int newLv = 1;
++                    int slotNum = abilInfo.value(QStringLiteral("slot")).toInt();
++                    QString skillName = abilInfo.value(QStringLiteral("name"), orderCode).toString();
++                    QString hotkey = abilInfo.value(QStringLiteral("hotkey")).toString();
++
++                    if (matchedSlotIdx >= 0) {
++                        QVariantMap sm = skillSlots.at(matchedSlotIdx).toMap();
++                        newLv = sm.value(QStringLiteral("level")).toInt() + 1;
++                        sm[QStringLiteral("level")] = newLv;
++                        slotNum = sm.value(QStringLiteral("slot")).toInt();
++                        skillName = sm.value(QStringLiteral("name"), skillName).toString();
++                        hotkey = sm.value(QStringLiteral("hotkey"), hotkey).toString();
++                        skillSlots[matchedSlotIdx] = sm;
++
++                        // 联动解锁绑定的额外衍生技能（如学习仙女龙幻象法球 A0S9 自动解锁 5 格灵动之翼 A0SA）
++                        for (int es = 0; es < skillSlots.size(); ++es) {
++                            QVariantMap esm = skillSlots.at(es).toMap();
++                            if (esm.value(QStringLiteral("parentCode")).toString() == orderCode) {
++                                esm[QStringLiteral("level")] = newLv;
++                                skillSlots[es] = esm;
+                             }
+-                            skillSlots[4] = newSlot1;
+-
+-                            // 记录技能时间线快照，使回放拖动进度条在任意时刻都能精准反映这两个附加技能
+-                            skillTimeline.append(QVariantMap{{QStringLiteral("t"), t}, {QStringLiteral("skills"), skillSlots}});
+                         }
++                        skillTimeline.append(QVariantMap{{QStringLiteral("t"), t}, {QStringLiteral("skills"), skillSlots}});
++                    }
+ 
+-                        skillDesc = QStringLiteral("🔮 元素祈唤 [%1] → %2 [快捷键 %3]")
+-                                        .arg(comboStr, QString::fromUtf8(sp.name), QString::fromLatin1(sp.hotkey));
+-                        eventText = QStringLiteral("🔮 祈唤: %1").arg(QString::fromUtf8(sp.name));
+-                        eventIcon = QStringLiteral("🔮");
++                    QString slotLabel;
++                    if (orderCode == QLatin1String("Aamk") || orderCode == QLatin1String("A0NR") || skillName == QStringLiteral("属性附加")) {
++                        slotLabel = QStringLiteral("属性附加");
++                    } else if (slotNum >= 1 && slotNum <= 3) {
++                        slotLabel = QStringLiteral("%1技能").arg(slotNum);
++                    } else if (slotNum == 4) {
++                        slotLabel = QStringLiteral("4技能(大招)");
+                     } else {
+-                        skillDesc = QStringLiteral("🔮 元素祈唤 (当前元素不足: %1)").arg(comboStr.isEmpty() ? QStringLiteral("无") : comboStr);
+-                        eventText = skillDesc;
+-                        eventIcon = QStringLiteral("🔮");
++                        slotLabel = QStringLiteral("技能");
+                     }
++                    const QString hkSuffix = hotkey.isEmpty() ? QString() : QStringLiteral("[%1]").arg(hotkey);
++                    skillDesc = QStringLiteral("📘 学习%1: %2%3 (等级 %4) [%5]")
++                                    .arg(slotLabel, skillName, hkSuffix).arg(newLv).arg(orderCode);
++                    eventText = QStringLiteral("📘 学习%1: %2%3 (等级 %4)")
++                                    .arg(slotLabel, skillName, hkSuffix).arg(newLv);
++                    eventIcon = QStringLiteral("📘");
++                    handledSkillLearnOrSelect = true;
+                 }
+-            } else
+-            if (orderId == 0xD00A1u) {
+-                // 0x10 + 0xD00A1：白虎(N01V) 跳跃(Leap)，跳跃距离随等级 600 / 700 / 800 / 900
+-                const int leapLv = qBound(1, (heroLevel + 1) / 2, 4);
+-                const double leapDist = 600.0 + (leapLv - 1) * 100.0;
+-                moveX = qBound(-7500.0, simX + qCos(simAngle) * leapDist, 7500.0);
+-                moveY = qBound(-7500.0, simY + qSin(simAngle) * leapDist, 7500.0);
+-                isSkillInstant = true;
+-                shouldAddMove = true;
+-                instantType = 2;
+-                bumpTpType(QStringLiteral("白虎跳跃(Leap)"));
+-                skillDesc = QStringLiteral("⚡ [技能位移] 白虎 跳跃(Leap %1码) → (%2, %3)")
+-                                .arg(qRound(leapDist)).arg(qRound(moveX)).arg(qRound(moveY));
++            }
++        }
++        if (handledSkillLearnOrSelect) {
++            // 已由英雄选择或技能学习逻辑处理
++        } else
++        if (orderId == 0xD00C4u || orderId == 0xD022Eu || orderId == 0xD0277u || orderId == 0xD026Cu) {
++            shouldAddMove = false;
++            if (heroCode.isEmpty()) {
++                heroCode = QStringLiteral("H00U");
++                setupInvokerSlots(skillSlots);
++            }
++
++            if (orderId == 0xD00C4u) {
++                // 冰元素 (Q)
++                invokerOrbs.append('Q');
++                if (invokerOrbs.size() > 3) invokerOrbs.removeFirst();
++                QString orbStr;
++                for (QChar c : invokerOrbs) orbStr.append(c);
++                skillDesc = QStringLiteral("❄️ 切换冰元素 (Quas - Q) [当前元素: %1]").arg(orbStr);
++                eventText = skillDesc;
++                eventIcon = QStringLiteral("❄️");
++            } else if (orderId == 0xD022Eu) {
++                // 雷元素 (W)
++                invokerOrbs.append('W');
++                if (invokerOrbs.size() > 3) invokerOrbs.removeFirst();
++                QString orbStr;
++                for (QChar c : invokerOrbs) orbStr.append(c);
++                skillDesc = QStringLiteral("⚡ 切换雷元素 (Wex - W) [当前元素: %1]").arg(orbStr);
+                 eventText = skillDesc;
+                 eventIcon = QStringLiteral("⚡");
+-            } else if (orderId == 0xD0114u || (orderId == 0xD00D9u && heroCode == QLatin1String("N00B"))) {
+-                // 0x10 + 0xD0114 / 0xD00D9：仙女龙(N00B)幻象法球传送 / 灵动之翼停止；凤凰(E02F)凤凰冲击停止
+-                if (heroCode == QLatin1String("N00B")) {
+-                    if (orbActive && (t - orbStartT) <= 3000 && orderId == 0xD00D9u) {
+-                        const double flyDist = qMin(1800.0, 650.0 * qMax<qint64>(0, t - orbStartT) / 1000.0);
+-                        moveX = orbStartX + orbDirX * flyDist;
+-                        moveY = orbStartY + orbDirY * flyDist;
+-                        orbActive = false;
+-                        isSkillInstant = true;
+-                        shouldAddMove = true;
+-                        instantType = 2;
+-                        bumpTpType(QStringLiteral("仙女龙幻象法球传送"));
+-                        skillDesc = QStringLiteral("⚡ [技能瞬移] 仙女龙 幻象法球传送(R) → (%1, %2)")
+-                                        .arg(qRound(moveX)).arg(qRound(moveY));
+-                        eventText = skillDesc;
+-                        eventIcon = QStringLiteral("⚡");
+-                    } else if (orbActive && (t - orbStartT) <= 3000 && orderId == 0xD0114u) {
+-                        // 0x10 + 0xD0114 仙女龙灵动之翼(E)中途停止或法球预传送
+-                        shouldAddMove = simInited;
+-                        instantType = -1;
+-                        moveX = simX;
+-                        moveY = simY;
+-                        skillDesc = QStringLiteral("🦋 仙女龙 灵动之翼(E)停止 / 幻象法球(R)预传送");
++            } else if (orderId == 0xD0277u) {
++                // 火元素 (E)
++                invokerOrbs.append('E');
++                if (invokerOrbs.size() > 3) invokerOrbs.removeFirst();
++                QString orbStr;
++                for (QChar c : invokerOrbs) orbStr.append(c);
++                skillDesc = QStringLiteral("🔥 切换火元素 (Exort - E) [当前元素: %1]").arg(orbStr);
++                eventText = skillDesc;
++                eventIcon = QStringLiteral("🔥");
++            } else if (orderId == 0xD026Cu) {
++                // 元素祈唤 (R)
++                int countQ = 0, countW = 0, countE = 0;
++                QString comboStr;
++                for (QChar c : invokerOrbs) {
++                    comboStr.append(c);
++                    if (c == 'Q') countQ++;
++                    else if (c == 'W') countW++;
++                    else if (c == 'E') countE++;
++                }
++
++                const InvokerSpellDef sp = getInvokerSpell(countQ, countW, countE);
++                if (sp.code && sp.code[0] != '\0') {
++                    setupInvokerSlots(skillSlots);
++
++                    const QString newCode = QString::fromLatin1(sp.code);
++                    const QString s1Code = skillSlots.at(4).toMap().value(QStringLiteral("code")).toString();
++                    const QString s2Code = skillSlots.at(5).toMap().value(QStringLiteral("code")).toString();
++
++                    if (newCode == s1Code) {
++                        // 规则1：若新合成的技能就是当前第一格技能，原版 DotA 1 直接忽略(保持不变)
+                     } else {
+-                        shouldAddMove = simInited;
+-                        instantType = -1;
+-                        moveX = simX;
+-                        moveY = simY;
+-                        skillDesc = QStringLiteral("🦋 仙女龙 灵动之翼(E)中途停止");
++                        // 构造新技能对象 (进入第一格 / 主槽位)
++                        // 注意：卡尔10个技能各有不同专属快捷键 (Y, V, G, X, B, F, C, Z, D, T)，不是固定的 D/F
++                        QVariantMap newSlot1;
++                        newSlot1[QStringLiteral("slot")] = 5;
++                        newSlot1[QStringLiteral("code")] = newCode;
++                        newSlot1[QStringLiteral("name")] = QString::fromUtf8(sp.name);
++                        newSlot1[QStringLiteral("hotkey")] = QString::fromLatin1(sp.hotkey);
++                        newSlot1[QStringLiteral("origHotkey")] = QString::fromLatin1(sp.hotkey);
++                        newSlot1[QStringLiteral("icon")] = QString::fromUtf8(sp.icon);
++                        newSlot1[QStringLiteral("isExtra")] = true;
++                        newSlot1[QStringLiteral("maxLevel")] = 0;
++                        newSlot1[QStringLiteral("level")] = 1;
++
++                        // 规则2 & 3 (DotA 1 移位流)：旧第一格技能顺延推入第二格；最老第二格技能被顶替淘汰；若新技能已在第二格则实现两格对调
++                        // 移入第二格时保持该技能原有的自身专属快捷键，不要覆盖为 F！
++                        if (!s1Code.isEmpty()) {
++                            QVariantMap oldSlot1 = skillSlots.at(4).toMap();
++                            oldSlot1[QStringLiteral("slot")] = 6;
++                            oldSlot1[QStringLiteral("isExtra")] = true;
++                            oldSlot1[QStringLiteral("maxLevel")] = 0;
++                            skillSlots[5] = oldSlot1;
++                        }
++                        skillSlots[4] = newSlot1;
++
++                        // 记录技能时间线快照，使回放拖动进度条在任意时刻都能精准反映这两个附加技能
++                        skillTimeline.append(QVariantMap{{QStringLiteral("t"), t}, {QStringLiteral("skills"), skillSlots}});
+                     }
+-                } else if (heroCode == QLatin1String("E02F")) {
+-                    shouldAddMove = simInited;
+-                    instantType = -1;
+-                    moveX = simX;
+-                    moveY = simY;
+-                    skillDesc = QStringLiteral("🦅 凤凰 凤凰冲击停止(飞跃暂停)");
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("🦅");
++
++                    skillDesc = QStringLiteral("🔮 元素祈唤 [%1] → %2 [快捷键 %3]")
++                                    .arg(comboStr, QString::fromUtf8(sp.name), QString::fromLatin1(sp.hotkey));
++                    eventText = QStringLiteral("🔮 祈唤: %1").arg(QString::fromUtf8(sp.name));
++                    eventIcon = QStringLiteral("🔮");
+                 } else {
+-                    skillDesc = QStringLiteral("🎯 技能停止/二段触发 (0xD0114)");
+-                }
+-            } else if (orderId == 0xD0278u) {
+-                // 0x10 + 0xD0278：鱼人夜行者(H071)突袭跳跃(Pounce 700码)；发条(H00T)弹幕冲击；火猫(N0M0)炎阳索
+-                if (heroCode == QLatin1String("H071")) {
+-                    const double pounceDist = 700.0;
+-                    moveX = qBound(-7500.0, simX + qCos(simAngle) * pounceDist, 7500.0);
+-                    moveY = qBound(-7500.0, simY + qSin(simAngle) * pounceDist, 7500.0);
++                    skillDesc = QStringLiteral("🔮 元素祈唤 (当前元素不足: %1)").arg(comboStr.isEmpty() ? QStringLiteral("无") : comboStr);
++                    eventText = skillDesc;
++                    eventIcon = QStringLiteral("🔮");
++                }
++            }
++        } else
++        if (orderId == 0xD00A1u) {
++            // 0x10 + 0xD00A1：白虎(N01V) 跳跃(Leap)，跳跃距离随等级 600 / 700 / 800 / 900
++            const int leapLv = qBound(1, (heroLevel + 1) / 2, 4);
++            const double leapDist = 600.0 + (leapLv - 1) * 100.0;
++            moveX = qBound(-7500.0, simX + qCos(simAngle) * leapDist, 7500.0);
++            moveY = qBound(-7500.0, simY + qSin(simAngle) * leapDist, 7500.0);
++            isSkillInstant = true;
++            shouldAddMove = true;
++            instantType = 2;
++            bumpTpType(QStringLiteral("白虎跳跃(Leap)"));
++            skillDesc = QStringLiteral("⚡ [技能位移] 白虎 跳跃(Leap %1码) → (%2, %3)")
++                            .arg(qRound(leapDist)).arg(qRound(moveX)).arg(qRound(moveY));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("⚡");
++        } else if (orderId == 0xD0114u || (orderId == 0xD00D9u && heroCode == QLatin1String("N00B"))) {
++            // 0x10 + 0xD0114 / 0xD00D9：仙女龙(N00B)幻象法球传送 / 灵动之翼停止；凤凰(E02F)凤凰冲击停止
++            if (heroCode == QLatin1String("N00B")) {
++                if (orbActive && (t - orbStartT) <= 3000 && orderId == 0xD00D9u) {
++                    const double flyDist = qMin(1800.0, 650.0 * qMax<qint64>(0, t - orbStartT) / 1000.0);
++                    moveX = orbStartX + orbDirX * flyDist;
++                    moveY = orbStartY + orbDirY * flyDist;
++                    orbActive = false;
+                     isSkillInstant = true;
+                     shouldAddMove = true;
+                     instantType = 2;
+-                    bumpTpType(QStringLiteral("鱼人夜行者突袭(Pounce)"));
+-                    skillDesc = QStringLiteral("⚡ [技能位移] 鱼人夜行者 突袭跳跃(Pounce) → (%1, %2)")
++                    bumpTpType(QStringLiteral("仙女龙幻象法球传送"));
++                    skillDesc = QStringLiteral("⚡ [技能瞬移] 仙女龙 幻象法球传送(R) → (%1, %2)")
+                                     .arg(qRound(moveX)).arg(qRound(moveY));
+                     eventText = skillDesc;
+                     eventIcon = QStringLiteral("⚡");
+-                } else if (heroCode == QLatin1String("H00T")) {
+-                    skillDesc = QStringLiteral("⚙️ 发条地精 弹幕冲击 (0xD0278)");
+-                } else if (heroCode == QLatin1String("N0M0")) {
+-                    skillDesc = QStringLiteral("⛓️ 灰烬之灵 炎阳索 (0xD0278)");
++                } else if (orbActive && (t - orbStartT) <= 3000 && orderId == 0xD0114u) {
++                    // 0x10 + 0xD0114 仙女龙灵动之翼(E)中途停止或法球预传送
++                    shouldAddMove = simInited;
++                    instantType = -1;
++                    moveX = simX;
++                    moveY = simY;
++                    skillDesc = QStringLiteral("🦋 仙女龙 灵动之翼(E)停止 / 幻象法球(R)预传送");
+                 } else {
+-                    skillDesc = QStringLiteral("✨ 无目标技能 (0xD0278)");
+-                }
+-            } else if (orderId == 0xD0265u && heroCode == QLatin1String("H06S") && xMarkActive) {
+-                // 舰队统帅主动二段拉回 X 标记位置
+-                moveX = xMarkX;
+-                moveY = xMarkY;
+-                xMarkActive = false;
++                    shouldAddMove = simInited;
++                    instantType = -1;
++                    moveX = simX;
++                    moveY = simY;
++                    skillDesc = QStringLiteral("🦋 仙女龙 灵动之翼(E)中途停止");
++                }
++            } else if (heroCode == QLatin1String("E02F")) {
++                shouldAddMove = simInited;
++                instantType = -1;
++                moveX = simX;
++                moveY = simY;
++                skillDesc = QStringLiteral("🦅 凤凰 凤凰冲击停止(飞跃暂停)");
++                eventText = skillDesc;
++                eventIcon = QStringLiteral("🦅");
++            } else {
++                skillDesc = QStringLiteral("🎯 技能停止/二段触发 (0xD0114)");
++            }
++        } else if (orderId == 0xD0278u) {
++            // 0x10 + 0xD0278：鱼人夜行者(H071)突袭跳跃(Pounce 700码)；发条(H00T)弹幕冲击；火猫(N0M0)炎阳索
++            if (heroCode == QLatin1String("H071")) {
++                const double pounceDist = 700.0;
++                moveX = qBound(-7500.0, simX + qCos(simAngle) * pounceDist, 7500.0);
++                moveY = qBound(-7500.0, simY + qSin(simAngle) * pounceDist, 7500.0);
+                 isSkillInstant = true;
+                 shouldAddMove = true;
+                 instantType = 2;
+-                bumpTpType(QStringLiteral("船长X标记回传"));
+-                skillDesc = QStringLiteral("⚡ [技能瞬移] 舰队统帅 X标记主动回传 → (%1, %2)")
++                bumpTpType(QStringLiteral("鱼人夜行者突袭(Pounce)"));
++                skillDesc = QStringLiteral("⚡ [技能位移] 鱼人夜行者 突袭跳跃(Pounce) → (%1, %2)")
+                                 .arg(qRound(moveX)).arg(qRound(moveY));
+                 eventText = skillDesc;
+                 eventIcon = QStringLiteral("⚡");
++            } else if (heroCode == QLatin1String("H00T")) {
++                skillDesc = QStringLiteral("⚙️ 发条地精 弹幕冲击 (0xD0278)");
++            } else if (heroCode == QLatin1String("N0M0")) {
++                skillDesc = QStringLiteral("⛓️ 灰烬之灵 炎阳索 (0xD0278)");
++            } else {
++                skillDesc = QStringLiteral("✨ 无目标技能 (0xD0278)");
+             }
+-        } else if (id == 0x11) {
+-            // === 0x11 地点目标指令识别 ===
+-            if (orderId == 0xD0003u || orderId == 0xD000Fu || orderId == 0xD0012u || orderId == 0xD0016u || orderId == 0xD00032u || orderId == 0xD0032u) {
+-                shouldAddMove = (x != 0.0 || y != 0.0);
+-                instantType = 0;
+-                if (orderId == 0xD0016u) {
+-                    skillDesc = QStringLiteral("🔄 巡逻地面(P) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                } else if (orderId == 0xD000Fu) {
+-                    skillDesc = QStringLiteral("⚔️ 攻击移动(A地面) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                } else {
+-                    skillDesc = QStringLiteral("🏃 地面移动指令 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                }
+-            } else if (orderId == 0xD0079u) {
+-                // 0x11 + 0xD0079：发条地精(H00T)照明火箭 / 舰队统帅(H06S)洪流 / 灰烬之灵(N0M0)无影拳（均不改变英雄驻留坐标）
+-                shouldAddMove = false;
+-                if (heroCode == QLatin1String("H00T")) {
+-                    skillDesc = QStringLiteral("🔭 [视野技能] 发条地精 导弹(照明火箭)命中位置 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                } else if (heroCode == QLatin1String("H06S")) {
+-                    skillDesc = QStringLiteral("🌊 [视野技能] 舰队统帅 洪流命中位置 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                } else if (heroCode == QLatin1String("N0M0")) {
+-                    skillDesc = QStringLiteral("🗡️ 灰烬之灵 无影拳(T)范围位置 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                } else {
+-                    skillDesc = QStringLiteral("🔭 远距离地点技能 (0xD0079) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++        } else if (orderId == 0xD0265u && heroCode == QLatin1String("H06S") && xMarkActive) {
++            // 舰队统帅主动二段拉回 X 标记位置
++            moveX = xMarkX;
++            moveY = xMarkY;
++            xMarkActive = false;
++            isSkillInstant = true;
++            shouldAddMove = true;
++            instantType = 2;
++            bumpTpType(QStringLiteral("船长X标记回传"));
++            skillDesc = QStringLiteral("⚡ [技能瞬移] 舰队统帅 X标记主动回传 → (%1, %2)")
++                            .arg(qRound(moveX)).arg(qRound(moveY));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("⚡");
++        }
++    }
++
++    void handleAction0x11()
++    {
++        // === 0x11 地点目标指令识别 ===
++        if (orderId == 0xD0003u || orderId == 0xD000Fu || orderId == 0xD0012u || orderId == 0xD0016u || orderId == 0xD00032u || orderId == 0xD0032u) {
++            shouldAddMove = (x != 0.0 || y != 0.0);
++            instantType = 0;
++            if (orderId == 0xD0016u) {
++                skillDesc = QStringLiteral("🔄 巡逻地面(P) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            } else if (orderId == 0xD000Fu) {
++                skillDesc = QStringLiteral("⚔️ 攻击移动(A地面) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            } else {
++                skillDesc = QStringLiteral("🏃 地面移动指令 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            }
++        } else if (orderId == 0xD0079u) {
++            // 0x11 + 0xD0079：发条地精(H00T)照明火箭 / 舰队统帅(H06S)洪流 / 灰烬之灵(N0M0)无影拳（均不改变英雄驻留坐标）
++            shouldAddMove = false;
++            if (heroCode == QLatin1String("H00T")) {
++                skillDesc = QStringLiteral("🔭 [视野技能] 发条地精 导弹(照明火箭)命中位置 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            } else if (heroCode == QLatin1String("H06S")) {
++                skillDesc = QStringLiteral("🌊 [视野技能] 舰队统帅 洪流命中位置 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            } else if (heroCode == QLatin1String("N0M0")) {
++                skillDesc = QStringLiteral("🗡️ 灰烬之灵 无影拳(T)范围位置 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            } else {
++                skillDesc = QStringLiteral("🔭 远距离地点技能 (0xD0079) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            }
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("🔭");
++        } else if (orderId == 0xD00D9u) {
++            // 0x11 + 0xD00D9：灰烬之灵 火之余烬(R实现瞬移)
++            isSkillInstant = true;
++            shouldAddMove = true;
++            instantType = 2;
++            bumpTpType(QStringLiteral("灰烬之灵火之余烬(R)"));
++            skillDesc = QStringLiteral("⚡ [技能瞬移] 灰烬之灵 激活火之余烬(R) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("⚡");
++        } else if (orderId == 0xD020Au) {
++            // 0x11 + 0xD020A：灰烬之灵 火之余烬(F预放位置)，英雄本体未移动
++            shouldAddMove = false;
++            skillDesc = QStringLiteral("🔥 灰烬之灵 火之余烬(F预放位置) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("🔥");
++        } else if (orderId == 0xD022Du) {
++            // 0x11 + 0xD022D：敌法师(Edem) / 痛苦女王(UC01) Blink 闪烁
++            isSkillInstant = true;
++            shouldAddMove = true;
++            instantType = 2;
++            const QString blinkHero = (heroCode == QLatin1String("Edem"))
++                ? QStringLiteral("敌法师")
++                : (heroCode == QLatin1String("UC01") ? QStringLiteral("痛苦女王") : QStringLiteral("英雄"));
++            bumpTpType(blinkHero + QStringLiteral("闪烁(Blink)"));
++            skillDesc = QStringLiteral("⚡ [技能瞬移] %1 Blink闪烁 → (%2, %3)").arg(blinkHero).arg(qRound(x)).arg(qRound(y));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("⚡");
++        } else if (orderId == 0xD0278u) {
++            // 0x11 + 0xD0278：撼地神牛(Otch)沟壑位置(不移动)；凤凰(E02F)凤凰冲击轨迹
++            if (heroCode == QLatin1String("E02F")) {
++                // 检查后续 2.5 秒内是否有 0x10 + 0xD0114 (凤凰冲击停止)
++                bool stoppedMidDive = false;
++                for (int k = actIdx + 1; k < actions.size(); ++k) {
++                    const QJsonArray nr = actions.at(k).toArray();
++                    if (nr.size() < 5) continue;
++                    const qint64 nt = static_cast<qint64>(nr.at(0).toDouble());
++                    if (nt - t > 2500) break;
++                    const int nid = nr.at(1).toInt();
++                    const quint32 nord = nr.size() > 6 ? static_cast<quint32>(nr.at(6).toDouble()) : 0;
++                    if (nid == 0x10 && nord == 0xD0114u) {
++                        stoppedMidDive = true;
++                        break;
++                    }
+                 }
++                isSkillInstant = true;
++                shouldAddMove = stoppedMidDive;
++                instantType = 2;
++                bumpTpType(QStringLiteral("凤凰冲击(Icarus Dive)"));
++                skillDesc = QStringLiteral("🦅 [技能轨迹] 凤凰 凤凰冲击轨迹%1 → (%2, %3)")
++                                .arg(stoppedMidDive ? QStringLiteral("(中途停止落点)") : QStringLiteral("(往返椭圆)"))
++                                .arg(qRound(x)).arg(qRound(y));
++                eventText = skillDesc;
++                eventIcon = QStringLiteral("🦅");
++            } else {
++                shouldAddMove = false;
++                skillDesc = QStringLiteral("⛰️ [技能轨迹] 撼地神牛 沟壑位置(Fissure) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++                eventText = skillDesc;
++                eventIcon = QStringLiteral("⛰️");
++            }
++        } else if (orderId == 0xD02ACu) {
++            // 0x11 + 0xD02AC：发条地精(H00T)大招钩子(Hookshot)
++            isSkillInstant = true;
++            shouldAddMove = true;
++            instantType = 2;
++            bumpTpType(QStringLiteral("发条地精发射钩爪"));
++            skillDesc = QStringLiteral("⚡ [技能瞬移] 发条地精 发射钩爪(Hookshot) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("⚡");
++        } else if (orderId == 0xD02B6u) {
++            // 0x11 + 0xD02B6：地精撕裂者(E032)伐木锯链 / 大地之灵(N0MU)翻滚巨石 / 仙女龙(N00B)幻象法球预传递位置
++            if (heroCode == QLatin1String("N00B")) {
++                // 仙女龙发射幻象法球：记录法球起点与方向，供后续 0x10+0xD00D9 幻象法球传送计算真实落点
++                shouldAddMove = false;
++                orbActive = true;
++                orbStartT = t;
++                orbStartX = simX;
++                orbStartY = simY;
++                const double dx = x - simX;
++                const double dy = y - simY;
++                const double d = qSqrt(dx * dx + dy * dy);
++                orbDirX = d > 1.0 ? (dx / d) : qCos(simAngle);
++                orbDirY = d > 1.0 ? (dy / d) : qSin(simAngle);
++                skillDesc = QStringLiteral("🔮 仙女龙 幻象法球预传递方向 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+                 eventText = skillDesc;
+-                eventIcon = QStringLiteral("🔭");
+-            } else if (orderId == 0xD00D9u) {
+-                // 0x11 + 0xD00D9：灰烬之灵 火之余烬(R实现瞬移)
++                eventIcon = QStringLiteral("🔮");
++            } else if (heroCode == QLatin1String("N0MU")) {
+                 isSkillInstant = true;
+                 shouldAddMove = true;
+                 instantType = 2;
+-                bumpTpType(QStringLiteral("灰烬之灵火之余烬(R)"));
+-                skillDesc = QStringLiteral("⚡ [技能瞬移] 灰烬之灵 激活火之余烬(R) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++                bumpTpType(QStringLiteral("大地之灵翻滚巨石"));
++                skillDesc = QStringLiteral("⚡ [技能瞬移] 大地之灵 翻滚巨石(Rolling Boulder) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+                 eventText = skillDesc;
+                 eventIcon = QStringLiteral("⚡");
+-            } else if (orderId == 0xD020Au) {
+-                // 0x11 + 0xD020A：灰烬之灵 火之余烬(F预放位置)，英雄本体未移动
+-                shouldAddMove = false;
+-                skillDesc = QStringLiteral("🔥 灰烬之灵 火之余烬(F预放位置) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                eventText = skillDesc;
+-                eventIcon = QStringLiteral("🔥");
+-            } else if (orderId == 0xD022Du) {
+-                // 0x11 + 0xD022D：敌法师(Edem) / 痛苦女王(UC01) Blink 闪烁
++            } else {
+                 isSkillInstant = true;
+                 shouldAddMove = true;
+                 instantType = 2;
+-                const QString blinkHero = (heroCode == QLatin1String("Edem"))
+-                    ? QStringLiteral("敌法师")
+-                    : (heroCode == QLatin1String("UC01") ? QStringLiteral("痛苦女王") : QStringLiteral("英雄"));
+-                bumpTpType(blinkHero + QStringLiteral("闪烁(Blink)"));
+-                skillDesc = QStringLiteral("⚡ [技能瞬移] %1 Blink闪烁 → (%2, %3)").arg(blinkHero).arg(qRound(x)).arg(qRound(y));
++                bumpTpType(QStringLiteral("伐木机伐木锯链"));
++                skillDesc = QStringLiteral("⚡ [技能瞬移] 地精撕裂者 伐木锯链(Timber Chain) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+                 eventText = skillDesc;
+                 eventIcon = QStringLiteral("⚡");
+-            } else if (orderId == 0xD0278u) {
+-                // 0x11 + 0xD0278：撼地神牛(Otch)沟壑位置(不移动)；凤凰(E02F)凤凰冲击轨迹
+-                if (heroCode == QLatin1String("E02F")) {
+-                    // 检查后续 2.5 秒内是否有 0x10 + 0xD0114 (凤凰冲击停止)
+-                    bool stoppedMidDive = false;
++            }
++        } else if (orderId == 0xD02BDu) {
++            // 0x11 + 0xD02BD：牛头人酋长(O015)先祖之魂命中位置（可开视野，本体不移动）
++            shouldAddMove = false;
++            skillDesc = QStringLiteral("🔭 [视野技能] 牛头人酋长 先祖之魂命中位置 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("🔭");
++        } else if (orderId == 0xD00FAu) {
++            // 0x11 + 0xD00FA：蓝猫球状闪电 / 猛犸獠牙冲刺 / 水人波浪形态 / 虚空时间漫游（点地释放）
++            isSkillInstant = true;
++            shouldAddMove = true;
++            instantType = 2;
++            QString label = QStringLiteral("技能冲刺位移");
++            if (heroCode == QLatin1String("H00S")) label = QStringLiteral("蓝猫球状闪电");
++            else if (heroCode == QLatin1String("UC11")) label = QStringLiteral("半人猛犸獠牙冲刺");
++            else if (heroCode == QLatin1String("O00P")) label = QStringLiteral("变体精灵波浪形态");
++            else if (heroCode == QLatin1String("EC45")) label = QStringLiteral("虚空假面时间漫游");
++            bumpTpType(label);
++            skillDesc = QStringLiteral("⚡ [技能位移] %1 → (%2, %3)").arg(label).arg(qRound(x)).arg(qRound(y));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("⚡");
++        } else if (orderId == 0xD007Fu) {
++            // 大地之灵巨石冲击等远距离技能，不改变本体位置
++            shouldAddMove = false;
++            skillDesc = QStringLiteral("🪨 地点技能释放 (0xD007F) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++        } else {
++            // 其他 0x11 点地指令
++            shouldAddMove = false;
++            skillDesc = QStringLiteral("🎯 地点技能 (%1) → (%2, %3)")
++                            .arg(orderId > 0 ? QStringLiteral("0x%1").arg(orderId, 0, 16).toUpper() : QStringLiteral("0x11"))
++                            .arg(qRound(x)).arg(qRound(y));
++        }
++    }
++
++    void handleAction0x12()
++    {
++        // === 0x12 单位/物体目标指令识别 ===
++        if (orderId == 0xD0003u || orderId == 0xD000Fu || orderId == 0xD0012u || orderId == 0xD0016u || orderId == 0xD00032u || orderId == 0xD0032u) {
++            // 0x12 + 0xD0003 为普通右键移动/智能指令，0xD0016为巡逻指令
++            // 过滤玩家在线上存活时切换泉水信使/能量圈点击泉水导致的伪回泉水断裂
++            bool isCourierFountainClick = false;
++            if (simInited && !isHeroDead && !isFountainCoord(simX, simY) && isFountainCoord(x, y)) {
++                const double distToFountain = qSqrt((x - simX) * (x - simX) + (y - simY) * (y - simY));
++                if (distToFountain > 2500.0) {
+                     for (int k = actIdx + 1; k < actions.size(); ++k) {
+                         const QJsonArray nr = actions.at(k).toArray();
+                         if (nr.size() < 5) continue;
+                         const qint64 nt = static_cast<qint64>(nr.at(0).toDouble());
+-                        if (nt - t > 2500) break;
+-                        const int nid = nr.at(1).toInt();
+-                        const quint32 nord = nr.size() > 6 ? static_cast<quint32>(nr.at(6).toDouble()) : 0;
+-                        if (nid == 0x10 && nord == 0xD0114u) {
+-                            stoppedMidDive = true;
++                        if (nt - t > 20000) break;
++                        const double nx = nr.at(2).toDouble();
++                        const double ny = nr.at(3).toDouble();
++                        if (nx == 0.0 && ny == 0.0) continue;
++                        if (!isFountainCoord(nx, ny)) {
++                            const double distBackToLane = qSqrt((nx - simX) * (nx - simX) + (ny - simY) * (ny - simY));
++                            if (distBackToLane < 2500.0) {
++                                isCourierFountainClick = true;
++                            }
+                             break;
+                         }
+                     }
+-                    isSkillInstant = true;
+-                    shouldAddMove = stoppedMidDive;
+-                    instantType = 2;
+-                    bumpTpType(QStringLiteral("凤凰冲击(Icarus Dive)"));
+-                    skillDesc = QStringLiteral("🦅 [技能轨迹] 凤凰 凤凰冲击轨迹%1 → (%2, %3)")
+-                                    .arg(stoppedMidDive ? QStringLiteral("(中途停止落点)") : QStringLiteral("(往返椭圆)"))
+-                                    .arg(qRound(x)).arg(qRound(y));
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("🦅");
+-                } else {
+-                    shouldAddMove = false;
+-                    skillDesc = QStringLiteral("⛰️ [技能轨迹] 撼地神牛 沟壑位置(Fissure) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("⛰️");
+                 }
+-            } else if (orderId == 0xD02ACu) {
+-                // 0x11 + 0xD02AC：发条地精(H00T)大招钩子(Hookshot)
+-                isSkillInstant = true;
+-                shouldAddMove = true;
+-                instantType = 2;
+-                bumpTpType(QStringLiteral("发条地精发射钩爪"));
+-                skillDesc = QStringLiteral("⚡ [技能瞬移] 发条地精 发射钩爪(Hookshot) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                eventText = skillDesc;
+-                eventIcon = QStringLiteral("⚡");
+-            } else if (orderId == 0xD02B6u) {
+-                // 0x11 + 0xD02B6：地精撕裂者(E032)伐木锯链 / 大地之灵(N0MU)翻滚巨石 / 仙女龙(N00B)幻象法球预传递位置
+-                if (heroCode == QLatin1String("N00B")) {
+-                    // 仙女龙发射幻象法球：记录法球起点与方向，供后续 0x10+0xD00D9 幻象法球传送计算真实落点
+-                    shouldAddMove = false;
+-                    orbActive = true;
+-                    orbStartT = t;
+-                    orbStartX = simX;
+-                    orbStartY = simY;
+-                    const double dx = x - simX;
+-                    const double dy = y - simY;
+-                    const double d = qSqrt(dx * dx + dy * dy);
+-                    orbDirX = d > 1.0 ? (dx / d) : qCos(simAngle);
+-                    orbDirY = d > 1.0 ? (dy / d) : qSin(simAngle);
+-                    skillDesc = QStringLiteral("🔮 仙女龙 幻象法球预传递方向 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("🔮");
+-                } else if (heroCode == QLatin1String("N0MU")) {
+-                    isSkillInstant = true;
+-                    shouldAddMove = true;
+-                    instantType = 2;
+-                    bumpTpType(QStringLiteral("大地之灵翻滚巨石"));
+-                    skillDesc = QStringLiteral("⚡ [技能瞬移] 大地之灵 翻滚巨石(Rolling Boulder) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("⚡");
++            }
++            if (isCourierFountainClick) {
++                shouldAddMove = false;
++                skillDesc = QStringLiteral("📦 信使/泉水单位指令 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            } else {
++                shouldAddMove = (x != 0.0 || y != 0.0);
++                instantType = 0;
++                if (orderId == 0xD0016u) {
++                    skillDesc = QStringLiteral("🔄 巡逻目标(P) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++                } else if (orderId == 0xD000Fu) {
++                    skillDesc = QStringLiteral("⚔️ 攻击目标(A) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+                 } else {
+-                    isSkillInstant = true;
+-                    shouldAddMove = true;
+-                    instantType = 2;
+-                    bumpTpType(QStringLiteral("伐木机伐木锯链"));
+-                    skillDesc = QStringLiteral("⚡ [技能瞬移] 地精撕裂者 伐木锯链(Timber Chain) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("⚡");
++                    skillDesc = QStringLiteral("🏃 普通移动指令(M) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+                 }
+-            } else if (orderId == 0xD02BDu) {
+-                // 0x11 + 0xD02BD：牛头人酋长(O015)先祖之魂命中位置（可开视野，本体不移动）
++            }
++        } else if (orderId == 0xD007Fu) {
++            // 0x12 + 0xD007F：骷髅王(NC00)冥火暴击(锤子)命中
++            shouldAddMove = false;
++            skillDesc = (heroCode == QLatin1String("NC00"))
++                ? QStringLiteral("🔨 骷髅王 冥火暴击(锤子)命中 → (%1, %2)").arg(qRound(x)).arg(qRound(y))
++                : QStringLiteral("🔨 目标技能命中 (0xD007F) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("🔨");
++        } else if (orderId == 0xD0097u) {
++            // 0x12 + 0xD0097：精灵守卫(O01F)联结队友(Tether)
++            const double d = simInited ? qSqrt((x - simX) * (x - simX) + (y - simY) * (y - simY)) : 0.0;
++            isSkillInstant = (d > 300.0);
++            shouldAddMove = (x != 0.0 || y != 0.0);
++            instantType = isSkillInstant ? 2 : 0;
++            if (isSkillInstant) bumpTpType(QStringLiteral("精灵守卫联结位移"));
++            skillDesc = QStringLiteral("🔗 精灵守卫 联结队友(Tether) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("🔗");
++        } else if (orderId == 0xD00D9u) {
++            // 0x12 + 0xD00D9：巨牙海民(E02I)滚动雪球
++            isSkillInstant = true;
++            shouldAddMove = true;
++            instantType = 2;
++            bumpTpType(QStringLiteral("巨牙海民滚动雪球"));
++            skillDesc = QStringLiteral("❄️ [技能位移] 巨牙海民 滚动雪球(Snowball) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("❄️");
++        } else if (orderId == 0xD00FAu) {
++            // 0x12 + 0xD00FA：蓝猫飞 / 半人猛犸獠牙冲刺 / 变体精灵波浪形态 / 虚空假面时间漫游
++            isSkillInstant = true;
++            shouldAddMove = true;
++            instantType = 2;
++            QString label = QStringLiteral("技能冲刺位移");
++            if (heroCode == QLatin1String("H00S")) label = QStringLiteral("蓝猫球状闪电(飞)");
++            else if (heroCode == QLatin1String("UC11")) label = QStringLiteral("半人猛犸獠牙冲刺");
++            else if (heroCode == QLatin1String("O00P")) label = QStringLiteral("变体精灵波浪形态");
++            else if (heroCode == QLatin1String("EC45")) label = QStringLiteral("虚空假面时间漫游");
++            bumpTpType(label);
++            skillDesc = QStringLiteral("⚡ [技能位移] %1 → (%2, %3)").arg(label).arg(qRound(x)).arg(qRound(y));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("⚡");
++        } else if (orderId == 0xD0107u) {
++            // 0x12 + 0xD0107：神灵武士(H00Q)大招牺牲冲刺
++            isSkillInstant = true;
++            shouldAddMove = true;
++            instantType = 2;
++            bumpTpType(QStringLiteral("神灵武士大招冲刺"));
++            skillDesc = QStringLiteral("🔥 [技能位移] 神灵武士 大招冲刺(Life Break) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("🔥");
++        } else if (orderId == 0xD0265u) {
++            // 0x12 + 0xD0265：船长(H06S) X标记自己或队友（4秒内回到标记位置）
++            shouldAddMove = false;
++            const double dSelf = simInited ? qSqrt((x - simX) * (x - simX) + (y - simY) * (y - simY)) : 0.0;
++            if (dSelf <= 450.0) {
++                xMarkActive = true;
++                xMarkT = t;
++                xMarkX = x;
++                xMarkY = y;
++            }
++            skillDesc = QStringLiteral("✖️ 舰队统帅 X标记目标(4秒回传) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++            eventText = skillDesc;
++            eventIcon = QStringLiteral("✖️");
++        } else if (orderId == 0xD0278u) {
++            // 0x12 + 0xD0278：裂魂人暗影冲刺 / 沙王掘地穿刺 / 山岭巨人投掷 / 幻影刺客幻影突袭 / 隐形刺客闪烁突袭
++            if (heroCode == QLatin1String("Ucrl")) {
++                // 山岭巨人投掷(Toss)：被投掷单位飞向目标，山岭巨人自身不发生瞬移
+                 shouldAddMove = false;
+-                skillDesc = QStringLiteral("🔭 [视野技能] 牛头人酋长 先祖之魂命中位置 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++                skillDesc = QStringLiteral("🪨 山岭巨人 投掷命中位置(Toss) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+                 eventText = skillDesc;
+-                eventIcon = QStringLiteral("🔭");
+-            } else if (orderId == 0xD00FAu) {
+-                // 0x11 + 0xD00FA：蓝猫球状闪电 / 猛犸獠牙冲刺 / 水人波浪形态 / 虚空时间漫游（点地释放）
++                eventIcon = QStringLiteral("🪨");
++            } else {
+                 isSkillInstant = true;
+                 shouldAddMove = true;
+                 instantType = 2;
+-                QString label = QStringLiteral("技能冲刺位移");
+-                if (heroCode == QLatin1String("H00S")) label = QStringLiteral("蓝猫球状闪电");
+-                else if (heroCode == QLatin1String("UC11")) label = QStringLiteral("半人猛犸獠牙冲刺");
+-                else if (heroCode == QLatin1String("O00P")) label = QStringLiteral("变体精灵波浪形态");
+-                else if (heroCode == QLatin1String("EC45")) label = QStringLiteral("虚空假面时间漫游");
++                QString label = QStringLiteral("目标突袭位移");
++                if (heroCode == QLatin1String("Ewar")) label = QStringLiteral("幻影刺客幻影突袭");
++                else if (heroCode == QLatin1String("HC92")) label = QStringLiteral("隐形刺客闪烁突袭");
++                else if (heroCode == QLatin1String("U00K")) label = QStringLiteral("沙王掘地穿刺");
++                else if (heroCode == QLatin1String("O00J")) label = QStringLiteral("裂魂人暗影冲刺");
+                 bumpTpType(label);
+-                skillDesc = QStringLiteral("⚡ [技能位移] %1 → (%2, %3)").arg(label).arg(qRound(x)).arg(qRound(y));
++                skillDesc = QStringLiteral("⚡ [技能瞬移] %1 → (%2, %3)").arg(label).arg(qRound(x)).arg(qRound(y));
+                 eventText = skillDesc;
+                 eventIcon = QStringLiteral("⚡");
+-            } else if (orderId == 0xD007Fu) {
+-                // 大地之灵巨石冲击等远距离技能，不改变本体位置
+-                shouldAddMove = false;
+-                skillDesc = QStringLiteral("🪨 地点技能释放 (0xD007F) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-            } else {
+-                // 其他 0x11 点地指令
+-                shouldAddMove = false;
+-                skillDesc = QStringLiteral("🎯 地点技能 (%1) → (%2, %3)")
+-                                .arg(orderId > 0 ? QStringLiteral("0x%1").arg(orderId, 0, 16).toUpper() : QStringLiteral("0x11"))
+-                                .arg(qRound(x)).arg(qRound(y));
+             }
+-        } else if (id == 0x12) {
+-            // === 0x12 单位/物体目标指令识别 ===
+-            if (orderId == 0xD0003u || orderId == 0xD000Fu || orderId == 0xD0012u || orderId == 0xD0016u || orderId == 0xD00032u || orderId == 0xD0032u) {
+-                // 0x12 + 0xD0003 为普通右键移动/智能指令，0xD0016为巡逻指令
+-                // 过滤玩家在线上存活时切换泉水信使/能量圈点击泉水导致的伪回泉水断裂
+-                bool isCourierFountainClick = false;
+-                if (simInited && !isHeroDead && !isFountainCoord(simX, simY) && isFountainCoord(x, y)) {
+-                    const double distToFountain = qSqrt((x - simX) * (x - simX) + (y - simY) * (y - simY));
+-                    if (distToFountain > 2500.0) {
+-                        for (int k = actIdx + 1; k < actions.size(); ++k) {
+-                            const QJsonArray nr = actions.at(k).toArray();
+-                            if (nr.size() < 5) continue;
+-                            const qint64 nt = static_cast<qint64>(nr.at(0).toDouble());
+-                            if (nt - t > 20000) break;
+-                            const double nx = nr.at(2).toDouble();
+-                            const double ny = nr.at(3).toDouble();
+-                            if (nx == 0.0 && ny == 0.0) continue;
+-                            if (!isFountainCoord(nx, ny)) {
+-                                const double distBackToLane = qSqrt((nx - simX) * (nx - simX) + (ny - simY) * (ny - simY));
+-                                if (distBackToLane < 2500.0) {
+-                                    isCourierFountainClick = true;
+-                                }
+-                                break;
+-                            }
+-                        }
+-                    }
+-                }
+-                if (isCourierFountainClick) {
+-                    shouldAddMove = false;
+-                    skillDesc = QStringLiteral("📦 信使/泉水单位指令 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                } else {
+-                    shouldAddMove = (x != 0.0 || y != 0.0);
+-                    instantType = 0;
+-                    if (orderId == 0xD0016u) {
+-                        skillDesc = QStringLiteral("🔄 巡逻目标(P) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                    } else if (orderId == 0xD000Fu) {
+-                        skillDesc = QStringLiteral("⚔️ 攻击目标(A) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                    } else {
+-                        skillDesc = QStringLiteral("🏃 普通移动指令(M) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                    }
+-                }
+-            } else if (orderId == 0xD007Fu) {
+-                // 0x12 + 0xD007F：骷髅王(NC00)冥火暴击(锤子)命中
++        } else if (orderId == 0xD02B6u) {
++            // 0x12 + 0xD02B6：流浪剑客(H001)风暴之锤命中位置（非位移）
++            if (heroCode == QLatin1String("H001")) {
+                 shouldAddMove = false;
+-                skillDesc = (heroCode == QLatin1String("NC00"))
+-                    ? QStringLiteral("🔨 骷髅王 冥火暴击(锤子)命中 → (%1, %2)").arg(qRound(x)).arg(qRound(y))
+-                    : QStringLiteral("🔨 目标技能命中 (0xD007F) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
++                skillDesc = QStringLiteral("🔨 流浪剑客 风暴之锤(锤子)命中位置 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+                 eventText = skillDesc;
+                 eventIcon = QStringLiteral("🔨");
+-            } else if (orderId == 0xD0097u) {
+-                // 0x12 + 0xD0097：精灵守卫(O01F)联结队友(Tether)
+-                const double d = simInited ? qSqrt((x - simX) * (x - simX) + (y - simY) * (y - simY)) : 0.0;
+-                isSkillInstant = (d > 300.0);
+-                shouldAddMove = (x != 0.0 || y != 0.0);
+-                instantType = isSkillInstant ? 2 : 0;
+-                if (isSkillInstant) bumpTpType(QStringLiteral("精灵守卫联结位移"));
+-                skillDesc = QStringLiteral("🔗 精灵守卫 联结队友(Tether) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                eventText = skillDesc;
+-                eventIcon = QStringLiteral("🔗");
+-            } else if (orderId == 0xD00D9u) {
+-                // 0x12 + 0xD00D9：巨牙海民(E02I)滚动雪球
+-                isSkillInstant = true;
+-                shouldAddMove = true;
+-                instantType = 2;
+-                bumpTpType(QStringLiteral("巨牙海民滚动雪球"));
+-                skillDesc = QStringLiteral("❄️ [技能位移] 巨牙海民 滚动雪球(Snowball) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                eventText = skillDesc;
+-                eventIcon = QStringLiteral("❄️");
+-            } else if (orderId == 0xD00FAu) {
+-                // 0x12 + 0xD00FA：蓝猫飞 / 半人猛犸獠牙冲刺 / 变体精灵波浪形态 / 虚空假面时间漫游
++            } else {
+                 isSkillInstant = true;
+                 shouldAddMove = true;
+                 instantType = 2;
+-                QString label = QStringLiteral("技能冲刺位移");
+-                if (heroCode == QLatin1String("H00S")) label = QStringLiteral("蓝猫球状闪电(飞)");
+-                else if (heroCode == QLatin1String("UC11")) label = QStringLiteral("半人猛犸獠牙冲刺");
+-                else if (heroCode == QLatin1String("O00P")) label = QStringLiteral("变体精灵波浪形态");
+-                else if (heroCode == QLatin1String("EC45")) label = QStringLiteral("虚空假面时间漫游");
+-                bumpTpType(label);
+-                skillDesc = QStringLiteral("⚡ [技能位移] %1 → (%2, %3)").arg(label).arg(qRound(x)).arg(qRound(y));
++                bumpTpType(QStringLiteral("技能目标位移(0xD02B6)"));
++                skillDesc = QStringLiteral("⚡ [技能瞬移] 目标位移 (0xD02B6) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+                 eventText = skillDesc;
+                 eventIcon = QStringLiteral("⚡");
+-            } else if (orderId == 0xD0107u) {
+-                // 0x12 + 0xD0107：神灵武士(H00Q)大招牺牲冲刺
+-                isSkillInstant = true;
+-                shouldAddMove = true;
+-                instantType = 2;
+-                bumpTpType(QStringLiteral("神灵武士大招冲刺"));
+-                skillDesc = QStringLiteral("🔥 [技能位移] 神灵武士 大招冲刺(Life Break) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                eventText = skillDesc;
+-                eventIcon = QStringLiteral("🔥");
+-            } else if (orderId == 0xD0265u) {
+-                // 0x12 + 0xD0265：船长(H06S) X标记自己或队友（4秒内回到标记位置）
+-                shouldAddMove = false;
+-                const double dSelf = simInited ? qSqrt((x - simX) * (x - simX) + (y - simY) * (y - simY)) : 0.0;
+-                if (dSelf <= 450.0) {
+-                    xMarkActive = true;
+-                    xMarkT = t;
+-                    xMarkX = x;
+-                    xMarkY = y;
+-                }
+-                skillDesc = QStringLiteral("✖️ 舰队统帅 X标记目标(4秒回传) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                eventText = skillDesc;
+-                eventIcon = QStringLiteral("✖️");
+-            } else if (orderId == 0xD0278u) {
+-                // 0x12 + 0xD0278：裂魂人暗影冲刺 / 沙王掘地穿刺 / 山岭巨人投掷 / 幻影刺客幻影突袭 / 隐形刺客闪烁突袭
+-                if (heroCode == QLatin1String("Ucrl")) {
+-                    // 山岭巨人投掷(Toss)：被投掷单位飞向目标，山岭巨人自身不发生瞬移
+-                    shouldAddMove = false;
+-                    skillDesc = QStringLiteral("🪨 山岭巨人 投掷命中位置(Toss) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("🪨");
+-                } else {
+-                    isSkillInstant = true;
+-                    shouldAddMove = true;
+-                    instantType = 2;
+-                    QString label = QStringLiteral("目标突袭位移");
+-                    if (heroCode == QLatin1String("Ewar")) label = QStringLiteral("幻影刺客幻影突袭");
+-                    else if (heroCode == QLatin1String("HC92")) label = QStringLiteral("隐形刺客闪烁突袭");
+-                    else if (heroCode == QLatin1String("U00K")) label = QStringLiteral("沙王掘地穿刺");
+-                    else if (heroCode == QLatin1String("O00J")) label = QStringLiteral("裂魂人暗影冲刺");
+-                    bumpTpType(label);
+-                    skillDesc = QStringLiteral("⚡ [技能瞬移] %1 → (%2, %3)").arg(label).arg(qRound(x)).arg(qRound(y));
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("⚡");
+-                }
+-            } else if (orderId == 0xD02B6u) {
+-                // 0x12 + 0xD02B6：流浪剑客(H001)风暴之锤命中位置（非位移）
+-                if (heroCode == QLatin1String("H001")) {
+-                    shouldAddMove = false;
+-                    skillDesc = QStringLiteral("🔨 流浪剑客 风暴之锤(锤子)命中位置 → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("🔨");
+-                } else {
+-                    isSkillInstant = true;
+-                    shouldAddMove = true;
+-                    instantType = 2;
+-                    bumpTpType(QStringLiteral("技能目标位移(0xD02B6)"));
+-                    skillDesc = QStringLiteral("⚡ [技能瞬移] 目标位移 (0xD02B6) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+-                    eventText = skillDesc;
+-                    eventIcon = QStringLiteral("⚡");
+-                }
+-            } else {
+-                shouldAddMove = false;
+-                skillDesc = QStringLiteral("🎯 目标技能 (%1) → (%2, %3)")
+-                                .arg(orderId > 0 ? QStringLiteral("0x%1").arg(orderId, 0, 16).toUpper() : QStringLiteral("0x12"))
+-                                .arg(qRound(x)).arg(qRound(y));
+             }
+-        } else if (id == 0x13) {
++        } else {
++            shouldAddMove = false;
++            skillDesc = QStringLiteral("🎯 目标技能 (%1) → (%2, %3)")
++                            .arg(orderId > 0 ? QStringLiteral("0x%1").arg(orderId, 0, 16).toUpper() : QStringLiteral("0x12"))
++                            .arg(qRound(x)).arg(qRound(y));
++        }
++    }
++
++    void handleAction0x13AndControl()
++    {
++        if (id == 0x13) {
+             shouldAddMove = false;
+             if (x != 0.0 || y != 0.0) {
+                 skillDesc = QStringLiteral("📦 丢弃/交接物品 (0xD0021) → (%1, %2)").arg(qRound(x)).arg(qRound(y));
+@@ -2188,6 +2204,10 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+             eventIcon = QStringLiteral("▶️");
+         }
+ 
++    }
++
++    void buildActionPacket()
++    {
+         // 构造供 UI 实时展示的原始动作数据包
+         QVariantMap pkt;
+         pkt[QStringLiteral("t")] = t;
+@@ -2367,6 +2387,10 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+ 
+         catCount[id]++;
+ 
++    }
++
++    void recordActionTrajectoryAndSync()
++    {
+         if (isEffectiveAction(id)) {
+             const int sec = static_cast<int>(qMin<qint64>(t / 1000, seconds - 1));
+             perSecEff[sec]++;
+@@ -2458,7 +2482,7 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+                 const int spid = itemMatch.captured(2).toInt();
+                 const qint64 itemVal = itemMatch.captured(3).toLongLong();
+                 if (itemVal == 0 && syncKind != QLatin1String("DRI")) {
+-                    continue;
++                    return;
+                 }
+                 const QString itemFourCC = (itemVal != 0) ? fourCCFromInt(itemVal) : QStringLiteral("0");
+                 const QString itemWithCost = (itemVal != 0)
+@@ -2514,7 +2538,7 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+                         }
+                     }
+                 }
+-                continue;
++                return;
+             }
+             
+             // 地图 FL1(key, playerId) 事件: Data:<事件名><参数>=<玩家ID>
+@@ -2603,12 +2627,12 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+                         {QStringLiteral("icon"), icon},
+                         {QStringLiteral("mine"), mine || isMajor || isAssistMine}});
+                 }
+-                continue;
++                return;
+             }
+             if (ext == QLatin1String("Data:GameStart=1")) {
+                 clockStartMs = t;
+                 events.append(QVariantMap{{"t", t}, {"text", QStringLiteral("🔔 出兵号角吹响，比赛正式开始！")}, {"icon", QStringLiteral("🔔")}, {"mine", true}});
+-                continue;
++                return;
+             }
+             QRegularExpressionMatch swm = swapRe.match(ext);
+             if (swm.hasMatch()) {
+@@ -2619,7 +2643,7 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+                     {QStringLiteral("text"), QStringLiteral("🔄 %1 与 %2 互换了英雄").arg(formatActor(p1), formatActor(p2))},
+                     {QStringLiteral("icon"), QStringLiteral("🔄")},
+                     {QStringLiteral("mine"), (p1 == playerPid || p2 == playerPid)}});
+-                continue;
++                return;
+             }
+ 
+             QRegularExpressionMatch sum = summaryRe.match(ext);
+@@ -2636,14 +2660,14 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+                     counters[QStringLiteral("B")] = cd;
+                     counters[QStringLiteral("C")] = nk;
+                 }
+-                continue;
++                return;
+             }
+ 
+             m = slotStatRe.match(ext);
+             if (m.hasMatch()) {
+                 const QString rawKey = m.captured(1);
+                 if (isNoiseStatKey(rawKey))
+-                    continue;
++                    return;
+                 const QString key = canonicalStatKey(rawKey);
+                 const int slot = m.captured(2).toInt();
+                 const qint64 value = m.captured(3).toLongLong();
+@@ -2665,7 +2689,7 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+                             {QStringLiteral("mine"), true}});
+                     }
+                 }
+-                continue;
++                return;
+             }
+             
+             m = slotInfoRe.match(ext);
+@@ -2676,7 +2700,7 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+                 if (m.captured(2) == "id") sm["id"] = m.captured(3).toInt();
+                 else if (m.captured(2) == "9") sm["hero"] = heroText(QString::number(m.captured(3).toUInt(), 16));
+                 slotMap[slot] = sm;
+-                continue;
++                return;
+             }
+             m = globalRe.match(ext);
+             if (m.hasMatch() && !isNoiseStatKey(m.captured(1))) {
+@@ -2696,709 +2720,823 @@ QVariantMap MatchStatsProvider::loadMatch(const QString &path)
+         }
+     }
+ 
+-    for (const QVariantMap &sm : qAsConst(slotMap)) slotList.append(sm);
+-
+-    // 保证核心指标始终存在于时间序列中，且初始值前向填充至第 0 秒，供时间轴全程追踪
+-    auto ensureSeriesInit = [&](const QString &k, qint64 initialVal = 0) {
+-        if (!seriesEvents.contains(k) || seriesEvents[k].isEmpty()) {
+-            seriesEvents[k].append(qMakePair(0LL, initialVal));
+-        } else if (seriesEvents[k].first().first > 0) {
+-            seriesEvents[k].prepend(qMakePair(0LL, initialVal));
+-        }
+-    };
+-
+-    ensureSeriesInit(QStringLiteral("I"), 0);         // 🎯 击杀
+-    ensureSeriesInit(QStringLiteral("O"), 0);         // 💀 死亡
+-    ensureSeriesInit(QStringLiteral("D"), 0);         // 💪 助攻
+-    ensureSeriesInit(QStringLiteral("A"), 0);         // ⚔️ 正补
+-    ensureSeriesInit(QStringLiteral("B"), 0);         // 🛡️ 反补
+-    ensureSeriesInit(QStringLiteral("C"), 0);         // 🌲 杀野
+-    ensureSeriesInit(QStringLiteral("Level"), 1);     // ⬆️ 英雄等级 (从 1 级开始)
+-    ensureSeriesInit(QStringLiteral("J"), 0);         // 🏰 个人推塔
+-    ensureSeriesInit(QStringLiteral("Tower"), 0);     // 🏯 摧毁防御塔
+-    ensureSeriesInit(QStringLiteral("Rax"), 0);       // 🏚️ 摧毁兵营
+-    ensureSeriesInit(QStringLiteral("Roshan"), 0);    // 🐉 击杀肉山
+-    ensureSeriesInit(QStringLiteral("AegisOn"), 0);   // 🛡️ 拾取不朽盾
+-    ensureSeriesInit(QStringLiteral("Courier"), 0);   // 📦 击杀信使
+-    ensureSeriesInit(QStringLiteral("RuneUse"), 0);   // 🔮 神符激活
+-    ensureSeriesInit(QStringLiteral("RuneStore"), 0); // 🍾 神符装瓶
+-    ensureSeriesInit(QStringLiteral("F"), 0);         // 👁️ 买眼总数
+-    ensureSeriesInit(QStringLiteral("E"), 0);         // 🎒 消耗品数
+-    ensureSeriesInit(QStringLiteral("P"), 0);         // 📈 当前连杀
+-    ensureSeriesInit(QStringLiteral("H"), 0);         // 🏆 最高连杀
+-    ensureSeriesInit(QStringLiteral("Z"), 0);         // 🔥 双杀次数
+-    ensureSeriesInit(QStringLiteral("V"), 0);         // ⚡ 三杀次数
+-    ensureSeriesInit(QStringLiteral("Y"), 0);         // 💰 击杀赏金
+-    ensureSeriesInit(QStringLiteral("G"), 0);         // 💸 死亡掉金
+-    ensureSeriesInit(QStringLiteral("W"), 0);         // ⏳ 死亡时长(秒)
+-    ensureSeriesInit(QStringLiteral("K"), 0);         // 🖱️ 操作指令数
+-    ensureSeriesInit(QStringLiteral("TeamAssist"), 0);// 🤝 全场助攻
+-
+-    if (seriesEvents.contains(QStringLiteral("AA_Hits")) || seriesEvents.contains(QStringLiteral("AA_Total")) || heroCode == QLatin1String("E00L")) {
+-        ensureSeriesInit(QStringLiteral("AA_Hits"), 0);
+-        ensureSeriesInit(QStringLiteral("AA_Total"), 0);
+-    }
+-    if (seriesEvents.contains(QStringLiteral("HA_Hits")) || seriesEvents.contains(QStringLiteral("HA_Total")) || heroCode == QLatin1String("U00A")) {
+-        ensureSeriesInit(QStringLiteral("HA_Hits"), 0);
+-        ensureSeriesInit(QStringLiteral("HA_Total"), 0);
+-    }
+-    if (seriesEvents.contains(QStringLiteral("EK0"))) {
+-        ensureSeriesInit(QStringLiteral("EK0"), 0);
+-    }
+-    if (seriesEvents.contains(QStringLiteral("EK"))) {
+-        ensureSeriesInit(QStringLiteral("EK"), 0);
+-    }
+-    if (seriesEvents.contains(QStringLiteral("EL0"))) {
+-        ensureSeriesInit(QStringLiteral("EL0"), 0);
+-    }
+-    if (seriesEvents.contains(QStringLiteral("EL"))) {
+-        ensureSeriesInit(QStringLiteral("EL"), 0);
+-    }
+-    if (seriesEvents.contains(QStringLiteral("FA0"))) {
+-        ensureSeriesInit(QStringLiteral("FA0"), 0);
+-    }
+-    if (seriesEvents.contains(QStringLiteral("FA"))) {
+-        ensureSeriesInit(QStringLiteral("FA"), 0);
+-    }
+-    if (seriesEvents.contains(QStringLiteral("FB0"))) {
+-        ensureSeriesInit(QStringLiteral("FB0"), 0);
+-    }
+-    if (seriesEvents.contains(QStringLiteral("FB"))) {
+-        ensureSeriesInit(QStringLiteral("FB"), 0);
+-    }
+-
+-    // 将玩家 DotA 同步字段展开为按秒前向填充的时间序列，供时间轴读取
+-    QVariantMap series;
+-    QVariantMap labels;
+-    QVariantList boardKeys;
+-    static const QStringList kBoardOrder = {
+-        QStringLiteral("I"), QStringLiteral("O"), QStringLiteral("D"),
+-        QStringLiteral("A"), QStringLiteral("B"), QStringLiteral("C"),
+-        QStringLiteral("Level"),
+-        QStringLiteral("J"), QStringLiteral("Tower"), QStringLiteral("Rax"),
+-        QStringLiteral("Roshan"), QStringLiteral("AegisOn"), QStringLiteral("Courier"),
+-        QStringLiteral("RuneUse"), QStringLiteral("RuneStore"),
+-        QStringLiteral("AA_Hits"), QStringLiteral("AA_Total"),
+-        QStringLiteral("HA_Hits"), QStringLiteral("HA_Total"),
+-        QStringLiteral("P"), QStringLiteral("H"), QStringLiteral("Z"),
+-        QStringLiteral("V"), QStringLiteral("F"), QStringLiteral("E"),
+-        QStringLiteral("Y"), QStringLiteral("G"), QStringLiteral("W"),
+-        QStringLiteral("K"), QStringLiteral("TeamAssist"),
+-        QStringLiteral("PassiveGold"), QStringLiteral("Gold"),
+-        QStringLiteral("ItemsWorth"), QStringLiteral("NetWorth"),
+-        QStringLiteral("EK0"), QStringLiteral("EK"), QStringLiteral("EL0"), QStringLiteral("EL"),
+-        QStringLiteral("FA0"), QStringLiteral("FA"), QStringLiteral("FB0"), QStringLiteral("FB")
+-    };
+-    static const QSet<QString> kHiddenBoardKeys = {
+-        QStringLiteral("L"), QStringLiteral("M"), QStringLiteral("R")
+-    };
+-    for (auto it = seriesEvents.constBegin(); it != seriesEvents.constEnd(); ++it) {
+-        const QString &key = it.key();
+-        labels.insert(key, statLabel(key));
+-        QVariantList values;
+-        values.reserve(seconds);
+-        qint64 cur = 0;
+-        int ev = 0;
+-        const auto &evs = it.value();
+-        for (int s = 0; s < seconds; ++s) {
+-            const qint64 tMax = static_cast<qint64>(s) * 1000;
+-            while (ev < evs.size() && evs[ev].first <= tMax) {
+-                cur = evs[ev].second;
+-                ++ev;
++    void processAllActions()
++    {
++        for (actIdx = 0; actIdx < actions.size(); ++actIdx) {
++            const QJsonValue &rowVal = actions.at(actIdx);
++            row = rowVal.toArray();
++            if (row.size() < 5) continue;
++            t = static_cast<qint64>(row.at(0).toDouble());
++            id = row.at(1).toInt();
++            x = row.at(2).toDouble();
++            y = row.at(3).toDouble();
++            ext = row.size() > 5 ? row.at(5).toString() : QString();
++            orderId = row.size() > 6 ? static_cast<quint32>(row.at(6).toDouble()) : 0;
++
++            advanceSimTo(t);
++
++            // 若舰队统帅对自己释放的 X 标记超过 4 秒且未主动提前拉回，则自动在 t >= xMarkT + 4000 时回传
++            if (xMarkActive && t >= xMarkT + 4000) {
++                const qint64 returnT = xMarkT + 4000;
++                moves.append(QVariant(QVariantList{returnT, xMarkX, xMarkY, 0x10, 2}));
++                simX = xMarkX; simY = xMarkY; simTargetX = xMarkX; simTargetY = xMarkY;
++                simMoving = false; simT = t;
++                xMarkActive = false;
++                skillInstantCount++;
++                bumpTpType(QStringLiteral("船长X标记回传"));
+             }
+-            values.append(cur);
+-        }
+-        series.insert(key, values);
+-    }
+-
+-    const QJsonObject playersObj = root.value(QStringLiteral("players")).toObject();
+-    QSet<QString> humanAllies;
+-    QSet<QString> humanTotal;
+-    for (auto it = playersObj.constBegin(); it != playersObj.constEnd(); ++it) {
+-        const int pid = it.key().toInt();
+-        const QString pName = it.value().toString().trimmed();
+-        const QString dedupKey = pName.isEmpty() ? it.key() : pName.toLower();
+-        humanTotal.insert(dedupKey);
+-        if (isScourge) {
+-            if (pid >= 6 && pid <= 11) humanAllies.insert(dedupKey);
+-        } else {
+-            if (pid >= 1 && pid <= 5) humanAllies.insert(dedupKey);
+-        }
+-    }
+-
+-    // 统计含电脑(AI)在内的实际占用槽位：
+-    // 1) 优先读取档案/实时流记录的 sentinelComputers / scourgeComputers；
+-    // 2) 同时兼容历史档案：扫描 DotA 0x6B 开局同步事件 `<slotColor>:id=<n>`（1..5=近卫，7..11=天灾），
+-    //    电脑槽位同样会同步 id，从而扣除电脑占用的初始份额，避免把电脑的钱错算给真人玩家。
+-    const int sentinelComputers = qMax(0, root.value(QStringLiteral("sentinelComputers")).toInt(0));
+-    const int scourgeComputers  = qMax(0, root.value(QStringLiteral("scourgeComputers")).toInt(0));
+-    const int allyComputers     = isScourge ? scourgeComputers : sentinelComputers;
+-
+-    QSet<int> sentinelIdSlots;
+-    QSet<int> scourgeIdSlots;
+-    for (const QJsonValue &v : actions) {
+-        const QJsonArray row = v.toArray();
+-        if (row.size() < 6) continue;
+-        if (row.at(1).toInt() != 0x6B) continue;
+-        const QString extStr = row.at(5).toString();
+-        const int idPos = extStr.indexOf(QLatin1String(":id="));
+-        if (idPos <= 0) continue;
+-        bool ok = false;
+-        const int slotColor = extStr.leftRef(idPos).toInt(&ok);
+-        if (!ok) continue;
+-        if (slotColor >= 1 && slotColor <= 5) {
+-            sentinelIdSlots.insert(slotColor);
+-        } else if (slotColor >= 7 && slotColor <= 11) {
+-            scourgeIdSlots.insert(slotColor);
+-        }
+-    }
+ 
+-    const int humanAllyCount = qMax(1, humanAllies.size());
+-    const int idAllyCount = isScourge ? scourgeIdSlots.size() : sentinelIdSlots.size();
+-    const int allyCount = qBound(1, qMax(humanAllyCount + allyComputers, idAllyCount), 5);
+-    const int emptyAllySlots = qMax(0, 5 - allyCount);
+-
+-    const int totalPlayers = qMax(humanTotal.size() + sentinelComputers + scourgeComputers,
+-                                  sentinelIdSlots.size() + scourgeIdSlots.size());
+-    const bool isSoloMode = (totalPlayers <= 1);
+-    const bool hasHero = !root.value(QStringLiteral("heroId")).toString().isEmpty() && root.value(QStringLiteral("heroId")).toString() != QLatin1String("0");
+-
+-    bool isRandomHero = false;
+-    bool isEasyMode = false;
+-    qint64 heroPickMs = -1;
+-    for (const QJsonValue &v : actions) {
+-        const QJsonArray row = v.toArray();
+-        if (row.size() < 2) continue;
+-        const qint64 tMs = static_cast<qint64>(row.at(0).toDouble());
+-        const int actId = row.at(1).toInt();
+-        const QString extStr = row.size() >= 6 ? row.at(5).toString() : QString();
+-        if (actId == 0x60 && !extStr.isEmpty()) {
+-            if (extStr.contains(QLatin1String("-random"), Qt::CaseInsensitive)) {
+-                isRandomHero = true;
+-                if (heroPickMs < 0) heroPickMs = tMs;
+-            }
+-            if (extStr.contains(QLatin1String("-em"), Qt::CaseInsensitive)) {
+-                isEasyMode = true;
+-            }
+-        } else if (actId == 0x6B && !extStr.isEmpty()) {
+-            if (extStr.contains(QLatin1String(":9="))) {
+-                if (heroPickMs < 0) heroPickMs = tMs;
++            // 若英雄处于死亡状态，且当前收到复活选定单位(0x16，距死亡>=2.5s)或复活后首次移动指令，插入死亡复活回泉水节点(instantType=3)
++            if (isHeroDead && ((id == 0x16 && t - deathTimeMs >= 2500) || (id >= 0x10 && id <= 0x12 && t - deathTimeMs >= 1500))) {
++                moves.append(QVariant(QVariantList{t, homeFountainX, homeFountainY, 0x16, 3}));
++                simX = homeFountainX; simY = homeFountainY;
++                simTargetX = homeFountainX; simTargetY = homeFountainY;
++                simMoving = false; simInited = true;
++                isHeroDead = false;
++                respawnCount++;
++                bumpTpType(QStringLiteral("死亡复活回泉水"));
+             }
+-        }
+-    }
+-    if (heroPickMs < 0 && hasHero) {
+-        heroPickMs = 0;
+-    }
+ 
+-    const qint64 heroSelectCost = isRandomHero ? 50 : 250;
+-    // 空位份额按「选人后人均份额」均分：875 - 选人费(通常 250) = 625
+-    const qint64 emptySlotShare = qMax<qint64>(0, 875 - heroSelectCost);
+-    const qint64 extraStartGold = (allyCount > 0) ? ((emptyAllySlots * emptySlotShare) / allyCount) : 0;
+-    const double goldPerSec = isEasyMode ? (2.0 / 0.6) : (1.0 / 0.6);
+-
+-    // 统计购买装备的支出：仅计商店购买指令 (0x10 + 0x6830xxxx)。
+-    // 旧逻辑对每次 PUI 按物品全价扣款，会把配方合成、臂章/假腿切换、拾取与充能等
+-    // 非消费同步也算进去，导致「预估可用金钱」被严重高估支出、长期钳制为 0。
+-    QVector<QPair<qint64, int>> buyExpenses;
+-    for (const QJsonValue &v : actions) {
+-        const QJsonArray row = v.toArray();
+-        if (row.size() < 7) continue;
+-        const int id = row.at(1).toInt();
+-        const quint32 orderId = static_cast<quint32>(row.at(6).toDouble());
+-        if (!isBuyItemOrder(id, orderId))
+-            continue;
+-        const qint64 tMs = static_cast<qint64>(row.at(0).toDouble());
+-        const QString orderCode = heroText(QString::number(orderId, 16));
+-        int cost = dotaItemCost(orderCode);
+-        if (cost <= 0) {
+-            const QString realCode = dotaItemInfo(orderCode).value(QStringLiteral("realCode"), orderCode).toString();
+-            cost = dotaItemCost(realCode);
+-        }
+-        if (cost > 0)
+-            buyExpenses.append(qMakePair(tMs, cost));
+-    }
+-    std::sort(buyExpenses.begin(), buyExpenses.end(), [](const QPair<qint64, int> &a, const QPair<qint64, int> &b) {
+-        return a.first < b.first;
+-    });
++            isItemMovSlot = (id >= 0x10 && id <= 0x15) && isMovSlotOrder(orderId);
++            isUseSlot = (id >= 0x10 && id <= 0x15) && isUseSlotOrder(orderId);
++            isBuyItem = isBuyItemOrder(id, orderId);
++            isStop = isStopOrder(id, orderId);
++            invSlot = inventorySlotFromOrder(orderId);
++            invHotkey = dotaInvHotkey(invSlot);
++            orderCode = orderId > 0 ? heroText(QString::number(orderId, 16)) : QString();
+ 
+-    QVariantList goldValues;
+-    QVariantList netWorthValues;
+-    QVariantList itemsWorthValues;
+-    QVariantList passiveGoldValues;
+-    passiveGoldValues.reserve(seconds);
+-    goldValues.reserve(seconds);
+-    netWorthValues.reserve(seconds);
+-    itemsWorthValues.reserve(seconds);
+-
+-    int expenseIdx = 0;
+-    qint64 totalSpentGold = 0;
+-    int invSnapIdx = 0;
+-
+-    const int clockSec = clockStartMs >= 0 ? static_cast<int>(clockStartMs / 1000) : 0;
+-    const auto &cskList = series.value(QStringLiteral("A")).toList();
+-    const auto &nkList = series.value(QStringLiteral("C")).toList();
+-    const auto &killList = series.value(QStringLiteral("I")).toList();
+-    const auto &killBountyList = series.value(QStringLiteral("Y")).toList();
+-    const auto &deathLossList = series.value(QStringLiteral("G")).toList();
+-    const auto &towerList = series.value(QStringLiteral("Tower")).toList();
+-
+-    QVector<QPair<qint64, qint64>> pauseIntervals;
+-    qint64 pendingPauseMs = -1;
+-    for (const QJsonValue &v : actions) {
+-        const QJsonArray row = v.toArray();
+-        if (row.size() < 2) continue;
+-        const qint64 tMs = static_cast<qint64>(row.at(0).toDouble());
+-        const int actId = row.at(1).toInt();
+-        if (actId == 0x01) {
+-            if (pendingPauseMs < 0) pendingPauseMs = tMs;
+-        } else if (actId == 0x02) {
+-            if (pendingPauseMs >= 0) {
+-                pauseIntervals.append(qMakePair(pendingPauseMs, tMs));
+-                pendingPauseMs = -1;
++            isItemInstant = false;
++            isSkillInstant = false;
++            shouldAddMove = false;
++            instantType = 0;
++            moveX = x;
++            moveY = y;
++            skillDesc.clear();
++            eventText.clear();
++            eventIcon.clear();
++
++            if (isBuyItem || isStop || isItemMovSlot) {
++                handleActionBuyStopMoveSlot();
++            } else if (isUseSlot) {
++                handleActionUseSlot();
++            } else if (id == 0x10) {
++                handleAction0x10();
++            } else if (id == 0x11) {
++                handleAction0x11();
++            } else if (id == 0x12) {
++                handleAction0x12();
++            } else {
++                handleAction0x13AndControl();
+             }
++
++            buildActionPacket();
++            recordActionTrajectoryAndSync();
+         }
+     }
+-    if (pendingPauseMs >= 0) {
+-        pauseIntervals.append(qMakePair(pendingPauseMs, durationMs));
+-    }
+ 
+-    auto isPausedAtMs = [&](qint64 tMs) -> bool {
+-        for (const auto &pi : pauseIntervals) {
+-            if (tMs >= pi.first && tMs < pi.second)
+-                return true;
+-        }
+-        return false;
+-    };
++    void buildDotASeriesAndEconomy()
++    {
++        for (const QVariantMap &sm : qAsConst(slotMap)) slotList.append(sm);
++
++        // 保证核心指标始终存在于时间序列中，且初始值前向填充至第 0 秒，供时间轴全程追踪
++        auto ensureSeriesInit = [&](const QString &k, qint64 initialVal = 0) {
++            if (!seriesEvents.contains(k) || seriesEvents[k].isEmpty()) {
++                seriesEvents[k].append(qMakePair(0LL, initialVal));
++            } else if (seriesEvents[k].first().first > 0) {
++                seriesEvents[k].prepend(qMakePair(0LL, initialVal));
++            }
++        };
++
++        ensureSeriesInit(QStringLiteral("I"), 0);         // 🎯 击杀
++        ensureSeriesInit(QStringLiteral("O"), 0);         // 💀 死亡
++        ensureSeriesInit(QStringLiteral("D"), 0);         // 💪 助攻
++        ensureSeriesInit(QStringLiteral("A"), 0);         // ⚔️ 正补
++        ensureSeriesInit(QStringLiteral("B"), 0);         // 🛡️ 反补
++        ensureSeriesInit(QStringLiteral("C"), 0);         // 🌲 杀野
++        ensureSeriesInit(QStringLiteral("Level"), 1);     // ⬆️ 英雄等级 (从 1 级开始)
++        ensureSeriesInit(QStringLiteral("J"), 0);         // 🏰 个人推塔
++        ensureSeriesInit(QStringLiteral("Tower"), 0);     // 🏯 摧毁防御塔
++        ensureSeriesInit(QStringLiteral("Rax"), 0);       // 🏚️ 摧毁兵营
++        ensureSeriesInit(QStringLiteral("Roshan"), 0);    // 🐉 击杀肉山
++        ensureSeriesInit(QStringLiteral("AegisOn"), 0);   // 🛡️ 拾取不朽盾
++        ensureSeriesInit(QStringLiteral("Courier"), 0);   // 📦 击杀信使
++        ensureSeriesInit(QStringLiteral("RuneUse"), 0);   // 🔮 神符激活
++        ensureSeriesInit(QStringLiteral("RuneStore"), 0); // 🍾 神符装瓶
++        ensureSeriesInit(QStringLiteral("F"), 0);         // 👁️ 买眼总数
++        ensureSeriesInit(QStringLiteral("E"), 0);         // 🎒 消耗品数
++        ensureSeriesInit(QStringLiteral("P"), 0);         // 📈 当前连杀
++        ensureSeriesInit(QStringLiteral("H"), 0);         // 🏆 最高连杀
++        ensureSeriesInit(QStringLiteral("Z"), 0);         // 🔥 双杀次数
++        ensureSeriesInit(QStringLiteral("V"), 0);         // ⚡ 三杀次数
++        ensureSeriesInit(QStringLiteral("Y"), 0);         // 💰 击杀赏金
++        ensureSeriesInit(QStringLiteral("G"), 0);         // 💸 死亡掉金
++        ensureSeriesInit(QStringLiteral("W"), 0);         // ⏳ 死亡时长(秒)
++        ensureSeriesInit(QStringLiteral("K"), 0);         // 🖱️ 操作指令数
++        ensureSeriesInit(QStringLiteral("TeamAssist"), 0);// 🤝 全场助攻
++
++        if (seriesEvents.contains(QStringLiteral("AA_Hits")) || seriesEvents.contains(QStringLiteral("AA_Total")) || heroCode == QLatin1String("E00L")) {
++            ensureSeriesInit(QStringLiteral("AA_Hits"), 0);
++            ensureSeriesInit(QStringLiteral("AA_Total"), 0);
++        }
++        if (seriesEvents.contains(QStringLiteral("HA_Hits")) || seriesEvents.contains(QStringLiteral("HA_Total")) || heroCode == QLatin1String("U00A")) {
++            ensureSeriesInit(QStringLiteral("HA_Hits"), 0);
++            ensureSeriesInit(QStringLiteral("HA_Total"), 0);
++        }
++        if (seriesEvents.contains(QStringLiteral("EK0"))) {
++            ensureSeriesInit(QStringLiteral("EK0"), 0);
++        }
++        if (seriesEvents.contains(QStringLiteral("EK"))) {
++            ensureSeriesInit(QStringLiteral("EK"), 0);
++        }
++        if (seriesEvents.contains(QStringLiteral("EL0"))) {
++            ensureSeriesInit(QStringLiteral("EL0"), 0);
++        }
++        if (seriesEvents.contains(QStringLiteral("EL"))) {
++            ensureSeriesInit(QStringLiteral("EL"), 0);
++        }
++        if (seriesEvents.contains(QStringLiteral("FA0"))) {
++            ensureSeriesInit(QStringLiteral("FA0"), 0);
++        }
++        if (seriesEvents.contains(QStringLiteral("FA"))) {
++            ensureSeriesInit(QStringLiteral("FA"), 0);
++        }
++        if (seriesEvents.contains(QStringLiteral("FB0"))) {
++            ensureSeriesInit(QStringLiteral("FB0"), 0);
++        }
++        if (seriesEvents.contains(QStringLiteral("FB"))) {
++            ensureSeriesInit(QStringLiteral("FB"), 0);
++        }
++
++        // 将玩家 DotA 同步字段展开为按秒前向填充的时间序列，供时间轴读取
++        static const QStringList kBoardOrder = {
++            QStringLiteral("I"), QStringLiteral("O"), QStringLiteral("D"),
++            QStringLiteral("A"), QStringLiteral("B"), QStringLiteral("C"),
++            QStringLiteral("Level"),
++            QStringLiteral("J"), QStringLiteral("Tower"), QStringLiteral("Rax"),
++            QStringLiteral("Roshan"), QStringLiteral("AegisOn"), QStringLiteral("Courier"),
++            QStringLiteral("RuneUse"), QStringLiteral("RuneStore"),
++            QStringLiteral("AA_Hits"), QStringLiteral("AA_Total"),
++            QStringLiteral("HA_Hits"), QStringLiteral("HA_Total"),
++            QStringLiteral("P"), QStringLiteral("H"), QStringLiteral("Z"),
++            QStringLiteral("V"), QStringLiteral("F"), QStringLiteral("E"),
++            QStringLiteral("Y"), QStringLiteral("G"), QStringLiteral("W"),
++            QStringLiteral("K"), QStringLiteral("TeamAssist"),
++            QStringLiteral("PassiveGold"), QStringLiteral("Gold"),
++            QStringLiteral("ItemsWorth"), QStringLiteral("NetWorth"),
++            QStringLiteral("EK0"), QStringLiteral("EK"), QStringLiteral("EL0"), QStringLiteral("EL"),
++            QStringLiteral("FA0"), QStringLiteral("FA"), QStringLiteral("FB0"), QStringLiteral("FB")
++        };
++        static const QSet<QString> kHiddenBoardKeys = {
++            QStringLiteral("L"), QStringLiteral("M"), QStringLiteral("R")
++        };
++        for (auto it = seriesEvents.constBegin(); it != seriesEvents.constEnd(); ++it) {
++            const QString &key = it.key();
++            labels.insert(key, statLabel(key));
++            QVariantList values;
++            values.reserve(seconds);
++            qint64 cur = 0;
++            int ev = 0;
++            const auto &evs = it.value();
++            for (int s = 0; s < seconds; ++s) {
++                const qint64 tMax = static_cast<qint64>(s) * 1000;
++                while (ev < evs.size() && evs[ev].first <= tMax) {
++                    cur = evs[ev].second;
++                    ++ev;
++                }
++                values.append(cur);
++            }
++            series.insert(key, values);
++        }
++
++        const QJsonObject playersObj = root.value(QStringLiteral("players")).toObject();
++        QSet<QString> humanAllies;
++        QSet<QString> humanTotal;
++        for (auto it = playersObj.constBegin(); it != playersObj.constEnd(); ++it) {
++            const int pid = it.key().toInt();
++            const QString pName = it.value().toString().trimmed();
++            const QString dedupKey = pName.isEmpty() ? it.key() : pName.toLower();
++            humanTotal.insert(dedupKey);
++            if (isScourge) {
++                if (pid >= 6 && pid <= 11) humanAllies.insert(dedupKey);
++            } else {
++                if (pid >= 1 && pid <= 5) humanAllies.insert(dedupKey);
++            }
++        }
++
++        // 统计含电脑(AI)在内的实际占用槽位：
++        // 1) 优先读取档案/实时流记录的 sentinelComputers / scourgeComputers；
++        // 2) 同时兼容历史档案：扫描 DotA 0x6B 开局同步事件 `<slotColor>:id=<n>`（1..5=近卫，7..11=天灾），
++        //    电脑槽位同样会同步 id，从而扣除电脑占用的初始份额，避免把电脑的钱错算给真人玩家。
++        const int sentinelComputers = qMax(0, root.value(QStringLiteral("sentinelComputers")).toInt(0));
++        const int scourgeComputers  = qMax(0, root.value(QStringLiteral("scourgeComputers")).toInt(0));
++        const int allyComputers     = isScourge ? scourgeComputers : sentinelComputers;
++
++        QSet<int> sentinelIdSlots;
++        QSet<int> scourgeIdSlots;
++        for (const QJsonValue &v : actions) {
++            const QJsonArray row = v.toArray();
++            if (row.size() < 6) continue;
++            if (row.at(1).toInt() != 0x6B) continue;
++            const QString extStr = row.at(5).toString();
++            const int idPos = extStr.indexOf(QLatin1String(":id="));
++            if (idPos <= 0) continue;
++            bool ok = false;
++            const int slotColor = extStr.leftRef(idPos).toInt(&ok);
++            if (!ok) continue;
++            if (slotColor >= 1 && slotColor <= 5) {
++                sentinelIdSlots.insert(slotColor);
++            } else if (slotColor >= 7 && slotColor <= 11) {
++                scourgeIdSlots.insert(slotColor);
++            }
++        }
++
++        const int humanAllyCount = qMax(1, humanAllies.size());
++        const int idAllyCount = isScourge ? scourgeIdSlots.size() : sentinelIdSlots.size();
++        const int allyCount = qBound(1, qMax(humanAllyCount + allyComputers, idAllyCount), 5);
++        const int emptyAllySlots = qMax(0, 5 - allyCount);
++
++        const int totalPlayers = qMax(humanTotal.size() + sentinelComputers + scourgeComputers,
++                                      sentinelIdSlots.size() + scourgeIdSlots.size());
++        const bool isSoloMode = (totalPlayers <= 1);
++        const bool hasHero = !root.value(QStringLiteral("heroId")).toString().isEmpty() && root.value(QStringLiteral("heroId")).toString() != QLatin1String("0");
++
++        bool isRandomHero = false;
++        bool isEasyMode = false;
++        qint64 heroPickMs = -1;
++        for (const QJsonValue &v : actions) {
++            const QJsonArray row = v.toArray();
++            if (row.size() < 2) continue;
++            const qint64 tMs = static_cast<qint64>(row.at(0).toDouble());
++            const int actId = row.at(1).toInt();
++            const QString extStr = row.size() >= 6 ? row.at(5).toString() : QString();
++            if (actId == 0x60 && !extStr.isEmpty()) {
++                if (extStr.contains(QLatin1String("-random"), Qt::CaseInsensitive)) {
++                    isRandomHero = true;
++                    if (heroPickMs < 0) heroPickMs = tMs;
++                }
++                if (extStr.contains(QLatin1String("-em"), Qt::CaseInsensitive)) {
++                    isEasyMode = true;
++                }
++            } else if (actId == 0x6B && !extStr.isEmpty()) {
++                if (extStr.contains(QLatin1String(":9="))) {
++                    if (heroPickMs < 0) heroPickMs = tMs;
++                }
++            }
++        }
++        if (heroPickMs < 0 && hasHero) {
++            heroPickMs = 0;
++        }
++
++        const qint64 heroSelectCost = isRandomHero ? 50 : 250;
++        // 空位份额按「选人后人均份额」均分：875 - 选人费(通常 250) = 625
++        const qint64 emptySlotShare = qMax<qint64>(0, 875 - heroSelectCost);
++        const qint64 extraStartGold = (allyCount > 0) ? ((emptyAllySlots * emptySlotShare) / allyCount) : 0;
++        const double goldPerSec = isEasyMode ? (2.0 / 0.6) : (1.0 / 0.6);
++
++        // 统计购买装备的支出：仅计商店购买指令 (0x10 + 0x6830xxxx)。
++        // 旧逻辑对每次 PUI 按物品全价扣款，会把配方合成、臂章/假腿切换、拾取与充能等
++        // 非消费同步也算进去，导致「预估可用金钱」被严重高估支出、长期钳制为 0。
++        QVector<QPair<qint64, int>> buyExpenses;
++        for (const QJsonValue &v : actions) {
++            const QJsonArray row = v.toArray();
++            if (row.size() < 7) continue;
++            const int id = row.at(1).toInt();
++            const quint32 orderId = static_cast<quint32>(row.at(6).toDouble());
++            if (!isBuyItemOrder(id, orderId))
++                continue;
++            const qint64 tMs = static_cast<qint64>(row.at(0).toDouble());
++            const QString orderCode = heroText(QString::number(orderId, 16));
++            int cost = dotaItemCost(orderCode);
++            if (cost <= 0) {
++                const QString realCode = dotaItemInfo(orderCode).value(QStringLiteral("realCode"), orderCode).toString();
++                cost = dotaItemCost(realCode);
++            }
++            if (cost > 0)
++                buyExpenses.append(qMakePair(tMs, cost));
++        }
++        std::sort(buyExpenses.begin(), buyExpenses.end(), [](const QPair<qint64, int> &a, const QPair<qint64, int> &b) {
++            return a.first < b.first;
++        });
+ 
+-    // 生成基于 600ms (0.60s) 底层 JASS 定时器节拍的系统自增金钱离散事件序列 (每次严格 +1 金，-em 模式 +2 金)
+-    struct GoldTickEvent {
+-        qint64 tMs;       // 发生时间戳 (毫秒)
+-        qint64 totalGold; // 累计系统自增金钱
+-        int delta;        // 本次自增金量 (+1 或 -em 模式 +2)
+-    };
+-    QVector<GoldTickEvent> passiveGoldEvents;
+-    const int tickDelta = isEasyMode ? 2 : 1;
+-    if (clockStartMs >= 0) {
+-        qint64 activeAccumMs = 0;
+-        qint64 nextTickThresholdMs = 600;
+-        qint64 cumPassive = 0;
+-        // 以 50ms 细粒度推进活跃比赛时间（扣除 0x01 暂停区间），严格在累计活跃时间每满 600ms 时触发单次跳钱
+-        for (qint64 t = clockStartMs; t <= durationMs; t += 50) {
+-            if (!isPausedAtMs(t)) {
+-                activeAccumMs += 50;
+-                if (activeAccumMs >= nextTickThresholdMs) {
+-                    cumPassive += tickDelta;
+-                    passiveGoldEvents.append(GoldTickEvent{t, cumPassive, tickDelta});
+-                    nextTickThresholdMs += 600;
++        QVariantList goldValues;
++        QVariantList netWorthValues;
++        QVariantList itemsWorthValues;
++        QVariantList passiveGoldValues;
++        passiveGoldValues.reserve(seconds);
++        goldValues.reserve(seconds);
++        netWorthValues.reserve(seconds);
++        itemsWorthValues.reserve(seconds);
++
++        int expenseIdx = 0;
++        qint64 totalSpentGold = 0;
++        int invSnapIdx = 0;
++
++        const int clockSec = clockStartMs >= 0 ? static_cast<int>(clockStartMs / 1000) : 0;
++        const auto &cskList = series.value(QStringLiteral("A")).toList();
++        const auto &nkList = series.value(QStringLiteral("C")).toList();
++        const auto &killList = series.value(QStringLiteral("I")).toList();
++        const auto &killBountyList = series.value(QStringLiteral("Y")).toList();
++        const auto &deathLossList = series.value(QStringLiteral("G")).toList();
++        const auto &towerList = series.value(QStringLiteral("Tower")).toList();
++
++        QVector<QPair<qint64, qint64>> pauseIntervals;
++        qint64 pendingPauseMs = -1;
++        for (const QJsonValue &v : actions) {
++            const QJsonArray row = v.toArray();
++            if (row.size() < 2) continue;
++            const qint64 tMs = static_cast<qint64>(row.at(0).toDouble());
++            const int actId = row.at(1).toInt();
++            if (actId == 0x01) {
++                if (pendingPauseMs < 0) pendingPauseMs = tMs;
++            } else if (actId == 0x02) {
++                if (pendingPauseMs >= 0) {
++                    pauseIntervals.append(qMakePair(pendingPauseMs, tMs));
++                    pendingPauseMs = -1;
++                }
++            }
++        }
++        if (pendingPauseMs >= 0) {
++            pauseIntervals.append(qMakePair(pendingPauseMs, durationMs));
++        }
++
++        auto isPausedAtMs = [&](qint64 tMs) -> bool {
++            for (const auto &pi : pauseIntervals) {
++                if (tMs >= pi.first && tMs < pi.second)
++                    return true;
++            }
++            return false;
++        };
++
++        // 生成基于 600ms (0.60s) 底层 JASS 定时器节拍的系统自增金钱离散事件序列 (每次严格 +1 金，-em 模式 +2 金)
++        struct GoldTickEvent {
++            qint64 tMs;       // 发生时间戳 (毫秒)
++            qint64 totalGold; // 累计系统自增金钱
++            int delta;        // 本次自增金量 (+1 或 -em 模式 +2)
++        };
++        QVector<GoldTickEvent> passiveGoldEvents;
++        const int tickDelta = isEasyMode ? 2 : 1;
++        if (clockStartMs >= 0) {
++            qint64 activeAccumMs = 0;
++            qint64 nextTickThresholdMs = 600;
++            qint64 cumPassive = 0;
++            // 以 50ms 细粒度推进活跃比赛时间（扣除 0x01 暂停区间），严格在累计活跃时间每满 600ms 时触发单次跳钱
++            for (qint64 t = clockStartMs; t <= durationMs; t += 50) {
++                if (!isPausedAtMs(t)) {
++                    activeAccumMs += 50;
++                    if (activeAccumMs >= nextTickThresholdMs) {
++                        cumPassive += tickDelta;
++                        passiveGoldEvents.append(GoldTickEvent{t, cumPassive, tickDelta});
++                        nextTickThresholdMs += 600;
++                    }
+                 }
+             }
+         }
+-    }
+ 
+-    int tickEvIdx = 0;
+-    qint64 currentPassiveGold = 0;
+-    double activePlaySec = 0.0;
++        int tickEvIdx = 0;
++        qint64 currentPassiveGold = 0;
++        double activePlaySec = 0.0;
+ 
+-    for (int s = 0; s < seconds; ++s) {
+-        const qint64 curSecMs = static_cast<qint64>(s) * 1000;
++        for (int s = 0; s < seconds; ++s) {
++            const qint64 curSecMs = static_cast<qint64>(s) * 1000;
+ 
+-        // 1. 累计截止到当前的买物品支出
+-        while (expenseIdx < buyExpenses.size() && buyExpenses[expenseIdx].first <= curSecMs) {
+-            totalSpentGold += buyExpenses[expenseIdx].second;
+-            expenseIdx++;
+-        }
++            // 1. 累计截止到当前的买物品支出
++            while (expenseIdx < buyExpenses.size() && buyExpenses[expenseIdx].first <= curSecMs) {
++                totalSpentGold += buyExpenses[expenseIdx].second;
++                expenseIdx++;
++            }
+ 
+-        // 2. 统计到当前秒为止的活跃对局秒数（用于计算平均速率）
+-        if (s > 0) {
+-            const qint64 prevSecMs = static_cast<qint64>(s - 1) * 1000;
+-            if (clockStartMs >= 0 && prevSecMs >= clockStartMs) {
+-                if (!isPausedAtMs(prevSecMs)) {
+-                    activePlaySec += 1.0;
++            // 2. 统计到当前秒为止的活跃对局秒数（用于计算平均速率）
++            if (s > 0) {
++                const qint64 prevSecMs = static_cast<qint64>(s - 1) * 1000;
++                if (clockStartMs >= 0 && prevSecMs >= clockStartMs) {
++                    if (!isPausedAtMs(prevSecMs)) {
++                        activePlaySec += 1.0;
++                    }
+                 }
+             }
+-        }
+ 
+-        // 3. 由 600ms 离散事件节拍提供当前时刻的系统自增金钱累计值 (每次严格自增 +1 金)
+-        while (tickEvIdx < passiveGoldEvents.size() && passiveGoldEvents[tickEvIdx].tMs <= curSecMs) {
+-            currentPassiveGold = passiveGoldEvents[tickEvIdx].totalGold;
+-            tickEvIdx++;
+-        }
+-        const qint64 passiveGold = currentPassiveGold;
++            // 3. 由 600ms 离散事件节拍提供当前时刻的系统自增金钱累计值 (每次严格自增 +1 金)
++            while (tickEvIdx < passiveGoldEvents.size() && passiveGoldEvents[tickEvIdx].tMs <= curSecMs) {
++                currentPassiveGold = passiveGoldEvents[tickEvIdx].totalGold;
++                tickEvIdx++;
++            }
++            const qint64 passiveGold = currentPassiveGold;
+ 
+-        // 4. 补兵收益 (CSK*44, NK*65)
+-        const qint64 csk = (s < cskList.size()) ? cskList[s].toLongLong() : 0;
+-        const qint64 nk = (s < nkList.size()) ? nkList[s].toLongLong() : 0;
+-        const qint64 creepGold = csk * 44 + nk * 65;
++            // 4. 补兵收益 (CSK*44, NK*65)
++            const qint64 csk = (s < cskList.size()) ? cskList[s].toLongLong() : 0;
++            const qint64 nk = (s < nkList.size()) ? nkList[s].toLongLong() : 0;
++            const qint64 creepGold = csk * 44 + nk * 65;
+ 
+-        // 5. 击杀收益：优先用地图同步的累计击杀赏金 Y；缺失时按每杀约 240 金估算
+-        const qint64 kills = (s < killList.size()) ? killList[s].toLongLong() : 0;
+-        const qint64 syncedKillBounty = (s < killBountyList.size()) ? killBountyList[s].toLongLong() : 0;
+-        const qint64 killGold = syncedKillBounty > 0 ? syncedKillBounty : (kills * 240);
++            // 5. 击杀收益：优先用地图同步的累计击杀赏金 Y；缺失时按每杀约 240 金估算
++            const qint64 kills = (s < killList.size()) ? killList[s].toLongLong() : 0;
++            const qint64 syncedKillBounty = (s < killBountyList.size()) ? killBountyList[s].toLongLong() : 0;
++            const qint64 killGold = syncedKillBounty > 0 ? syncedKillBounty : (kills * 240);
+ 
+-        // 6. 推塔奖励 (团队每人 200 金)
+-        const qint64 towers = (s < towerList.size()) ? towerList[s].toLongLong() : 0;
+-        const qint64 towerGold = towers * 200;
++            // 6. 推塔奖励 (团队每人 200 金)
++            const qint64 towers = (s < towerList.size()) ? towerList[s].toLongLong() : 0;
++            const qint64 towerGold = towers * 200;
+ 
+-        // 7. 死亡掉金（地图同步累计值 G）
+-        const qint64 deathLoss = (s < deathLossList.size()) ? deathLossList[s].toLongLong() : 0;
++            // 7. 死亡掉金（地图同步累计值 G）
++            const qint64 deathLoss = (s < deathLossList.size()) ? deathLossList[s].toLongLong() : 0;
+ 
+-        // 计算当前手头可用金钱
+-        qint64 curBaseGold = 0;
+-        if (isSoloMode) {
+-            if (heroPickMs >= 0 && curSecMs < heroPickMs) {
+-                curBaseGold = 4375;
+-            } else if (heroPickMs < 0 && !hasHero) {
+-                curBaseGold = 4375;
+-            } else {
+-                curBaseGold = 4375 - heroSelectCost;
+-            }
+-        } else {
+-            // DotA 6.83：5 人队每人初始 875 金；空位份额按选人后份额均分给在场队友
+-            const qint64 prePick = 875 + extraStartGold;
+-            const qint64 postPick = (875 - heroSelectCost) + extraStartGold;
+-            if (heroPickMs >= 0 && curSecMs < heroPickMs) {
+-                curBaseGold = prePick;
+-            } else if (heroPickMs < 0 && !hasHero) {
+-                curBaseGold = prePick;
++            // 计算当前手头可用金钱
++            qint64 curBaseGold = 0;
++            if (isSoloMode) {
++                if (heroPickMs >= 0 && curSecMs < heroPickMs) {
++                    curBaseGold = 4375;
++                } else if (heroPickMs < 0 && !hasHero) {
++                    curBaseGold = 4375;
++                } else {
++                    curBaseGold = 4375 - heroSelectCost;
++                }
+             } else {
+-                curBaseGold = postPick;
++                // DotA 6.83：5 人队每人初始 875 金；空位份额按选人后份额均分给在场队友
++                const qint64 prePick = 875 + extraStartGold;
++                const qint64 postPick = (875 - heroSelectCost) + extraStartGold;
++                if (heroPickMs >= 0 && curSecMs < heroPickMs) {
++                    curBaseGold = prePick;
++                } else if (heroPickMs < 0 && !hasHero) {
++                    curBaseGold = prePick;
++                } else {
++                    curBaseGold = postPick;
++                }
+             }
+-        }
+-        const qint64 curGold = qMax<qint64>(0, curBaseGold + passiveGold + creepGold + killGold + towerGold - totalSpentGold - deathLoss);
++            const qint64 curGold = qMax<qint64>(0, curBaseGold + passiveGold + creepGold + killGold + towerGold - totalSpentGold - deathLoss);
+ 
+-        // 8. 当前身上 6 格装备的实际总造价
+-        while (invSnapIdx + 1 < inventoryTimeline.size() && inventoryTimeline[invSnapIdx + 1].toMap().value(QStringLiteral("t")).toLongLong() <= curSecMs) {
+-            invSnapIdx++;
+-        }
+-        qint64 currentEquipCost = 0;
+-        if (invSnapIdx < inventoryTimeline.size()) {
+-            const QVariantList slotArr = inventoryTimeline[invSnapIdx].toMap().value(QStringLiteral("slots")).toList();
+-            for (const QVariant &sv : slotArr) {
+-                currentEquipCost += sv.toMap().value(QStringLiteral("cost")).toLongLong();
++            // 8. 当前身上 6 格装备的实际总造价
++            while (invSnapIdx + 1 < inventoryTimeline.size() && inventoryTimeline[invSnapIdx + 1].toMap().value(QStringLiteral("t")).toLongLong() <= curSecMs) {
++                invSnapIdx++;
++            }
++            qint64 currentEquipCost = 0;
++            if (invSnapIdx < inventoryTimeline.size()) {
++                const QVariantList slotArr = inventoryTimeline[invSnapIdx].toMap().value(QStringLiteral("slots")).toList();
++                for (const QVariant &sv : slotArr) {
++                    currentEquipCost += sv.toMap().value(QStringLiteral("cost")).toLongLong();
++                }
+             }
+-        }
+ 
+-        const qint64 curNetWorth = curGold + currentEquipCost;
++            const qint64 curNetWorth = curGold + currentEquipCost;
+ 
+-        goldValues.append(curGold);
+-        netWorthValues.append(curNetWorth);
+-        itemsWorthValues.append(currentEquipCost);
+-        passiveGoldValues.append(passiveGold);
+-    }
++            goldValues.append(curGold);
++            netWorthValues.append(curNetWorth);
++            itemsWorthValues.append(currentEquipCost);
++            passiveGoldValues.append(passiveGold);
++        }
+ 
+-    series.insert(QStringLiteral("Gold"), goldValues);
+-    series.insert(QStringLiteral("NetWorth"), netWorthValues);
+-    series.insert(QStringLiteral("ItemsWorth"), itemsWorthValues);
+-    series.insert(QStringLiteral("PassiveGold"), passiveGoldValues);
+-    labels.insert(QStringLiteral("PassiveGold"), QStringLiteral("🪙 系统自增金钱"));
+-    labels.insert(QStringLiteral("Gold"), QStringLiteral("💰 预估可用金钱"));
+-    labels.insert(QStringLiteral("NetWorth"), QStringLiteral("💎 资产总值"));
+-    labels.insert(QStringLiteral("ItemsWorth"), QStringLiteral("🎒 装备价值"));
+-
+-    auto boardLabelOf = [&](const QString &key) -> QString {
+-        const QString fromMap = labels.value(key).toString();
+-        return fromMap.isEmpty() ? statLabel(key) : fromMap;
+-    };
+-    for (const QString &key : kBoardOrder) {
+-        if (!series.contains(key)) continue;
+-        boardKeys.append(QVariantMap{{"key", key}, {"label", boardLabelOf(key)}});
+-    }
+-    for (auto it = series.constBegin(); it != series.constEnd(); ++it) {
+-        if (kHiddenBoardKeys.contains(it.key())) continue;
+-        bool known = false;
+-        for (const QString &k : kBoardOrder) {
+-            if (k == it.key()) { known = true; break; }
+-        }
+-        if (!known)
+-            boardKeys.append(QVariantMap{{"key", it.key()}, {"label", boardLabelOf(it.key())}});
+-    }
++        series.insert(QStringLiteral("Gold"), goldValues);
++        series.insert(QStringLiteral("NetWorth"), netWorthValues);
++        series.insert(QStringLiteral("ItemsWorth"), itemsWorthValues);
++        series.insert(QStringLiteral("PassiveGold"), passiveGoldValues);
++        labels.insert(QStringLiteral("PassiveGold"), QStringLiteral("🪙 系统自增金钱"));
++        labels.insert(QStringLiteral("Gold"), QStringLiteral("💰 预估可用金钱"));
++        labels.insert(QStringLiteral("NetWorth"), QStringLiteral("💎 资产总值"));
++        labels.insert(QStringLiteral("ItemsWorth"), QStringLiteral("🎒 装备价值"));
+ 
+-    // 每秒累计操作数与滚动 60 秒 APM
+-    QVariantList cum, apm;
+-    QVector<int> cumVec(seconds, 0);
+-    int run = 0;
+-    double peak = 0, sum = 0, sumSq = 0;
+-    for (int s = 0; s < seconds; ++s) {
+-        run += perSecEff[s];
+-        cumVec[s] = run;
+-        const int base = s >= 60 ? cumVec[s - 60] : 0;
+-        const double window = qMin(s + 1, 60);
+-        const double v = (run - base) * 60.0 / window;
+-        cum.append(run);
+-        apm.append(qRound(v * 10) / 10.0);
+-        if (s >= 60) { peak = qMax(peak, v); sum += v; sumSq += v * v; }
+-    }
+-    const int rolled = qMax(0, seconds - 60);
+-    const double mean = rolled > 0 ? sum / rolled : 0;
+-    const double sd = rolled > 0 ? qSqrt(qMax(0.0, sumSq / rolled - mean * mean)) : 0;
+-
+-    // 操作间隔变异系数、超短连发 (<40ms)、<80ms 连击链与香农熵（脚本/按键精灵特征）
+-    double cv = 0;
+-    double intervalEntropy = 0;
+-    int sub40msCount = 0;
+-    double sub40msRatio = 0;
+-    int sub80msBurstMax = 0;
+-    qint64 firstSub40BurstMs = -1;
+-    {
+-        QVector<double> gaps;
+-        QHash<int, int> entropyBins;
+-        int curBurst = 0;
+-        for (int i = 1; i < effTimes.size(); ++i) {
+-            const qint64 d = effTimes[i] - effTimes[i - 1];
+-            if (d > 0) {
+-                gaps.append(d);
+-                const int bin = static_cast<int>(qMin<qint64>(d / 20, 100));
+-                entropyBins[bin] += 1;
+-                if (d <= 40) {
+-                    sub40msCount++;
+-                    if (firstSub40BurstMs < 0) firstSub40BurstMs = effTimes[i];
+-                }
+-                if (d <= 80) {
+-                    curBurst++;
+-                    sub80msBurstMax = qMax(sub80msBurstMax, curBurst);
+-                } else {
+-                    curBurst = 0;
+-                }
+-            }
++        auto boardLabelOf = [&](const QString &key) -> QString {
++            const QString fromMap = labels.value(key).toString();
++            return fromMap.isEmpty() ? statLabel(key) : fromMap;
++        };
++        for (const QString &key : kBoardOrder) {
++            if (!series.contains(key)) continue;
++            boardKeys.append(QVariantMap{{"key", key}, {"label", boardLabelOf(key)}});
+         }
+-        if (gaps.size() > 10) {
+-            double gm = 0, gv = 0;
+-            for (double g : qAsConst(gaps)) gm += g;
+-            gm /= gaps.size();
+-            for (double g : qAsConst(gaps)) gv += (g - gm) * (g - gm);
+-            gv /= gaps.size();
+-            cv = gm > 0 ? qSqrt(gv) / gm : 0;
+-
+-            const double totalGaps = gaps.size();
+-            for (auto bit = entropyBins.constBegin(); bit != entropyBins.constEnd(); ++bit) {
+-                const double p = bit.value() / totalGaps;
+-                if (p > 0) intervalEntropy -= p * (qLn(p) / qLn(2.0));
++        for (auto it = series.constBegin(); it != series.constEnd(); ++it) {
++            if (kHiddenBoardKeys.contains(it.key())) continue;
++            bool known = false;
++            for (const QString &k : kBoardOrder) {
++                if (k == it.key()) { known = true; break; }
+             }
+-            sub40msRatio = sub40msCount / totalGaps;
++            if (!known)
++                boardKeys.append(QVariantMap{{"key", it.key()}, {"label", boardLabelOf(it.key())}});
+         }
+     }
+ 
+-    // 1 秒峰值指令数与最长无操作静默时长（挂机检测）
+-    int peak1sActions = 0;
+-    int maxIdleSec = 0;
+-    qint64 maxIdleStartSec = 0;
++    void computeApmAndMetrics()
+     {
+-        int firstActiveSec = -1;
+-        int curIdle = 0;
+-        int curIdleStart = 0;
++        // 每秒累计操作数与滚动 60 秒 APM
++        QVector<int> cumVec(seconds, 0);
++        int run = 0;
++        double sum = 0, sumSq = 0;
+         for (int s = 0; s < seconds; ++s) {
+-            peak1sActions = qMax(peak1sActions, perSecEff[s]);
+-            if (perSecEff[s] > 0) {
+-                if (firstActiveSec < 0) firstActiveSec = s;
+-                if (curIdle > maxIdleSec) {
+-                    maxIdleSec = curIdle;
+-                    maxIdleStartSec = curIdleStart;
++            run += perSecEff[s];
++            cumVec[s] = run;
++            const int base = s >= 60 ? cumVec[s - 60] : 0;
++            const double window = qMin(s + 1, 60);
++            const double v = (run - base) * 60.0 / window;
++            cum.append(run);
++            apm.append(qRound(v * 10) / 10.0);
++            if (s >= 60) { peak = qMax(peak, v); sum += v; sumSq += v * v; }
++        }
++        const int rolled = qMax(0, seconds - 60);
++        mean = rolled > 0 ? sum / rolled : 0;
++        sd = rolled > 0 ? qSqrt(qMax(0.0, sumSq / rolled - mean * mean)) : 0;
++
++        // 操作间隔变异系数、超短连发 (<40ms)、<80ms 连击链与香农熵（脚本/按键精灵特征）
++        cv = 0;
++        intervalEntropy = 0;
++        sub40msCount = 0;
++        sub40msRatio = 0;
++        sub80msBurstMax = 0;
++        firstSub40BurstMs = -1;
++        {
++            QVector<double> gaps;
++            QHash<int, int> entropyBins;
++            int curBurst = 0;
++            for (int i = 1; i < effTimes.size(); ++i) {
++                const qint64 d = effTimes[i] - effTimes[i - 1];
++                if (d > 0) {
++                    gaps.append(d);
++                    const int bin = static_cast<int>(qMin<qint64>(d / 20, 100));
++                    entropyBins[bin] += 1;
++                    if (d <= 40) {
++                        sub40msCount++;
++                        if (firstSub40BurstMs < 0) firstSub40BurstMs = effTimes[i];
++                    }
++                    if (d <= 80) {
++                        curBurst++;
++                        sub80msBurstMax = qMax(sub80msBurstMax, curBurst);
++                    } else {
++                        curBurst = 0;
++                    }
++                }
++            }
++            if (gaps.size() > 10) {
++                double gm = 0, gv = 0;
++                for (double g : qAsConst(gaps)) gm += g;
++                gm /= gaps.size();
++                for (double g : qAsConst(gaps)) gv += (g - gm) * (g - gm);
++                gv /= gaps.size();
++                cv = gm > 0 ? qSqrt(gv) / gm : 0;
++
++                const double totalGaps = gaps.size();
++                for (auto bit = entropyBins.constBegin(); bit != entropyBins.constEnd(); ++bit) {
++                    const double p = bit.value() / totalGaps;
++                    if (p > 0) intervalEntropy -= p * (qLn(p) / qLn(2.0));
++                }
++                sub40msRatio = sub40msCount / totalGaps;
++            }
++        }
++
++        // 1 秒峰值指令数与最长无操作静默时长（挂机检测）
++        peak1sActions = 0;
++        maxIdleSec = 0;
++        maxIdleStartSec = 0;
++        {
++            int firstActiveSec = -1;
++            int curIdle = 0;
++            int curIdleStart = 0;
++            for (int s = 0; s < seconds; ++s) {
++                peak1sActions = qMax(peak1sActions, perSecEff[s]);
++                if (perSecEff[s] > 0) {
++                    if (firstActiveSec < 0) firstActiveSec = s;
++                    if (curIdle > maxIdleSec) {
++                        maxIdleSec = curIdle;
++                        maxIdleStartSec = curIdleStart;
++                    }
++                    curIdle = 0;
++                } else if (firstActiveSec >= 0) {
++                    if (curIdle == 0) curIdleStart = s;
++                    curIdle++;
+                 }
+-                curIdle = 0;
+-            } else if (firstActiveSec >= 0) {
+-                if (curIdle == 0) curIdleStart = s;
+-                curIdle++;
++            }
++            if (curIdle > maxIdleSec) {
++                maxIdleSec = curIdle;
++                maxIdleStartSec = curIdleStart;
+             }
+         }
+-        if (curIdle > maxIdleSec) {
+-            maxIdleSec = curIdle;
+-            maxIdleStartSec = curIdleStart;
++
++        for (auto it = catCount.constBegin(); it != catCount.constEnd(); ++it) {
++            cats.append(QVariantMap{{"id", it.key()}, {"name", actionName(it.key())}, {"count", it.value()}});
+         }
++        std::sort(cats.begin(), cats.end(), [](const QVariant &a, const QVariant &b) {
++            return a.toMap().value("count").toInt() > b.toMap().value("count").toInt();
++        });
++
++        metrics["effectiveActions"] = effTotal;
++        metrics["avgApm"] = durationMs > 0 ? effTotal * 60000.0 / durationMs : 0.0;
++        metrics["peakApm"] = peak;
++        metrics["apmStd"] = sd;
++        metrics["intervalCv"] = cv;
++        metrics["intervalEntropy"] = intervalEntropy;
++        metrics["repeatRatio"] = effTotal > 0 ? static_cast<double>(repeatCount) / effTotal : 0.0;
++        metrics["sub40msCount"] = sub40msCount;
++        metrics["sub40msRatio"] = sub40msRatio;
++        metrics["sub80msBurstMax"] = sub80msBurstMax;
++        metrics["exactCoordRepeatCount"] = exactCoordRepeatCount;
++        metrics["exactCoordMaxHits"] = exactCoordMaxHits;
++        metrics["peak1sActions"] = peak1sActions;
++        metrics["maxIdleSec"] = maxIdleSec;
++        metrics["instantComboCount"] = instantComboCount;
++        metrics["moveDistance"] = distance;
+     }
+ 
+-    QVariantList cats;
+-    for (auto it = catCount.constBegin(); it != catCount.constEnd(); ++it) {
+-        cats.append(QVariantMap{{"id", it.key()}, {"name", actionName(it.key())}, {"count", it.value()}});
++    void buildAntiCheatAndFinalizeOutput()
++    {
++        // -------------------------------------------------------------------------
++        // 组装综合反作弊分析报告 (合并主机实时 L2 检测 + .dat 离线行为审计 L3)
++        // -------------------------------------------------------------------------
++        QVariantList acFindings;
++        int riskScore = 0;
++        bool hasStrongFinding = false;
++
++        auto addFinding = [&](const QString &ruleCode, const QString &title, int severity,
++                              int score, const QString &timeStr, const QString &detail) {
++            QString sevLabel = QStringLiteral("弱");
++            if (severity >= 2) { sevLabel = QStringLiteral("强"); hasStrongFinding = true; }
++            else if (severity == 1) { sevLabel = QStringLiteral("中"); }
++
++            QVariantMap item;
++            item["ruleCode"]      = ruleCode;
++            item["title"]         = title;
++            item["severity"]      = severity;
++            item["severityLabel"] = sevLabel;
++            item["score"]         = score;
++            item["timeStr"]       = timeStr;
++            item["detail"]        = detail;
++            acFindings.append(item);
++            riskScore = qMin(100, riskScore + score);
++        };
++
++        // 1. 合并 .dat 内自带的主机实时反作弊结果（AntiCheatMonitor 快照）
++        QString liveAcStatus = QStringLiteral("OFFLINE_ONLY");
++        qint64 comparedFrames = 0;
++        if (root.contains(QStringLiteral("acReport")) && root.value(QStringLiteral("acReport")).isObject()) {
++            const QJsonObject liveAc = root.value(QStringLiteral("acReport")).toObject();
++            liveAcStatus = liveAc.value(QStringLiteral("acStatus")).toString(QStringLiteral("PENDING"));
++            comparedFrames = liveAc.value(QStringLiteral("comparedFrames")).toVariant().toLongLong();
++            const QJsonArray liveDets = liveAc.value(QStringLiteral("detections")).toArray();
++            for (const QJsonValue &v : liveDets) {
++                const QJsonObject d = v.toObject();
++                const QString rc = d.value(QStringLiteral("ruleCode")).toString();
++                const int sev = d.value(QStringLiteral("severity")).toInt();
++                const int sc = d.value(QStringLiteral("score")).toInt();
++                const qint64 gms = d.value(QStringLiteral("gameTimeMs")).toVariant().toLongLong();
++                const int hits = d.value(QStringLiteral("hitCount")).toInt(1);
++                const QString det = d.value(QStringLiteral("detail")).toString();
++                addFinding(rc, QStringLiteral("[实时] %1 (x%2)").arg(rc).arg(hits),
++                           sev, sc, formatDuration(gms), det);
++            }
++        }
++
++        // 2. 离线行为规则评估（仅在有效样本充足时触发，避免短局/测试局误报）
++        if (effTotal >= 30) {
++            if (cv > 0.0 && cv < 0.45) {
++                addFinding(QStringLiteral("LOW_INTERVAL_CV"), QStringLiteral("操作节奏过于均匀 (低 CV)"), 1, 25,
++                           QStringLiteral("全场"),
++                           QStringLiteral("间隔 CV=%1 (< 0.45)，存在机械定时按键嫌疑").arg(cv, 0, 'f', 2));
++            }
++            if (intervalEntropy > 0.0 && intervalEntropy < 2.2) {
++                addFinding(QStringLiteral("LOW_INTERVAL_ENTROPY"), QStringLiteral("操作间隔熵过低"), 1, 20,
++                           QStringLiteral("全场"),
++                           QStringLiteral("香农熵=%1 bits (< 2.2)，间隔高度集中在少数毫秒桶").arg(intervalEntropy, 0, 'f', 2));
++            }
++            if (sub40msRatio > 0.12 && sub40msCount >= 15) {
++                addFinding(QStringLiteral("BURST_SUB40MS"), QStringLiteral("高频超短间隔连发 (<=40ms)"), 1, 30,
++                           firstSub40BurstMs >= 0 ? formatDuration(firstSub40BurstMs) : QStringLiteral("全场"),
++                           QStringLiteral("<=40ms 占比 %1% (%2 次)，正常人工难以持续达到")
++                               .arg(sub40msRatio * 100.0, 0, 'f', 1).arg(sub40msCount));
++            }
++            if (sub80msBurstMax >= 8) {
++                addFinding(QStringLiteral("MACRO_BURST_CHAIN"), QStringLiteral("连续瞬时连击链 (<=80ms)"), 1, 25,
++                           firstSub40BurstMs >= 0 ? formatDuration(firstSub40BurstMs) : QStringLiteral("全场"),
++                           QStringLiteral("最长连续 <=80ms 指令链达 %1 条，存在宏/连招脚本嫌疑").arg(sub80msBurstMax));
++            }
++            if (exactCoordRepeatCount >= 15) {
++                addFinding(QStringLiteral("EXACT_COORD_REPEAT"), QStringLiteral("完全相同坐标高频重复"), 0, 15,
++                           QStringLiteral("全场"),
++                           QStringLiteral("同坐标重复 %1 次 (最高点 %2 达 %3 次)")
++                               .arg(exactCoordRepeatCount).arg(exactCoordMaxKey).arg(exactCoordMaxHits));
++            }
++            if (peak1sActions >= 15) {
++                addFinding(QStringLiteral("PEAK_1S_BURST"), QStringLiteral("单秒超高爆发指令"), 1, 20,
++                           QStringLiteral("全场"),
++                           QStringLiteral("单秒最高有效指令达 %1 条/秒，超出常规手速").arg(peak1sActions));
++            }
++            if (instantComboCount >= 3) {
++                addFinding(QStringLiteral("INSTANT_BLINK_COMBO"), QStringLiteral("瞬移后 <=80ms 瞬发目标指令"), 1, 25,
++                           firstInstantComboMs >= 0 ? formatDuration(firstInstantComboMs) : QStringLiteral("全场"),
++                           QStringLiteral("共命中 %1 次位移接目标指令，存在自动跳控脚本嫌疑").arg(instantComboCount));
++            }
++        }
++        if (seconds >= 240 && maxIdleSec >= 180) {
++            addFinding(QStringLiteral("LONG_IDLE_AFK"), QStringLiteral("长时间无有效操作 (疑似挂机)"), 0, 15,
++                       formatDuration(maxIdleStartSec * 1000),
++                       QStringLiteral("最长连续静默 %1 秒").arg(maxIdleSec));
++        }
++
++        QString riskLevel = QStringLiteral("CLEAN");
++        QString riskLabel = QStringLiteral("正常");
++        if (liveAcStatus == QLatin1String("FROZEN") || hasStrongFinding || riskScore >= 70) {
++            riskLevel = QStringLiteral("HIGH");
++            riskLabel = liveAcStatus == QLatin1String("FROZEN") ? QStringLiteral("已冻结/高危") : QStringLiteral("高危");
++        } else if (riskScore >= 35) {
++            riskLevel = QStringLiteral("MEDIUM");
++            riskLabel = QStringLiteral("可疑");
++        } else if (riskScore > 0) {
++            riskLevel = QStringLiteral("LOW");
++            riskLabel = QStringLiteral("关注");
++        }
++
++        const QString acSummary = acFindings.isEmpty()
++            ? QStringLiteral("未检测到异常行为特征；当前基于本地动作流审计，全图(MapHack)需结合视野复算或人工观战。")
++            : QStringLiteral("共命中 %1 项行为/实时规则，综合风险分 %2/100（%3）。")
++                  .arg(acFindings.size()).arg(riskScore).arg(riskLabel);
++
++        QVariantMap acReport;
++        acReport["riskScore"]      = riskScore;
++        acReport["riskLevel"]      = riskLevel;
++        acReport["riskLabel"]      = riskLabel;
++        acReport["liveAcStatus"]   = liveAcStatus;
++        acReport["comparedFrames"] = comparedFrames;
++        acReport["summary"]        = acSummary;
++        acReport["findings"]       = acFindings;
++        out["acReport"] = acReport;
++
++        // 距离按秒前向填充为累计序列
++        QVariantList distSeries;
++        {
++            double cur = 0;
++            for (int s = 0; s < seconds; ++s) {
++                cur = qMax(cur, distSec[s]);
++                distSeries.append(qRound(cur));
++            }
++        }
++        out["distSeries"] = distSeries;
++
++        QVariantMap bounds;
++        if (!moves.isEmpty()) {
++            bounds["minX"] = minX;
++            bounds["maxX"] = maxX;
++            bounds["minY"] = minY;
++            bounds["maxY"] = maxY;
++        }
++
++        out["seconds"] = seconds;
++        out["apm"] = apm;
++        out["cum"] = cum;
++        out["moves"] = moves;
++        out["cats"] = cats;
++        out["stats"] = stats;
++        out["events"] = events;
++        out["tpCount"] = itemInstantCount + skillInstantCount; // 总主动瞬移/位移次数（物品+技能）
++        out["itemInstantCount"] = itemInstantCount;
++        out["skillInstantCount"] = skillInstantCount;
++        out["respawnCount"] = respawnCount;
++        out["tpScrollCount"] = tpScrollCount;
++        out["blinkDaggerCount"] = blinkDaggerCount;
++        out["buyItemCount"] = buyItemCount;
++        out["puiSyncCount"] = puiSyncCount;
++        out["driSyncCount"] = driSyncCount;
++        out["teleportBreakdown"] = teleportBreakdown;
++        out["skillTimeline"] = skillTimeline;
++        out["inventoryTimeline"] = inventoryTimeline;
++        out["packets"] = packets;
++        out["clockStartSec"] = clockStartMs >= 0 ? static_cast<int>(clockStartMs / 1000) : 0;
++        out["gameSeconds"] = qMax<qint64>(0, durationMs - qMax<qint64>(0, clockStartMs)) / 1000;
++        out["slots"] = slotList;
++        out["bounds"] = bounds;
++        out["metrics"] = metrics;
++        out["series"] = series;
++        out["labels"] = labels;
++        out["boardKeys"] = boardKeys;
++        out["hasDotaBoard"] = !boardKeys.isEmpty();
+     }
+-    std::sort(cats.begin(), cats.end(), [](const QVariant &a, const QVariant &b) {
+-        return a.toMap().value("count").toInt() > b.toMap().value("count").toInt();
+-    });
++};
+ 
+-    QVariantMap metrics;
+-    metrics["effectiveActions"] = effTotal;
+-    metrics["avgApm"] = durationMs > 0 ? effTotal * 60000.0 / durationMs : 0.0;
+-    metrics["peakApm"] = peak;
+-    metrics["apmStd"] = sd;
+-    metrics["intervalCv"] = cv;
+-    metrics["intervalEntropy"] = intervalEntropy;
+-    metrics["repeatRatio"] = effTotal > 0 ? static_cast<double>(repeatCount) / effTotal : 0.0;
+-    metrics["sub40msCount"] = sub40msCount;
+-    metrics["sub40msRatio"] = sub40msRatio;
+-    metrics["sub80msBurstMax"] = sub80msBurstMax;
+-    metrics["exactCoordRepeatCount"] = exactCoordRepeatCount;
+-    metrics["exactCoordMaxHits"] = exactCoordMaxHits;
+-    metrics["peak1sActions"] = peak1sActions;
+-    metrics["maxIdleSec"] = maxIdleSec;
+-    metrics["instantComboCount"] = instantComboCount;
+-    metrics["moveDistance"] = distance;
+-
+-    // -------------------------------------------------------------------------
+-    // 组装综合反作弊分析报告 (合并主机实时 L2 检测 + .dat 离线行为审计 L3)
+-    // -------------------------------------------------------------------------
+-    QVariantList acFindings;
+-    int riskScore = 0;
+-    bool hasStrongFinding = false;
+-
+-    auto addFinding = [&](const QString &ruleCode, const QString &title, int severity,
+-                          int score, const QString &timeStr, const QString &detail) {
+-        QString sevLabel = QStringLiteral("弱");
+-        if (severity >= 2) { sevLabel = QStringLiteral("强"); hasStrongFinding = true; }
+-        else if (severity == 1) { sevLabel = QStringLiteral("中"); }
+-
+-        QVariantMap item;
+-        item["ruleCode"]      = ruleCode;
+-        item["title"]         = title;
+-        item["severity"]      = severity;
+-        item["severityLabel"] = sevLabel;
+-        item["score"]         = score;
+-        item["timeStr"]       = timeStr;
+-        item["detail"]        = detail;
+-        acFindings.append(item);
+-        riskScore = qMin(100, riskScore + score);
+-    };
++} // anonymous namespace
+ 
+-    // 1. 合并 .dat 内自带的主机实时反作弊结果（AntiCheatMonitor 快照）
+-    QString liveAcStatus = QStringLiteral("OFFLINE_ONLY");
+-    qint64 comparedFrames = 0;
+-    if (root.contains(QStringLiteral("acReport")) && root.value(QStringLiteral("acReport")).isObject()) {
+-        const QJsonObject liveAc = root.value(QStringLiteral("acReport")).toObject();
+-        liveAcStatus = liveAc.value(QStringLiteral("acStatus")).toString(QStringLiteral("PENDING"));
+-        comparedFrames = liveAc.value(QStringLiteral("comparedFrames")).toVariant().toLongLong();
+-        const QJsonArray liveDets = liveAc.value(QStringLiteral("detections")).toArray();
+-        for (const QJsonValue &v : liveDets) {
+-            const QJsonObject d = v.toObject();
+-            const QString rc = d.value(QStringLiteral("ruleCode")).toString();
+-            const int sev = d.value(QStringLiteral("severity")).toInt();
+-            const int sc = d.value(QStringLiteral("score")).toInt();
+-            const qint64 gms = d.value(QStringLiteral("gameTimeMs")).toVariant().toLongLong();
+-            const int hits = d.value(QStringLiteral("hitCount")).toInt(1);
+-            const QString det = d.value(QStringLiteral("detail")).toString();
+-            addFinding(rc, QStringLiteral("[实时] %1 (x%2)").arg(rc).arg(hits),
+-                       sev, sc, formatDuration(gms), det);
++QVariantMap MatchStatsProvider::loadMatch(const QString &path)
++{
++    MatchBuildContext ctx;
++    if (path.startsWith(QStringLiteral("__live__:"))) {
++        QStringList parts = path.split(QLatin1Char(':'));
++        if (parts.size() >= 3) {
++            ctx.liveBotName = parts.at(1);
++            int pid = parts.at(2).toInt();
++            if (BotManager::instance()) {
++                auto bot = BotManager::instance()->getBotByBotUserName(ctx.liveBotName, false);
++                if (bot && bot->client && bot->client->isLiveMatchActive()) {
++                    ctx.root = bot->client->buildLiveMatchJsonObject(static_cast<quint8>(pid));
++                    ctx.isLiveMatch = true;
++                }
++            }
+         }
+-    }
+-
+-    // 2. 离线行为规则评估（仅在有效样本充足时触发，避免短局/测试局误报）
+-    if (effTotal >= 30) {
+-        if (cv > 0.0 && cv < 0.45) {
+-            addFinding(QStringLiteral("LOW_INTERVAL_CV"), QStringLiteral("操作节奏过于均匀 (低 CV)"), 1, 25,
+-                       QStringLiteral("全场"),
+-                       QStringLiteral("间隔 CV=%1 (< 0.45)，存在机械定时按键嫌疑").arg(cv, 0, 'f', 2));
+-        }
+-        if (intervalEntropy > 0.0 && intervalEntropy < 2.2) {
+-            addFinding(QStringLiteral("LOW_INTERVAL_ENTROPY"), QStringLiteral("操作间隔熵过低"), 1, 20,
+-                       QStringLiteral("全场"),
+-                       QStringLiteral("香农熵=%1 bits (< 2.2)，间隔高度集中在少数毫秒桶").arg(intervalEntropy, 0, 'f', 2));
+-        }
+-        if (sub40msRatio > 0.12 && sub40msCount >= 15) {
+-            addFinding(QStringLiteral("BURST_SUB40MS"), QStringLiteral("高频超短间隔连发 (<=40ms)"), 1, 30,
+-                       firstSub40BurstMs >= 0 ? formatDuration(firstSub40BurstMs) : QStringLiteral("全场"),
+-                       QStringLiteral("<=40ms 占比 %1% (%2 次)，正常人工难以持续达到")
+-                           .arg(sub40msRatio * 100.0, 0, 'f', 1).arg(sub40msCount));
+-        }
+-        if (sub80msBurstMax >= 8) {
+-            addFinding(QStringLiteral("MACRO_BURST_CHAIN"), QStringLiteral("连续瞬时连击链 (<=80ms)"), 1, 25,
+-                       firstSub40BurstMs >= 0 ? formatDuration(firstSub40BurstMs) : QStringLiteral("全场"),
+-                       QStringLiteral("最长连续 <=80ms 指令链达 %1 条，存在宏/连招脚本嫌疑").arg(sub80msBurstMax));
+-        }
+-        if (exactCoordRepeatCount >= 15) {
+-            addFinding(QStringLiteral("EXACT_COORD_REPEAT"), QStringLiteral("完全相同坐标高频重复"), 0, 15,
+-                       QStringLiteral("全场"),
+-                       QStringLiteral("同坐标重复 %1 次 (最高点 %2 达 %3 次)")
+-                           .arg(exactCoordRepeatCount).arg(exactCoordMaxKey).arg(exactCoordMaxHits));
+-        }
+-        if (peak1sActions >= 15) {
+-            addFinding(QStringLiteral("PEAK_1S_BURST"), QStringLiteral("单秒超高爆发指令"), 1, 20,
+-                       QStringLiteral("全场"),
+-                       QStringLiteral("单秒最高有效指令达 %1 条/秒，超出常规手速").arg(peak1sActions));
+-        }
+-        if (instantComboCount >= 3) {
+-            addFinding(QStringLiteral("INSTANT_BLINK_COMBO"), QStringLiteral("瞬移后 <=80ms 瞬发目标指令"), 1, 25,
+-                       firstInstantComboMs >= 0 ? formatDuration(firstInstantComboMs) : QStringLiteral("全场"),
+-                       QStringLiteral("共命中 %1 次位移接目标指令，存在自动跳控脚本嫌疑").arg(instantComboCount));
++        if (!ctx.isLiveMatch) {
++            ctx.out[QStringLiteral("error")] = QStringLiteral("实时对局已结束或无法读取: %1").arg(path);
++            return ctx.out;
+         }
+-    }
+-    if (seconds >= 240 && maxIdleSec >= 180) {
+-        addFinding(QStringLiteral("LONG_IDLE_AFK"), QStringLiteral("长时间无有效操作 (疑似挂机)"), 0, 15,
+-                   formatDuration(maxIdleStartSec * 1000),
+-                   QStringLiteral("最长连续静默 %1 秒").arg(maxIdleSec));
+-    }
+-
+-    QString riskLevel = QStringLiteral("CLEAN");
+-    QString riskLabel = QStringLiteral("正常");
+-    if (liveAcStatus == QLatin1String("FROZEN") || hasStrongFinding || riskScore >= 70) {
+-        riskLevel = QStringLiteral("HIGH");
+-        riskLabel = liveAcStatus == QLatin1String("FROZEN") ? QStringLiteral("已冻结/高危") : QStringLiteral("高危");
+-    } else if (riskScore >= 35) {
+-        riskLevel = QStringLiteral("MEDIUM");
+-        riskLabel = QStringLiteral("可疑");
+-    } else if (riskScore > 0) {
+-        riskLevel = QStringLiteral("LOW");
+-        riskLabel = QStringLiteral("关注");
+-    }
+-
+-    const QString acSummary = acFindings.isEmpty()
+-        ? QStringLiteral("未检测到异常行为特征；当前基于本地动作流审计，全图(MapHack)需结合视野复算或人工观战。")
+-        : QStringLiteral("共命中 %1 项行为/实时规则，综合风险分 %2/100（%3）。")
+-              .arg(acFindings.size()).arg(riskScore).arg(riskLabel);
+-
+-    QVariantMap acReport;
+-    acReport["riskScore"]      = riskScore;
+-    acReport["riskLevel"]      = riskLevel;
+-    acReport["riskLabel"]      = riskLabel;
+-    acReport["liveAcStatus"]   = liveAcStatus;
+-    acReport["comparedFrames"] = comparedFrames;
+-    acReport["summary"]        = acSummary;
+-    acReport["findings"]       = acFindings;
+-    out["acReport"] = acReport;
+-
+-    // 距离按秒前向填充为累计序列
+-    QVariantList distSeries;
+-    {
+-        double cur = 0;
+-        for (int s = 0; s < seconds; ++s) {
+-            cur = qMax(cur, distSec[s]);
+-            distSeries.append(qRound(cur));
++    } else {
++        if (!readArchive(path, ctx.root)) {
++            ctx.out[QStringLiteral("error")] = QStringLiteral("无法读取或解压档案: %1").arg(path);
++            return ctx.out;
+         }
+     }
+-    out["distSeries"] = distSeries;
+-
+-    QVariantMap bounds;
+-    if (!moves.isEmpty()) {
+-        bounds["minX"] = minX;
+-        bounds["maxX"] = maxX;
+-        bounds["minY"] = minY;
+-        bounds["maxY"] = maxY;
+-    }
+ 
+-    out["seconds"] = seconds;
+-    out["apm"] = apm;
+-    out["cum"] = cum;
+-    out["moves"] = moves;
+-    out["cats"] = cats;
+-    out["stats"] = stats;
+-    out["events"] = events;
+-    out["tpCount"] = itemInstantCount + skillInstantCount; // 总主动瞬移/位移次数（物品+技能）
+-    out["itemInstantCount"] = itemInstantCount;
+-    out["skillInstantCount"] = skillInstantCount;
+-    out["respawnCount"] = respawnCount;
+-    out["tpScrollCount"] = tpScrollCount;
+-    out["blinkDaggerCount"] = blinkDaggerCount;
+-    out["buyItemCount"] = buyItemCount;
+-    out["puiSyncCount"] = puiSyncCount;
+-    out["driSyncCount"] = driSyncCount;
+-    out["teleportBreakdown"] = teleportBreakdown;
+-    out["skillTimeline"] = skillTimeline;
+-    out["inventoryTimeline"] = inventoryTimeline;
+-    out["packets"] = packets;
+-    out["clockStartSec"] = clockStartMs >= 0 ? static_cast<int>(clockStartMs / 1000) : 0;
+-    out["gameSeconds"] = qMax<qint64>(0, durationMs - qMax<qint64>(0, clockStartMs)) / 1000;
+-    out["slots"] = slotList;
+-    out["bounds"] = bounds;
+-    out["metrics"] = metrics;
+-    out["series"] = series;
+-    out["labels"] = labels;
+-    out["boardKeys"] = boardKeys;
+-    out["hasDotaBoard"] = !boardKeys.isEmpty();
+-    return out;
++    ctx.initMetadata(path);
++    ctx.resolveRoomPlayersAndPrescan(this, m_cache);
++    ctx.processAllActions();
++    ctx.buildDotASeriesAndEconomy();
++    ctx.computeApmAndMetrics();
++    ctx.buildAntiCheatAndFinalizeOutput();
++    return ctx.out;
+ }

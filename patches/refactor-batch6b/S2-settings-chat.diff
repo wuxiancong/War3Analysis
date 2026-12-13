@@ -1,0 +1,1917 @@
+diff --git a/components/SettingsComponent.qml b/components/SettingsComponent.qml
+index 1b5a772..b6e1088 100644
+--- a/components/SettingsComponent.qml
++++ b/components/SettingsComponent.qml
+@@ -6812,940 +6812,11 @@ Rectangle {
+     // 聊天设置组件
+     Component {
+         id: chatSettingsComponent
+-        Column {
+-            width: parent.width
+-            spacing: ThemeManager.spacingMd
+-
+-            property bool isAnyInputEditing: false
+-
+-            Text {
+-                text: qsTr("聊天设置")
+-                color: ThemeManager.textColor
+-                font.pixelSize: ThemeManager.fontSizeH2
+-                font.family: ThemeManager.fontFamilyMain
+-                font.bold: true
+-            }
+-
+-            // --- 1. 标题与全局说明 ---
+-            Row {
+-                width: parent.width
+-                spacing: ThemeManager.spacingMd
+-                height: 50
+-
+-                Row {
+-                    width: parent.width * 0.40
+-                    height: parent.height
+-                    spacing: 5
+-                    topPadding: (parent.height - childrenRect.height) / 2
+-
+-                    SettingLabelComponent {
+-                        text: qsTr("游戏快速喊话")
+-                    }
+-
+-                    HelpIconComponent {
+-                        compactMode: settingsComponent.compactMode
+-                        helpText: qsTr("快速喊话功能说明：\n\n" + "• [F2 - F8]：直接发送文字给盟友。\n" + "• [Shift] + [F2 - F8]：发送文字给所有人。\n" + "• [数字键] + [F2 - F8]：私聊发送给指定玩家。\n\n" + "• [Tab] + [F1]：在游戏内循环切换不同的喊话方案。\n" + "提示：针对不同场景设置多套方案，让沟通更高效。")
+-                    }
+-                }
+-
+-                Text {
+-                    width: parent.width * 0.55
+-                    height: parent.height
+-                    text: "💡 " + qsTr("游戏内按 Tab + F1 可快速切换方案")
+-                    color: ThemeManager.textMutedColor
+-                    font.family: ThemeManager.fontFamilyMain
+-                    font.pixelSize: ThemeManager.fontSizeSmall
+-                    verticalAlignment: Text.AlignVCenter
+-                    elide: Text.ElideRight
+-                }
+-            }
+-
+-            // --- 2. 方案包管理区域 ---
+-            Row {
+-                width: parent.width
+-                spacing: ThemeManager.spacingMd
+-                height: 50
+-
+-                SettingLabelComponent {
+-                    text: qsTr("当前方案")
+-                    width: parent.width * 0.40
+-                }
+-
+-                RowLayout {
+-                    width: parent.width * 0.55
+-                    height: parent.height
+-                    spacing: 10
+-
+-                    // 下拉选择框容器
+-                    Rectangle {
+-                        Layout.fillWidth: true
+-                        height: parent.height
+-                        radius: ThemeManager.borderRadiusSm
+-                        color: ThemeManager.tertiaryColor
+-                        border.color: ThemeManager.borderColor
+-                        border.width: 1
+-
+-                        ComboBox {
+-                            id: shoutSchemeComboBox
+-                            anchors.fill: parent
+-                            model: chatSettings.schemeNames
+-                            currentIndex: chatSettings.currentShoutSchemeIndex
+-
+-                            onActivated: {
+-                                chatSettings.currentShoutSchemeIndex = index;
+-                                refreshInputsTimer.restart();
+-                                shoutActionRow.updateDefaultStatus();
+-                            }
+-
+-                            Component.onCompleted: {
+-                                var names = chatSettings.schemeNames;
+-                                if (names && names.length > 0) {
+-                                    console.log("🔍 正在扫描方案列表翻译状态...");
+-                                    for (var i = 0; i < names.length; i++) {
+-                                        var name = names[i];
+-                                        if (name && !SettingsManager.isDefaultSchemeName(name)) {
+-                                            if (TranslateManager.getTranslationCount(name) < 25) {
+-                                                console.log("🌐 补全方案名称翻译: " + name);
+-                                                TranslateManager.requestAllTranslations(name, SettingsManager.languageCode);
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-                            }
+-
+-                            background: Rectangle {
+-                                color: "transparent"
+-                                border.width: 0
+-                            }
+-                            contentItem: Text {
+-                                text: shoutSchemeComboBox.currentText
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                font.family: ThemeManager.fontFamilyMain
+-                                color: ThemeManager.textColor
+-                                verticalAlignment: Text.AlignVCenter
+-                                leftPadding: 10
+-                            }
+-                            indicator: Canvas {
+-                                x: shoutSchemeComboBox.width - width - 10
+-                                y: shoutSchemeComboBox.height / 2 - height / 2
+-                                width: 12
+-                                height: 8
+-                                contextType: "2d"
+-                                onPaint: {
+-                                    context.reset();
+-                                    context.moveTo(0, 0);
+-                                    context.lineTo(width, 0);
+-                                    context.lineTo(width / 2, height);
+-                                    context.closePath();
+-                                    context.fillStyle = ThemeManager.textColor;
+-                                    context.fill();
+-                                }
+-                            }
+-                            popup: Popup {
+-                                id: schemePopup
+-                                parent: settingsComponent.compactMode ? settingsComponent.windowOverlay : shoutSchemeComboBox
+-                                x: {
+-                                    if (!settingsComponent.compactMode || !parent)
+-                                        return 0;
+-                                    var g = shoutSchemeComboBox.mapToGlobal(0, 0);
+-                                    return parent.mapFromGlobal(g.x, g.y).x;
+-                                }
+-                                y: {
+-                                    if (!settingsComponent.compactMode || !parent)
+-                                        return shoutSchemeComboBox.height;
+-                                    var g = shoutSchemeComboBox.mapToGlobal(0, shoutSchemeComboBox.height);
+-                                    return parent.mapFromGlobal(g.x, g.y).y;
+-                                }
+-                                width: shoutSchemeComboBox.width
+-                                height: Math.min(schemeListView.contentHeight + 2, 300)
+-                                padding: 1
+-                                z: 200
+-                                contentItem: ListView {
+-                                    id: schemeListView
+-                                    clip: true
+-                                    model: shoutSchemeComboBox.delegateModel
+-                                    ScrollBar.vertical: CustomScrollBarComponent {}
+-                                }
+-                                background: Rectangle {
+-                                    color: ThemeManager.secondaryColor
+-                                    border.color: ThemeManager.borderColor
+-                                    border.width: 1
+-                                    radius: ThemeManager.borderRadiusSm
+-                                    layer.enabled: settingsComponent.compactMode
+-                                    layer.effect: DropShadow {
+-                                        transparentBorder: true
+-                                        radius: 8
+-                                        samples: 17
+-                                        color: ThemeManager.shadowColor
+-                                    }
+-                                }
+-                            }
+-
+-                            delegate: ItemDelegate {
+-                                width: shoutSchemeComboBox.width
+-                                height: 40
+-                                highlighted: shoutSchemeComboBox.highlightedIndex === index
+-                                contentItem: Row {
+-                                    spacing: 10
+-                                    leftPadding: 10
+-                                    rightPadding: 10
+-
+-                                    Text {
+-                                        text: modelData
+-                                        color: ThemeManager.textColor
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeBody
+-                                        verticalAlignment: Text.AlignVCenter
+-                                        elide: Text.ElideRight
+-                                        width: parent.width - 50
+-                                    }
+-
+-                                    Text {
+-                                        readonly property int pCount: TranslateManager.getTranslationCount(modelData)
+-                                        readonly property int totalLangCount: GlobalConfig.targetLanguages.length
+-                                        text: pCount + "/" + totalLangCount
+-                                        color: pCount >= totalLangCount ? ThemeManager.successColor : ThemeManager.textMutedColor
+-                                        font.pixelSize: ThemeManager.fontSizeBody
+-                                        font.bold: pCount >= totalLangCount
+-                                        verticalAlignment: Text.AlignVCenter
+-                                        anchors.verticalCenter: parent.verticalCenter
+-                                    }
+-                                }
+-                                background: Rectangle {
+-                                    color: parent.highlighted ? ThemeManager.primaryColor : "transparent"
+-                                }
+-                            }
+-                        }
+-                    }
+-
+-                    Rectangle {
+-                        Layout.preferredWidth: 70
+-                        height: parent.height
+-                        radius: ThemeManager.borderRadiusSm
+-                        color: ThemeManager.tertiaryColor
+-                        border.color: ThemeManager.borderColor
+-                        border.width: 1
+-
+-                        Text {
+-                            anchors.centerIn: parent
+-                            text: qsTr("修改")
+-                            color: ThemeManager.textColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.bold: true
+-                        }
+-
+-                        MouseArea {
+-                            id: editMA
+-                            anchors.fill: parent
+-                            hoverEnabled: true
+-                            cursorShape: Qt.PointingHandCursor
+-                            onClicked: {
+-                                var currentName = shoutSchemeComboBox.currentText;
+-                                MessagePopupComponent.showInput(qsTr("修改方案名称"), qsTr("请输入新的方案名称..."), function (newName) {
+-                                    if (newName.trim() !== "" && newName !== currentName) {
+-                                        SettingsManager.renameShoutScheme(shoutSchemeComboBox.currentIndex, newName.trim());
+-
+-                                        var schemeNames = SettingsManager.getShoutSchemeList();
+-                                        chatSettings.schemeNames = schemeNames;
+-                                        shoutSchemeComboBox.model = schemeNames;
+-                                    }
+-                                }, currentName);
+-                            }
+-                        }
+-                    }
+-
+-                    // 新建按钮
+-                    Rectangle {
+-                        Layout.preferredWidth: 70
+-                        height: parent.height
+-                        radius: ThemeManager.borderRadiusSm
+-                        color: addMA.containsPress ? Qt.darker(ThemeManager.accentColor, 1.1) : (addMA.containsMouse ? Qt.lighter(ThemeManager.accentColor, 1.05) : ThemeManager.accentColor)
+-
+-                        Text {
+-                            anchors.centerIn: parent
+-                            text: qsTr("新建")
+-                            color: ThemeManager.textInvertedColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.bold: true
+-                        }
+-
+-                        MouseArea {
+-                            id: addMA
+-                            anchors.fill: parent
+-                            hoverEnabled: true
+-                            cursorShape: Qt.PointingHandCursor
+-                            onClicked: MessagePopupComponent.showInput(qsTr("新建喊话方案"), qsTr("请输入方案名称..."), function (name) {
+-                                if (name.trim() !== "") {
+-                                    SettingsManager.addShoutScheme(name);
+-                                    var schemeNames = SettingsManager.getShoutSchemeList();
+-                                    chatSettings.schemeNames = schemeNames;
+-                                    shoutSchemeComboBox.model = schemeNames;
+-                                    shoutSchemeComboBox.currentIndex = shoutSchemeComboBox.model.length - 1;
+-                                    refreshInputsTimer.restart();
+-                                    shoutActionRow.updateDefaultStatus();
+-                                }
+-                            })
+-                        }
+-                    }
+-
+-                    // 删除按钮
+-                    Rectangle {
+-                        Layout.preferredWidth: 70
+-                        height: parent.height
+-                        radius: ThemeManager.borderRadiusSm
+-                        color: ThemeManager.tertiaryColor
+-                        border.color: ThemeManager.errorColor
+-                        border.width: 1
+-                        visible: shoutSchemeComboBox.currentIndex !== 0
+-
+-                        Text {
+-                            anchors.centerIn: parent
+-                            text: qsTr("删除")
+-                            color: ThemeManager.errorColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.bold: true
+-                        }
+-
+-                        MouseArea {
+-                            id: delMA
+-                            anchors.fill: parent
+-                            hoverEnabled: true
+-                            cursorShape: Qt.PointingHandCursor
+-                            onClicked: {
+-                                MessagePopupComponent.showConfirm(qsTr("确定要删除当前方案吗？"), function () {
+-                                    SettingsManager.deleteShoutScheme(shoutSchemeComboBox.currentIndex);
+-                                    shoutSchemeComboBox.model = SettingsManager.getShoutSchemeList();
+-                                    shoutSchemeComboBox.currentIndex = 0;
+-                                    refreshInputsTimer.restart();
+-                                    shoutActionRow.updateDefaultStatus();
+-                                });
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-
+-            Row {
+-                width: parent.width
+-                spacing: ThemeManager.spacingMd
+-                height: 50
+-
+-                SettingLabelComponent {
+-                    text: qsTr("扩展功能")
+-                    width: parent.width * 0.40
+-                }
+-
+-                RowLayout {
+-                    width: parent.width * 0.55
+-                    height: parent.height
+-                    spacing: 10
+-
+-                    Item {
+-                        Layout.fillWidth: true
+-                        Layout.preferredHeight: 36
+-
+-                        VipLimitedSwitchComponent {
+-                            id: shoutEffectSwitch
+-                            anchors.fill: parent
+-                            labelText: qsTr("高级喊话特效")
+-                            isVip: GlobalConfig.isVip
+-                            checked: chatSettings.advancedShoutEffectsEnabled || false
+-                            detailTip: qsTr("开启后，您的喊话将在游戏内显示特殊的色彩或动态边框特效。")
+-                            enabled: GlobalConfig.isVip
+-
+-                            onToggled: function (newValue) {
+-                                if (enabled) {
+-                                    chatSettings.advancedShoutEffectsEnabled = newValue;
+-                                }
+-                            }
+-                        }
+-
+-                        VipMaskComponent {
+-                            anchors.fill: parent
+-                            isVip: GlobalConfig.isVip
+-                            visible: !GlobalConfig.isVip
+-                        }
+-                    }
+-
+-                    VipLogoComponent {
+-                        isVip: GlobalConfig.isVip
+-                        detailTip: qsTr("高级喊话特效是 VIP 会员专属特权，可增强沟通辨识度。")
+-                    }
+-                }
+-            }
+-
+-            // --- 3. 喊话内容编辑列表 ---
+-            Rectangle {
+-                width: parent.width
+-                height: shoutRepeater.count * 48 + 24
+-                radius: ThemeManager.borderRadiusSm
+-                color: ThemeManager.secondaryColor
+-                border.color: ThemeManager.borderColor
+-                border.width: 1
+-
+-                Column {
+-                    anchors.fill: parent
+-                    anchors.margins: 12
+-                    spacing: 8
+-
+-                    Repeater {
+-                        id: shoutRepeater
+-                        model: SettingsManager.getShoutDefaultModel()
+-
+-                        delegate: Row {
+-                            id: shoutRow
+-                            width: parent.width
+-                            height: 40
+-                            spacing: 15
+-
+-                            // 按键标签
+-                            Rectangle {
+-                                width: 60
+-                                height: 32
+-                                radius: 4
+-                                color: ThemeManager.tertiaryColor
+-                                border.color: ThemeManager.borderColor
+-                                border.width: 1
+-                                anchors.verticalCenter: parent.verticalCenter
+-                                Text {
+-                                    anchors.centerIn: parent
+-                                    text: modelData.key
+-                                    color: ThemeManager.textColor
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.bold: true
+-                                }
+-                            }
+-
+-                            // 输入框容器
+-                            Rectangle {
+-                                width: parent.width - 60 - 60 - 45
+-                                height: 32
+-                                radius: ThemeManager.borderRadiusSm
+-                                color: ThemeManager.tertiaryColor
+-                                border.color: sInput.activeFocus ? ThemeManager.accentColor : ThemeManager.borderColor
+-                                anchors.verticalCenter: parent.verticalCenter
+-
+-                                TextInput {
+-                                    id: sInput
+-                                    anchors.fill: parent
+-                                    anchors.leftMargin: 12
+-                                    anchors.rightMargin: 12
+-                                    verticalAlignment: Text.AlignVCenter
+-                                    color: ThemeManager.textColor
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    selectByMouse: true
+-
+-                                    property string lastSavedText: ""
+-
+-                                    function triggerOnDemandTranslate() {
+-                                        var txt = sInput.text.trim();
+-                                        if (txt.length > 0 && TranslateManager.getTranslationCount(txt) < 25) {
+-                                            console.log("🌐 按需翻译触发: " + txt);
+-                                            TranslateManager.requestAllTranslations(txt, SettingsManager.languageCode);
+-                                        }
+-                                    }
+-
+-                                    function updateText() {
+-                                        var val = SettingsManager.getChatShout(shoutSchemeComboBox.currentIndex, index);
+-                                        sInput.text = val || modelData.def;
+-                                        lastSavedText = sInput.text;
+-                                        Qt.callLater(triggerOnDemandTranslate);
+-                                    }
+-
+-                                    function saveAction() {
+-                                        var currentText = sInput.text.trim();
+-                                        if (currentText === lastSavedText)
+-                                            return;
+-                                        if (lastSavedText !== "" && !SettingsManager.isDefaultShoutContent(lastSavedText)) {
+-                                            console.log("🚫 取消旧内容的翻译任务: " + lastSavedText);
+-                                            TranslateManager.cancelTasksForText(lastSavedText);
+-                                        }
+-                                        console.log("💾 保存索引 " + index + " 的喊话内容: " + sInput.text);
+-                                        SettingsManager.saveChatShout(shoutSchemeComboBox.currentIndex, index, sInput.text);
+-                                        shoutActionRow.updateDefaultStatus();
+-                                        lastSavedText = sInput.text;
+-                                    }
+-
+-                                    Component.onCompleted: sInput.updateText()
+-
+-                                    onAccepted: {
+-                                        sInput.saveAction();
+-                                        var nextIdx = (index + 1) % shoutRepeater.count;
+-                                        var nextItem = shoutRepeater.itemAt(nextIdx);
+-                                        if (nextItem) {
+-                                            var nextInput = nextItem.children[1].children[0];
+-                                            if (nextInput) {
+-                                                nextInput.forceActiveFocus();
+-                                                nextInput.selectAll();
+-                                            }
+-                                        }
+-                                    }
+-
+-                                    onActiveFocusChanged: {
+-                                        if (activeFocus) {
+-                                            isAnyInputEditing = true;
+-                                            Qt.callLater(sInput.selectAll);
+-                                        } else {
+-                                            sInput.saveAction();
+-                                            isAnyInputEditing = false;
+-                                        }
+-                                    }
+-
+-                                    Keys.onPressed: {
+-                                        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
+-                                            sInput.saveAction();
+-                                            var prevIdx = (index - 1 + shoutRepeater.count) % shoutRepeater.count;
+-                                            var prevItem = shoutRepeater.itemAt(prevIdx);
+-                                            if (prevItem) {
+-                                                var prevInput = prevItem.children[1].children[0];
+-                                                if (prevInput) {
+-                                                    prevInput.forceActiveFocus();
+-                                                    prevInput.selectAll();
+-                                                }
+-                                            }
+-                                            event.accepted = true;
+-                                        }
+-                                    }
+-
+-                                    Connections {
+-                                        target: shoutSchemeComboBox
+-                                        function onCurrentIndexChanged() {
+-                                            if (!sInput.activeFocus)
+-                                                sInput.updateText();
+-                                        }
+-                                    }
+-
+-                                    Connections {
+-                                        target: TranslateManager
+-                                        function onCacheUpdated() {
+-                                            if (!sInput.activeFocus)
+-                                                sInput.updateText();
+-                                        }
+-                                    }
+-                                }
+-                            }
+-
+-                            // 翻译进度显示区
+-                            Rectangle {
+-                                width: 60
+-                                height: 32
+-                                color: "transparent"
+-                                anchors.verticalCenter: parent.verticalCenter
+-
+-                                // 定义进度计算逻辑
+-                                readonly property int translatedCount: TranslateManager.getTranslationCount(sInput.text)
+-                                readonly property int totalLangCount: GlobalConfig.targetLanguages.length
+-                                readonly property bool isComplete: translatedCount >= totalLangCount
+-
+-                                Row {
+-                                    anchors.centerIn: parent
+-                                    spacing: 4
+-
+-                                    // 进度文字
+-                                    Text {
+-                                        text: parent.parent.translatedCount + "/" + parent.parent.totalLangCount
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeBody
+-                                        font.bold: parent.parent.isComplete
+-                                        color: parent.parent.isComplete ? ThemeManager.successColor : (parent.parent.translatedCount > 0 ? ThemeManager.accentColor : ThemeManager.textMutedColor)
+-                                    }
+-
+-                                    // 完成时显示一个小勾选图标
+-                                    Text {
+-                                        text: parent.parent.isComplete ? "✓" : "✕"
+-                                        color: parent.parent.isComplete ? ThemeManager.successColor : ThemeManager.errorColor
+-                                        font.bold: true
+-                                        font.pixelSize: 12
+-                                        visible: sInput.text.trim().length > 0
+-                                    }
+-                                }
+-
+-                                // 鼠标悬停显示简单提示
+-                                ToolTip.visible: progressMA.containsMouse
+-                                ToolTip.text: qsTr("已同步翻译至 %1 种语言").arg(translatedCount)
+-
+-                                MouseArea {
+-                                    id: progressMA
+-                                    anchors.fill: parent
+-                                    hoverEnabled: true
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-
+-            // --- 4. 底部操作栏 ---
+-            Row {
+-                id: shoutActionRow
+-                anchors.horizontalCenter: parent.horizontalCenter
+-                spacing: 20
+-
+-                property bool isCurrentDefault: SettingsManager.isDefaultShoutScheme(shoutSchemeComboBox.currentIndex)
+-
+-                function updateDefaultStatus() {
+-                    isCurrentDefault = SettingsManager.isDefaultShoutScheme(shoutSchemeComboBox.currentIndex);
+-                }
+-
+-                Rectangle {
+-                    id: resetShoutBtn
+-                    width: 200
+-                    height: 40
+-                    radius: ThemeManager.borderRadiusSm
+-                    color: parent.isCurrentDefault ? ThemeManager.backgroundDisabledColor : (resetShoutMA.containsPress ? Qt.darker(ThemeManager.accentColor, 1.1) : (resetShoutMA.containsMouse ? Qt.lighter(ThemeManager.accentColor, 1.1) : ThemeManager.accentColor))
+-                    border.color: parent.isCurrentDefault ? ThemeManager.borderMutedColor : Qt.darker(color, 1.05)
+-                    border.width: 1
+-                    opacity: parent.isCurrentDefault ? 0.6 : 1.0
+-
+-                    Text {
+-                        anchors.centerIn: parent
+-                        text: qsTr("重置当前方案")
+-                        color: parent.parent.isCurrentDefault ? ThemeManager.textDisabledColor : ThemeManager.textInvertedColor
+-
+-                        font.family: ThemeManager.fontFamilyMain
+-                        font.pixelSize: ThemeManager.fontSizeBody
+-                        font.bold: !parent.parent.isCurrentDefault
+-                    }
+-
+-                    MouseArea {
+-                        id: resetShoutMA
+-                        anchors.fill: parent
+-                        hoverEnabled: true
+-                        enabled: !parent.parent.isCurrentDefault
+-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+-                        onClicked: {
+-                            MessagePopupComponent.showConfirm(qsTr("确定要将当前方案内容恢复为初始预设吗？"), function () {
+-                                var defaultTemplate = SettingsManager.getShoutDefaultModel();
+-                                for (var i = 0; i < defaultTemplate.length; i++) {
+-                                    SettingsManager.saveChatShout(shoutSchemeComboBox.currentIndex, i, defaultTemplate[i].def);
+-                                }
+-                                refreshInputsTimer.restart();
+-                                shoutActionRow.updateDefaultStatus();
+-                            });
+-                        }
+-                    }
+-                }
+-            }
+-
+-            // --- 5. 翻译功能模块 ---
+-            Row {
+-                width: parent.width
+-                spacing: ThemeManager.spacingMd
+-                SettingLabelComponent {
+-                    id: transLabel
+-                    text: qsTr("翻译功能")
+-                    width: 75
+-                    anchors.top: parent.top
+-                    anchors.topMargin: 2
+-                }
+-
+-                Column {
+-                    width: parent.width - transLabel.width - parent.spacing
+-                    spacing: 12
+-
+-                    // VIP 头部说明
+-                    Row {
+-                        width: parent.width
+-                        spacing: 8
+-
+-                        VipLogoComponent {
+-                            isVip: GlobalConfig.isVip
+-                            detailTip: qsTr("游戏实时翻译是 VIP 会员专属特权。开启后，系统将自动翻译游戏内的实时聊天与快捷喊话，支持全球 25 种语言无缝切换，助您跨越语言壁垒，掌控跨国对战。")
+-                        }
+-
+-                        Text {
+-                            width: parent.width - 40
+-                            text: qsTr("游戏实时翻译设置：")
+-                            color: ThemeManager.textMutedColor
+-                            font.pixelSize: ThemeManager.fontSizeSmall
+-                            font.family: ThemeManager.fontFamilyMain
+-                            wrapMode: Text.WordWrap
+-                            verticalAlignment: Text.AlignVCenter
+-                        }
+-                    }
+-
+-                    // --- 我的语言选择 ---
+-                    Row {
+-                        width: parent.width
+-                        spacing: 10
+-                        opacity: GlobalConfig.isVip ? 1.0 : 0.5
+-
+-                        Text {
+-                            text: qsTr("我的语言：")
+-                            color: ThemeManager.textColor
+-                            font.pixelSize: ThemeManager.fontSizeSmall
+-                            anchors.verticalCenter: parent.verticalCenter
+-                        }
+-
+-                        Item {
+-                            width: 160
+-                            height: 32
+-                            anchors.verticalCenter: parent.verticalCenter
+-
+-                            CustomComboBoxComponent {
+-                                id: myLangCombo
+-                                anchors.fill: parent
+-                                enabled: GlobalConfig.isVip
+-                                textRole: "name"
+-                                model: GlobalConfig.langModes
+-
+-                                currentIndex: {
+-                                    for (var i = 0; i < model.length; i++) {
+-                                        if (model[i].code === chatSettings.translateLanguage)
+-                                            return i;
+-                                    }
+-                                    return 0;
+-                                }
+-
+-                                onActivated: chatSettings.translateLanguage = model[index].code
+-                            }
+-
+-                            VipMaskComponent {
+-                                anchors.fill: parent
+-                                isVip: GlobalConfig.isVip
+-                                visible: !GlobalConfig.isVip
+-                            }
+-                        }
+-
+-                        Text {
+-                            text: qsTr("(接收到的消息将翻译为此语言)")
+-                            color: ThemeManager.textMutedColor
+-                            font.pixelSize: ThemeManager.fontSizeSmall
+-                            anchors.verticalCenter: parent.verticalCenter
+-                        }
+-                    }
+-
+-                    Text {
+-                        text: qsTr("请勾选您希望实时同步翻译的目标语言：")
+-                        color: ThemeManager.textMutedColor
+-                        font.pixelSize: ThemeManager.fontSizeSmall
+-                        font.family: ThemeManager.fontFamilyMain
+-                    }
+-
+-                    // 语言选择网格
+-                    Rectangle {
+-                        width: parent.width
+-                        implicitHeight: langGridColumn.implicitHeight + 20
+-                        color: ThemeManager.secondaryColor
+-                        radius: ThemeManager.borderRadiusSm
+-                        border.color: ThemeManager.borderColor
+-                        opacity: GlobalConfig.isVip ? 1.0 : 0.5
+-
+-                        Column {
+-                            id: langGridColumn
+-                            anchors.fill: parent
+-                            anchors.margins: 12
+-                            spacing: 12
+-
+-                            Item {
+-                                implicitWidth: selectAllCb.implicitWidth
+-                                implicitHeight: selectAllCb.implicitHeight
+-
+-                                CheckBox {
+-                                    id: selectAllCb
+-                                    anchors.fill: parent
+-                                    text: qsTr("全选 / 取消全选 (已选 %1/%2)").arg(chatSettings.translateLanguages.length).arg(GlobalConfig.targetLanguages.length)
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.bold: true
+-                                    enabled: GlobalConfig.isVip
+-                                    checked: chatSettings.translateLanguages.length >= GlobalConfig.targetLanguages.length
+-                                    onClicked: {
+-                                        if (enabled) {
+-                                            chatSettings.translateLanguages = checked ? GlobalConfig.targetLanguages : [];
+-                                        }
+-                                    }
+-                                }
+-
+-                                VipMaskComponent {
+-                                    anchors.fill: parent
+-                                    isVip: GlobalConfig.isVip
+-                                    visible: !GlobalConfig.isVip
+-                                }
+-                            }
+-
+-                            Rectangle {
+-                                width: parent.width
+-                                height: 1
+-                                color: ThemeManager.borderColor
+-                                opacity: 0.5
+-                            }
+-
+-                            GridLayout {
+-                                width: parent.width
+-                                columns: 5
+-                                rowSpacing: 5
+-                                columnSpacing: 0
+-
+-                                Repeater {
+-                                    model: GlobalConfig.langModes
+-
+-                                    delegate: Item {
+-                                        implicitWidth: langCb.implicitWidth
+-                                        implicitHeight: langCb.implicitHeight
+-                                        Layout.fillWidth: true
+-
+-                                        CheckBox {
+-                                            id: langCb
+-                                            anchors.fill: parent
+-                                            text: modelData.name
+-                                            font.pixelSize: ThemeManager.fontSizeSmall
+-                                            font.family: ThemeManager.fontFamilyMain
+-                                            enabled: GlobalConfig.isVip
+-                                            checked: chatSettings.translateLanguages.indexOf(modelData.code) !== -1
+-
+-                                            contentItem: Text {
+-                                                text: langCb.text
+-                                                font: langCb.font
+-                                                color: langCb.checked ? ThemeManager.accentColor : ThemeManager.textColor
+-                                                leftPadding: langCb.indicator.width + langCb.spacing
+-                                                verticalAlignment: Text.AlignVCenter
+-                                                elide: Text.ElideRight
+-                                            }
+-
+-                                            onToggled: {
+-                                                if (enabled) {
+-                                                    var currentList = chatSettings.translateLanguages;
+-                                                    if (checked) {
+-                                                        if (currentList.indexOf(modelData.code) === -1)
+-                                                            currentList.push(modelData.code);
+-                                                    } else {
+-                                                        var idx = currentList.indexOf(modelData.code);
+-                                                        if (idx !== -1)
+-                                                            currentList.splice(idx, 1);
+-                                                    }
+-                                                    chatSettings.translateLanguages = currentList;
+-                                                }
+-                                            }
+-                                        }
+-
+-                                        VipMaskComponent {
+-                                            anchors.fill: parent
+-                                            isVip: GlobalConfig.isVip
+-                                            visible: !GlobalConfig.isVip
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-                    }
+-
+-                    // --- 发送间隔设置 ---
+-                    Column {
+-                        width: parent.width
+-                        spacing: 8
+-                        opacity: GlobalConfig.isVip ? 1.0 : 0.6
+-
+-                        Row {
+-                            width: parent.width
+-                            spacing: 12
+-
+-                            Text {
+-                                text: qsTr("发送间隔：")
+-                                color: ThemeManager.textColor
+-                                font.pixelSize: ThemeManager.fontSizeSmall
+-                                font.bold: true
+-                                anchors.verticalCenter: parent.verticalCenter
+-                            }
+-
+-                            Item {
+-                                width: 220
+-                                height: 32
+-                                anchors.verticalCenter: parent.verticalCenter
+-
+-                                CustomSliderComponent {
+-                                    id: intervalSlider
+-                                    anchors.fill: parent
+-
+-                                    from: 500
+-                                    to: 5000
+-                                    stepSize: 100
+-
+-                                    value: chatSettings.translateSendInterval
+-                                    enabled: GlobalConfig.isVip
+-
+-                                    onMoved: {
+-                                        chatSettings.translateSendInterval = value;
+-                                    }
+-                                }
+-
+-                                VipMaskComponent {
+-                                    anchors.fill: parent
+-                                    isVip: GlobalConfig.isVip
+-                                    visible: !GlobalConfig.isVip
+-                                }
+-                            }
+-
+-                            Text {
+-                                text: (intervalSlider.value / 1000).toFixed(1) + " s"
+-                                color: ThemeManager.accentColor
+-                                font.pixelSize: ThemeManager.fontSizeSmall
+-                                font.bold: true
+-                                anchors.verticalCenter: parent.verticalCenter
+-                            }
+-                        }
+-
+-                        Text {
+-                            width: parent.width
+-                            text: qsTr("提示：设置翻译后依次发送消息的时间间隔，防止发送过快被游戏系统屏蔽。")
+-                            color: ThemeManager.textMutedColor
+-                            font.pixelSize: ThemeManager.fontSizeSmall
+-                            font.italic: true
+-                            wrapMode: Text.WordWrap
+-                        }
+-                    }
+-                }
+-            }
+-
+-            Timer {
+-                id: refreshInputsTimer
+-                interval: 50
+-                onTriggered: {
+-                    if (isAnyInputEditing) {
+-                        console.log("⏳ 用户正在编辑，推迟 UI 物理刷新...");
+-                        return;
+-                    }
+-
+-                    console.log("⏱ QML: 开始执行组件深度刷新...");
+-                    // 1. 刷新方案列表 ComboBox
+-                    var oldIdx = shoutSchemeComboBox.currentIndex;
+-                    var translatedSchemes = SettingsManager.getShoutSchemeList();
+-
+-                    console.log("│   ├─ 当前语言下的方案列表:", JSON.stringify(translatedSchemes));
+-
+-                    // 强制刷新技巧：先赋空值，再赋新值
+-                    shoutSchemeComboBox.model = [];
+-                    shoutSchemeComboBox.model = translatedSchemes;
+-                    shoutSchemeComboBox.currentIndex = oldIdx;
+-
+-                    // 2. 刷新喊话内容 Repeater
+-                    // 同样先赋空，触发 Repeater 销毁旧组件并重新根据 getChatShout 获取值
+-                    shoutRepeater.model = [];
+-                    shoutRepeater.model = SettingsManager.getShoutDefaultModel();
+-
+-                    console.log("│   └─ 组件刷新逻辑执行完毕。");
+-                }
+-            }
+-
+-            // 信号监听
+-            Connections {
+-                target: SettingsManager
+-
+-                function onShoutSchemeChanged() {
+-                    console.log("📋 QML: 检测到方案列表更新信号 (ShoutSchemeChanged)");
+-                    shoutActionRow.updateDefaultStatus();
+-                    refreshInputsTimer.restart();
+-                }
+-            }
+-
+-            Connections {
+-                target: TranslateManager
+-
+-                function onCacheUpdated() {
+-                    console.log("📋 QML: 检测到翻译缓存更新信号 (CacheUpdated)");
+-                    refreshInputsTimer.restart();
+-                }
+-            }
++        SettingsChatTab {
++            width: parent ? parent.width : 0
++            compactMode: settingsComponent.compactMode
++            windowOverlay: settingsComponent.windowOverlay
++            chatSettings: settingsComponent.chatSettings
+         }
+     }
+ 
+diff --git a/components/settings/SettingsChatTab.qml b/components/settings/SettingsChatTab.qml
+new file mode 100644
+index 0000000..d5f8ba5
+--- /dev/null
++++ b/components/settings/SettingsChatTab.qml
+@@ -0,0 +1,949 @@
++import ".."
++import QtQuick 2.15
++import QtQuick.Layouts 1.15
++import QtQuick.Controls 2.15
++import QtGraphicalEffects 1.15
++import War3Launcher.GlobalConfig 1.0
++import War3Launcher.ThemeManager 1.0
++import War3Launcher.SettingsManager 1.0
++import War3Launcher.TranslateManager 1.0
++
++Column {
++    id: root
++    property bool compactMode: false
++    property var windowOverlay: null
++    property var chatSettings: null
++    width: parent.width
++    spacing: ThemeManager.spacingMd
++
++    property bool isAnyInputEditing: false
++
++    Text {
++        text: qsTranslate("SettingsComponent", "聊天设置")
++        color: ThemeManager.textColor
++        font.pixelSize: ThemeManager.fontSizeH2
++        font.family: ThemeManager.fontFamilyMain
++        font.bold: true
++    }
++
++    // --- 1. 标题与全局说明 ---
++    Row {
++        width: parent.width
++        spacing: ThemeManager.spacingMd
++        height: 50
++
++        Row {
++            width: parent.width * 0.40
++            height: parent.height
++            spacing: 5
++            topPadding: (parent.height - childrenRect.height) / 2
++
++            SettingLabelComponent {
++                text: qsTranslate("SettingsComponent", "游戏快速喊话")
++            }
++
++            HelpIconComponent {
++                compactMode: root.compactMode
++                helpText: qsTranslate("SettingsComponent", "快速喊话功能说明：\n\n" + "• [F2 - F8]：直接发送文字给盟友。\n" + "• [Shift] + [F2 - F8]：发送文字给所有人。\n" + "• [数字键] + [F2 - F8]：私聊发送给指定玩家。\n\n" + "• [Tab] + [F1]：在游戏内循环切换不同的喊话方案。\n" + "提示：针对不同场景设置多套方案，让沟通更高效。")
++            }
++        }
++
++        Text {
++            width: parent.width * 0.55
++            height: parent.height
++            text: "💡 " + qsTranslate("SettingsComponent", "游戏内按 Tab + F1 可快速切换方案")
++            color: ThemeManager.textMutedColor
++            font.family: ThemeManager.fontFamilyMain
++            font.pixelSize: ThemeManager.fontSizeSmall
++            verticalAlignment: Text.AlignVCenter
++            elide: Text.ElideRight
++        }
++    }
++
++    // --- 2. 方案包管理区域 ---
++    Row {
++        width: parent.width
++        spacing: ThemeManager.spacingMd
++        height: 50
++
++        SettingLabelComponent {
++            text: qsTranslate("SettingsComponent", "当前方案")
++            width: parent.width * 0.40
++        }
++
++        RowLayout {
++            width: parent.width * 0.55
++            height: parent.height
++            spacing: 10
++
++            // 下拉选择框容器
++            Rectangle {
++                Layout.fillWidth: true
++                height: parent.height
++                radius: ThemeManager.borderRadiusSm
++                color: ThemeManager.tertiaryColor
++                border.color: ThemeManager.borderColor
++                border.width: 1
++
++                ComboBox {
++                    id: shoutSchemeComboBox
++                    anchors.fill: parent
++                    model: chatSettings.schemeNames
++                    currentIndex: chatSettings.currentShoutSchemeIndex
++
++                    onActivated: {
++                        chatSettings.currentShoutSchemeIndex = index;
++                        refreshInputsTimer.restart();
++                        shoutActionRow.updateDefaultStatus();
++                    }
++
++                    Component.onCompleted: {
++                        var names = chatSettings.schemeNames;
++                        if (names && names.length > 0) {
++                            console.log("🔍 正在扫描方案列表翻译状态...");
++                            for (var i = 0; i < names.length; i++) {
++                                var name = names[i];
++                                if (name && !SettingsManager.isDefaultSchemeName(name)) {
++                                    if (TranslateManager.getTranslationCount(name) < 25) {
++                                        console.log("🌐 补全方案名称翻译: " + name);
++                                        TranslateManager.requestAllTranslations(name, SettingsManager.languageCode);
++                                    }
++                                }
++                            }
++                        }
++                    }
++
++                    background: Rectangle {
++                        color: "transparent"
++                        border.width: 0
++                    }
++                    contentItem: Text {
++                        text: shoutSchemeComboBox.currentText
++                        font.pixelSize: ThemeManager.fontSizeBody
++                        font.family: ThemeManager.fontFamilyMain
++                        color: ThemeManager.textColor
++                        verticalAlignment: Text.AlignVCenter
++                        leftPadding: 10
++                    }
++                    indicator: Canvas {
++                        x: shoutSchemeComboBox.width - width - 10
++                        y: shoutSchemeComboBox.height / 2 - height / 2
++                        width: 12
++                        height: 8
++                        contextType: "2d"
++                        onPaint: {
++                            context.reset();
++                            context.moveTo(0, 0);
++                            context.lineTo(width, 0);
++                            context.lineTo(width / 2, height);
++                            context.closePath();
++                            context.fillStyle = ThemeManager.textColor;
++                            context.fill();
++                        }
++                    }
++                    popup: Popup {
++                        id: schemePopup
++                        parent: root.compactMode ? root.windowOverlay : shoutSchemeComboBox
++                        x: {
++                            if (!root.compactMode || !parent)
++                                return 0;
++                            var g = shoutSchemeComboBox.mapToGlobal(0, 0);
++                            return parent.mapFromGlobal(g.x, g.y).x;
++                        }
++                        y: {
++                            if (!root.compactMode || !parent)
++                                return shoutSchemeComboBox.height;
++                            var g = shoutSchemeComboBox.mapToGlobal(0, shoutSchemeComboBox.height);
++                            return parent.mapFromGlobal(g.x, g.y).y;
++                        }
++                        width: shoutSchemeComboBox.width
++                        height: Math.min(schemeListView.contentHeight + 2, 300)
++                        padding: 1
++                        z: 200
++                        contentItem: ListView {
++                            id: schemeListView
++                            clip: true
++                            model: shoutSchemeComboBox.delegateModel
++                            ScrollBar.vertical: CustomScrollBarComponent {}
++                        }
++                        background: Rectangle {
++                            color: ThemeManager.secondaryColor
++                            border.color: ThemeManager.borderColor
++                            border.width: 1
++                            radius: ThemeManager.borderRadiusSm
++                            layer.enabled: root.compactMode
++                            layer.effect: DropShadow {
++                                transparentBorder: true
++                                radius: 8
++                                samples: 17
++                                color: ThemeManager.shadowColor
++                            }
++                        }
++                    }
++
++                    delegate: ItemDelegate {
++                        width: shoutSchemeComboBox.width
++                        height: 40
++                        highlighted: shoutSchemeComboBox.highlightedIndex === index
++                        contentItem: Row {
++                            spacing: 10
++                            leftPadding: 10
++                            rightPadding: 10
++
++                            Text {
++                                text: modelData
++                                color: ThemeManager.textColor
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeBody
++                                verticalAlignment: Text.AlignVCenter
++                                elide: Text.ElideRight
++                                width: parent.width - 50
++                            }
++
++                            Text {
++                                readonly property int pCount: TranslateManager.getTranslationCount(modelData)
++                                readonly property int totalLangCount: GlobalConfig.targetLanguages.length
++                                text: pCount + "/" + totalLangCount
++                                color: pCount >= totalLangCount ? ThemeManager.successColor : ThemeManager.textMutedColor
++                                font.pixelSize: ThemeManager.fontSizeBody
++                                font.bold: pCount >= totalLangCount
++                                verticalAlignment: Text.AlignVCenter
++                                anchors.verticalCenter: parent.verticalCenter
++                            }
++                        }
++                        background: Rectangle {
++                            color: parent.highlighted ? ThemeManager.primaryColor : "transparent"
++                        }
++                    }
++                }
++            }
++
++            Rectangle {
++                Layout.preferredWidth: 70
++                height: parent.height
++                radius: ThemeManager.borderRadiusSm
++                color: ThemeManager.tertiaryColor
++                border.color: ThemeManager.borderColor
++                border.width: 1
++
++                Text {
++                    anchors.centerIn: parent
++                    text: qsTranslate("SettingsComponent", "修改")
++                    color: ThemeManager.textColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.bold: true
++                }
++
++                MouseArea {
++                    id: editMA
++                    anchors.fill: parent
++                    hoverEnabled: true
++                    cursorShape: Qt.PointingHandCursor
++                    onClicked: {
++                        var currentName = shoutSchemeComboBox.currentText;
++                        MessagePopupComponent.showInput(qsTranslate("SettingsComponent", "修改方案名称"), qsTranslate("SettingsComponent", "请输入新的方案名称..."), function (newName) {
++                            if (newName.trim() !== "" && newName !== currentName) {
++                                SettingsManager.renameShoutScheme(shoutSchemeComboBox.currentIndex, newName.trim());
++
++                                var schemeNames = SettingsManager.getShoutSchemeList();
++                                chatSettings.schemeNames = schemeNames;
++                                shoutSchemeComboBox.model = schemeNames;
++                            }
++                        }, currentName);
++                    }
++                }
++            }
++
++            // 新建按钮
++            Rectangle {
++                Layout.preferredWidth: 70
++                height: parent.height
++                radius: ThemeManager.borderRadiusSm
++                color: addMA.containsPress ? Qt.darker(ThemeManager.accentColor, 1.1) : (addMA.containsMouse ? Qt.lighter(ThemeManager.accentColor, 1.05) : ThemeManager.accentColor)
++
++                Text {
++                    anchors.centerIn: parent
++                    text: qsTranslate("SettingsComponent", "新建")
++                    color: ThemeManager.textInvertedColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.bold: true
++                }
++
++                MouseArea {
++                    id: addMA
++                    anchors.fill: parent
++                    hoverEnabled: true
++                    cursorShape: Qt.PointingHandCursor
++                    onClicked: MessagePopupComponent.showInput(qsTranslate("SettingsComponent", "新建喊话方案"), qsTranslate("SettingsComponent", "请输入方案名称..."), function (name) {
++                        if (name.trim() !== "") {
++                            SettingsManager.addShoutScheme(name);
++                            var schemeNames = SettingsManager.getShoutSchemeList();
++                            chatSettings.schemeNames = schemeNames;
++                            shoutSchemeComboBox.model = schemeNames;
++                            shoutSchemeComboBox.currentIndex = shoutSchemeComboBox.model.length - 1;
++                            refreshInputsTimer.restart();
++                            shoutActionRow.updateDefaultStatus();
++                        }
++                    })
++                }
++            }
++
++            // 删除按钮
++            Rectangle {
++                Layout.preferredWidth: 70
++                height: parent.height
++                radius: ThemeManager.borderRadiusSm
++                color: ThemeManager.tertiaryColor
++                border.color: ThemeManager.errorColor
++                border.width: 1
++                visible: shoutSchemeComboBox.currentIndex !== 0
++
++                Text {
++                    anchors.centerIn: parent
++                    text: qsTranslate("SettingsComponent", "删除")
++                    color: ThemeManager.errorColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.bold: true
++                }
++
++                MouseArea {
++                    id: delMA
++                    anchors.fill: parent
++                    hoverEnabled: true
++                    cursorShape: Qt.PointingHandCursor
++                    onClicked: {
++                        MessagePopupComponent.showConfirm(qsTranslate("SettingsComponent", "确定要删除当前方案吗？"), function () {
++                            SettingsManager.deleteShoutScheme(shoutSchemeComboBox.currentIndex);
++                            shoutSchemeComboBox.model = SettingsManager.getShoutSchemeList();
++                            shoutSchemeComboBox.currentIndex = 0;
++                            refreshInputsTimer.restart();
++                            shoutActionRow.updateDefaultStatus();
++                        });
++                    }
++                }
++            }
++        }
++    }
++
++    Row {
++        width: parent.width
++        spacing: ThemeManager.spacingMd
++        height: 50
++
++        SettingLabelComponent {
++            text: qsTranslate("SettingsComponent", "扩展功能")
++            width: parent.width * 0.40
++        }
++
++        RowLayout {
++            width: parent.width * 0.55
++            height: parent.height
++            spacing: 10
++
++            Item {
++                Layout.fillWidth: true
++                Layout.preferredHeight: 36
++
++                VipLimitedSwitchComponent {
++                    id: shoutEffectSwitch
++                    anchors.fill: parent
++                    labelText: qsTranslate("SettingsComponent", "高级喊话特效")
++                    isVip: GlobalConfig.isVip
++                    checked: chatSettings.advancedShoutEffectsEnabled || false
++                    detailTip: qsTranslate("SettingsComponent", "开启后，您的喊话将在游戏内显示特殊的色彩或动态边框特效。")
++                    enabled: GlobalConfig.isVip
++
++                    onToggled: function (newValue) {
++                        if (enabled) {
++                            chatSettings.advancedShoutEffectsEnabled = newValue;
++                        }
++                    }
++                }
++
++                VipMaskComponent {
++                    anchors.fill: parent
++                    isVip: GlobalConfig.isVip
++                    visible: !GlobalConfig.isVip
++                }
++            }
++
++            VipLogoComponent {
++                isVip: GlobalConfig.isVip
++                detailTip: qsTranslate("SettingsComponent", "高级喊话特效是 VIP 会员专属特权，可增强沟通辨识度。")
++            }
++        }
++    }
++
++    // --- 3. 喊话内容编辑列表 ---
++    Rectangle {
++        width: parent.width
++        height: shoutRepeater.count * 48 + 24
++        radius: ThemeManager.borderRadiusSm
++        color: ThemeManager.secondaryColor
++        border.color: ThemeManager.borderColor
++        border.width: 1
++
++        Column {
++            anchors.fill: parent
++            anchors.margins: 12
++            spacing: 8
++
++            Repeater {
++                id: shoutRepeater
++                model: SettingsManager.getShoutDefaultModel()
++
++                delegate: Row {
++                    id: shoutRow
++                    width: parent.width
++                    height: 40
++                    spacing: 15
++
++                    // 按键标签
++                    Rectangle {
++                        width: 60
++                        height: 32
++                        radius: 4
++                        color: ThemeManager.tertiaryColor
++                        border.color: ThemeManager.borderColor
++                        border.width: 1
++                        anchors.verticalCenter: parent.verticalCenter
++                        Text {
++                            anchors.centerIn: parent
++                            text: modelData.key
++                            color: ThemeManager.textColor
++                            font.family: ThemeManager.fontFamilyMain
++                            font.bold: true
++                        }
++                    }
++
++                    // 输入框容器
++                    Rectangle {
++                        width: parent.width - 60 - 60 - 45
++                        height: 32
++                        radius: ThemeManager.borderRadiusSm
++                        color: ThemeManager.tertiaryColor
++                        border.color: sInput.activeFocus ? ThemeManager.accentColor : ThemeManager.borderColor
++                        anchors.verticalCenter: parent.verticalCenter
++
++                        TextInput {
++                            id: sInput
++                            anchors.fill: parent
++                            anchors.leftMargin: 12
++                            anchors.rightMargin: 12
++                            verticalAlignment: Text.AlignVCenter
++                            color: ThemeManager.textColor
++                            font.family: ThemeManager.fontFamilyMain
++                            selectByMouse: true
++
++                            property string lastSavedText: ""
++
++                            function triggerOnDemandTranslate() {
++                                var txt = sInput.text.trim();
++                                if (txt.length > 0 && TranslateManager.getTranslationCount(txt) < 25) {
++                                    console.log("🌐 按需翻译触发: " + txt);
++                                    TranslateManager.requestAllTranslations(txt, SettingsManager.languageCode);
++                                }
++                            }
++
++                            function updateText() {
++                                var val = SettingsManager.getChatShout(shoutSchemeComboBox.currentIndex, index);
++                                sInput.text = val || modelData.def;
++                                lastSavedText = sInput.text;
++                                Qt.callLater(triggerOnDemandTranslate);
++                            }
++
++                            function saveAction() {
++                                var currentText = sInput.text.trim();
++                                if (currentText === lastSavedText)
++                                    return;
++                                if (lastSavedText !== "" && !SettingsManager.isDefaultShoutContent(lastSavedText)) {
++                                    console.log("🚫 取消旧内容的翻译任务: " + lastSavedText);
++                                    TranslateManager.cancelTasksForText(lastSavedText);
++                                }
++                                console.log("💾 保存索引 " + index + " 的喊话内容: " + sInput.text);
++                                SettingsManager.saveChatShout(shoutSchemeComboBox.currentIndex, index, sInput.text);
++                                shoutActionRow.updateDefaultStatus();
++                                lastSavedText = sInput.text;
++                            }
++
++                            Component.onCompleted: sInput.updateText()
++
++                            onAccepted: {
++                                sInput.saveAction();
++                                var nextIdx = (index + 1) % shoutRepeater.count;
++                                var nextItem = shoutRepeater.itemAt(nextIdx);
++                                if (nextItem) {
++                                    var nextInput = nextItem.children[1].children[0];
++                                    if (nextInput) {
++                                        nextInput.forceActiveFocus();
++                                        nextInput.selectAll();
++                                    }
++                                }
++                            }
++
++                            onActiveFocusChanged: {
++                                if (activeFocus) {
++                                    isAnyInputEditing = true;
++                                    Qt.callLater(sInput.selectAll);
++                                } else {
++                                    sInput.saveAction();
++                                    isAnyInputEditing = false;
++                                }
++                            }
++
++                            Keys.onPressed: {
++                                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ShiftModifier)) {
++                                    sInput.saveAction();
++                                    var prevIdx = (index - 1 + shoutRepeater.count) % shoutRepeater.count;
++                                    var prevItem = shoutRepeater.itemAt(prevIdx);
++                                    if (prevItem) {
++                                        var prevInput = prevItem.children[1].children[0];
++                                        if (prevInput) {
++                                            prevInput.forceActiveFocus();
++                                            prevInput.selectAll();
++                                        }
++                                    }
++                                    event.accepted = true;
++                                }
++                            }
++
++                            Connections {
++                                target: shoutSchemeComboBox
++                                function onCurrentIndexChanged() {
++                                    if (!sInput.activeFocus)
++                                        sInput.updateText();
++                                }
++                            }
++
++                            Connections {
++                                target: TranslateManager
++                                function onCacheUpdated() {
++                                    if (!sInput.activeFocus)
++                                        sInput.updateText();
++                                }
++                            }
++                        }
++                    }
++
++                    // 翻译进度显示区
++                    Rectangle {
++                        width: 60
++                        height: 32
++                        color: "transparent"
++                        anchors.verticalCenter: parent.verticalCenter
++
++                        // 定义进度计算逻辑
++                        readonly property int translatedCount: TranslateManager.getTranslationCount(sInput.text)
++                        readonly property int totalLangCount: GlobalConfig.targetLanguages.length
++                        readonly property bool isComplete: translatedCount >= totalLangCount
++
++                        Row {
++                            anchors.centerIn: parent
++                            spacing: 4
++
++                            // 进度文字
++                            Text {
++                                text: parent.parent.translatedCount + "/" + parent.parent.totalLangCount
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeBody
++                                font.bold: parent.parent.isComplete
++                                color: parent.parent.isComplete ? ThemeManager.successColor : (parent.parent.translatedCount > 0 ? ThemeManager.accentColor : ThemeManager.textMutedColor)
++                            }
++
++                            // 完成时显示一个小勾选图标
++                            Text {
++                                text: parent.parent.isComplete ? "✓" : "✕"
++                                color: parent.parent.isComplete ? ThemeManager.successColor : ThemeManager.errorColor
++                                font.bold: true
++                                font.pixelSize: 12
++                                visible: sInput.text.trim().length > 0
++                            }
++                        }
++
++                        // 鼠标悬停显示简单提示
++                        ToolTip.visible: progressMA.containsMouse
++                        ToolTip.text: qsTranslate("SettingsComponent", "已同步翻译至 %1 种语言").arg(translatedCount)
++
++                        MouseArea {
++                            id: progressMA
++                            anchors.fill: parent
++                            hoverEnabled: true
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    // --- 4. 底部操作栏 ---
++    Row {
++        id: shoutActionRow
++        anchors.horizontalCenter: parent.horizontalCenter
++        spacing: 20
++
++        property bool isCurrentDefault: SettingsManager.isDefaultShoutScheme(shoutSchemeComboBox.currentIndex)
++
++        function updateDefaultStatus() {
++            isCurrentDefault = SettingsManager.isDefaultShoutScheme(shoutSchemeComboBox.currentIndex);
++        }
++
++        Rectangle {
++            id: resetShoutBtn
++            width: 200
++            height: 40
++            radius: ThemeManager.borderRadiusSm
++            color: parent.isCurrentDefault ? ThemeManager.backgroundDisabledColor : (resetShoutMA.containsPress ? Qt.darker(ThemeManager.accentColor, 1.1) : (resetShoutMA.containsMouse ? Qt.lighter(ThemeManager.accentColor, 1.1) : ThemeManager.accentColor))
++            border.color: parent.isCurrentDefault ? ThemeManager.borderMutedColor : Qt.darker(color, 1.05)
++            border.width: 1
++            opacity: parent.isCurrentDefault ? 0.6 : 1.0
++
++            Text {
++                anchors.centerIn: parent
++                text: qsTranslate("SettingsComponent", "重置当前方案")
++                color: parent.parent.isCurrentDefault ? ThemeManager.textDisabledColor : ThemeManager.textInvertedColor
++
++                font.family: ThemeManager.fontFamilyMain
++                font.pixelSize: ThemeManager.fontSizeBody
++                font.bold: !parent.parent.isCurrentDefault
++            }
++
++            MouseArea {
++                id: resetShoutMA
++                anchors.fill: parent
++                hoverEnabled: true
++                enabled: !parent.parent.isCurrentDefault
++                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
++                onClicked: {
++                    MessagePopupComponent.showConfirm(qsTranslate("SettingsComponent", "确定要将当前方案内容恢复为初始预设吗？"), function () {
++                        var defaultTemplate = SettingsManager.getShoutDefaultModel();
++                        for (var i = 0; i < defaultTemplate.length; i++) {
++                            SettingsManager.saveChatShout(shoutSchemeComboBox.currentIndex, i, defaultTemplate[i].def);
++                        }
++                        refreshInputsTimer.restart();
++                        shoutActionRow.updateDefaultStatus();
++                    });
++                }
++            }
++        }
++    }
++
++    // --- 5. 翻译功能模块 ---
++    Row {
++        width: parent.width
++        spacing: ThemeManager.spacingMd
++        SettingLabelComponent {
++            id: transLabel
++            text: qsTranslate("SettingsComponent", "翻译功能")
++            width: 75
++            anchors.top: parent.top
++            anchors.topMargin: 2
++        }
++
++        Column {
++            width: parent.width - transLabel.width - parent.spacing
++            spacing: 12
++
++            // VIP 头部说明
++            Row {
++                width: parent.width
++                spacing: 8
++
++                VipLogoComponent {
++                    isVip: GlobalConfig.isVip
++                    detailTip: qsTranslate("SettingsComponent", "游戏实时翻译是 VIP 会员专属特权。开启后，系统将自动翻译游戏内的实时聊天与快捷喊话，支持全球 25 种语言无缝切换，助您跨越语言壁垒，掌控跨国对战。")
++                }
++
++                Text {
++                    width: parent.width - 40
++                    text: qsTranslate("SettingsComponent", "游戏实时翻译设置：")
++                    color: ThemeManager.textMutedColor
++                    font.pixelSize: ThemeManager.fontSizeSmall
++                    font.family: ThemeManager.fontFamilyMain
++                    wrapMode: Text.WordWrap
++                    verticalAlignment: Text.AlignVCenter
++                }
++            }
++
++            // --- 我的语言选择 ---
++            Row {
++                width: parent.width
++                spacing: 10
++                opacity: GlobalConfig.isVip ? 1.0 : 0.5
++
++                Text {
++                    text: qsTranslate("SettingsComponent", "我的语言：")
++                    color: ThemeManager.textColor
++                    font.pixelSize: ThemeManager.fontSizeSmall
++                    anchors.verticalCenter: parent.verticalCenter
++                }
++
++                Item {
++                    width: 160
++                    height: 32
++                    anchors.verticalCenter: parent.verticalCenter
++
++                    CustomComboBoxComponent {
++                        id: myLangCombo
++                        anchors.fill: parent
++                        enabled: GlobalConfig.isVip
++                        textRole: "name"
++                        model: GlobalConfig.langModes
++
++                        currentIndex: {
++                            for (var i = 0; i < model.length; i++) {
++                                if (model[i].code === chatSettings.translateLanguage)
++                                    return i;
++                            }
++                            return 0;
++                        }
++
++                        onActivated: chatSettings.translateLanguage = model[index].code
++                    }
++
++                    VipMaskComponent {
++                        anchors.fill: parent
++                        isVip: GlobalConfig.isVip
++                        visible: !GlobalConfig.isVip
++                    }
++                }
++
++                Text {
++                    text: qsTranslate("SettingsComponent", "(接收到的消息将翻译为此语言)")
++                    color: ThemeManager.textMutedColor
++                    font.pixelSize: ThemeManager.fontSizeSmall
++                    anchors.verticalCenter: parent.verticalCenter
++                }
++            }
++
++            Text {
++                text: qsTranslate("SettingsComponent", "请勾选您希望实时同步翻译的目标语言：")
++                color: ThemeManager.textMutedColor
++                font.pixelSize: ThemeManager.fontSizeSmall
++                font.family: ThemeManager.fontFamilyMain
++            }
++
++            // 语言选择网格
++            Rectangle {
++                width: parent.width
++                implicitHeight: langGridColumn.implicitHeight + 20
++                color: ThemeManager.secondaryColor
++                radius: ThemeManager.borderRadiusSm
++                border.color: ThemeManager.borderColor
++                opacity: GlobalConfig.isVip ? 1.0 : 0.5
++
++                Column {
++                    id: langGridColumn
++                    anchors.fill: parent
++                    anchors.margins: 12
++                    spacing: 12
++
++                    Item {
++                        implicitWidth: selectAllCb.implicitWidth
++                        implicitHeight: selectAllCb.implicitHeight
++
++                        CheckBox {
++                            id: selectAllCb
++                            anchors.fill: parent
++                            text: qsTranslate("SettingsComponent", "全选 / 取消全选 (已选 %1/%2)").arg(chatSettings.translateLanguages.length).arg(GlobalConfig.targetLanguages.length)
++                            font.pixelSize: ThemeManager.fontSizeSmall
++                            font.family: ThemeManager.fontFamilyMain
++                            font.bold: true
++                            enabled: GlobalConfig.isVip
++                            checked: chatSettings.translateLanguages.length >= GlobalConfig.targetLanguages.length
++                            onClicked: {
++                                if (enabled) {
++                                    chatSettings.translateLanguages = checked ? GlobalConfig.targetLanguages : [];
++                                }
++                            }
++                        }
++
++                        VipMaskComponent {
++                            anchors.fill: parent
++                            isVip: GlobalConfig.isVip
++                            visible: !GlobalConfig.isVip
++                        }
++                    }
++
++                    Rectangle {
++                        width: parent.width
++                        height: 1
++                        color: ThemeManager.borderColor
++                        opacity: 0.5
++                    }
++
++                    GridLayout {
++                        width: parent.width
++                        columns: 5
++                        rowSpacing: 5
++                        columnSpacing: 0
++
++                        Repeater {
++                            model: GlobalConfig.langModes
++
++                            delegate: Item {
++                                implicitWidth: langCb.implicitWidth
++                                implicitHeight: langCb.implicitHeight
++                                Layout.fillWidth: true
++
++                                CheckBox {
++                                    id: langCb
++                                    anchors.fill: parent
++                                    text: modelData.name
++                                    font.pixelSize: ThemeManager.fontSizeSmall
++                                    font.family: ThemeManager.fontFamilyMain
++                                    enabled: GlobalConfig.isVip
++                                    checked: chatSettings.translateLanguages.indexOf(modelData.code) !== -1
++
++                                    contentItem: Text {
++                                        text: langCb.text
++                                        font: langCb.font
++                                        color: langCb.checked ? ThemeManager.accentColor : ThemeManager.textColor
++                                        leftPadding: langCb.indicator.width + langCb.spacing
++                                        verticalAlignment: Text.AlignVCenter
++                                        elide: Text.ElideRight
++                                    }
++
++                                    onToggled: {
++                                        if (enabled) {
++                                            var currentList = chatSettings.translateLanguages;
++                                            if (checked) {
++                                                if (currentList.indexOf(modelData.code) === -1)
++                                                    currentList.push(modelData.code);
++                                            } else {
++                                                var idx = currentList.indexOf(modelData.code);
++                                                if (idx !== -1)
++                                                    currentList.splice(idx, 1);
++                                            }
++                                            chatSettings.translateLanguages = currentList;
++                                        }
++                                    }
++                                }
++
++                                VipMaskComponent {
++                                    anchors.fill: parent
++                                    isVip: GlobalConfig.isVip
++                                    visible: !GlobalConfig.isVip
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++
++            // --- 发送间隔设置 ---
++            Column {
++                width: parent.width
++                spacing: 8
++                opacity: GlobalConfig.isVip ? 1.0 : 0.6
++
++                Row {
++                    width: parent.width
++                    spacing: 12
++
++                    Text {
++                        text: qsTranslate("SettingsComponent", "发送间隔：")
++                        color: ThemeManager.textColor
++                        font.pixelSize: ThemeManager.fontSizeSmall
++                        font.bold: true
++                        anchors.verticalCenter: parent.verticalCenter
++                    }
++
++                    Item {
++                        width: 220
++                        height: 32
++                        anchors.verticalCenter: parent.verticalCenter
++
++                        CustomSliderComponent {
++                            id: intervalSlider
++                            anchors.fill: parent
++
++                            from: 500
++                            to: 5000
++                            stepSize: 100
++
++                            value: chatSettings.translateSendInterval
++                            enabled: GlobalConfig.isVip
++
++                            onMoved: {
++                                chatSettings.translateSendInterval = value;
++                            }
++                        }
++
++                        VipMaskComponent {
++                            anchors.fill: parent
++                            isVip: GlobalConfig.isVip
++                            visible: !GlobalConfig.isVip
++                        }
++                    }
++
++                    Text {
++                        text: (intervalSlider.value / 1000).toFixed(1) + " s"
++                        color: ThemeManager.accentColor
++                        font.pixelSize: ThemeManager.fontSizeSmall
++                        font.bold: true
++                        anchors.verticalCenter: parent.verticalCenter
++                    }
++                }
++
++                Text {
++                    width: parent.width
++                    text: qsTranslate("SettingsComponent", "提示：设置翻译后依次发送消息的时间间隔，防止发送过快被游戏系统屏蔽。")
++                    color: ThemeManager.textMutedColor
++                    font.pixelSize: ThemeManager.fontSizeSmall
++                    font.italic: true
++                    wrapMode: Text.WordWrap
++                }
++            }
++        }
++    }
++
++    Timer {
++        id: refreshInputsTimer
++        interval: 50
++        onTriggered: {
++            if (isAnyInputEditing) {
++                console.log("⏳ 用户正在编辑，推迟 UI 物理刷新...");
++                return;
++            }
++
++            console.log("⏱ QML: 开始执行组件深度刷新...");
++            // 1. 刷新方案列表 ComboBox
++            var oldIdx = shoutSchemeComboBox.currentIndex;
++            var translatedSchemes = SettingsManager.getShoutSchemeList();
++
++            console.log("│   ├─ 当前语言下的方案列表:", JSON.stringify(translatedSchemes));
++
++            // 强制刷新技巧：先赋空值，再赋新值
++            shoutSchemeComboBox.model = [];
++            shoutSchemeComboBox.model = translatedSchemes;
++            shoutSchemeComboBox.currentIndex = oldIdx;
++
++            // 2. 刷新喊话内容 Repeater
++            // 同样先赋空，触发 Repeater 销毁旧组件并重新根据 getChatShout 获取值
++            shoutRepeater.model = [];
++            shoutRepeater.model = SettingsManager.getShoutDefaultModel();
++
++            console.log("│   └─ 组件刷新逻辑执行完毕。");
++        }
++    }
++
++    // 信号监听
++    Connections {
++        target: SettingsManager
++
++        function onShoutSchemeChanged() {
++            console.log("📋 QML: 检测到方案列表更新信号 (ShoutSchemeChanged)");
++            shoutActionRow.updateDefaultStatus();
++            refreshInputsTimer.restart();
++        }
++    }
++
++    Connections {
++        target: TranslateManager
++
++        function onCacheUpdated() {
++            console.log("📋 QML: 检测到翻译缓存更新信号 (CacheUpdated)");
++            refreshInputsTimer.restart();
++        }
++    }
++}
+diff --git a/qml.qrc b/qml.qrc
+index f684880..b8c8041 100644
+--- a/qml.qrc
++++ b/qml.qrc
+@@ -19,6 +19,7 @@
+         <file>components/settings/SettingsPathTab.qml</file>
+         <file>components/settings/SettingsAboutTab.qml</file>
+         <file>components/settings/SettingsAdvancedTab.qml</file>
++        <file>components/settings/SettingsChatTab.qml</file>
+         <file>components/ShoppingBagComponent.qml</file>
+         <file>components/ShopComponent.qml</file>
+         <file>utils/QrCode.js</file>

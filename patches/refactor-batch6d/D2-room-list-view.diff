@@ -1,0 +1,1323 @@
+diff --git a/components/RoomComponent.qml b/components/RoomComponent.qml
+index 3580476..466b300 100644
+--- a/components/RoomComponent.qml
++++ b/components/RoomComponent.qml
+@@ -375,8 +375,8 @@ Item {
+             roomComponent.chatCooldownSeconds--;
+             if (roomComponent.chatCooldownSeconds <= 0) {
+                 chatCooldownTimer.stop();
+-                if (bottomActionBarContainer.chatCommandInput.visible && bottomActionBarContainer.chatCommandInput.enabled) {
+-                    bottomActionBarContainer.chatCommandInput.forceActiveFocus();
++                if (roomListView.chatCommandInput.visible && roomListView.chatCommandInput.enabled) {
++                    roomListView.chatCommandInput.forceActiveFocus();
+                 }
+             }
+         }
+@@ -1008,7 +1008,7 @@ Item {
+ 
+     function internalJoinRoom() {
+         roomComponent.browseRoomList = false;
+-        if (listView.currentIndex === -1) {
++        if (roomListView.listView.currentIndex === -1) {
+             MessagePopupComponent.show(qsTr("请先选择一个房间"), MessageType.Warning, true);
+             return;
+         }
+@@ -1021,7 +1021,7 @@ Item {
+         }
+ 
+         // 2. 基础信息同步
+-        var roomData = roomModel.get(listView.currentIndex);
++        var roomData = roomModel.get(roomListView.listView.currentIndex);
+         if (!roomData)
+             return;
+         if (RoomManager.isRoomInCooldown(roomData.name)) {
+@@ -1106,7 +1106,7 @@ Item {
+         console.log("│   ├─ 🏠 房名: " + currentName);
+         console.log("│   ├─ 👑 房主: " + currentHost);
+         console.log("│   ├─ 🔐 密码: " + (needsPassword ? "有" : "无"));
+-        console.log("│   └─ 🔢 索引: " + listView.currentIndex);
++        console.log("│   └─ 🔢 索引: " + roomListView.listView.currentIndex);
+ 
+         mainWindow.globalCancelMatching();
+ 
+@@ -1224,7 +1224,7 @@ Item {
+             for (var i = 0; i < roomModel.count; i++) {
+                 var roomData = roomModel.get(i);
+                 if (roomData.id === pending.id && roomData.name === pending.name && roomData.host === pending.host && roomData.ip === pending.ip && roomData.port === pending.port) {
+-                    listView.currentIndex = i;
++                    roomListView.listView.currentIndex = i;
+                     roomComponent.selectedRoomId = roomData.id;
+                     roomServerSwitchReadyId = roomData.id;
+                     RoomManager.selectedMap = getRealFileName(roomData.map);
+@@ -1570,8 +1570,8 @@ Item {
+         ChatManager.sendMessage(txt, qsTr("我"));
+         NetworkManager.handleChatCommand(txt, GlobalConfig.userName, sourceDesc);
+ 
+-        if (typeof bottomActionBarContainer.chatCommandInput !== "undefined")
+-            bottomActionBarContainer.chatCommandInput.text = "";
++        if (typeof roomListView.chatCommandInput !== "undefined")
++            roomListView.chatCommandInput.text = "";
+         return true;
+     }
+ 
+@@ -1601,9 +1601,9 @@ Item {
+         var ok = false;
+         if (low.startsWith("/host")) {
+             // 模拟在大厅聊天框输入 /host
+-            if (typeof bottomActionBarContainer.chatCommandInput !== "undefined") {
+-                bottomActionBarContainer.chatCommandInput.text = txt;
+-                bottomActionBarContainer.chatCommandInput.forceActiveFocus();
++            if (typeof roomListView.chatCommandInput !== "undefined") {
++                roomListView.chatCommandInput.text = txt;
++                roomListView.chatCommandInput.forceActiveFocus();
+             }
+             ok = submitLobbyChatCommand(txt, "AiControl Simulated Lobby Chat");
+         } else if (low === "/start" || low.startsWith("/start ")) {
+@@ -1905,7 +1905,7 @@ Item {
+             if (newList === undefined || newList === null || newList.length === 0) {
+                 roomModel.clear();
+                 roomComponent.selectedRoomId = -1;
+-                listView.currentIndex = -1;
++                roomListView.listView.currentIndex = -1;
+                 roomComponent.recordRoomPerformance("空房间列表刷新", ["刷新前房间数量：" + oldCountAtStart, "处理耗时：" + (Date.now() - perfStartedAt) + " 毫秒"]);
+                 return;
+             }
+@@ -1968,10 +1968,10 @@ Item {
+             if (targetId !== -1) {
+                 if (targetId in oldListMap) {
+                     var selectedIndex = oldListMap[targetId];
+-                    listView.currentIndex = selectedIndex;
++                    roomListView.listView.currentIndex = selectedIndex;
+                 } else {
+                     roomComponent.selectedRoomId = -1;
+-                    listView.currentIndex = -1;
++                    roomListView.listView.currentIndex = -1;
+                 }
+             }
+             var updateDurationMs = Date.now() - phaseStartedAt;
+@@ -2837,8 +2837,8 @@ Item {
+ 
+         function onPrepareUiRequested() {
+             // 房间页已加载时，确认 Tab 焦点并回告准备完成
+-            if (typeof bottomActionBarContainer.chatCommandInput !== "undefined" && bottomActionBarContainer.chatCommandInput.visible) {
+-                bottomActionBarContainer.chatCommandInput.forceActiveFocus();
++            if (typeof roomListView.chatCommandInput !== "undefined" && roomListView.chatCommandInput.visible) {
++                roomListView.chatCommandInput.forceActiveFocus();
+             }
+             Qt.callLater(function () {
+                 if (AiControlManager.running)
+@@ -3008,592 +3008,10 @@ Item {
+             // ------------------------------------------
+             // A. 房间列表视图
+             // ------------------------------------------
+-            Item {
++            RoomListView {
+                 id: roomListView
+-                anchors.fill: parent
+-                visible: opacity > 0
+-                opacity: !roomComponent.anyModalOpen && (roomComponent.browseRoomList || (!RoomManager.isInRoom && !RoomManager.isInGame && !RoomManager.isCreating && !RoomManager.isLaunching && !RoomManager.isReplacingSlot)) ? 1 : 0
+-                scale: !roomComponent.anyModalOpen && (roomComponent.browseRoomList || (!RoomManager.isInRoom && !RoomManager.isInGame && !RoomManager.isCreating && !RoomManager.isLaunching && !RoomManager.isReplacingSlot)) ? 1 : 0.95
+-                onVisibleChanged: {
+-                    if (visible) {
+-                        Qt.callLater(function () {
+-                            if (bottomActionBarContainer.chatCommandInput.enabled) {
+-                                bottomActionBarContainer.chatCommandInput.forceActiveFocus();
+-                            }
+-                        });
+-                        console.log("🎮 进入房间列表，焦点已锁定至 roomListView");
+-                    }
+-                }
+-
+-                Behavior on opacity {
+-                    NumberAnimation {
+-                        duration: 200
+-                    }
+-                }
+-                Behavior on scale {
+-                    NumberAnimation {
+-                        duration: 200
+-                    }
+-                }
+-
+-                Rectangle {
+-                    id: roomListOuterBackground
+-                    anchors.fill: parent
+-                    radius: 0
+-                    color: ThemeManager.cardBackgroundColor
+-                    border.color: ThemeManager.glassBorderHighlight
+-                    border.width: 1
+-                    z: -1
+-                }
+-
+-                Rectangle {
+-                    id: listContainer
+-                    anchors {
+-                        top: parent.top
+-                        left: parent.left
+-                        right: parent.right
+-                        bottom: bottomActionBarContainer.top
+-                    }
+-                    color: "transparent"
+-                    border.width: 0
+-
+-                    // 顶部标题栏 + 过滤选项卡容器
+-                    Item {
+-                        id: listTopBar
+-                        height: 40
+-                        anchors {
+-                            top: parent.top
+-                            topMargin: 12
+-                            left: parent.left
+-                            right: parent.right
+-                            leftMargin: 15
+-                            rightMargin: 15
+-                        }
+-
+-                        // 1. 标题
+-                        ScrollingLabelComponent {
+-                            id: listTitleLabel
+-                            text: qsTr("游戏房间列表")
+-                            width: 160
+-                            height: parent.height
+-                            anchors {
+-                                left: parent.left
+-                                verticalCenter: parent.verticalCenter
+-                            }
+-                            horizontalAlignment: Text.AlignLeft
+-                            verticalAlignment: Text.AlignVCenter
+-                            color: ThemeManager.accentSecondaryColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.pixelSize: ThemeManager.fontSizeH3
+-                            font.bold: true
+-                        }
+-
+-                        // 2. 右侧：胶囊分段选项卡 (Segmented Tab Bar)
+-                        Rectangle {
+-                            id: filterTabContainer
+-                            anchors.right: parent.right
+-                            anchors.verticalCenter: parent.verticalCenter
+-                            height: 32
+-                            width: 216
+-                            radius: 6
+-                            color: ThemeManager.tertiaryColor
+-                            border.color: ThemeManager.borderColor
+-                            border.width: 1
+-
+-                            Row {
+-                                anchors.fill: parent
+-                                anchors.margins: 2
+-                                spacing: 2
+-
+-                                Repeater {
+-                                    model: [
+-                                        {
+-                                            "name": qsTr("等待中"),
+-                                            "filter": ClientManager.WaitingOnly
+-                                        },
+-                                        {
+-                                            "name": qsTr("游戏中"),
+-                                            "filter": ClientManager.StartedOnly
+-                                        },
+-                                        {
+-                                            "name": qsTr("全部"),
+-                                            "filter": ClientManager.All
+-                                        }
+-                                    ]
+-
+-                                    Rectangle {
+-                                        id: tabItem
+-                                        width: (filterTabContainer.width - 4 - 4) / 3
+-                                        height: parent.height
+-                                        radius: 4
+-
+-                                        // 比对枚举值
+-                                        readonly property bool isSelected: roomComponent.currentRoomFilter === modelData.filter
+-                                        color: isSelected ? ThemeManager.accentColor : (tabMouseArea.containsMouse ? ThemeManager.backgroundHoverColor : "transparent")
+-
+-                                        Behavior on color {
+-                                            ColorAnimation {
+-                                                duration: 150
+-                                            }
+-                                        }
+-
+-                                        Text {
+-                                            anchors.centerIn: parent
+-                                            text: modelData.name
+-                                            font.family: ThemeManager.fontFamilyMain
+-                                            font.pixelSize: ThemeManager.fontSizeSmall
+-                                            font.bold: tabItem.isSelected
+-                                            color: tabItem.isSelected ? ThemeManager.textColor : ThemeManager.textMutedColor
+-                                        }
+-
+-                                        MouseArea {
+-                                            id: tabMouseArea
+-                                            anchors.fill: parent
+-                                            hoverEnabled: true
+-                                            cursorShape: Qt.PointingHandCursor
+-                                            onClicked: {
+-                                                // 点击直接传入真正的 C++ 枚举对象
+-                                                roomComponent.setRoomFilter(modelData.filter);
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-                    }
+-
+-                    Rectangle {
+-                        id: listHeader
+-                        height: 35
+-                        anchors {
+-                            top: listTopBar.bottom
+-                            topMargin: 10
+-                            left: parent.left
+-                            right: parent.right
+-                            leftMargin: 15
+-                            rightMargin: 15
+-                        }
+-                        color: "transparent"
+-                        visible: listView.count > 0
+-
+-                        RowLayout {
+-                            anchors.fill: parent
+-                            anchors.leftMargin: 15
+-                            anchors.rightMargin: 15
+-                            spacing: 10
+-
+-                            // 0. 锁图标占位
+-                            Item {
+-                                Layout.preferredWidth: 24
+-                                Layout.fillHeight: true
+-                            }
+-
+-                            // 1. 房间名称
+-                            Text {
+-                                text: qsTr("房间名称")
+-                                Layout.fillWidth: true
+-                                horizontalAlignment: Text.AlignLeft
+-                                verticalAlignment: Text.AlignVCenter
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                color: ThemeManager.textMutedColor
+-                            }
+-
+-                            Text {
+-                                text: qsTr("服务器")
+-                                Layout.preferredWidth: 140
+-                                horizontalAlignment: Text.AlignLeft
+-                                verticalAlignment: Text.AlignVCenter
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                color: ThemeManager.textMutedColor
+-                            }
+-
+-                            // 2. 房主
+-                            Text {
+-                                text: qsTr("房主")
+-                                Layout.preferredWidth: 200
+-                                horizontalAlignment: Text.AlignLeft
+-                                verticalAlignment: Text.AlignVCenter
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                color: ThemeManager.textMutedColor
+-                            }
+-
+-                            // 3. 地图
+-                            Text {
+-                                text: qsTr("地图")
+-                                Layout.preferredWidth: 100
+-                                horizontalAlignment: Text.AlignLeft
+-                                verticalAlignment: Text.AlignVCenter
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                color: ThemeManager.textMutedColor
+-                            }
+-
+-                            // 4. 模式
+-                            Text {
+-                                text: qsTr("模式")
+-                                Layout.preferredWidth: 100
+-                                horizontalAlignment: Text.AlignLeft
+-                                verticalAlignment: Text.AlignVCenter
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                color: ThemeManager.textMutedColor
+-                            }
+-
+-                            // 5. 人数
+-                            Text {
+-                                text: qsTr("人数")
+-                                Layout.preferredWidth: 100
+-                                horizontalAlignment: Text.AlignLeft
+-                                verticalAlignment: Text.AlignVCenter
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                color: ThemeManager.textMutedColor
+-                            }
+-
+-                            // 6. 状态
+-                            Text {
+-                                text: qsTr("状态")
+-                                Layout.preferredWidth: 100
+-                                horizontalAlignment: Text.AlignLeft
+-                                verticalAlignment: Text.AlignVCenter
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                color: ThemeManager.textMutedColor
+-                            }
+-
+-                            // 7. 延迟
+-                            Text {
+-                                text: qsTr("延迟")
+-                                Layout.preferredWidth: 100
+-                                horizontalAlignment: Text.AlignLeft
+-                                verticalAlignment: Text.AlignVCenter
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                color: ThemeManager.textMutedColor
+-                            }
+-                        }
+-
+-                        // 表头装饰线
+-                        Rectangle {
+-                            anchors.bottom: parent.bottom
+-                            width: parent.width
+-                            height: 1
+-                            color: ThemeManager.borderColor
+-                            opacity: 0.2
+-                        }
+-                    }
+-
+-                    // 下拉刷新指示器
+-                    Item {
+-                        id: refreshIndicator
+-                        width: parent.width
+-                        height: 60
+-                        anchors.top: listHeader.bottom
+-                        z: 1
+-                        visible: listView.contentY < 0
+-
+-                        Text {
+-                            id: refreshText
+-                            anchors.centerIn: parent
+-                            text: listView.contentY < -60 ? qsTr("松开立即刷新") : ""
+-                            color: ThemeManager.textMutedColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.pixelSize: ThemeManager.fontSizeBody
+-                            font.bold: listView.contentY < -60
+-                            opacity: Math.min(1.0, -listView.contentY / 60)
+-                            scale: Math.min(1.1, 0.9 + (-listView.contentY / 300))
+-                            Behavior on color {
+-                                ColorAnimation {
+-                                    duration: 200
+-                                }
+-                            }
+-                            Behavior on scale {
+-                                NumberAnimation {
+-                                    duration: 100
+-                                }
+-                            }
+-                        }
+-                    }
+-
+-                    // 房间列表
+-                    ListView {
+-                        id: listView
+-                        anchors {
+-                            top: listHeader.bottom
+-                            topMargin: 5
+-                            left: parent.left
+-                            right: parent.right
+-                            bottom: parent.bottom
+-                            margins: 15
+-                        }
+-                        z: 2
+-                        clip: true
+-                        enabled: !roomComponent.roomJoinInProgress
+-                        model: roomModel
+-
+-                        add: Transition {
+-                            NumberAnimation {
+-                                property: "opacity"
+-                                from: 0
+-                                to: 1
+-                                duration: 250
+-                            }
+-                        }
+-
+-                        displaced: Transition {
+-                            NumberAnimation {
+-                                properties: "x,y"
+-                                duration: 200
+-                                easing.type: Easing.OutQuad
+-                            }
+-                        }
+-
+-                        cacheBuffer: 1000
+-
+-                        spacing: 8
+-                        flickableDirection: Flickable.VerticalFlick
+-                        boundsBehavior: Flickable.DragAndOvershootBounds
+-
+-                        Column {
+-                            anchors.centerIn: parent
+-                            spacing: 12
+-                            visible: listView.count === 0 && !ClientManager.isRefreshing
+-
+-                            Text {
+-                                text: "💤"
+-                                font.pixelSize: 40
+-                                anchors.horizontalCenter: parent.horizontalCenter
+-                                opacity: 0.5
+-                            }
+-
+-                            Text {
+-                                text: qsTr("当前暂无活跃房间")
+-                                color: ThemeManager.textDisabledColor
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                font.bold: true
+-                                anchors.horizontalCenter: parent.horizontalCenter
+-                            }
+-
+-                            Text {
+-                                text: qsTr("下拉列表或等待自动更新")
+-                                color: ThemeManager.textMutedColor
+-                                font.pixelSize: ThemeManager.fontSizeSmall
+-                                anchors.horizontalCenter: parent.horizontalCenter
+-                            }
+-                        }
+-
+-                        onDraggingChanged: {
+-                            if (!dragging && contentY < -60) {
+-                                console.log("🔄 [RoomList] 触发下拉刷新...");
+-                                ClientManager.requestGameList(roomComponent.currentRoomFilter);
+-                            }
+-                            maximumFlickVelocity: 1500;
+-                        }
+-
+-                        delegate: Rectangle {
+-                            id: roomDelegate
+-                            width: listView.width
+-                            height: 50
+-                            radius: 6
+-                            // readonly property bool isStartedRoom: status === qsTr("游戏中")
+-                            readonly property bool isStartedRoom: isStarted
+-                            enabled: !isStartedRoom
+-                            opacity: isStartedRoom ? 0.5 : 1.0
+-                            color: isStartedRoom ? ThemeManager.backgroundDisabledColor : (id === roomComponent.selectedRoomId ? ThemeManager.extraTertiaryColor : ThemeManager.gradientEndColor)
+-                            border.width: isStartedRoom ? 0 : (id === roomComponent.selectedRoomId ? 1 : 0)
+-                            border.color: isStartedRoom ? ThemeManager.borderDisabledColor : ThemeManager.accentSecondaryColor
+-
+-                            RowLayout {
+-                                anchors.fill: parent
+-                                anchors.margins: 15
+-                                spacing: 10
+-
+-                                // 0. 锁图标
+-                                Item {
+-                                    Layout.preferredWidth: 24
+-                                    Layout.fillHeight: true
+-                                    Text {
+-                                        anchors.centerIn: parent
+-                                        text: "🔒"
+-                                        visible: hasPassword
+-                                        color: ThemeManager.accentColor
+-                                        font.pixelSize: ThemeManager.fontSizeBody
+-                                    }
+-                                }
+-
+-                                // 1. 房间名称
+-                                ScrollingLabelComponent {
+-                                    font.bold: true
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                    text: name
+-                                    color: ThemeManager.textColor
+-                                    Layout.fillWidth: true
+-                                    horizontalAlignment: Text.AlignLeft
+-                                }
+-
+-                                ScrollingLabelComponent {
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                    text: server
+-                                    color: ThemeManager.accentSecondaryColor
+-                                    Layout.preferredWidth: 140
+-                                    horizontalAlignment: Text.AlignLeft
+-                                }
+-
+-                                // 2. 房主
+-                                ScrollingLabelComponent {
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                    text: host
+-                                    color: ThemeManager.textDisabledColor
+-                                    Layout.preferredWidth: 200
+-                                    horizontalAlignment: Text.AlignLeft
+-                                }
+-
+-                                // 3. 地图
+-                                ScrollingLabelComponent {
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                    text: getMapCleanName(map)
+-                                    color: ThemeManager.textDisabledColor
+-                                    Layout.preferredWidth: 100
+-                                    horizontalAlignment: Text.AlignLeft
+-                                }
+-
+-                                // 4. 模式
+-                                ScrollingLabelComponent {
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                    text: mode
+-                                    color: ThemeManager.textDisabledColor
+-                                    Layout.preferredWidth: 100
+-                                    horizontalAlignment: Text.AlignLeft
+-                                }
+-
+-                                // 5. 人数
+-                                ScrollingLabelComponent {
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                    text: players
+-                                    color: ThemeManager.accentColor
+-                                    Layout.preferredWidth: 100
+-                                    horizontalAlignment: Text.AlignLeft
+-                                }
+-
+-                                // 6. 状态
+-                                ScrollingLabelComponent {
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                    text: status
+-                                    color: {
+-                                        // if (status === qsTr("游戏中")) return ThemeManager.warningColor;
+-                                        if (isStarted)
+-                                            return ThemeManager.warningColor;
+-                                        if (status === qsTr("房间已满"))
+-                                            return ThemeManager.errorColor;
+-                                        return ThemeManager.successColor;
+-                                    }
+-                                    Layout.preferredWidth: 100
+-                                    horizontalAlignment: Text.AlignLeft
+-                                }
+-
+-                                // 7. 延迟
+-                                ScrollingLabelComponent {
+-                                    id: pingLabel
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                    text: ping + "ms"
+-                                    color: ThemeManager.successColor
+-                                    Layout.preferredWidth: 100
+-                                    horizontalAlignment: Text.AlignLeft
+-
+-                                    transformOrigin: Item.Center
+-                                    onTextChanged: pingPopAnim.restart()
+-
+-                                    SequentialAnimation {
+-                                        id: pingPopAnim
+-                                        NumberAnimation {
+-                                            target: pingLabel
+-                                            property: "scale"
+-                                            to: 1.12
+-                                            duration: 80
+-                                            easing.type: Easing.OutQuad
+-                                        }
+-                                        NumberAnimation {
+-                                            target: pingLabel
+-                                            property: "scale"
+-                                            to: 1.0
+-                                            duration: 150
+-                                            easing.type: Easing.OutCubic
+-                                        }
+-                                    }
+-
+-                                    Behavior on color {
+-                                        ColorAnimation {
+-                                            duration: 200
+-                                        }
+-                                    }
+-                                }
+-                            }
+-
+-                            MouseArea {
+-                                anchors.fill: parent
+-                                enabled: !roomDelegate.isStartedRoom && !roomComponent.roomJoinInProgress
+-                                onClicked: {
+-                                    listView.currentIndex = index;
+-                                    roomComponent.selectedRoomId = id;
+-                                    var realMapName = getRealFileName(map);
+-                                    RoomManager.selectedMap = realMapName;
+-                                }
+-                                onDoubleClicked: {
+-                                    listView.currentIndex = index;
+-                                    roomComponent.selectedRoomId = id;
+-                                    RoomManager.selectedMap = getRealFileName(map);
+-                                    // joinRoomAction()
+-                                    Qt.callLater(function () {
+-                                        roomComponent.joinRoomAction();
+-                                    });
+-                                }
+-                            }
+-                        }
+-                    }
+-
+-                    // Rectangle {
+-                    //     z: 10
+-                    //     anchors.top: listView.top
+-                    //     anchors.left: listView.left
+-                    //     anchors.right: listView.right
+-                    //     anchors.bottom: listView.bottom
+-                    //     visible: roomComponent.roomJoinProgressVisible
+-                    //     color: ThemeManager.alpha(ThemeManager.primaryColor, 0.72)
+-                    //
+-                    //     MouseArea {
+-                    //         anchors.fill: parent
+-                    //         acceptedButtons: Qt.AllButtons
+-                    //         onPressed: mouse => mouse.accepted = true
+-                    //         onWheel: wheel => wheel.accepted = true
+-                    //     }
+-                    //
+-                    //     Text {
+-                    //         anchors.centerIn: parent
+-                    //         text: qsTr("正在加入房间...")
+-                    //         color: ThemeManager.textColor
+-                    //         font.family: ThemeManager.fontFamilyMain
+-                    //         font.pixelSize: ThemeManager.fontSizeH4
+-                    //         font.bold: true
+-                    //     }
+-                    // }
+-                }
+-
+-                // 底部总区域容器
+-                RoomListActionBar {
+-                    id: bottomActionBarContainer
+-                    roomHost: roomComponent
+-                }
++                roomHost: roomComponent
++                roomModel: roomModel
+             }
+ 
+             // B. 游戏大厅 (Lobby)
+diff --git a/components/room/RoomListView.qml b/components/room/RoomListView.qml
+new file mode 100644
+index 0000000..0fe9e1c
+--- /dev/null
++++ b/components/room/RoomListView.qml
+@@ -0,0 +1,601 @@
++import ".."
++import QtQuick 2.15
++import QtQuick.Layouts 1.15
++import QtQuick.Controls 2.15
++import QtGraphicalEffects 1.15
++import War3Launcher.ClientManager 1.0
++import War3Launcher.RoomManager 1.0
++import War3Launcher.ThemeManager 1.0
++
++Item {
++    id: roomListView
++    property var roomHost: null
++    property var roomModel: null
++    property alias listView: listView
++    property alias chatCommandInput: bottomActionBarContainer.chatCommandInput
++    property alias bottomActionBarContainer: bottomActionBarContainer
++    anchors.fill: parent
++    visible: opacity > 0
++    opacity: !roomListView.roomHost.anyModalOpen && (roomListView.roomHost.browseRoomList || (!RoomManager.isInRoom && !RoomManager.isInGame && !RoomManager.isCreating && !RoomManager.isLaunching && !RoomManager.isReplacingSlot)) ? 1 : 0
++    scale: !roomListView.roomHost.anyModalOpen && (roomListView.roomHost.browseRoomList || (!RoomManager.isInRoom && !RoomManager.isInGame && !RoomManager.isCreating && !RoomManager.isLaunching && !RoomManager.isReplacingSlot)) ? 1 : 0.95
++    onVisibleChanged: {
++        if (visible) {
++            Qt.callLater(function () {
++                if (bottomActionBarContainer.chatCommandInput.enabled) {
++                    bottomActionBarContainer.chatCommandInput.forceActiveFocus();
++                }
++            });
++            console.log("🎮 进入房间列表，焦点已锁定至 roomListView");
++        }
++    }
++
++    Behavior on opacity {
++        NumberAnimation {
++            duration: 200
++        }
++    }
++    Behavior on scale {
++        NumberAnimation {
++            duration: 200
++        }
++    }
++
++    Rectangle {
++        id: roomListOuterBackground
++        anchors.fill: parent
++        radius: 0
++        color: ThemeManager.cardBackgroundColor
++        border.color: ThemeManager.glassBorderHighlight
++        border.width: 1
++        z: -1
++    }
++
++    Rectangle {
++        id: listContainer
++        anchors {
++            top: parent.top
++            left: parent.left
++            right: parent.right
++            bottom: bottomActionBarContainer.top
++        }
++        color: "transparent"
++        border.width: 0
++
++        // 顶部标题栏 + 过滤选项卡容器
++        Item {
++            id: listTopBar
++            height: 40
++            anchors {
++                top: parent.top
++                topMargin: 12
++                left: parent.left
++                right: parent.right
++                leftMargin: 15
++                rightMargin: 15
++            }
++
++            // 1. 标题
++            ScrollingLabelComponent {
++                id: listTitleLabel
++                text: qsTranslate("RoomComponent", "游戏房间列表")
++                width: 160
++                height: parent.height
++                anchors {
++                    left: parent.left
++                    verticalCenter: parent.verticalCenter
++                }
++                horizontalAlignment: Text.AlignLeft
++                verticalAlignment: Text.AlignVCenter
++                color: ThemeManager.accentSecondaryColor
++                font.family: ThemeManager.fontFamilyMain
++                font.pixelSize: ThemeManager.fontSizeH3
++                font.bold: true
++            }
++
++            // 2. 右侧：胶囊分段选项卡 (Segmented Tab Bar)
++            Rectangle {
++                id: filterTabContainer
++                anchors.right: parent.right
++                anchors.verticalCenter: parent.verticalCenter
++                height: 32
++                width: 216
++                radius: 6
++                color: ThemeManager.tertiaryColor
++                border.color: ThemeManager.borderColor
++                border.width: 1
++
++                Row {
++                    anchors.fill: parent
++                    anchors.margins: 2
++                    spacing: 2
++
++                    Repeater {
++                        model: [
++                            {
++                                "name": qsTranslate("RoomComponent", "等待中"),
++                                "filter": ClientManager.WaitingOnly
++                            },
++                            {
++                                "name": qsTranslate("RoomComponent", "游戏中"),
++                                "filter": ClientManager.StartedOnly
++                            },
++                            {
++                                "name": qsTranslate("RoomComponent", "全部"),
++                                "filter": ClientManager.All
++                            }
++                        ]
++
++                        Rectangle {
++                            id: tabItem
++                            width: (filterTabContainer.width - 4 - 4) / 3
++                            height: parent.height
++                            radius: 4
++
++                            // 比对枚举值
++                            readonly property bool isSelected: roomListView.roomHost.currentRoomFilter === modelData.filter
++                            color: isSelected ? ThemeManager.accentColor : (tabMouseArea.containsMouse ? ThemeManager.backgroundHoverColor : "transparent")
++
++                            Behavior on color {
++                                ColorAnimation {
++                                    duration: 150
++                                }
++                            }
++
++                            Text {
++                                anchors.centerIn: parent
++                                text: modelData.name
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeSmall
++                                font.bold: tabItem.isSelected
++                                color: tabItem.isSelected ? ThemeManager.textColor : ThemeManager.textMutedColor
++                            }
++
++                            MouseArea {
++                                id: tabMouseArea
++                                anchors.fill: parent
++                                hoverEnabled: true
++                                cursorShape: Qt.PointingHandCursor
++                                onClicked: {
++                                    // 点击直接传入真正的 C++ 枚举对象
++                                    roomListView.roomHost.setRoomFilter(modelData.filter);
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++
++        Rectangle {
++            id: listHeader
++            height: 35
++            anchors {
++                top: listTopBar.bottom
++                topMargin: 10
++                left: parent.left
++                right: parent.right
++                leftMargin: 15
++                rightMargin: 15
++            }
++            color: "transparent"
++            visible: listView.count > 0
++
++            RowLayout {
++                anchors.fill: parent
++                anchors.leftMargin: 15
++                anchors.rightMargin: 15
++                spacing: 10
++
++                // 0. 锁图标占位
++                Item {
++                    Layout.preferredWidth: 24
++                    Layout.fillHeight: true
++                }
++
++                // 1. 房间名称
++                Text {
++                    text: qsTranslate("RoomComponent", "房间名称")
++                    Layout.fillWidth: true
++                    horizontalAlignment: Text.AlignLeft
++                    verticalAlignment: Text.AlignVCenter
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                    color: ThemeManager.textMutedColor
++                }
++
++                Text {
++                    text: qsTranslate("RoomComponent", "服务器")
++                    Layout.preferredWidth: 140
++                    horizontalAlignment: Text.AlignLeft
++                    verticalAlignment: Text.AlignVCenter
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                    color: ThemeManager.textMutedColor
++                }
++
++                // 2. 房主
++                Text {
++                    text: qsTranslate("RoomComponent", "房主")
++                    Layout.preferredWidth: 200
++                    horizontalAlignment: Text.AlignLeft
++                    verticalAlignment: Text.AlignVCenter
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                    color: ThemeManager.textMutedColor
++                }
++
++                // 3. 地图
++                Text {
++                    text: qsTranslate("RoomComponent", "地图")
++                    Layout.preferredWidth: 100
++                    horizontalAlignment: Text.AlignLeft
++                    verticalAlignment: Text.AlignVCenter
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                    color: ThemeManager.textMutedColor
++                }
++
++                // 4. 模式
++                Text {
++                    text: qsTranslate("RoomComponent", "模式")
++                    Layout.preferredWidth: 100
++                    horizontalAlignment: Text.AlignLeft
++                    verticalAlignment: Text.AlignVCenter
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                    color: ThemeManager.textMutedColor
++                }
++
++                // 5. 人数
++                Text {
++                    text: qsTranslate("RoomComponent", "人数")
++                    Layout.preferredWidth: 100
++                    horizontalAlignment: Text.AlignLeft
++                    verticalAlignment: Text.AlignVCenter
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                    color: ThemeManager.textMutedColor
++                }
++
++                // 6. 状态
++                Text {
++                    text: qsTranslate("RoomComponent", "状态")
++                    Layout.preferredWidth: 100
++                    horizontalAlignment: Text.AlignLeft
++                    verticalAlignment: Text.AlignVCenter
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                    color: ThemeManager.textMutedColor
++                }
++
++                // 7. 延迟
++                Text {
++                    text: qsTranslate("RoomComponent", "延迟")
++                    Layout.preferredWidth: 100
++                    horizontalAlignment: Text.AlignLeft
++                    verticalAlignment: Text.AlignVCenter
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                    color: ThemeManager.textMutedColor
++                }
++            }
++
++            // 表头装饰线
++            Rectangle {
++                anchors.bottom: parent.bottom
++                width: parent.width
++                height: 1
++                color: ThemeManager.borderColor
++                opacity: 0.2
++            }
++        }
++
++        // 下拉刷新指示器
++        Item {
++            id: refreshIndicator
++            width: parent.width
++            height: 60
++            anchors.top: listHeader.bottom
++            z: 1
++            visible: listView.contentY < 0
++
++            Text {
++                id: refreshText
++                anchors.centerIn: parent
++                text: listView.contentY < -60 ? qsTranslate("RoomComponent", "松开立即刷新") : ""
++                color: ThemeManager.textMutedColor
++                font.family: ThemeManager.fontFamilyMain
++                font.pixelSize: ThemeManager.fontSizeBody
++                font.bold: listView.contentY < -60
++                opacity: Math.min(1.0, -listView.contentY / 60)
++                scale: Math.min(1.1, 0.9 + (-listView.contentY / 300))
++                Behavior on color {
++                    ColorAnimation {
++                        duration: 200
++                    }
++                }
++                Behavior on scale {
++                    NumberAnimation {
++                        duration: 100
++                    }
++                }
++            }
++        }
++
++        // 房间列表
++        ListView {
++            id: listView
++            anchors {
++                top: listHeader.bottom
++                topMargin: 5
++                left: parent.left
++                right: parent.right
++                bottom: parent.bottom
++                margins: 15
++            }
++            z: 2
++            clip: true
++            enabled: !roomListView.roomHost.roomJoinInProgress
++            model: roomModel
++
++            add: Transition {
++                NumberAnimation {
++                    property: "opacity"
++                    from: 0
++                    to: 1
++                    duration: 250
++                }
++            }
++
++            displaced: Transition {
++                NumberAnimation {
++                    properties: "x,y"
++                    duration: 200
++                    easing.type: Easing.OutQuad
++                }
++            }
++
++            cacheBuffer: 1000
++
++            spacing: 8
++            flickableDirection: Flickable.VerticalFlick
++            boundsBehavior: Flickable.DragAndOvershootBounds
++
++            Column {
++                anchors.centerIn: parent
++                spacing: 12
++                visible: listView.count === 0 && !ClientManager.isRefreshing
++
++                Text {
++                    text: "💤"
++                    font.pixelSize: 40
++                    anchors.horizontalCenter: parent.horizontalCenter
++                    opacity: 0.5
++                }
++
++                Text {
++                    text: qsTranslate("RoomComponent", "当前暂无活跃房间")
++                    color: ThemeManager.textDisabledColor
++                    font.pixelSize: ThemeManager.fontSizeBody
++                    font.bold: true
++                    anchors.horizontalCenter: parent.horizontalCenter
++                }
++
++                Text {
++                    text: qsTranslate("RoomComponent", "下拉列表或等待自动更新")
++                    color: ThemeManager.textMutedColor
++                    font.pixelSize: ThemeManager.fontSizeSmall
++                    anchors.horizontalCenter: parent.horizontalCenter
++                }
++            }
++
++            onDraggingChanged: {
++                if (!dragging && contentY < -60) {
++                    console.log("🔄 [RoomList] 触发下拉刷新...");
++                    ClientManager.requestGameList(roomListView.roomHost.currentRoomFilter);
++                }
++                maximumFlickVelocity: 1500;
++            }
++
++            delegate: Rectangle {
++                id: roomDelegate
++                width: listView.width
++                height: 50
++                radius: 6
++                // readonly property bool isStartedRoom: status === qsTranslate("RoomComponent", "游戏中")
++                readonly property bool isStartedRoom: isStarted
++                enabled: !isStartedRoom
++                opacity: isStartedRoom ? 0.5 : 1.0
++                color: isStartedRoom ? ThemeManager.backgroundDisabledColor : (id === roomListView.roomHost.selectedRoomId ? ThemeManager.extraTertiaryColor : ThemeManager.gradientEndColor)
++                border.width: isStartedRoom ? 0 : (id === roomListView.roomHost.selectedRoomId ? 1 : 0)
++                border.color: isStartedRoom ? ThemeManager.borderDisabledColor : ThemeManager.accentSecondaryColor
++
++                RowLayout {
++                    anchors.fill: parent
++                    anchors.margins: 15
++                    spacing: 10
++
++                    // 0. 锁图标
++                    Item {
++                        Layout.preferredWidth: 24
++                        Layout.fillHeight: true
++                        Text {
++                            anchors.centerIn: parent
++                            text: "🔒"
++                            visible: hasPassword
++                            color: ThemeManager.accentColor
++                            font.pixelSize: ThemeManager.fontSizeBody
++                        }
++                    }
++
++                    // 1. 房间名称
++                    ScrollingLabelComponent {
++                        font.bold: true
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                        text: name
++                        color: ThemeManager.textColor
++                        Layout.fillWidth: true
++                        horizontalAlignment: Text.AlignLeft
++                    }
++
++                    ScrollingLabelComponent {
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                        text: server
++                        color: ThemeManager.accentSecondaryColor
++                        Layout.preferredWidth: 140
++                        horizontalAlignment: Text.AlignLeft
++                    }
++
++                    // 2. 房主
++                    ScrollingLabelComponent {
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                        text: host
++                        color: ThemeManager.textDisabledColor
++                        Layout.preferredWidth: 200
++                        horizontalAlignment: Text.AlignLeft
++                    }
++
++                    // 3. 地图
++                    ScrollingLabelComponent {
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                        text: roomListView.roomHost.getMapCleanName(map)
++                        color: ThemeManager.textDisabledColor
++                        Layout.preferredWidth: 100
++                        horizontalAlignment: Text.AlignLeft
++                    }
++
++                    // 4. 模式
++                    ScrollingLabelComponent {
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                        text: mode
++                        color: ThemeManager.textDisabledColor
++                        Layout.preferredWidth: 100
++                        horizontalAlignment: Text.AlignLeft
++                    }
++
++                    // 5. 人数
++                    ScrollingLabelComponent {
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                        text: players
++                        color: ThemeManager.accentColor
++                        Layout.preferredWidth: 100
++                        horizontalAlignment: Text.AlignLeft
++                    }
++
++                    // 6. 状态
++                    ScrollingLabelComponent {
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeSmall
++                        text: status
++                        color: {
++                            // if (status === qsTranslate("RoomComponent", "游戏中")) return ThemeManager.warningColor;
++                            if (isStarted)
++                                return ThemeManager.warningColor;
++                            if (status === qsTranslate("RoomComponent", "房间已满"))
++                                return ThemeManager.errorColor;
++                            return ThemeManager.successColor;
++                        }
++                        Layout.preferredWidth: 100
++                        horizontalAlignment: Text.AlignLeft
++                    }
++
++                    // 7. 延迟
++                    ScrollingLabelComponent {
++                        id: pingLabel
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                        text: ping + "ms"
++                        color: ThemeManager.successColor
++                        Layout.preferredWidth: 100
++                        horizontalAlignment: Text.AlignLeft
++
++                        transformOrigin: Item.Center
++                        onTextChanged: pingPopAnim.restart()
++
++                        SequentialAnimation {
++                            id: pingPopAnim
++                            NumberAnimation {
++                                target: pingLabel
++                                property: "scale"
++                                to: 1.12
++                                duration: 80
++                                easing.type: Easing.OutQuad
++                            }
++                            NumberAnimation {
++                                target: pingLabel
++                                property: "scale"
++                                to: 1.0
++                                duration: 150
++                                easing.type: Easing.OutCubic
++                            }
++                        }
++
++                        Behavior on color {
++                            ColorAnimation {
++                                duration: 200
++                            }
++                        }
++                    }
++                }
++
++                MouseArea {
++                    anchors.fill: parent
++                    enabled: !roomDelegate.isStartedRoom && !roomListView.roomHost.roomJoinInProgress
++                    onClicked: {
++                        listView.currentIndex = index;
++                        roomListView.roomHost.selectedRoomId = id;
++                        var realMapName = roomListView.roomHost.getRealFileName(map);
++                        RoomManager.selectedMap = realMapName;
++                    }
++                    onDoubleClicked: {
++                        listView.currentIndex = index;
++                        roomListView.roomHost.selectedRoomId = id;
++                        RoomManager.selectedMap = roomListView.roomHost.getRealFileName(map);
++                        // joinRoomAction()
++                        Qt.callLater(function () {
++                            roomListView.roomHost.joinRoomAction();
++                        });
++                    }
++                }
++            }
++        }
++
++        // Rectangle {
++        //     z: 10
++        //     anchors.top: listView.top
++        //     anchors.left: listView.left
++        //     anchors.right: listView.right
++        //     anchors.bottom: listView.bottom
++        //     visible: roomListView.roomHost.roomJoinProgressVisible
++        //     color: ThemeManager.alpha(ThemeManager.primaryColor, 0.72)
++        //
++        //     MouseArea {
++        //         anchors.fill: parent
++        //         acceptedButtons: Qt.AllButtons
++        //         onPressed: mouse => mouse.accepted = true
++        //         onWheel: wheel => wheel.accepted = true
++        //     }
++        //
++        //     Text {
++        //         anchors.centerIn: parent
++        //         text: qsTranslate("RoomComponent", "正在加入房间...")
++        //         color: ThemeManager.textColor
++        //         font.family: ThemeManager.fontFamilyMain
++        //         font.pixelSize: ThemeManager.fontSizeH4
++        //         font.bold: true
++        //     }
++        // }
++    }
++
++    // 底部总区域容器
++    RoomListActionBar {
++        id: bottomActionBarContainer
++        roomHost: roomListView.roomHost
++    }
++}
+diff --git a/qml.qrc b/qml.qrc
+index 03de392..f47a134 100644
+--- a/qml.qrc
++++ b/qml.qrc
+@@ -19,6 +19,7 @@
+         <file>components/room/RoomHeroPickView.qml</file>
+         <file>components/room/RoomScoreboardPopup.qml</file>
+         <file>components/room/RoomListActionBar.qml</file>
++        <file>components/room/RoomListView.qml</file>
+         <file>components/SDRandomHeroComponent.qml</file>
+         <file>components/SettingsComponent.qml</file>
+         <file>components/settings/SettingsPathTab.qml</file>

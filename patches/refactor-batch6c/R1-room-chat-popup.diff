@@ -1,0 +1,764 @@
+diff --git a/components/RoomComponent.qml b/components/RoomComponent.qml
+index 578adae..6c29cf7 100644
+--- a/components/RoomComponent.qml
++++ b/components/RoomComponent.qml
+@@ -1477,11 +1477,11 @@ Item {
+     }
+ 
+     function sendRoomMessage() {
+-        var txt = modalChatInput.text.trim();
++        var txt = chatPopupView.modalChatInput.text.trim();
+         if (txt === "")
+             return;
+         dispatchOutgoingChat(txt, "Manual Input From Room Chat Box");
+-        modalChatInput.text = "";
++        chatPopupView.modalChatInput.text = "";
+     }
+ 
+     // 与大厅发送按钮同一条链路，供真人操作与 AiControl 复用
+@@ -1557,8 +1557,8 @@ Item {
+ 
+         sourceDesc = sourceDesc || "Manual Input From Room Chat Box";
+         dispatchOutgoingChat(txt, sourceDesc);
+-        if (typeof modalChatInput !== "undefined")
+-            modalChatInput.text = "";
++        if (typeof chatPopupView.modalChatInput !== "undefined")
++            chatPopupView.modalChatInput.text = "";
+         if (typeof quickChatInput !== "undefined")
+             quickChatInput.text = "";
+         return true;
+@@ -8331,352 +8331,11 @@ Item {
+         }
+ 
+         // 5. 聊天窗口
+-        Item {
+-            id: chatPopupView
+-            anchors.fill: parent
+-            visible: opacity > 0
+-            opacity: RoomManager.isChatPopupVisible ? 1 : 0
+-            scale: RoomManager.isChatPopupVisible ? 1 : 1.05
+-            z: 200
+-
+-            function close() {
+-                RoomManager.isChatPopupVisible = false;
+-                modalChatInput.focus = false;
+-                roomComponent.popAndRestoreFocus();
+-            }
+-
+-            onVisibleChanged: {
+-                if (visible) {
+-                    roomComponent.pushFocus();
+-                    Qt.callLater(function () {
+-                        modalChatInput.cursorPosition = settingsInput.text.length;
+-                        modalChatInput.forceActiveFocus();
+-                        debugFocus();
+-                    });
+-                }
+-            }
+-
+-            Behavior on opacity {
+-                NumberAnimation {
+-                    duration: 300
+-                }
+-            }
+-
+-            Behavior on scale {
+-                NumberAnimation {
+-                    duration: 300
+-                }
+-            }
+-
+-            Shortcut {
+-                sequence: "Escape"
+-                context: Qt.WindowShortcut
+-                enabled: SettingsManager.currentMainTabIndex == 1 && RoomManager.isChatPopupVisible && chatPopupView.visible
+-                onActivated: {
+-                    debugFocus();
+-                    if (SettingsManager.currentMainTabIndex != 1)
+-                        return;
+-                    chatPopupView.close();
+-                }
+-            }
+-
+-            // --- 遮罩背景 ---
+-            Rectangle {
+-                anchors.fill: parent
+-                color: ThemeManager.overlayColor
+-            }
+-
+-            MouseArea {
+-                anchors.fill: parent
+-                hoverEnabled: true
+-                onWheel: wheel.accepted = true
+-                onClicked: chatPopupView.close()
+-                onPressed: mouse.accepted = true
+-            }
+-
+-            // --- 聊天窗口主体 ---
+-            Rectangle {
+-                id: chatDialogBody
+-                width: Math.min(Math.max(parent.width * 0.6, 700), 900)
+-                height: Math.min(Math.max(parent.height * 0.8, 500), 600)
+-                anchors.centerIn: parent
+-                color: ThemeManager.cardBackgroundColor
+-                radius: 16
+-                border.color: ThemeManager.borderColor
+-                border.width: 1
+-                clip: true
+-
+-                // --- 投影效果 ---
+-                layer.enabled: true
+-                layer.effect: DropShadow {
+-                    transparentBorder: true
+-                    radius: 24
+-                    samples: 17
+-                    color: ThemeManager.shadowColor
+-                }
+-
+-                MouseArea {
+-                    anchors.fill: parent
+-                    onWheel: wheel.accepted = true
+-                    onPressed: mouse.accepted = true
+-                }
+-
+-                // --- 1. 窗口头部 ---
+-                Item {
+-                    id: chatHeaderBar
+-                    width: parent.width
+-                    height: 60
+-                    z: 10
+-                    clip: true
+-
+-                    Rectangle {
+-                        anchors.left: parent.left
+-                        anchors.right: parent.right
+-                        anchors.top: parent.top
+-                        anchors.leftMargin: 1
+-                        anchors.rightMargin: 1
+-                        anchors.topMargin: 1
+-                        height: parent.height + chatDialogBody.radius
+-                        radius: chatDialogBody.radius - 1
+-                        color: ThemeManager.tertiaryColor
+-                    }
+-
+-                    ScrollingLabelComponent {
+-                        anchors.fill: parent
+-                        anchors.leftMargin: 70
+-                        anchors.rightMargin: 70
+-                        text: RoomManager.isInGame ? qsTr("游戏聊天消息") : qsTr("房间聊天消息")
+-                        color: ThemeManager.textColor
+-                        font.family: ThemeManager.fontFamilyMain
+-                        font.pixelSize: ThemeManager.fontSizeH3
+-                        font.bold: true
+-                        horizontalAlignment: Text.AlignHCenter
+-                        verticalAlignment: Text.AlignVCenter
+-                    }
+-
+-                    // 底部装饰线
+-                    Rectangle {
+-                        width: parent.width
+-                        height: 1
+-                        anchors.bottom: parent.bottom
+-                        color: ThemeManager.borderColor
+-                        opacity: 0.5
+-                    }
+-
+-                    Rectangle {
+-                        id: chatCloseBtn
+-                        width: 36
+-                        height: 36
+-                        radius: 18
+-                        color: "transparent"
+-                        anchors {
+-                            right: parent.right
+-                            rightMargin: 16
+-                            verticalCenter: parent.verticalCenter
+-                        }
+-                        Text {
+-                            anchors.centerIn: parent
+-                            text: "×"
+-                            color: ThemeManager.textMutedColor
+-                            font.pixelSize: 30
+-                        }
+-                        MouseArea {
+-                            anchors.fill: parent
+-                            cursorShape: Qt.PointingHandCursor
+-                            hoverEnabled: true
+-                            onEntered: chatCloseBtn.color = ThemeManager.backgroundHoverColor
+-                            onExited: chatCloseBtn.color = "transparent"
+-                            onClicked: chatPopupView.close()
+-                        }
+-                    }
+-                }
+-
+-                // --- 2. 中间消息显示区 ---
+-                ListView {
+-                    id: modalChatList
+-                    anchors {
+-                        top: chatHeaderBar.bottom
+-                        left: parent.left
+-                        right: parent.right
+-                        bottom: chatInputSection.top
+-                        margins: 25
+-                    }
+-                    model: ChatManager
+-                    clip: true
+-                    spacing: 12
+-                    ScrollBar.vertical: CustomScrollBarComponent {}
+-
+-                    onCountChanged: Qt.callLater(positionViewAtEnd)
+-
+-                    delegate: Column {
+-                        width: modalChatList.width - 20
+-                        spacing: 4
+-
+-                        Text {
+-                            text: model.time.split(" ")[1]
+-                            color: ThemeManager.textDisabledColor
+-                            font.pixelSize: ThemeManager.fontSizeBody
+-                            font.family: ThemeManager.fontFamilyTime
+-                        }
+-
+-                        // 例：我：你在吗？ / 玩家名：你好
+-                        Text {
+-                            width: parent.width
+-                            text: model.displayText || model.content || ""
+-                            color: ThemeManager.textColor
+-                            font.pixelSize: ThemeManager.fontSizeBody
+-                            font.family: ThemeManager.fontFamilyMain
+-                            wrapMode: Text.Wrap
+-                        }
+-                    }
+-                }
+-
+-                // --- 3. 底部输入区 ---
+-                Item {
+-                    id: chatInputSection
+-                    width: parent.width
+-                    height: 70
+-                    anchors.bottom: parent.bottom
+-                    clip: true
+-
+-                    Rectangle {
+-                        anchors.left: parent.left
+-                        anchors.right: parent.right
+-                        anchors.bottom: parent.bottom
+-                        anchors.leftMargin: 1
+-                        anchors.rightMargin: 1
+-                        anchors.bottomMargin: 1
+-                        height: parent.height + chatDialogBody.radius
+-                        radius: chatDialogBody.radius - 1
+-                        color: ThemeManager.tertiaryColor
+-                    }
+-
+-                    // 顶部水平分割线
+-                    Rectangle {
+-                        anchors.top: parent.top
+-                        width: parent.width
+-                        height: 1
+-                        color: ThemeManager.borderColor
+-                        opacity: 0.2
+-                    }
+-
+-                    RowLayout {
+-                        anchors.fill: parent
+-                        anchors.margins: 12
+-                        spacing: 10
+-
+-                        // 1. 标签
+-                        Text {
+-                            text: qsTr("发送给")
+-                            color: ThemeManager.textMutedColor
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.pixelSize: ThemeManager.fontSizeBody
+-                            Layout.alignment: Qt.AlignVCenter
+-                        }
+-
+-                        // 2. 收件人选择下拉框（任何人/盟军/观察者/玩家）
+-                        CustomComboBoxComponent {
+-                            id: recipientSelector
+-                            Layout.preferredWidth: 130
+-                            Layout.preferredHeight: 36
+-
+-                            // model 项：{ label, value }；value 空=任何人，__allies__/__observers__，其余=玩家名
+-                            model: {
+-                                var list = [
+-                                    { "label": qsTr("任何人"), "value": "" },
+-                                    { "label": qsTr("盟军"), "value": "__allies__" },
+-                                    { "label": qsTr("观察者"), "value": "__observers__" }
+-                                ];
+-                                var slots = RoomManager.getGameSlots;
+-                                for (var i = 0; i < slots.length; i++) {
+-                                    var name = RoomManager.getPlayerName(slots[i].pid);
+-                                    if (name !== "" && name !== GlobalConfig.userName) {
+-                                        list.push({ "label": name, "value": name });
+-                                    }
+-                                }
+-                                return list;
+-                            }
+-                            textRole: "label"
+-
+-                            onActivated: {
+-                                var item = model[index];
+-                                roomComponent.replyTarget = item ? (item.value || "") : "";
+-                            }
+-
+-                            Connections {
+-                                target: roomComponent
+-                                function onReplyTargetChanged() {
+-                                    var target = roomComponent.replyTarget;
+-                                    for (var i = 0; i < recipientSelector.model.length; i++) {
+-                                        var item = recipientSelector.model[i];
+-                                        if ((item.value || "") === target) {
+-                                            recipientSelector.currentIndex = i;
+-                                            return;
+-                                        }
+-                                    }
+-                                    recipientSelector.currentIndex = 0;
+-                                }
+-                            }
+-                        }
+-
+-                        // 3. 输入框包装层
+-                        Rectangle {
+-                            id: roomInputWrapper
+-                            Layout.fillWidth: true
+-                            Layout.preferredHeight: 40
+-                            color: ThemeManager.secondaryColor
+-                            radius: 6
+-                            border.width: 1
+-                            border.color: modalChatInput.activeFocus ? ThemeManager.accentSecondaryColor : ThemeManager.borderColor
+-
+-                            TextField {
+-                                id: modalChatInput
+-                                anchors.fill: parent
+-                                leftPadding: 10
+-                                rightPadding: 10
+-                                placeholderText: qsTr("在此输入聊天内容...")
+-                                color: ThemeManager.textColor
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                background: Item {}
+-                                onAccepted: sendRoomMessage()
+-                            }
+-                        }
+-
+-                        // 4. 发送按钮
+-                        RippleButtonComponent {
+-                            id: modalSendBtn
+-                            text: qsTr("发送")
+-                            Layout.preferredWidth: 110
+-                            Layout.preferredHeight: 36
+-                            Layout.alignment: Qt.AlignVCenter
+-                            property bool canSend: modalChatInput.text.trim().length > 0
+-                            enabled: canSend
+-                            needDelayEnableClick: true
+-                            opacity: enabled ? 1.0 : 0.5
+-                            btnColor: enabled ? ThemeManager.accentColor : ThemeManager.backgroundDisabledColor
+-                            textColor: enabled ? ThemeManager.textColor : ThemeManager.textDisabledColor
+-                            borderColor: "transparent"
+-                            onClicked: {
+-                                if (canSend) {
+-                                    sendRoomMessage();
+-                                }
+-                            }
+-                            Behavior on opacity {
+-                                NumberAnimation {
+-                                    duration: 150
+-                                }
+-                            }
+-                            Behavior on btnColor {
+-                                ColorAnimation {
+-                                    duration: 150
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
++            RoomChatPopup {
++                id: chatPopupView
++                roomHost: roomComponent
++                settingsInputRef: settingsInput
+             }
+-        }
+ 
+         // 游戏数据
+         Item {
+diff --git a/components/room/RoomChatPopup.qml b/components/room/RoomChatPopup.qml
+new file mode 100644
+index 0000000..fbe461a
+--- /dev/null
++++ b/components/room/RoomChatPopup.qml
+@@ -0,0 +1,360 @@
++import ".."
++import QtQuick 2.15
++import QtQuick.Layouts 1.15
++import QtQuick.Controls 2.15
++import QtGraphicalEffects 1.15
++import War3Launcher.ChatManager 1.0
++import War3Launcher.RoomManager 1.0
++import War3Launcher.ThemeManager 1.0
++import War3Launcher.GlobalConfig 1.0
++import War3Launcher.SettingsManager 1.0
++
++        Item {
++id: chatPopupView
++    property var roomHost: null
++    property var settingsInputRef: null
++    property alias modalChatInput: modalChatInput
++anchors.fill: parent
++visible: opacity > 0
++opacity: RoomManager.isChatPopupVisible ? 1 : 0
++scale: RoomManager.isChatPopupVisible ? 1 : 1.05
++z: 200
++
++function close() {
++    RoomManager.isChatPopupVisible = false;
++    modalChatInput.focus = false;
++    chatPopupView.roomHost.popAndRestoreFocus();
++}
++
++onVisibleChanged: {
++    if (visible) {
++        chatPopupView.roomHost.pushFocus();
++        Qt.callLater(function () {
++            modalChatInput.cursorPosition = chatPopupView.settingsInputRef.text.length;
++            modalChatInput.forceActiveFocus();
++            chatPopupView.roomHost.debugFocus();
++        });
++    }
++}
++
++Behavior on opacity {
++    NumberAnimation {
++        duration: 300
++    }
++}
++
++Behavior on scale {
++    NumberAnimation {
++        duration: 300
++    }
++}
++
++Shortcut {
++    sequence: "Escape"
++    context: Qt.WindowShortcut
++    enabled: SettingsManager.currentMainTabIndex == 1 && RoomManager.isChatPopupVisible && chatPopupView.visible
++    onActivated: {
++        chatPopupView.roomHost.debugFocus();
++        if (SettingsManager.currentMainTabIndex != 1)
++            return;
++        chatPopupView.close();
++    }
++}
++
++// --- 遮罩背景 ---
++Rectangle {
++    anchors.fill: parent
++    color: ThemeManager.overlayColor
++}
++
++MouseArea {
++    anchors.fill: parent
++    hoverEnabled: true
++    onWheel: wheel.accepted = true
++    onClicked: chatPopupView.close()
++    onPressed: mouse.accepted = true
++}
++
++// --- 聊天窗口主体 ---
++Rectangle {
++    id: chatDialogBody
++    width: Math.min(Math.max(parent.width * 0.6, 700), 900)
++    height: Math.min(Math.max(parent.height * 0.8, 500), 600)
++    anchors.centerIn: parent
++    color: ThemeManager.cardBackgroundColor
++    radius: 16
++    border.color: ThemeManager.borderColor
++    border.width: 1
++    clip: true
++
++    // --- 投影效果 ---
++    layer.enabled: true
++    layer.effect: DropShadow {
++        transparentBorder: true
++        radius: 24
++        samples: 17
++        color: ThemeManager.shadowColor
++    }
++
++    MouseArea {
++        anchors.fill: parent
++        onWheel: wheel.accepted = true
++        onPressed: mouse.accepted = true
++    }
++
++    // --- 1. 窗口头部 ---
++    Item {
++        id: chatHeaderBar
++        width: parent.width
++        height: 60
++        z: 10
++        clip: true
++
++        Rectangle {
++            anchors.left: parent.left
++            anchors.right: parent.right
++            anchors.top: parent.top
++            anchors.leftMargin: 1
++            anchors.rightMargin: 1
++            anchors.topMargin: 1
++            height: parent.height + chatDialogBody.radius
++            radius: chatDialogBody.radius - 1
++            color: ThemeManager.tertiaryColor
++        }
++
++        ScrollingLabelComponent {
++            anchors.fill: parent
++            anchors.leftMargin: 70
++            anchors.rightMargin: 70
++            text: RoomManager.isInGame ? qsTranslate("RoomComponent", "游戏聊天消息") : qsTranslate("RoomComponent", "房间聊天消息")
++            color: ThemeManager.textColor
++            font.family: ThemeManager.fontFamilyMain
++            font.pixelSize: ThemeManager.fontSizeH3
++            font.bold: true
++            horizontalAlignment: Text.AlignHCenter
++            verticalAlignment: Text.AlignVCenter
++        }
++
++        // 底部装饰线
++        Rectangle {
++            width: parent.width
++            height: 1
++            anchors.bottom: parent.bottom
++            color: ThemeManager.borderColor
++            opacity: 0.5
++        }
++
++        Rectangle {
++            id: chatCloseBtn
++            width: 36
++            height: 36
++            radius: 18
++            color: "transparent"
++            anchors {
++                right: parent.right
++                rightMargin: 16
++                verticalCenter: parent.verticalCenter
++            }
++            Text {
++                anchors.centerIn: parent
++                text: "×"
++                color: ThemeManager.textMutedColor
++                font.pixelSize: 30
++            }
++            MouseArea {
++                anchors.fill: parent
++                cursorShape: Qt.PointingHandCursor
++                hoverEnabled: true
++                onEntered: chatCloseBtn.color = ThemeManager.backgroundHoverColor
++                onExited: chatCloseBtn.color = "transparent"
++                onClicked: chatPopupView.close()
++            }
++        }
++    }
++
++    // --- 2. 中间消息显示区 ---
++    ListView {
++        id: modalChatList
++        anchors {
++            top: chatHeaderBar.bottom
++            left: parent.left
++            right: parent.right
++            bottom: chatInputSection.top
++            margins: 25
++        }
++        model: ChatManager
++        clip: true
++        spacing: 12
++        ScrollBar.vertical: CustomScrollBarComponent {}
++
++        onCountChanged: Qt.callLater(positionViewAtEnd)
++
++        delegate: Column {
++            width: modalChatList.width - 20
++            spacing: 4
++
++            Text {
++                text: model.time.split(" ")[1]
++                color: ThemeManager.textDisabledColor
++                font.pixelSize: ThemeManager.fontSizeBody
++                font.family: ThemeManager.fontFamilyTime
++            }
++
++            // 例：我：你在吗？ / 玩家名：你好
++            Text {
++                width: parent.width
++                text: model.displayText || model.content || ""
++                color: ThemeManager.textColor
++                font.pixelSize: ThemeManager.fontSizeBody
++                font.family: ThemeManager.fontFamilyMain
++                wrapMode: Text.Wrap
++            }
++        }
++    }
++
++    // --- 3. 底部输入区 ---
++    Item {
++        id: chatInputSection
++        width: parent.width
++        height: 70
++        anchors.bottom: parent.bottom
++        clip: true
++
++        Rectangle {
++            anchors.left: parent.left
++            anchors.right: parent.right
++            anchors.bottom: parent.bottom
++            anchors.leftMargin: 1
++            anchors.rightMargin: 1
++            anchors.bottomMargin: 1
++            height: parent.height + chatDialogBody.radius
++            radius: chatDialogBody.radius - 1
++            color: ThemeManager.tertiaryColor
++        }
++
++        // 顶部水平分割线
++        Rectangle {
++            anchors.top: parent.top
++            width: parent.width
++            height: 1
++            color: ThemeManager.borderColor
++            opacity: 0.2
++        }
++
++        RowLayout {
++            anchors.fill: parent
++            anchors.margins: 12
++            spacing: 10
++
++            // 1. 标签
++            Text {
++                text: qsTranslate("RoomComponent", "发送给")
++                color: ThemeManager.textMutedColor
++                font.family: ThemeManager.fontFamilyMain
++                font.pixelSize: ThemeManager.fontSizeBody
++                Layout.alignment: Qt.AlignVCenter
++            }
++
++            // 2. 收件人选择下拉框（任何人/盟军/观察者/玩家）
++            CustomComboBoxComponent {
++                id: recipientSelector
++                Layout.preferredWidth: 130
++                Layout.preferredHeight: 36
++
++                // model 项：{ label, value }；value 空=任何人，__allies__/__observers__，其余=玩家名
++                model: {
++                    var list = [
++                        { "label": qsTranslate("RoomComponent", "任何人"), "value": "" },
++                        { "label": qsTranslate("RoomComponent", "盟军"), "value": "__allies__" },
++                        { "label": qsTranslate("RoomComponent", "观察者"), "value": "__observers__" }
++                    ];
++                    var slots = RoomManager.getGameSlots;
++                    for (var i = 0; i < slots.length; i++) {
++                        var name = RoomManager.getPlayerName(slots[i].pid);
++                        if (name !== "" && name !== GlobalConfig.userName) {
++                            list.push({ "label": name, "value": name });
++                        }
++                    }
++                    return list;
++                }
++                textRole: "label"
++
++                onActivated: {
++                    var item = model[index];
++                    chatPopupView.roomHost.replyTarget = item ? (item.value || "") : "";
++                }
++
++                Connections {
++                    target: chatPopupView.roomHost
++                    function onReplyTargetChanged() {
++                        var target = chatPopupView.roomHost.replyTarget;
++                        for (var i = 0; i < recipientSelector.model.length; i++) {
++                            var item = recipientSelector.model[i];
++                            if ((item.value || "") === target) {
++                                recipientSelector.currentIndex = i;
++                                return;
++                            }
++                        }
++                        recipientSelector.currentIndex = 0;
++                    }
++                }
++            }
++
++            // 3. 输入框包装层
++            Rectangle {
++                id: roomInputWrapper
++                Layout.fillWidth: true
++                Layout.preferredHeight: 40
++                color: ThemeManager.secondaryColor
++                radius: 6
++                border.width: 1
++                border.color: modalChatInput.activeFocus ? ThemeManager.accentSecondaryColor : ThemeManager.borderColor
++
++                TextField {
++                    id: modalChatInput
++                    anchors.fill: parent
++                    leftPadding: 10
++                    rightPadding: 10
++                    placeholderText: qsTranslate("RoomComponent", "在此输入聊天内容...")
++                    color: ThemeManager.textColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeBody
++                    background: Item {}
++                    onAccepted: chatPopupView.roomHost.sendRoomMessage()
++                }
++            }
++
++            // 4. 发送按钮
++            RippleButtonComponent {
++                id: modalSendBtn
++                text: qsTranslate("RoomComponent", "发送")
++                Layout.preferredWidth: 110
++                Layout.preferredHeight: 36
++                Layout.alignment: Qt.AlignVCenter
++                property bool canSend: modalChatInput.text.trim().length > 0
++                enabled: canSend
++                needDelayEnableClick: true
++                opacity: enabled ? 1.0 : 0.5
++                btnColor: enabled ? ThemeManager.accentColor : ThemeManager.backgroundDisabledColor
++                textColor: enabled ? ThemeManager.textColor : ThemeManager.textDisabledColor
++                borderColor: "transparent"
++                onClicked: {
++                    if (canSend) {
++                        chatPopupView.roomHost.sendRoomMessage();
++                    }
++                }
++                Behavior on opacity {
++                    NumberAnimation {
++                        duration: 150
++                    }
++                }
++                Behavior on btnColor {
++                    ColorAnimation {
++                        duration: 150
++                    }
++                }
++            }
++        }
++    }
++}
++        }
+diff --git a/qml.qrc b/qml.qrc
+index f3882c5..ee02af0 100644
+--- a/qml.qrc
++++ b/qml.qrc
+@@ -14,6 +14,7 @@
+         <file>components/RoomComponent.qml</file>
+         <file>components/room/FloatingPulseButton.qml</file>
+         <file>components/room/CreateRoomDialog.qml</file>
++        <file>components/room/RoomChatPopup.qml</file>
+         <file>components/SDRandomHeroComponent.qml</file>
+         <file>components/SettingsComponent.qml</file>
+         <file>components/settings/SettingsPathTab.qml</file>

@@ -1,0 +1,2093 @@
+diff --git a/components/RoomComponent.qml b/components/RoomComponent.qml
+index 466b300..3c5cfdf 100644
+--- a/components/RoomComponent.qml
++++ b/components/RoomComponent.qml
+@@ -1370,7 +1370,7 @@ Item {
+     }
+ 
+     function handleReadyAction() {
+-        lobbyClickAnimation.start();
++        refereeArea.lobbyClickAnimation.start();
+ 
+         // 如果当前处于启动失败状态，点击直接重新调起游戏
+         if (RoomManager.isLaunchFailed) {
+@@ -1387,7 +1387,7 @@ Item {
+         if (RoomManager.isOnHost) {
+             if (roomComponent.checkStartRequirements()) {
+                 console.log("🚀 [UI] 房主发起启动申请");
+-                launchGameTimer.restart();
++                refereeArea.launchGameTimer.restart();
+             }
+         } else {
+             console.log("⏳ [UI] 操作进入 1s 冷却锁定");
+@@ -1453,7 +1453,7 @@ Item {
+         lobbyView.myReadyStatus = false;
+         createRoomView.safetyTimeoutTimer.stop();
+         launchFinishTimer.stop();
+-        launchGameTimer.stop();
++        refereeArea.launchGameTimer.stop();
+         GameManager.cleanup();
+ 
+         if (typeof globalSlotActionPopup !== "undefined" && globalSlotActionPopup.visible) {
+@@ -1585,8 +1585,8 @@ Item {
+         dispatchOutgoingChat(txt, sourceDesc);
+         if (typeof chatPopupView.modalChatInput !== "undefined")
+             chatPopupView.modalChatInput.text = "";
+-        if (typeof quickChatInput !== "undefined")
+-            quickChatInput.text = "";
++        if (typeof refereeArea.quickChatInput !== "undefined")
++            refereeArea.quickChatInput.text = "";
+         return true;
+     }
+ 
+@@ -1608,9 +1608,9 @@ Item {
+             ok = submitLobbyChatCommand(txt, "AiControl Simulated Lobby Chat");
+         } else if (low === "/start" || low.startsWith("/start ")) {
+             // 模拟进入房间视图后，在房间聊天框输入 /start
+-            if (typeof quickChatInput !== "undefined") {
+-                quickChatInput.text = txt;
+-                quickChatInput.forceActiveFocus();
++            if (typeof refereeArea.quickChatInput !== "undefined") {
++                refereeArea.quickChatInput.text = txt;
++                refereeArea.quickChatInput.forceActiveFocus();
+             }
+             ok = submitRoomChatCommand(txt, "AiControl Simulated Room Chat");
+         } else if (low === "/minimap" || low.startsWith("/minimap ") || low === "-minimap" || low.startsWith("-minimap ")) {
+@@ -3367,1001 +3367,20 @@ Item {
+                 }
+ 
+                 // 4. 裁判与操作区
+-                Item {
++                RoomRefereeArea {
+                     id: refereeArea
+-                    anchors {
+-                        bottom: parent.bottom
+-                        left: parent.left
+-                        right: parent.right
+-                    }
+-                    height: roomComponent.isGlobalRefereeMode ? 160 : 110
+-
+-                    // 裁判席位
+-                    Row {
+-                        anchors {
+-                            top: parent.top
+-                            horizontalCenter: parent.horizontalCenter
+-                            topMargin: 10
+-                        }
+-                        spacing: 20
+-                        visible: roomComponent.isGlobalRefereeMode
+-
+-                        Repeater {
+-                            model: 2
+-                            Rectangle {
+-                                width: 240
+-                                height: 40
+-                                color: ThemeManager.cardBackgroundColor
+-                                border.color: ThemeManager.glassBorderHighlight
+-                                border.width: 1
+-
+-                                RowLayout {
+-                                    anchors.fill: parent
+-                                    anchors.margins: 8
+-                                    layoutDirection: index === 1 ? Qt.RightToLeft : Qt.LeftToRight
+-                                    spacing: 8
+-
+-                                    Text {
+-                                        text: "👁"
+-                                        font.pixelSize: 14
+-                                        Layout.alignment: Qt.AlignVCenter
+-                                    }
+-
+-                                    Text {
+-                                        text: globalSafeMode ? "" : qsTr("等待裁判加入")
+-                                        color: ThemeManager.textMutedColor
+-                                        font.family: ThemeManager.fontFamilyMain
+-                                        font.pixelSize: ThemeManager.fontSizeBody
+-                                        Layout.fillWidth: true
+-                                        elide: globalSafeMode ? Text.ElideNone : Text.ElideRight
+-                                        horizontalAlignment: index === 1 ? Text.AlignRight : Text.AlignLeft
+-                                        verticalAlignment: Text.AlignVCenter
+-                                        clip: true
+-                                    }
+-                                }
+-                            }
+-                        }
+-                    }
+-
+-                    // 5. 底部操作按钮
+-                    Item {
+-                        id: bottomActionArea
+-                        width: 250
+-                        height: 70
+-
+-                        visible: (RoomManager.isInRoom || RoomManager.isLaunching || RoomManager.isReplacingSlot) && !RoomManager.isCreating
+-
+-                        anchors {
+-                            bottom: parent.bottom
+-                            bottomMargin: 20
+-                            horizontalCenter: parent.horizontalCenter
+-                        }
+-
+-                        // --- 1. 提示文字 ---
+-                        Text {
+-                            id: statusHintLabel
+-                            anchors {
+-                                top: parent.top
+-                                topMargin: 2
+-                                horizontalCenter: parent.horizontalCenter
+-                            }
+-                            font.family: ThemeManager.fontFamilyMain
+-                            font.pixelSize: ThemeManager.fontSizeSmall
+-
+-                            text: {
+-                                // 1. 优先展示启动失败提示
+-                                if (RoomManager.isLaunchFailed) {
+-                                    return qsTr("如果启动失败，可以在此处点击重新启动");
+-                                }
+-
+-                                if (RoomManager.isGameRunning || RoomManager.isLaunching || !RoomManager.hasMap)
+-                                    return "";
+-
+-                                if (!roomComponent.canStartByCount) {
+-                                    let mode = RoomManager.selectedMode.toLowerCase();
+-                                    if (mode === "solo") {
+-                                        if (roomComponent.currentTotalHumans >= 2) {
+-                                            return qsTr("请对阵入座 (1v1)");
+-                                        }
+-                                        return qsTr("等待对手就位...");
+-                                    } else {
+-                                        return qsTr("人数不足（还差 %1 人）").arg(roomComponent.missingPlayerCount);
+-                                    }
+-                                }
+-
+-                                if (!roomComponent.everyoneReady) {
+-                                    return qsTr("等待玩家准备...");
+-                                }
+-
+-                                if (RoomManager.isOnHost) {
+-                                    return qsTr("全员就绪");
+-                                } else {
+-                                    return qsTr("等待房主开始...");
+-                                }
+-                            }
+-
+-                            color: {
+-                                if (RoomManager.isLaunchFailed)
+-                                    return ThemeManager.errorColor;  // 失败时显示警示红色
+-                                if (text === qsTr("全员就绪") || text === qsTr("等待房主开始..."))
+-                                    return ThemeManager.successColor;
+-                                return ThemeManager.textMutedColor;
+-                            }
+-
+-                            opacity: text !== "" ? 1.0 : 0.0
+-
+-                            Behavior on opacity {
+-                                NumberAnimation {
+-                                    duration: 200
+-                                }
+-                            }
+-                        }
+-
+-                        // --- 2. 操作按钮 ---
+-                        BackGroundAnimation {
+-                            id: roomActionButton
+-                            width: 250
+-                            height: 40
+-                            anchors.bottom: parent.bottom
+-
+-                            enabled: {
+-                                // 如果处于启动失败状态，允许玩家无条件点击重新启动
+-                                if (RoomManager.isLaunchFailed)
+-                                    return true;
+-                                if (RoomManager.isMapMissing)
+-                                    return false;
+-                                if (RoomManager.isVersionSwitching)
+-                                    return false;
+-                                if (RoomManager.isLaunching || RoomManager.isGameRunning)
+-                                    return false;
+-                                if (!RoomManager.isOnHost && startClickCooldownTimer.running)
+-                                    return false;
+-                                if (RoomManager.isOnHost) {
+-                                    return roomComponent.canStartByCount && roomComponent.everyoneReady;
+-                                }
+-                                return true;
+-                            }
+-                            opacity: (enabled || showRunningBreath) ? 1.0 : 0.7
+-                            Behavior on opacity {
+-                                NumberAnimation {
+-                                    duration: 200
+-                                }
+-                            }
+-
+-                            readonly property bool showRunningBreath: RoomManager.isGameRunning && !RoomManager.isReplacingSlot && !RoomManager.isInGame
+-
+-                            function updateRoomActionButtonText() {
+-                                if (!RoomManager.isInRoom && !RoomManager.isLaunching && !RoomManager.isReplacingSlot)
+-                                    return "";
+-                                if (RoomManager.isMapMissing)
+-                                    return qsTr("请先下载地图");
+-                                if (RoomManager.isVersionSwitching)
+-                                    return qsTr("版本转换中...");
+-                                // 优先展示重新启动状态
+-                                if (RoomManager.isLaunchFailed)
+-                                    return qsTr("重新启动");
+-                                if (RoomManager.isReplacingSlot)
+-                                    return qsTr("正在启动");
+-                                if (showRunningBreath || RoomManager.isGameRunning)
+-                                    return qsTr("正在运行");
+-                                if (RoomManager.isLaunching)
+-                                    return RoomManager.launchStatusText;
+-                                if (RoomManager.isOnHost)
+-                                    return qsTr("开始游戏");
+-
+-                                return lobbyView.myReadyStatus ? qsTr("取消准备") : qsTr("准备");
+-                            }
+-
+-                            // --- 1. 动态文本逻辑 ---
+-                            innerText: updateRoomActionButtonText()
+-
+-                            // --- 2. 动态颜色逻辑 ---
+-                            textColor: {
+-                                if (RoomManager.isLaunchFailed)
+-                                    return ThemeManager.errorColor;
+-                                if (showRunningBreath)
+-                                    return ThemeManager.accentColor;
+-                                if (!enabled || RoomManager.isVersionSwitching)
+-                                    return ThemeManager.textDisabledColor;
+-                                return ThemeManager.accentColor;
+-                            }
+-
+-                            backgroundColor: {
+-                                if (showRunningBreath)
+-                                    return ThemeManager.extraSecondaryColor;
+-                                if (RoomManager.isGameRunning || !enabled || RoomManager.isVersionSwitching)
+-                                    return ThemeManager.backgroundDisabledColor;
+-                                if (roomActionButtonMouse.containsMouse)
+-                                    return ThemeManager.hoverHighlightColor;
+-                                return ThemeManager.extraSecondaryColor;
+-                            }
+-
+-                            borderColor: {
+-                                if (RoomManager.isLaunchFailed)
+-                                    return ThemeManager.errorColor;
+-                                if (showRunningBreath)
+-                                    return ThemeManager.accentColor;
+-                                if (!enabled || RoomManager.isVersionSwitching)
+-                                    return ThemeManager.borderDisabledColor;
+-                                if (roomActionButtonMouse.containsMouse)
+-                                    return Qt.lighter(textColor, 1.2);
+-                                return textColor;
+-                            }
+-
+-                            // --- 3. 动画与进度控制 ---
+-                            animationType: {
+-                                if (RoomManager.isLaunchFailed)
+-                                    return 0;
+-                                if (showRunningBreath)
+-                                    return 6;
+-                                if ((RoomManager.isLaunching || RoomManager.isReplacingSlot || RoomManager.isVersionSwitching) && !RoomManager.isInGame)
+-                                    return 5;
+-                                return 0;
+-                            }
+-                            progress: RoomManager.launchProgress
+-                            Behavior on progress {
+-                                NumberAnimation {
+-                                    duration: 250
+-                                    easing.type: Easing.OutCubic
+-                                }
+-                            }
+-                            scale: roomActionButtonMouse.containsMouse ? 1.02 : 1.0
+-
+-                            borderWidth: 2
+-                            hoverEnabled: !RoomManager.isLaunching && !RoomManager.isGameRunning && !RoomManager.isVersionSwitching
+-
+-                            // --- 4. 点击反馈动画 ---
+-                            SequentialAnimation {
+-                                id: lobbyClickAnimation
+-                                PropertyAnimation {
+-                                    target: roomActionButton
+-                                    property: "scale"
+-                                    from: 1.02
+-                                    to: 0.98
+-                                    duration: 100
+-                                }
+-                                PropertyAnimation {
+-                                    target: roomActionButton
+-                                    property: "scale"
+-                                    from: 0.98
+-                                    to: 1.02
+-                                    duration: 100
+-                                }
+-                            }
+-
+-                            Shortcut {
+-                                sequences: ["Return", "Enter"]
+-                                context: Qt.WindowShortcut
+-                                enabled: RoomManager.isInRoom && roomActionButton.enabled && !RoomManager.isCreating && !RoomManager.isEditingSettings && !RoomManager.isChatPopupVisible && !RoomManager.isLaunching && !RoomManager.isGameRunning && !RoomManager.isVersionSwitching && !quickChatInput.activeFocus
+-
+-                                onActivated: {
+-                                    if (SettingsManager.currentMainTabIndex !== 1)
+-                                        return;
+-                                    roomComponent.handleReadyAction();
+-                                }
+-                            }
+-
+-                            // --- 5. 事件处理 ---
+-                            MouseArea {
+-                                id: roomActionButtonMouse
+-                                anchors.fill: parent
+-                                enabled: roomActionButton.enabled
+-                                cursorShape: Qt.PointingHandCursor
+-                                hoverEnabled: true
+-                                onClicked: roomComponent.handleReadyAction()
+-                            }
+-
+-                            // --- 6. 启动计时器 ---
+-                            Timer {
+-                                id: launchGameTimer
+-                                interval: 150
+-                                repeat: false
+-                                onTriggered: {
+-                                    RoomManager.requestStartLaunch("QML::launchGameTimer");
+-                                    RoomManager.launchProgress = 0.0;
+-                                    RoomManager.launchStatusText = qsTr("启动中...");
+-                                    roomComponent.forceHideSettingsView();
+-                                    var finalRoomName = RoomManager.roomName;
+-                                    if (finalRoomName === "") {
+-                                        console.log("❌ [UI] 启动失败：未能获取到有效的房间名");
+-                                        RoomManager.notifyLaunchStopped(false, "QML::launchGameTimer::emptyRoomName");
+-                                        return;
+-                                    }
+-                                    NetworkManager.sendStartWar3(finalRoomName);
+-                                    console.log("🚀 已向服务端提交启动申请，房间名:", finalRoomName);
+-                                }
+-                            }
+-                        }
+-                    }
+-
+-                    // --- 左下: 计分面板按钮 ---
+-                    FloatingPulseButton {
+-                        id: roomScorePopupBtn
+-                        anchors { left: parent.left; bottom: parent.bottom; margins: 20 }
+-                        visible: true
+-                        iconText: "📊"
+-                        onClicked: RoomManager.isScorePopupVisible = !RoomManager.isScorePopupVisible
+-                    }
+-
+-                    // --- 左下：系统消息展示条 ---
+-                    Rectangle {
+-                        id: quickSystemMsgWrapper
+-                        width: 320
+-                        height: 40
+-                        radius: 6
+-                        anchors {
+-                            left: roomScorePopupBtn.right
+-                            leftMargin: 10
+-                            bottom: parent.bottom
+-                            bottomMargin: 20
+-                        }
+-                        z: 15
+-
+-                        color: quickSystemMsgWrapper.activeFocus ? ThemeManager.secondaryColor : ThemeManager.extraSecondaryColor
+-                        border.color: (quickSystemMsgWrapper.activeFocus || quickSystemMsgWrapper.isMouseInside) ? ThemeManager.accentSecondaryColor : ThemeManager.borderColor
+-                        border.width: 1
+-
+-                        Behavior on border.color {
+-                            ColorAnimation {
+-                                duration: 150
+-                            }
+-                        }
+-                        Behavior on color {
+-                            ColorAnimation {
+-                                duration: 150
+-                            }
+-                        }
+-
+-                        property bool isMouseInside: false
+-                        readonly property bool shouldShowHistory: isMouseInside || quickSystemMsgWrapper.activeFocus
+-
+-                        onShouldShowHistoryChanged: {
+-                            if (shouldShowHistory) {
+-                                systemHideDelayTimer.stop();
+-                                quickSystemHistoryBox.show();
+-                            } else {
+-                                systemHideDelayTimer.restart();
+-                            }
+-                        }
+-
+-                        Timer {
+-                            id: systemHideDelayTimer
+-                            interval: 350
+-                            repeat: false
+-                            onTriggered: {
+-                                if (!quickSystemMsgWrapper.shouldShowHistory) {
+-                                    quickSystemHistoryBox.hide();
+-                                }
+-                            }
+-                        }
+-
+-                        Timer {
+-                            id: systemStateCheckTimer
+-                            interval: 80
+-                            running: quickSystemMsgWrapper.visible
+-                            repeat: true
+-                            onTriggered: {
+-                                var pos = quickSystemMsgWrapper.mapToGlobal(0, 0);
+-                                var recordH = quickSystemHistoryBox.height > 0 ? (quickSystemHistoryBox.height + 8) : 0;
+-                                var startY = pos.y - recordH;
+-                                var totalH = quickSystemMsgWrapper.height + recordH;
+-
+-                                var outsideHover = GlobalConfig.isHoveredOutside(pos.x, startY, quickSystemMsgWrapper.width, totalH, true);
+-                                quickSystemMsgWrapper.isMouseInside = !outsideHover;
+-
+-                                // 点击系统消息框和历史记录外部时，释放焦点转交给返回按钮并隐藏
+-                                if (mainWindow.active && GlobalConfig.isClickedOutside(pos.x, startY, quickSystemMsgWrapper.width, totalH, true)) {
+-                                    if (quickSystemMsgWrapper.activeFocus) {
+-                                        lobbyScrollingBackBtn.forceActiveFocus();
+-                                    }
+-                                    systemHideDelayTimer.stop();
+-                                    quickSystemHistoryBox.hide();
+-                                }
+-                            }
+-                        }
+-
+-                        Rectangle {
+-                            id: quickSystemHistoryBox
+-                            width: parent.width
+-                            height: 0
+-                            opacity: 0
+-                            anchors {
+-                                bottom: parent.top
+-                                bottomMargin: 8
+-                                left: parent.left
+-                            }
+-                            radius: 8
+-                            clip: true
+-                            color: ThemeManager.secondaryColor
+-                            border.color: ThemeManager.borderColor
+-                            border.width: 1
+-                            z: 20
+-
+-                            function show() {
+-                                quickSystemHistoryAnim.stop();
+-                                height = 120;
+-                                opacity = 1.0;
+-                            }
+-
+-                            function hide() {
+-                                quickSystemHistoryAnim.stop();
+-                                height = 0;
+-                                opacity = 0.0;
+-                            }
+-
+-                            ParallelAnimation {
+-                                id: quickSystemHistoryAnim
+-                            }
+-
+-                            Behavior on height {
+-                                NumberAnimation {
+-                                    duration: 200
+-                                    easing.type: Easing.OutCubic
+-                                }
+-                            }
+-                            Behavior on opacity {
+-                                NumberAnimation {
+-                                    duration: 150
+-                                }
+-                            }
+-
+-                            MouseArea {
+-                                id: systemHistoryMouseArea
+-                                anchors.fill: parent
+-                                hoverEnabled: true
+-                                onClicked: quickSystemMsgWrapper.forceActiveFocus()
+-                            }
+-
+-                            // 1. 顶部固定标题栏
+-                            Item {
+-                                id: quickSystemHistoryHeader
+-                                anchors {
+-                                    top: parent.top
+-                                    left: parent.left
+-                                    right: parent.right
+-                                    margins: 8
+-                                }
+-                                height: 20
+-
+-                                Text {
+-                                    anchors {
+-                                        left: parent.left
+-                                        leftMargin: 4
+-                                        verticalCenter: parent.verticalCenter
+-                                    }
+-                                    text: qsTr("消息记录")
+-                                    color: ThemeManager.textMutedColor
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                    font.bold: true
+-                                }
+-
+-                                Text {
+-                                    id: clearBtnText
+-                                    anchors {
+-                                        right: parent.right
+-                                        rightMargin: 4
+-                                        verticalCenter: parent.verticalCenter
+-                                    }
+-                                    text: qsTr("清除")
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                    visible: true
+-                                    enabled: systemMsgModel.count > 0
+-                                    color: {
+-                                        if (!enabled)
+-                                            return ThemeManager.textDisabledColor;
+-                                        if (clearSystemMouseArea.containsMouse)
+-                                            return ThemeManager.accentColor;
+-                                        return ThemeManager.textColor;
+-                                    }
+-
+-                                    opacity: enabled ? 1.0 : 0.7
+-
+-                                    Behavior on opacity {
+-                                        NumberAnimation {
+-                                            duration: 150
+-                                        }
+-                                    }
+-                                    Behavior on color {
+-                                        ColorAnimation {
+-                                            duration: 150
+-                                        }
+-                                    }
+-
+-                                    MouseArea {
+-                                        id: clearSystemMouseArea
+-                                        anchors.fill: parent
+-                                        hoverEnabled: clearBtnText.enabled
+-                                        cursorShape: clearBtnText.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+-
+-                                        onClicked: {
+-                                            if (clearBtnText.enabled) {
+-                                                systemMsgModel.clear();
+-                                                roomComponent.latestSystemMessage = qsTr("暂无记录");
+-                                                quickSystemMsgWrapper.forceActiveFocus();
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-                            }
+-
+-                            // 2. 标题分割线
+-                            Rectangle {
+-                                id: quickSystemHistoryDivider
+-                                anchors {
+-                                    top: quickSystemHistoryHeader.bottom
+-                                    topMargin: 4
+-                                    left: parent.left
+-                                    right: parent.right
+-                                    leftMargin: 8
+-                                    rightMargin: 8
+-                                }
+-                                height: 1
+-                                color: ThemeManager.borderColor
+-                                opacity: 0.2
+-                            }
+-
+-                            // 3. 系统消息列表区 / 暂无记录
+-                            Item {
+-                                anchors {
+-                                    top: quickSystemHistoryDivider.bottom
+-                                    bottom: parent.bottom
+-                                    left: parent.left
+-                                    right: parent.right
+-                                    margins: 8
+-                                    topMargin: 4
+-                                }
+-
+-                                Text {
+-                                    anchors.centerIn: parent
+-                                    text: qsTr("暂无记录")
+-                                    visible: systemMsgModel.count === 0
+-                                    color: ThemeManager.textDisabledColor
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                }
+-
+-                                ListView {
+-                                    id: quickSystemHistoryList
+-                                    anchors.fill: parent
+-                                    model: systemMsgModel
+-                                    clip: true
+-                                    spacing: 3
+-                                    visible: count > 0
+-
+-                                    onCountChanged: Qt.callLater(positionViewAtEnd)
+-
+-                                    delegate: Rectangle {
+-                                        width: quickSystemHistoryList.width
+-                                        height: 22
+-                                        radius: 4
+-                                        color: itemHoverMouse.containsMouse ? ThemeManager.backgroundHoverColor : "transparent"
+-
+-                                        MouseArea {
+-                                            id: itemHoverMouse
+-                                            anchors.fill: parent
+-                                            hoverEnabled: true
+-                                            onClicked: quickSystemMsgWrapper.forceActiveFocus()
+-                                        }
+-
+-                                        RowLayout {
+-                                            anchors.fill: parent
+-                                            anchors.leftMargin: 4
+-                                            anchors.rightMargin: 4
+-                                            spacing: 6
+-
+-                                            Text {
+-                                                text: model.time || ""
+-                                                color: ThemeManager.textDisabledColor
+-                                                font.family: ThemeManager.fontFamilyTime
+-                                                font.pixelSize: ThemeManager.fontSizeTiny
+-                                            }
+-
+-                                            Text {
+-                                                text: model.content || ""
+-                                                color: ThemeManager.warningColor
+-                                                font.family: ThemeManager.fontFamilyMain
+-                                                font.pixelSize: ThemeManager.fontSizeSmall
+-                                                elide: Text.ElideRight
+-                                                Layout.fillWidth: true
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        // --- 常驻单行展示区域 ---
+-                        MouseArea {
+-                            id: quickSystemMouseArea
+-                            anchors.fill: parent
+-                            hoverEnabled: true
+-                            cursorShape: Qt.PointingHandCursor
+-                            // 点击消息条获取焦点，锁定展开
+-                            onClicked: quickSystemMsgWrapper.forceActiveFocus()
+-                        }
+-
+-                        RowLayout {
+-                            anchors.fill: parent
+-                            anchors.leftMargin: 10
+-                            anchors.rightMargin: 10
+-                            spacing: 8
+-
+-                            // 1. 左侧小图标
+-                            Text {
+-                                text: "📢"
+-                                font.pixelSize: 14
+-                                Layout.alignment: Qt.AlignVCenter
+-                            }
+-
+-                            // 2. 最新消息文本
+-                            ScrollingLabelComponent {
+-                                Layout.fillWidth: true
+-                                Layout.alignment: Qt.AlignVCenter
+-                                text: roomComponent.latestSystemMessage === "" ? qsTr("暂无记录") : roomComponent.latestSystemMessage
+-                                color: ThemeManager.textMutedColor
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeSmall
+-                                horizontalAlignment: Text.AlignLeft
+-                            }
+-
+-                            // 3. 右侧历史记录指示小图标
+-                            Text {
+-                                text: "📜"
+-                                font.pixelSize: 12
+-                                opacity: (quickSystemMsgWrapper.activeFocus || quickSystemMsgWrapper.isMouseInside) ? 1.0 : 0.4
+-                                Layout.alignment: Qt.AlignVCenter
+-                                Behavior on opacity {
+-                                    NumberAnimation {
+-                                        duration: 150
+-                                    }
+-                                }
+-                            }
+-                        }
+-                    }
+-
+-                    // --- 右下：简易输入框 ---
+-                    Rectangle {
+-                        id: quickChatWrapper
+-                        width: 320
+-                        height: 40
+-                        radius: 6
+-                        anchors {
+-                            right: roomChatBtn.left
+-                            rightMargin: 10
+-                            bottom: parent.bottom
+-                            bottomMargin: 20
+-                        }
+-                        z: 15
+-
+-                        // 联动显隐：打开大聊天模态框时隐藏
+-                        visible: !RoomManager.isChatPopupVisible
+-                        opacity: visible ? 1.0 : 0.0
+-                        Behavior on opacity {
+-                            NumberAnimation {
+-                                duration: 200
+-                            }
+-                        }
+-
+-                        color: quickChatInput.activeFocus ? ThemeManager.secondaryColor : ThemeManager.extraSecondaryColor
+-                        border.color: quickChatInput.activeFocus ? ThemeManager.accentSecondaryColor : ThemeManager.borderColor
+-                        border.width: 1
+-
+-                        // --- 物理层 Hover 状态与延时关闭控制 ---
+-                        property bool isMouseInside: false
+-                        readonly property bool shouldShowHistory: isMouseInside || quickChatInput.activeFocus
+-
+-                        onShouldShowHistoryChanged: {
+-                            if (shouldShowHistory) {
+-                                quickHideDelayTimer.stop();
+-                                quickHistoryBox.show();
+-                            } else {
+-                                quickHideDelayTimer.restart();
+-                            }
+-                        }
+-
+-                        Timer {
+-                            id: quickHideDelayTimer
+-                            interval: 350
+-                            repeat: false
+-                            onTriggered: {
+-                                if (!quickChatWrapper.shouldShowHistory) {
+-                                    quickHistoryBox.hide();
+-                                }
+-                            }
+-                        }
+-
+-                        Timer {
+-                            id: stateCheckTimer
+-                            interval: 80
+-                            running: quickChatWrapper.visible
+-                            repeat: true
+-                            onTriggered: {
+-                                var pos = quickChatWrapper.mapToGlobal(0, 0);
+-                                var recordH = quickHistoryBox.height > 0 ? (quickHistoryBox.height + 8) : 0;
+-                                var startY = pos.y - recordH;
+-                                var totalH = quickChatWrapper.height + recordH;
+-
+-                                var outsideHover = GlobalConfig.isHoveredOutside(pos.x, startY, quickChatWrapper.width, totalH, true);
+-                                quickChatWrapper.isMouseInside = !outsideHover;
+-
+-                                // 点击输入框和历史记录外部时，直接将焦点转交给返回大厅按钮
+-                                if (mainWindow.active && GlobalConfig.isClickedOutside(pos.x, startY, quickChatWrapper.width, totalH, true)) {
+-                                    if (quickChatInput.activeFocus) {
+-                                        lobbyScrollingBackBtn.forceActiveFocus();
+-                                    }
+-                                    quickHideDelayTimer.stop();
+-                                    quickHistoryBox.hide();
+-                                }
+-                            }
+-                        }
+-
+-                        // --- 上方悬停弹出的历史消息框 ---
+-                        Rectangle {
+-                            id: quickHistoryBox
+-                            width: parent.width
+-                            height: 0
+-                            opacity: 0
+-                            anchors {
+-                                bottom: parent.top
+-                                bottomMargin: 8
+-                                right: parent.right
+-                            }
+-                            radius: 8
+-                            clip: true
+-                            color: ThemeManager.secondaryColor
+-                            border.color: ThemeManager.borderColor
+-                            border.width: 1
+-                            z: 20
+-
+-                            function show() {
+-                                quickHistoryAnim.stop();
+-                                height = 120;
+-                                opacity = 1.0;
+-                            }
+-
+-                            function hide() {
+-                                quickHistoryAnim.stop();
+-                                height = 0;
+-                                opacity = 0.0;
+-                            }
+-
+-                            ParallelAnimation {
+-                                id: quickHistoryAnim
+-                            }
+-
+-                            Behavior on height {
+-                                NumberAnimation {
+-                                    duration: 200
+-                                    easing.type: Easing.OutCubic
+-                                }
+-                            }
+-                            Behavior on opacity {
+-                                NumberAnimation {
+-                                    duration: 150
+-                                }
+-                            }
+-
+-                            // 1. 顶部固定标题栏
+-                            Item {
+-                                id: quickHistoryHeader
+-                                anchors {
+-                                    top: parent.top
+-                                    left: parent.left
+-                                    right: parent.right
+-                                    margins: 8
+-                                }
+-                                height: 20
+-
+-                                Text {
+-                                    anchors {
+-                                        left: parent.left
+-                                        leftMargin: 4
+-                                        verticalCenter: parent.verticalCenter
+-                                    }
+-                                    text: qsTr("消息记录")
+-                                    color: ThemeManager.textMutedColor
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                }
+-
+-                                Text {
+-                                    id: clearChatBtnText
+-                                    anchors {
+-                                        right: parent.right
+-                                        rightMargin: 4
+-                                        verticalCenter: parent.verticalCenter
+-                                    }
+-                                    text: qsTr("清除")
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                    visible: true
+-                                    enabled: quickHistoryList.count > 0
+-                                    color: {
+-                                        if (!enabled)
+-                                            return ThemeManager.textDisabledColor;
+-                                        if (clearMouseArea.containsMouse)
+-                                            return ThemeManager.accentColor;
+-                                        return ThemeManager.textColor;
+-                                    }
+-
+-                                    opacity: enabled ? 1.0 : 0.7
+-
+-                                    Behavior on opacity {
+-                                        NumberAnimation {
+-                                            duration: 150
+-                                        }
+-                                    }
+-                                    Behavior on color {
+-                                        ColorAnimation {
+-                                            duration: 150
+-                                        }
+-                                    }
+-
+-                                    MouseArea {
+-                                        id: clearMouseArea
+-                                        anchors.fill: parent
+-                                        hoverEnabled: clearChatBtnText.enabled
+-                                        cursorShape: clearChatBtnText.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+-
+-                                        onClicked: {
+-                                            if (clearChatBtnText.enabled) {
+-                                                ChatManager.clearHistory();
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-                            }
+-
+-                            // 2. 标题分割线
+-                            Rectangle {
+-                                id: quickHistoryDivider
+-                                anchors {
+-                                    top: quickHistoryHeader.bottom
+-                                    topMargin: 4
+-                                    left: parent.left
+-                                    right: parent.right
+-                                    leftMargin: 8
+-                                    rightMargin: 8
+-                                }
+-                                height: 1
+-                                color: ThemeManager.borderColor
+-                                opacity: 0.2
+-                            }
+-
+-                            // 3. 消息列表区 / 暂无记录
+-                            Item {
+-                                anchors {
+-                                    top: quickHistoryDivider.bottom
+-                                    bottom: parent.bottom
+-                                    left: parent.left
+-                                    right: parent.right
+-                                    margins: 8
+-                                    topMargin: 4
+-                                }
+-
+-                                Text {
+-                                    anchors.centerIn: parent
+-                                    text: qsTr("暂无记录")
+-                                    visible: quickHistoryList.count === 0
+-                                    color: ThemeManager.textDisabledColor
+-                                    font.pixelSize: ThemeManager.fontSizeSmall
+-                                }
+-
+-                                ListView {
+-                                    id: quickHistoryList
+-                                    anchors.fill: parent
+-                                    model: ChatManager
+-                                    clip: true
+-                                    spacing: 3
+-                                    visible: count > 0
+-
+-                                    onCountChanged: Qt.callLater(positionViewAtEnd)
+-
+-                                    delegate: Rectangle {
+-                                        width: quickHistoryList.width
+-                                        height: 22
+-                                        radius: 4
+-                                        color: quickItemMouse.containsMouse ? ThemeManager.backgroundHoverColor : "transparent"
+-
+-                                        RowLayout {
+-                                            anchors.fill: parent
+-                                            anchors.leftMargin: 4
+-                                            anchors.rightMargin: 4
+-                                            spacing: 6
+-
+-                                            Text {
+-                                                text: model.time.split(" ")[1] || ""
+-                                                color: ThemeManager.textDisabledColor
+-                                                font.family: ThemeManager.fontFamilyTime
+-                                                font.pixelSize: ThemeManager.fontSizeSmall
+-                                            }
+-
+-                                            Text {
+-                                                text: model.displayText || model.content || ""
+-                                                color: ThemeManager.textColor
+-                                                font.family: ThemeManager.fontFamilyMain
+-                                                font.pixelSize: ThemeManager.fontSizeSmall
+-                                                elide: Text.ElideRight
+-                                                Layout.fillWidth: true
+-                                            }
+-                                        }
+-
+-                                        MouseArea {
+-                                            id: quickItemMouse
+-                                            anchors.fill: parent
+-                                            hoverEnabled: true
+-                                            cursorShape: Qt.PointingHandCursor
+-                                            onClicked: {
+-                                                quickChatInput.text = model.content;
+-                                                quickChatInput.forceActiveFocus();
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        // --- 简易输入框区域 ---
+-                        RowLayout {
+-                            anchors.fill: parent
+-                            anchors.leftMargin: 8
+-                            anchors.rightMargin: 6
+-                            spacing: 4
+-
+-                            TextField {
+-                                id: quickChatInput
+-                                Layout.fillWidth: true
+-                                Layout.fillHeight: true
+-                                placeholderText: qsTr("输入消息...")
+-                                color: ThemeManager.textColor
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeSmall
+-                                background: Item {}
+-                                selectByMouse: true
+-
+-                                onActiveFocusChanged: {
+-                                    if (!activeFocus && !quickChatWrapper.isMouseInside) {
+-                                        quickHideDelayTimer.stop();
+-                                        quickHistoryBox.hide();
+-                                    }
+-                                }
+-
+-                                onAccepted: {
+-                                    var txt = text.trim();
+-                                    if (txt === "")
+-                                        return;
+-                                    roomComponent.dispatchOutgoingChat(txt, "Manual Input From Quick Chat Box");
+-                                    text = "";
+-                                }
+-                            }
+-
+-                            // 回车发送提示图标
+-                            Text {
+-                                text: "↵"
+-                                color: quickChatInput.text.trim().length > 0 ? ThemeManager.accentSecondaryColor : ThemeManager.textDisabledColor
+-                                font.pixelSize: 14
+-                                Layout.alignment: Qt.AlignVCenter
+-                                opacity: 0.8
+-                            }
+-                        }
+-                    }
+-
+-                    // --- 右下: 聊天按钮 ---
+-                    FloatingPulseButton {
+-                        id: roomChatBtn
+-                        anchors { right: parent.right; bottom: parent.bottom; margins: 20 }
+-                        visible: true
+-                        iconText: "💬"
+-                        onClicked: RoomManager.isChatPopupVisible = !RoomManager.isChatPopupVisible
+-                    }
++                    roomHost: roomComponent
++                    lobbyViewRef: lobbyView
++                    backBtnRef: lobbyScrollingBackBtn
++                    systemMsgModel: systemMsgModel
++                    startClickCooldownTimer: startClickCooldownTimer
+                 }
+ 
+                 MouseArea {
+                     anchors.fill: parent
+                     z: -1
+                     onClicked: {
+-                        if (quickChatInput.activeFocus || quickSystemMsgWrapper.activeFocus) {
++                        if (refereeArea.quickChatInput.activeFocus || refereeArea.quickSystemMsgWrapper.activeFocus) {
+                             lobbyScrollingBackBtn.forceActiveFocus();
+                         }
+                     }
+diff --git a/components/room/RoomRefereeArea.qml b/components/room/RoomRefereeArea.qml
+new file mode 100644
+index 0000000..dbd168d
+--- /dev/null
++++ b/components/room/RoomRefereeArea.qml
+@@ -0,0 +1,1011 @@
++import ".."
++import "../../animations"
++import QtQuick 2.15
++import QtQuick.Layouts 1.15
++import QtQuick.Controls 2.15
++import QtGraphicalEffects 1.15
++import War3Launcher.ChatManager 1.0
++import War3Launcher.RoomManager 1.0
++import War3Launcher.ThemeManager 1.0
++import War3Launcher.GlobalConfig 1.0
++import War3Launcher.NetworkManager 1.0
++import War3Launcher.SettingsManager 1.0
++
++Item {
++    id: refereeArea
++    property var roomHost: null
++    property var lobbyViewRef: null
++    property var backBtnRef: null
++    property var systemMsgModel: null
++    property var startClickCooldownTimer: null
++    property alias launchGameTimer: launchGameTimer
++    property alias lobbyClickAnimation: lobbyClickAnimation
++    property alias quickChatInput: quickChatInput
++    property alias quickSystemMsgWrapper: quickSystemMsgWrapper
++    anchors {
++        bottom: parent.bottom
++        left: parent.left
++        right: parent.right
++    }
++    height: refereeArea.roomHost.isGlobalRefereeMode ? 160 : 110
++
++    // 裁判席位
++    Row {
++        anchors {
++            top: parent.top
++            horizontalCenter: parent.horizontalCenter
++            topMargin: 10
++        }
++        spacing: 20
++        visible: refereeArea.roomHost.isGlobalRefereeMode
++
++        Repeater {
++            model: 2
++            Rectangle {
++                width: 240
++                height: 40
++                color: ThemeManager.cardBackgroundColor
++                border.color: ThemeManager.glassBorderHighlight
++                border.width: 1
++
++                RowLayout {
++                    anchors.fill: parent
++                    anchors.margins: 8
++                    layoutDirection: index === 1 ? Qt.RightToLeft : Qt.LeftToRight
++                    spacing: 8
++
++                    Text {
++                        text: "👁"
++                        font.pixelSize: 14
++                        Layout.alignment: Qt.AlignVCenter
++                    }
++
++                    Text {
++                        text: refereeArea.roomHost.globalSafeMode ? "" : qsTranslate("RoomComponent", "等待裁判加入")
++                        color: ThemeManager.textMutedColor
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                        Layout.fillWidth: true
++                        elide: refereeArea.roomHost.globalSafeMode ? Text.ElideNone : Text.ElideRight
++                        horizontalAlignment: index === 1 ? Text.AlignRight : Text.AlignLeft
++                        verticalAlignment: Text.AlignVCenter
++                        clip: true
++                    }
++                }
++            }
++        }
++    }
++
++    // 5. 底部操作按钮
++    Item {
++        id: bottomActionArea
++        width: 250
++        height: 70
++
++        visible: (RoomManager.isInRoom || RoomManager.isLaunching || RoomManager.isReplacingSlot) && !RoomManager.isCreating
++
++        anchors {
++            bottom: parent.bottom
++            bottomMargin: 20
++            horizontalCenter: parent.horizontalCenter
++        }
++
++        // --- 1. 提示文字 ---
++        Text {
++            id: statusHintLabel
++            anchors {
++                top: parent.top
++                topMargin: 2
++                horizontalCenter: parent.horizontalCenter
++            }
++            font.family: ThemeManager.fontFamilyMain
++            font.pixelSize: ThemeManager.fontSizeSmall
++
++            text: {
++                // 1. 优先展示启动失败提示
++                if (RoomManager.isLaunchFailed) {
++                    return qsTranslate("RoomComponent", "如果启动失败，可以在此处点击重新启动");
++                }
++
++                if (RoomManager.isGameRunning || RoomManager.isLaunching || !RoomManager.hasMap)
++                    return "";
++
++                if (!refereeArea.roomHost.canStartByCount) {
++                    let mode = RoomManager.selectedMode.toLowerCase();
++                    if (mode === "solo") {
++                        if (refereeArea.roomHost.currentTotalHumans >= 2) {
++                            return qsTranslate("RoomComponent", "请对阵入座 (1v1)");
++                        }
++                        return qsTranslate("RoomComponent", "等待对手就位...");
++                    } else {
++                        return qsTranslate("RoomComponent", "人数不足（还差 %1 人）").arg(refereeArea.roomHost.missingPlayerCount);
++                    }
++                }
++
++                if (!refereeArea.roomHost.everyoneReady) {
++                    return qsTranslate("RoomComponent", "等待玩家准备...");
++                }
++
++                if (RoomManager.isOnHost) {
++                    return qsTranslate("RoomComponent", "全员就绪");
++                } else {
++                    return qsTranslate("RoomComponent", "等待房主开始...");
++                }
++            }
++
++            color: {
++                if (RoomManager.isLaunchFailed)
++                    return ThemeManager.errorColor;  // 失败时显示警示红色
++                if (text === qsTranslate("RoomComponent", "全员就绪") || text === qsTranslate("RoomComponent", "等待房主开始..."))
++                    return ThemeManager.successColor;
++                return ThemeManager.textMutedColor;
++            }
++
++            opacity: text !== "" ? 1.0 : 0.0
++
++            Behavior on opacity {
++                NumberAnimation {
++                    duration: 200
++                }
++            }
++        }
++
++        // --- 2. 操作按钮 ---
++        BackGroundAnimation {
++            id: roomActionButton
++            width: 250
++            height: 40
++            anchors.bottom: parent.bottom
++
++            enabled: {
++                // 如果处于启动失败状态，允许玩家无条件点击重新启动
++                if (RoomManager.isLaunchFailed)
++                    return true;
++                if (RoomManager.isMapMissing)
++                    return false;
++                if (RoomManager.isVersionSwitching)
++                    return false;
++                if (RoomManager.isLaunching || RoomManager.isGameRunning)
++                    return false;
++                if (!RoomManager.isOnHost && startClickCooldownTimer.running)
++                    return false;
++                if (RoomManager.isOnHost) {
++                    return refereeArea.roomHost.canStartByCount && refereeArea.roomHost.everyoneReady;
++                }
++                return true;
++            }
++            opacity: (enabled || showRunningBreath) ? 1.0 : 0.7
++            Behavior on opacity {
++                NumberAnimation {
++                    duration: 200
++                }
++            }
++
++            readonly property bool showRunningBreath: RoomManager.isGameRunning && !RoomManager.isReplacingSlot && !RoomManager.isInGame
++
++            function updateRoomActionButtonText() {
++                if (!RoomManager.isInRoom && !RoomManager.isLaunching && !RoomManager.isReplacingSlot)
++                    return "";
++                if (RoomManager.isMapMissing)
++                    return qsTranslate("RoomComponent", "请先下载地图");
++                if (RoomManager.isVersionSwitching)
++                    return qsTranslate("RoomComponent", "版本转换中...");
++                // 优先展示重新启动状态
++                if (RoomManager.isLaunchFailed)
++                    return qsTranslate("RoomComponent", "重新启动");
++                if (RoomManager.isReplacingSlot)
++                    return qsTranslate("RoomComponent", "正在启动");
++                if (showRunningBreath || RoomManager.isGameRunning)
++                    return qsTranslate("RoomComponent", "正在运行");
++                if (RoomManager.isLaunching)
++                    return RoomManager.launchStatusText;
++                if (RoomManager.isOnHost)
++                    return qsTranslate("RoomComponent", "开始游戏");
++
++                return refereeArea.lobbyViewRef.myReadyStatus ? qsTranslate("RoomComponent", "取消准备") : qsTranslate("RoomComponent", "准备");
++            }
++
++            // --- 1. 动态文本逻辑 ---
++            innerText: updateRoomActionButtonText()
++
++            // --- 2. 动态颜色逻辑 ---
++            textColor: {
++                if (RoomManager.isLaunchFailed)
++                    return ThemeManager.errorColor;
++                if (showRunningBreath)
++                    return ThemeManager.accentColor;
++                if (!enabled || RoomManager.isVersionSwitching)
++                    return ThemeManager.textDisabledColor;
++                return ThemeManager.accentColor;
++            }
++
++            backgroundColor: {
++                if (showRunningBreath)
++                    return ThemeManager.extraSecondaryColor;
++                if (RoomManager.isGameRunning || !enabled || RoomManager.isVersionSwitching)
++                    return ThemeManager.backgroundDisabledColor;
++                if (roomActionButtonMouse.containsMouse)
++                    return ThemeManager.hoverHighlightColor;
++                return ThemeManager.extraSecondaryColor;
++            }
++
++            borderColor: {
++                if (RoomManager.isLaunchFailed)
++                    return ThemeManager.errorColor;
++                if (showRunningBreath)
++                    return ThemeManager.accentColor;
++                if (!enabled || RoomManager.isVersionSwitching)
++                    return ThemeManager.borderDisabledColor;
++                if (roomActionButtonMouse.containsMouse)
++                    return Qt.lighter(textColor, 1.2);
++                return textColor;
++            }
++
++            // --- 3. 动画与进度控制 ---
++            animationType: {
++                if (RoomManager.isLaunchFailed)
++                    return 0;
++                if (showRunningBreath)
++                    return 6;
++                if ((RoomManager.isLaunching || RoomManager.isReplacingSlot || RoomManager.isVersionSwitching) && !RoomManager.isInGame)
++                    return 5;
++                return 0;
++            }
++            progress: RoomManager.launchProgress
++            Behavior on progress {
++                NumberAnimation {
++                    duration: 250
++                    easing.type: Easing.OutCubic
++                }
++            }
++            scale: roomActionButtonMouse.containsMouse ? 1.02 : 1.0
++
++            borderWidth: 2
++            hoverEnabled: !RoomManager.isLaunching && !RoomManager.isGameRunning && !RoomManager.isVersionSwitching
++
++            // --- 4. 点击反馈动画 ---
++            SequentialAnimation {
++                id: lobbyClickAnimation
++                PropertyAnimation {
++                    target: roomActionButton
++                    property: "scale"
++                    from: 1.02
++                    to: 0.98
++                    duration: 100
++                }
++                PropertyAnimation {
++                    target: roomActionButton
++                    property: "scale"
++                    from: 0.98
++                    to: 1.02
++                    duration: 100
++                }
++            }
++
++            Shortcut {
++                sequences: ["Return", "Enter"]
++                context: Qt.WindowShortcut
++                enabled: RoomManager.isInRoom && roomActionButton.enabled && !RoomManager.isCreating && !RoomManager.isEditingSettings && !RoomManager.isChatPopupVisible && !RoomManager.isLaunching && !RoomManager.isGameRunning && !RoomManager.isVersionSwitching && !quickChatInput.activeFocus
++
++                onActivated: {
++                    if (SettingsManager.currentMainTabIndex !== 1)
++                        return;
++                    refereeArea.roomHost.handleReadyAction();
++                }
++            }
++
++            // --- 5. 事件处理 ---
++            MouseArea {
++                id: roomActionButtonMouse
++                anchors.fill: parent
++                enabled: roomActionButton.enabled
++                cursorShape: Qt.PointingHandCursor
++                hoverEnabled: true
++                onClicked: refereeArea.roomHost.handleReadyAction()
++            }
++
++            // --- 6. 启动计时器 ---
++            Timer {
++                id: launchGameTimer
++                interval: 150
++                repeat: false
++                onTriggered: {
++                    RoomManager.requestStartLaunch("QML::launchGameTimer");
++                    RoomManager.launchProgress = 0.0;
++                    RoomManager.launchStatusText = qsTranslate("RoomComponent", "启动中...");
++                    refereeArea.roomHost.forceHideSettingsView();
++                    var finalRoomName = RoomManager.roomName;
++                    if (finalRoomName === "") {
++                        console.log("❌ [UI] 启动失败：未能获取到有效的房间名");
++                        RoomManager.notifyLaunchStopped(false, "QML::launchGameTimer::emptyRoomName");
++                        return;
++                    }
++                    NetworkManager.sendStartWar3(finalRoomName);
++                    console.log("🚀 已向服务端提交启动申请，房间名:", finalRoomName);
++                }
++            }
++        }
++    }
++
++    // --- 左下: 计分面板按钮 ---
++    FloatingPulseButton {
++        id: roomScorePopupBtn
++        anchors { left: parent.left; bottom: parent.bottom; margins: 20 }
++        visible: true
++        iconText: "📊"
++        onClicked: RoomManager.isScorePopupVisible = !RoomManager.isScorePopupVisible
++    }
++
++    // --- 左下：系统消息展示条 ---
++    Rectangle {
++        id: quickSystemMsgWrapper
++        width: 320
++        height: 40
++        radius: 6
++        anchors {
++            left: roomScorePopupBtn.right
++            leftMargin: 10
++            bottom: parent.bottom
++            bottomMargin: 20
++        }
++        z: 15
++
++        color: quickSystemMsgWrapper.activeFocus ? ThemeManager.secondaryColor : ThemeManager.extraSecondaryColor
++        border.color: (quickSystemMsgWrapper.activeFocus || quickSystemMsgWrapper.isMouseInside) ? ThemeManager.accentSecondaryColor : ThemeManager.borderColor
++        border.width: 1
++
++        Behavior on border.color {
++            ColorAnimation {
++                duration: 150
++            }
++        }
++        Behavior on color {
++            ColorAnimation {
++                duration: 150
++            }
++        }
++
++        property bool isMouseInside: false
++        readonly property bool shouldShowHistory: isMouseInside || quickSystemMsgWrapper.activeFocus
++
++        onShouldShowHistoryChanged: {
++            if (shouldShowHistory) {
++                systemHideDelayTimer.stop();
++                quickSystemHistoryBox.show();
++            } else {
++                systemHideDelayTimer.restart();
++            }
++        }
++
++        Timer {
++            id: systemHideDelayTimer
++            interval: 350
++            repeat: false
++            onTriggered: {
++                if (!quickSystemMsgWrapper.shouldShowHistory) {
++                    quickSystemHistoryBox.hide();
++                }
++            }
++        }
++
++        Timer {
++            id: systemStateCheckTimer
++            interval: 80
++            running: quickSystemMsgWrapper.visible
++            repeat: true
++            onTriggered: {
++                var pos = quickSystemMsgWrapper.mapToGlobal(0, 0);
++                var recordH = quickSystemHistoryBox.height > 0 ? (quickSystemHistoryBox.height + 8) : 0;
++                var startY = pos.y - recordH;
++                var totalH = quickSystemMsgWrapper.height + recordH;
++
++                var outsideHover = GlobalConfig.isHoveredOutside(pos.x, startY, quickSystemMsgWrapper.width, totalH, true);
++                quickSystemMsgWrapper.isMouseInside = !outsideHover;
++
++                // 点击系统消息框和历史记录外部时，释放焦点转交给返回按钮并隐藏
++                if (mainWindow.active && GlobalConfig.isClickedOutside(pos.x, startY, quickSystemMsgWrapper.width, totalH, true)) {
++                    if (quickSystemMsgWrapper.activeFocus) {
++                        refereeArea.backBtnRef.forceActiveFocus();
++                    }
++                    systemHideDelayTimer.stop();
++                    quickSystemHistoryBox.hide();
++                }
++            }
++        }
++
++        Rectangle {
++            id: quickSystemHistoryBox
++            width: parent.width
++            height: 0
++            opacity: 0
++            anchors {
++                bottom: parent.top
++                bottomMargin: 8
++                left: parent.left
++            }
++            radius: 8
++            clip: true
++            color: ThemeManager.secondaryColor
++            border.color: ThemeManager.borderColor
++            border.width: 1
++            z: 20
++
++            function show() {
++                quickSystemHistoryAnim.stop();
++                height = 120;
++                opacity = 1.0;
++            }
++
++            function hide() {
++                quickSystemHistoryAnim.stop();
++                height = 0;
++                opacity = 0.0;
++            }
++
++            ParallelAnimation {
++                id: quickSystemHistoryAnim
++            }
++
++            Behavior on height {
++                NumberAnimation {
++                    duration: 200
++                    easing.type: Easing.OutCubic
++                }
++            }
++            Behavior on opacity {
++                NumberAnimation {
++                    duration: 150
++                }
++            }
++
++            MouseArea {
++                id: systemHistoryMouseArea
++                anchors.fill: parent
++                hoverEnabled: true
++                onClicked: quickSystemMsgWrapper.forceActiveFocus()
++            }
++
++            // 1. 顶部固定标题栏
++            Item {
++                id: quickSystemHistoryHeader
++                anchors {
++                    top: parent.top
++                    left: parent.left
++                    right: parent.right
++                    margins: 8
++                }
++                height: 20
++
++                Text {
++                    anchors {
++                        left: parent.left
++                        leftMargin: 4
++                        verticalCenter: parent.verticalCenter
++                    }
++                    text: qsTranslate("RoomComponent", "消息记录")
++                    color: ThemeManager.textMutedColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeSmall
++                    font.bold: true
++                }
++
++                Text {
++                    id: clearBtnText
++                    anchors {
++                        right: parent.right
++                        rightMargin: 4
++                        verticalCenter: parent.verticalCenter
++                    }
++                    text: qsTranslate("RoomComponent", "清除")
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeSmall
++                    visible: true
++                    enabled: systemMsgModel.count > 0
++                    color: {
++                        if (!enabled)
++                            return ThemeManager.textDisabledColor;
++                        if (clearSystemMouseArea.containsMouse)
++                            return ThemeManager.accentColor;
++                        return ThemeManager.textColor;
++                    }
++
++                    opacity: enabled ? 1.0 : 0.7
++
++                    Behavior on opacity {
++                        NumberAnimation {
++                            duration: 150
++                        }
++                    }
++                    Behavior on color {
++                        ColorAnimation {
++                            duration: 150
++                        }
++                    }
++
++                    MouseArea {
++                        id: clearSystemMouseArea
++                        anchors.fill: parent
++                        hoverEnabled: clearBtnText.enabled
++                        cursorShape: clearBtnText.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
++
++                        onClicked: {
++                            if (clearBtnText.enabled) {
++                                systemMsgModel.clear();
++                                refereeArea.roomHost.latestSystemMessage = qsTranslate("RoomComponent", "暂无记录");
++                                quickSystemMsgWrapper.forceActiveFocus();
++                            }
++                        }
++                    }
++                }
++            }
++
++            // 2. 标题分割线
++            Rectangle {
++                id: quickSystemHistoryDivider
++                anchors {
++                    top: quickSystemHistoryHeader.bottom
++                    topMargin: 4
++                    left: parent.left
++                    right: parent.right
++                    leftMargin: 8
++                    rightMargin: 8
++                }
++                height: 1
++                color: ThemeManager.borderColor
++                opacity: 0.2
++            }
++
++            // 3. 系统消息列表区 / 暂无记录
++            Item {
++                anchors {
++                    top: quickSystemHistoryDivider.bottom
++                    bottom: parent.bottom
++                    left: parent.left
++                    right: parent.right
++                    margins: 8
++                    topMargin: 4
++                }
++
++                Text {
++                    anchors.centerIn: parent
++                    text: qsTranslate("RoomComponent", "暂无记录")
++                    visible: systemMsgModel.count === 0
++                    color: ThemeManager.textDisabledColor
++                    font.pixelSize: ThemeManager.fontSizeSmall
++                }
++
++                ListView {
++                    id: quickSystemHistoryList
++                    anchors.fill: parent
++                    model: systemMsgModel
++                    clip: true
++                    spacing: 3
++                    visible: count > 0
++
++                    onCountChanged: Qt.callLater(positionViewAtEnd)
++
++                    delegate: Rectangle {
++                        width: quickSystemHistoryList.width
++                        height: 22
++                        radius: 4
++                        color: itemHoverMouse.containsMouse ? ThemeManager.backgroundHoverColor : "transparent"
++
++                        MouseArea {
++                            id: itemHoverMouse
++                            anchors.fill: parent
++                            hoverEnabled: true
++                            onClicked: quickSystemMsgWrapper.forceActiveFocus()
++                        }
++
++                        RowLayout {
++                            anchors.fill: parent
++                            anchors.leftMargin: 4
++                            anchors.rightMargin: 4
++                            spacing: 6
++
++                            Text {
++                                text: model.time || ""
++                                color: ThemeManager.textDisabledColor
++                                font.family: ThemeManager.fontFamilyTime
++                                font.pixelSize: ThemeManager.fontSizeTiny
++                            }
++
++                            Text {
++                                text: model.content || ""
++                                color: ThemeManager.warningColor
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeSmall
++                                elide: Text.ElideRight
++                                Layout.fillWidth: true
++                            }
++                        }
++                    }
++                }
++            }
++        }
++
++        // --- 常驻单行展示区域 ---
++        MouseArea {
++            id: quickSystemMouseArea
++            anchors.fill: parent
++            hoverEnabled: true
++            cursorShape: Qt.PointingHandCursor
++            // 点击消息条获取焦点，锁定展开
++            onClicked: quickSystemMsgWrapper.forceActiveFocus()
++        }
++
++        RowLayout {
++            anchors.fill: parent
++            anchors.leftMargin: 10
++            anchors.rightMargin: 10
++            spacing: 8
++
++            // 1. 左侧小图标
++            Text {
++                text: "📢"
++                font.pixelSize: 14
++                Layout.alignment: Qt.AlignVCenter
++            }
++
++            // 2. 最新消息文本
++            ScrollingLabelComponent {
++                Layout.fillWidth: true
++                Layout.alignment: Qt.AlignVCenter
++                text: refereeArea.roomHost.latestSystemMessage === "" ? qsTranslate("RoomComponent", "暂无记录") : refereeArea.roomHost.latestSystemMessage
++                color: ThemeManager.textMutedColor
++                font.family: ThemeManager.fontFamilyMain
++                font.pixelSize: ThemeManager.fontSizeSmall
++                horizontalAlignment: Text.AlignLeft
++            }
++
++            // 3. 右侧历史记录指示小图标
++            Text {
++                text: "📜"
++                font.pixelSize: 12
++                opacity: (quickSystemMsgWrapper.activeFocus || quickSystemMsgWrapper.isMouseInside) ? 1.0 : 0.4
++                Layout.alignment: Qt.AlignVCenter
++                Behavior on opacity {
++                    NumberAnimation {
++                        duration: 150
++                    }
++                }
++            }
++        }
++    }
++
++    // --- 右下：简易输入框 ---
++    Rectangle {
++        id: quickChatWrapper
++        width: 320
++        height: 40
++        radius: 6
++        anchors {
++            right: roomChatBtn.left
++            rightMargin: 10
++            bottom: parent.bottom
++            bottomMargin: 20
++        }
++        z: 15
++
++        // 联动显隐：打开大聊天模态框时隐藏
++        visible: !RoomManager.isChatPopupVisible
++        opacity: visible ? 1.0 : 0.0
++        Behavior on opacity {
++            NumberAnimation {
++                duration: 200
++            }
++        }
++
++        color: quickChatInput.activeFocus ? ThemeManager.secondaryColor : ThemeManager.extraSecondaryColor
++        border.color: quickChatInput.activeFocus ? ThemeManager.accentSecondaryColor : ThemeManager.borderColor
++        border.width: 1
++
++        // --- 物理层 Hover 状态与延时关闭控制 ---
++        property bool isMouseInside: false
++        readonly property bool shouldShowHistory: isMouseInside || quickChatInput.activeFocus
++
++        onShouldShowHistoryChanged: {
++            if (shouldShowHistory) {
++                quickHideDelayTimer.stop();
++                quickHistoryBox.show();
++            } else {
++                quickHideDelayTimer.restart();
++            }
++        }
++
++        Timer {
++            id: quickHideDelayTimer
++            interval: 350
++            repeat: false
++            onTriggered: {
++                if (!quickChatWrapper.shouldShowHistory) {
++                    quickHistoryBox.hide();
++                }
++            }
++        }
++
++        Timer {
++            id: stateCheckTimer
++            interval: 80
++            running: quickChatWrapper.visible
++            repeat: true
++            onTriggered: {
++                var pos = quickChatWrapper.mapToGlobal(0, 0);
++                var recordH = quickHistoryBox.height > 0 ? (quickHistoryBox.height + 8) : 0;
++                var startY = pos.y - recordH;
++                var totalH = quickChatWrapper.height + recordH;
++
++                var outsideHover = GlobalConfig.isHoveredOutside(pos.x, startY, quickChatWrapper.width, totalH, true);
++                quickChatWrapper.isMouseInside = !outsideHover;
++
++                // 点击输入框和历史记录外部时，直接将焦点转交给返回大厅按钮
++                if (mainWindow.active && GlobalConfig.isClickedOutside(pos.x, startY, quickChatWrapper.width, totalH, true)) {
++                    if (quickChatInput.activeFocus) {
++                        refereeArea.backBtnRef.forceActiveFocus();
++                    }
++                    quickHideDelayTimer.stop();
++                    quickHistoryBox.hide();
++                }
++            }
++        }
++
++        // --- 上方悬停弹出的历史消息框 ---
++        Rectangle {
++            id: quickHistoryBox
++            width: parent.width
++            height: 0
++            opacity: 0
++            anchors {
++                bottom: parent.top
++                bottomMargin: 8
++                right: parent.right
++            }
++            radius: 8
++            clip: true
++            color: ThemeManager.secondaryColor
++            border.color: ThemeManager.borderColor
++            border.width: 1
++            z: 20
++
++            function show() {
++                quickHistoryAnim.stop();
++                height = 120;
++                opacity = 1.0;
++            }
++
++            function hide() {
++                quickHistoryAnim.stop();
++                height = 0;
++                opacity = 0.0;
++            }
++
++            ParallelAnimation {
++                id: quickHistoryAnim
++            }
++
++            Behavior on height {
++                NumberAnimation {
++                    duration: 200
++                    easing.type: Easing.OutCubic
++                }
++            }
++            Behavior on opacity {
++                NumberAnimation {
++                    duration: 150
++                }
++            }
++
++            // 1. 顶部固定标题栏
++            Item {
++                id: quickHistoryHeader
++                anchors {
++                    top: parent.top
++                    left: parent.left
++                    right: parent.right
++                    margins: 8
++                }
++                height: 20
++
++                Text {
++                    anchors {
++                        left: parent.left
++                        leftMargin: 4
++                        verticalCenter: parent.verticalCenter
++                    }
++                    text: qsTranslate("RoomComponent", "消息记录")
++                    color: ThemeManager.textMutedColor
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeSmall
++                }
++
++                Text {
++                    id: clearChatBtnText
++                    anchors {
++                        right: parent.right
++                        rightMargin: 4
++                        verticalCenter: parent.verticalCenter
++                    }
++                    text: qsTranslate("RoomComponent", "清除")
++                    font.family: ThemeManager.fontFamilyMain
++                    font.pixelSize: ThemeManager.fontSizeSmall
++                    visible: true
++                    enabled: quickHistoryList.count > 0
++                    color: {
++                        if (!enabled)
++                            return ThemeManager.textDisabledColor;
++                        if (clearMouseArea.containsMouse)
++                            return ThemeManager.accentColor;
++                        return ThemeManager.textColor;
++                    }
++
++                    opacity: enabled ? 1.0 : 0.7
++
++                    Behavior on opacity {
++                        NumberAnimation {
++                            duration: 150
++                        }
++                    }
++                    Behavior on color {
++                        ColorAnimation {
++                            duration: 150
++                        }
++                    }
++
++                    MouseArea {
++                        id: clearMouseArea
++                        anchors.fill: parent
++                        hoverEnabled: clearChatBtnText.enabled
++                        cursorShape: clearChatBtnText.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
++
++                        onClicked: {
++                            if (clearChatBtnText.enabled) {
++                                ChatManager.clearHistory();
++                            }
++                        }
++                    }
++                }
++            }
++
++            // 2. 标题分割线
++            Rectangle {
++                id: quickHistoryDivider
++                anchors {
++                    top: quickHistoryHeader.bottom
++                    topMargin: 4
++                    left: parent.left
++                    right: parent.right
++                    leftMargin: 8
++                    rightMargin: 8
++                }
++                height: 1
++                color: ThemeManager.borderColor
++                opacity: 0.2
++            }
++
++            // 3. 消息列表区 / 暂无记录
++            Item {
++                anchors {
++                    top: quickHistoryDivider.bottom
++                    bottom: parent.bottom
++                    left: parent.left
++                    right: parent.right
++                    margins: 8
++                    topMargin: 4
++                }
++
++                Text {
++                    anchors.centerIn: parent
++                    text: qsTranslate("RoomComponent", "暂无记录")
++                    visible: quickHistoryList.count === 0
++                    color: ThemeManager.textDisabledColor
++                    font.pixelSize: ThemeManager.fontSizeSmall
++                }
++
++                ListView {
++                    id: quickHistoryList
++                    anchors.fill: parent
++                    model: ChatManager
++                    clip: true
++                    spacing: 3
++                    visible: count > 0
++
++                    onCountChanged: Qt.callLater(positionViewAtEnd)
++
++                    delegate: Rectangle {
++                        width: quickHistoryList.width
++                        height: 22
++                        radius: 4
++                        color: quickItemMouse.containsMouse ? ThemeManager.backgroundHoverColor : "transparent"
++
++                        RowLayout {
++                            anchors.fill: parent
++                            anchors.leftMargin: 4
++                            anchors.rightMargin: 4
++                            spacing: 6
++
++                            Text {
++                                text: model.time.split(" ")[1] || ""
++                                color: ThemeManager.textDisabledColor
++                                font.family: ThemeManager.fontFamilyTime
++                                font.pixelSize: ThemeManager.fontSizeSmall
++                            }
++
++                            Text {
++                                text: model.displayText || model.content || ""
++                                color: ThemeManager.textColor
++                                font.family: ThemeManager.fontFamilyMain
++                                font.pixelSize: ThemeManager.fontSizeSmall
++                                elide: Text.ElideRight
++                                Layout.fillWidth: true
++                            }
++                        }
++
++                        MouseArea {
++                            id: quickItemMouse
++                            anchors.fill: parent
++                            hoverEnabled: true
++                            cursorShape: Qt.PointingHandCursor
++                            onClicked: {
++                                quickChatInput.text = model.content;
++                                quickChatInput.forceActiveFocus();
++                            }
++                        }
++                    }
++                }
++            }
++        }
++
++        // --- 简易输入框区域 ---
++        RowLayout {
++            anchors.fill: parent
++            anchors.leftMargin: 8
++            anchors.rightMargin: 6
++            spacing: 4
++
++            TextField {
++                id: quickChatInput
++                Layout.fillWidth: true
++                Layout.fillHeight: true
++                placeholderText: qsTranslate("RoomComponent", "输入消息...")
++                color: ThemeManager.textColor
++                font.family: ThemeManager.fontFamilyMain
++                font.pixelSize: ThemeManager.fontSizeSmall
++                background: Item {}
++                selectByMouse: true
++
++                onActiveFocusChanged: {
++                    if (!activeFocus && !quickChatWrapper.isMouseInside) {
++                        quickHideDelayTimer.stop();
++                        quickHistoryBox.hide();
++                    }
++                }
++
++                onAccepted: {
++                    var txt = text.trim();
++                    if (txt === "")
++                        return;
++                    refereeArea.roomHost.dispatchOutgoingChat(txt, "Manual Input From Quick Chat Box");
++                    text = "";
++                }
++            }
++
++            // 回车发送提示图标
++            Text {
++                text: "↵"
++                color: quickChatInput.text.trim().length > 0 ? ThemeManager.accentSecondaryColor : ThemeManager.textDisabledColor
++                font.pixelSize: 14
++                Layout.alignment: Qt.AlignVCenter
++                opacity: 0.8
++            }
++        }
++    }
++
++    // --- 右下: 聊天按钮 ---
++    FloatingPulseButton {
++        id: roomChatBtn
++        anchors { right: parent.right; bottom: parent.bottom; margins: 20 }
++        visible: true
++        iconText: "💬"
++        onClicked: RoomManager.isChatPopupVisible = !RoomManager.isChatPopupVisible
++    }
++}
+diff --git a/qml.qrc b/qml.qrc
+index f47a134..d305e4b 100644
+--- a/qml.qrc
++++ b/qml.qrc
+@@ -20,6 +20,7 @@
+         <file>components/room/RoomScoreboardPopup.qml</file>
+         <file>components/room/RoomListActionBar.qml</file>
+         <file>components/room/RoomListView.qml</file>
++        <file>components/room/RoomRefereeArea.qml</file>
+         <file>components/SDRandomHeroComponent.qml</file>
+         <file>components/SettingsComponent.qml</file>
+         <file>components/settings/SettingsPathTab.qml</file>

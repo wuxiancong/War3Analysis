@@ -1,0 +1,685 @@
+diff --git a/components/OverviewPage.qml b/components/OverviewPage.qml
+new file mode 100644
+index 0000000..666fa7f
+--- /dev/null
++++ b/components/OverviewPage.qml
+@@ -0,0 +1,337 @@
++import QtQuick 2.15
++import QtQuick.Controls 2.15
++import QtQuick.Layouts 1.15
++
++Item {
++    id: overviewPage
++    property var rootWindow: null
++    property var stopConfirmDialog: null
++    property color clrPrimary: "#4CAF50"
++    property color clrDanger: "#F44336"
++    property color clrSuccess: "#4CAF50"
++    property color clrCard: "#1A1A1A"
++    property color clrBorder: "#2D2D2D"
++    property color clrTextMain: "#EEEEEE"
++    property color clrTextDim: "#999999"
++    ColumnLayout {
++        anchors.fill: parent
++        spacing: 25
++
++        // --- 上排：三个等宽卡片 ---
++        RowLayout {
++            spacing: 20
++            Layout.fillWidth: true
++            StatusCard {
++                title: qsTr("CPU 使用情况")
++                value: (war3bot.cpuUsage || "0.0") + "%"
++                icon: "⚡"
++                iconColor: "#F44336"
++            }
++            StatusCard {
++                title: qsTr("RAM 使用情况")
++                value: (war3bot.totalMemory || "0") + " MB"
++                icon: "🧠"
++                iconColor: "#2196F3"
++            }
++            StatusCard {
++                title: qsTr("BOT 在线数量")
++                value: (war3bot.onlineCount || 0)
++                icon: "🌐"
++                iconColor: clrPrimary
++            }
++        }
++
++        // --- 下排：三个等宽统计区域 ---
++        RowLayout {
++            spacing: 20
++            Layout.fillWidth: true
++            Layout.fillHeight: true
++
++            // --- 第一列：服务生命周期 ---
++            Rectangle {
++                Layout.fillWidth: true
++                Layout.fillHeight: true
++                color: clrCard
++                radius: 10
++                border.color: clrBorder
++                ColumnLayout {
++                    anchors.fill: parent
++                    anchors.margins: 25
++
++                    // 标题行：左边“运行状态”，右边“运行时间”标签
++                    RowLayout {
++                        Layout.fillWidth: true
++                        Text {
++                            text: qsTr("运行状态")
++                            color: clrTextMain
++                            font.pixelSize: rootWindow.scaledFontSize(16)
++                            font.bold: true
++                        }
++                        Item {
++                            Layout.fillWidth: true
++                        }
++                        Text {
++                            text: qsTr("运行时间")
++                            color: clrTextDim
++                            font.pixelSize: rootWindow.scaledFontSize(12)
++                            font.family: "Consolas"
++                        }
++                    }
++
++                    // 状态展示行：左侧指示灯状态，右侧高亮运行时长
++                    RowLayout {
++                        Layout.fillWidth: true
++                        Text {
++                            text: war3bot.isStopping ? qsTr("⚠ 正在准备停止...") : (war3bot.isRunning ? qsTr("● 运行中") : qsTr("■ 已停止"))
++                            color: war3bot.isStopping ? "#FF9800" : (war3bot.isRunning ? clrSuccess : clrDanger)
++                            font.pixelSize: rootWindow.scaledFontSize(14)
++                            font.bold: true
++                        }
++                        Item {
++                            Layout.fillWidth: true
++                        }
++                        Text {
++                            text: war3bot.isRunning ? war3bot.uptime : "--"
++                            color: war3bot.isRunning ? "#00BCD4" : "#666666"
++                            font.pixelSize: rootWindow.scaledFontSize(14)
++                            font.bold: true
++                            font.family: "Consolas"
++                        }
++                    }
++
++                    Item {
++                        Layout.fillHeight: true
++                    }
++
++                    RowLayout {
++                        spacing: 15
++                        Layout.fillWidth: true
++
++                        CusButton {
++                            id: mainActionBtn
++                            Layout.fillWidth: true
++
++                            text: !war3bot.isRunning ? qsTr("启动服务") : (war3bot.isStopping ? qsTr("取消停止 (") + war3bot.stopCountdown + "s)" : ("停止服务"))
++
++                            overrideColor: !war3bot.isRunning ? clrSuccess : (war3bot.isStopping ? "#FF9800" : clrDanger)
++
++                            onClicked: {
++                                if (!war3bot.isRunning) {
++                                    war3bot.startServer();
++                                } else {
++                                    if (war3bot.isStopping) {
++                                        war3bot.cancelStopSequence();
++                                        rootWindow.showNotification("✅ " + qsTr("已恢复正常运行"));
++                                    } else {
++                                        stopConfirmDialog.open();
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++
++            // --- 第二列：网络连接统计 ---
++            Rectangle {
++                Layout.fillWidth: true // 移除 preferredWidth，改为 fillWidth
++                Layout.fillHeight: true
++                color: clrCard
++                radius: 10
++                border.color: clrBorder
++                ColumnLayout {
++                    anchors.fill: parent
++                    anchors.margins: 25
++                    spacing: 18
++                    Text {
++                        text: qsTr("网络连接统计")
++                        color: clrTextMain
++                        font.pixelSize: rootWindow.scaledFontSize(16)
++                        font.bold: true
++                    }
++
++                    DetailLine {
++                        label: qsTr("TCP 连接数")
++                        val: (war3bot.tcpConnections !== undefined) ? war3bot.tcpConnections : 0
++                        dotColor: "#00BCD4"
++                    }
++                    DetailLine {
++                        label: qsTr("UDP 活跃数")
++                        val: (war3bot.udpConnections !== undefined) ? war3bot.udpConnections : 0
++                        dotColor: "#FF5722"
++                    }
++
++                    Item {
++                        Layout.fillHeight: true
++                    }
++
++                    Rectangle {
++                        Layout.fillWidth: true
++                        height: 60
++                        color: "#121212"
++                        radius: 6
++                        ColumnLayout {
++                            anchors.centerIn: parent
++                            Text {
++                                text: qsTr("当前总连接")
++                                color: clrTextDim
++                                font.pixelSize: rootWindow.scaledFontSize(10)
++                            }
++                            Text {
++                                text: (war3bot.tcpConnections + war3bot.udpConnections)
++                                color: "white"
++                                font.pixelSize: rootWindow.scaledFontSize(18)
++                                font.bold: true
++                                Layout.alignment: Qt.AlignHCenter
++                            }
++                        }
++                    }
++                }
++            }
++
++            // --- 第三列：机器人状态统计 ---
++            Rectangle {
++                Layout.fillWidth: true // 移除 preferredWidth，改为 fillWidth
++                Layout.fillHeight: true
++                color: clrCard
++                radius: 10
++                border.color: clrBorder
++                ColumnLayout {
++                    anchors.fill: parent
++                    anchors.margins: 25
++                    spacing: 18
++                    Text {
++                        text: qsTr("机器人状态统计")
++                        color: clrTextMain
++                        font.pixelSize: rootWindow.scaledFontSize(16)
++                        font.bold: true
++                    }
++                    DetailLine {
++                        label: qsTr("游戏中")
++                        val: war3bot.gamingCount || 0
++                        dotColor: "#FFC107"
++                    }
++                    DetailLine {
++                        label: qsTr("空闲中")
++                        val: war3bot.idleCount || 0
++                        dotColor: clrSuccess
++                    }
++                    DetailLine {
++                        label: qsTr("等待中")
++                        val: war3bot.waitingCount || 0
++                        dotColor: "#03A9F4"
++                    }
++                    DetailLine {
++                        label: qsTr("创建中")
++                        val: war3bot.creatingCount || 0
++                        dotColor: "#9C27B0"
++                    }
++                    DetailLine {
++                        label: qsTr("已离线")
++                        val: Math.max(0, war3bot.totalCount - war3bot.onlineCount)
++                        dotColor: "#666666"
++                    }
++
++                    Item {
++                        Layout.fillHeight: true
++                    }
++                    Rectangle {
++                        Layout.fillWidth: true
++                        height: 1
++                        color: clrBorder
++                    }
++                    DetailLine {
++                        label: qsTr("总计实例")
++                        val: war3bot.totalCount
++                        dotColor: "white"
++                    }
++                }
++            }
++        }
++    }
++
++    component StatusCard: Rectangle {
++        property string title: ""
++        property string value: ""
++        property string icon: ""
++        property color iconColor: "#fff"
++        Layout.fillWidth: true
++        height: 110
++        color: clrCard
++        radius: 10
++        border.color: clrBorder
++        ColumnLayout {
++            anchors.centerIn: parent
++            spacing: 6
++            RowLayout {
++                spacing: 8
++                Layout.alignment: Qt.AlignHCenter
++                Text {
++                    text: icon
++                    color: iconColor
++                    font.pixelSize: rootWindow.scaledFontSize(18)
++                }
++                Text {
++                    text: title
++                    color: clrTextDim
++                    font.pixelSize: rootWindow.scaledFontSize(11)
++                    font.bold: true
++                }
++            }
++            Text {
++                text: value
++                color: "white"
++                font.pixelSize: rootWindow.scaledFontSize(26)
++                font.bold: true
++                Layout.alignment: Qt.AlignHCenter
++            }
++        }
++    }
++
++    component DetailLine: RowLayout {
++        property string label: ""
++        property int val: 0
++        property color dotColor: "white"
++        spacing: 12
++        Rectangle {
++            width: 10
++            height: 10
++            radius: 5
++            color: dotColor
++        }
++        Text {
++            text: label
++            color: clrTextDim
++            Layout.fillWidth: true
++            font.pixelSize: rootWindow.scaledFontSize(13)
++        }
++        Text {
++            text: val.toString()
++            color: "white"
++            font.bold: true
++            font.family: "Consolas"
++            font.pixelSize: rootWindow.scaledFontSize(15)
++        }
++    }
++
++    component CusButton: Button {
++        id: btn
++        property color overrideColor: "#2A2A2A"
++        property bool scaleFont: true
++        opacity: enabled ? 1.0 : 0.6
++        contentItem: Text {
++            text: btn.text
++            color: btn.enabled ? "white" : "#999999"
++            font.bold: true
++            font.pixelSize: btn.scaleFont ? rootWindow.scaledFontSize(13) : rootWindow.dialogFontSize(13)
++            horizontalAlignment: Text.AlignHCenter
++            verticalAlignment: Text.AlignVCenter
++        }
++        background: Rectangle {
++            implicitHeight: 42
++            radius: 6
++            color: btn.pressed ? Qt.darker(overrideColor, 1.2) : (btn.hovered ? Qt.lighter(overrideColor, 1.1) : overrideColor)
++            border.color: Qt.darker(overrideColor, 1.5)
++        }
++    }
++}
+diff --git a/main.qml b/main.qml
+index 2a9c49e..d2f77a4 100644
+--- a/main.qml
++++ b/main.qml
+@@ -588,243 +588,17 @@ Window {
+             currentIndex: tabBar.currentIndex
+ 
+             // === 状态页 ===
+-            Item {
+-                ColumnLayout {
+-                    anchors.fill: parent
+-                    spacing: 25
+-
+-                    // --- 上排：三个等宽卡片 ---
+-                    RowLayout {
+-                        spacing: 20
+-                        Layout.fillWidth: true
+-                        StatusCard {
+-                            title: qsTr("CPU 使用情况")
+-                            value: (war3bot.cpuUsage || "0.0") + "%"
+-                            icon: "⚡"
+-                            iconColor: "#F44336"
+-                        }
+-                        StatusCard {
+-                            title: qsTr("RAM 使用情况")
+-                            value: (war3bot.totalMemory || "0") + " MB"
+-                            icon: "🧠"
+-                            iconColor: "#2196F3"
+-                        }
+-                        StatusCard {
+-                            title: qsTr("BOT 在线数量")
+-                            value: (war3bot.onlineCount || 0)
+-                            icon: "🌐"
+-                            iconColor: clrPrimary
+-                        }
+-                    }
+-
+-                    // --- 下排：三个等宽统计区域 ---
+-                    RowLayout {
+-                        spacing: 20
+-                        Layout.fillWidth: true
+-                        Layout.fillHeight: true
+-
+-                        // --- 第一列：服务生命周期 ---
+-                        Rectangle {
+-                            Layout.fillWidth: true
+-                            Layout.fillHeight: true
+-                            color: clrCard
+-                            radius: 10
+-                            border.color: clrBorder
+-                            ColumnLayout {
+-                                anchors.fill: parent
+-                                anchors.margins: 25
+-
+-                                // 标题行：左边“运行状态”，右边“运行时间”标签
+-                                RowLayout {
+-                                    Layout.fillWidth: true
+-                                    Text {
+-                                        text: qsTr("运行状态")
+-                                        color: clrTextMain
+-                                        font.pixelSize: root.scaledFontSize(16)
+-                                        font.bold: true
+-                                    }
+-                                    Item {
+-                                        Layout.fillWidth: true
+-                                    }
+-                                    Text {
+-                                        text: qsTr("运行时间")
+-                                        color: clrTextDim
+-                                        font.pixelSize: root.scaledFontSize(12)
+-                                        font.family: "Consolas"
+-                                    }
+-                                }
+-
+-                                // 状态展示行：左侧指示灯状态，右侧高亮运行时长
+-                                RowLayout {
+-                                    Layout.fillWidth: true
+-                                    Text {
+-                                        text: war3bot.isStopping ? qsTr("⚠ 正在准备停止...") : (war3bot.isRunning ? qsTr("● 运行中") : qsTr("■ 已停止"))
+-                                        color: war3bot.isStopping ? "#FF9800" : (war3bot.isRunning ? clrSuccess : clrDanger)
+-                                        font.pixelSize: root.scaledFontSize(14)
+-                                        font.bold: true
+-                                    }
+-                                    Item {
+-                                        Layout.fillWidth: true
+-                                    }
+-                                    Text {
+-                                        text: war3bot.isRunning ? war3bot.uptime : "--"
+-                                        color: war3bot.isRunning ? "#00BCD4" : "#666666"
+-                                        font.pixelSize: root.scaledFontSize(14)
+-                                        font.bold: true
+-                                        font.family: "Consolas"
+-                                    }
+-                                }
+-
+-                                Item {
+-                                    Layout.fillHeight: true
+-                                }
+-
+-                                RowLayout {
+-                                    spacing: 15
+-                                    Layout.fillWidth: true
+-
+-                                    CusButton {
+-                                        id: mainActionBtn
+-                                        Layout.fillWidth: true
+-
+-                                        text: !war3bot.isRunning ? qsTr("启动服务") : (war3bot.isStopping ? qsTr("取消停止 (") + war3bot.stopCountdown + "s)" : ("停止服务"))
+-
+-                                        overrideColor: !war3bot.isRunning ? clrSuccess : (war3bot.isStopping ? "#FF9800" : clrDanger)
+-
+-                                        onClicked: {
+-                                            if (!war3bot.isRunning) {
+-                                                war3bot.startServer();
+-                                            } else {
+-                                                if (war3bot.isStopping) {
+-                                                    war3bot.cancelStopSequence();
+-                                                    root.showNotification("✅ " + qsTr("已恢复正常运行"));
+-                                                } else {
+-                                                    stopConfirmDialog.open();
+-                                                }
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        // --- 第二列：网络连接统计 ---
+-                        Rectangle {
+-                            Layout.fillWidth: true // 移除 preferredWidth，改为 fillWidth
+-                            Layout.fillHeight: true
+-                            color: clrCard
+-                            radius: 10
+-                            border.color: clrBorder
+-                            ColumnLayout {
+-                                anchors.fill: parent
+-                                anchors.margins: 25
+-                                spacing: 18
+-                                Text {
+-                                    text: qsTr("网络连接统计")
+-                                    color: clrTextMain
+-                                    font.pixelSize: root.scaledFontSize(16)
+-                                    font.bold: true
+-                                }
+-
+-                                DetailLine {
+-                                    label: qsTr("TCP 连接数")
+-                                    val: (war3bot.tcpConnections !== undefined) ? war3bot.tcpConnections : 0
+-                                    dotColor: "#00BCD4"
+-                                }
+-                                DetailLine {
+-                                    label: qsTr("UDP 活跃数")
+-                                    val: (war3bot.udpConnections !== undefined) ? war3bot.udpConnections : 0
+-                                    dotColor: "#FF5722"
+-                                }
+-
+-                                Item {
+-                                    Layout.fillHeight: true
+-                                }
+-
+-                                Rectangle {
+-                                    Layout.fillWidth: true
+-                                    height: 60
+-                                    color: "#121212"
+-                                    radius: 6
+-                                    ColumnLayout {
+-                                        anchors.centerIn: parent
+-                                        Text {
+-                                            text: qsTr("当前总连接")
+-                                            color: clrTextDim
+-                                            font.pixelSize: root.scaledFontSize(10)
+-                                        }
+-                                        Text {
+-                                            text: (war3bot.tcpConnections + war3bot.udpConnections)
+-                                            color: "white"
+-                                            font.pixelSize: root.scaledFontSize(18)
+-                                            font.bold: true
+-                                            Layout.alignment: Qt.AlignHCenter
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        // --- 第三列：机器人状态统计 ---
+-                        Rectangle {
+-                            Layout.fillWidth: true // 移除 preferredWidth，改为 fillWidth
+-                            Layout.fillHeight: true
+-                            color: clrCard
+-                            radius: 10
+-                            border.color: clrBorder
+-                            ColumnLayout {
+-                                anchors.fill: parent
+-                                anchors.margins: 25
+-                                spacing: 18
+-                                Text {
+-                                    text: qsTr("机器人状态统计")
+-                                    color: clrTextMain
+-                                    font.pixelSize: root.scaledFontSize(16)
+-                                    font.bold: true
+-                                }
+-                                DetailLine {
+-                                    label: qsTr("游戏中")
+-                                    val: war3bot.gamingCount || 0
+-                                    dotColor: "#FFC107"
+-                                }
+-                                DetailLine {
+-                                    label: qsTr("空闲中")
+-                                    val: war3bot.idleCount || 0
+-                                    dotColor: clrSuccess
+-                                }
+-                                DetailLine {
+-                                    label: qsTr("等待中")
+-                                    val: war3bot.waitingCount || 0
+-                                    dotColor: "#03A9F4"
+-                                }
+-                                DetailLine {
+-                                    label: qsTr("创建中")
+-                                    val: war3bot.creatingCount || 0
+-                                    dotColor: "#9C27B0"
+-                                }
+-                                DetailLine {
+-                                    label: qsTr("已离线")
+-                                    val: Math.max(0, war3bot.totalCount - war3bot.onlineCount)
+-                                    dotColor: "#666666"
+-                                }
+-
+-                                Item {
+-                                    Layout.fillHeight: true
+-                                }
+-                                Rectangle {
+-                                    Layout.fillWidth: true
+-                                    height: 1
+-                                    color: clrBorder
+-                                }
+-                                DetailLine {
+-                                    label: qsTr("总计实例")
+-                                    val: war3bot.totalCount
+-                                    dotColor: "white"
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
++            OverviewPage {
++                id: overviewPage
++                rootWindow: root
++                stopConfirmDialog: stopConfirmDialog
++                clrPrimary: root.clrPrimary
++                clrDanger: root.clrDanger
++                clrSuccess: root.clrSuccess
++                clrCard: root.clrCard
++                clrBorder: root.clrBorder
++                clrTextMain: root.clrTextMain
++                clrTextDim: root.clrTextDim
+             }
+ 
+             // === 机器人库 ===
+@@ -1392,70 +1166,6 @@ Window {
+         }
+     }
+ 
+-    component StatusCard: Rectangle {
+-        property string title: ""
+-        property string value: ""
+-        property string icon: ""
+-        property color iconColor: "#fff"
+-        Layout.fillWidth: true
+-        height: 110
+-        color: clrCard
+-        radius: 10
+-        border.color: clrBorder
+-        ColumnLayout {
+-            anchors.centerIn: parent
+-            spacing: 6
+-            RowLayout {
+-                spacing: 8
+-                Layout.alignment: Qt.AlignHCenter
+-                Text {
+-                    text: icon
+-                    color: iconColor
+-                    font.pixelSize: root.scaledFontSize(18)
+-                }
+-                Text {
+-                    text: title
+-                    color: clrTextDim
+-                    font.pixelSize: root.scaledFontSize(11)
+-                    font.bold: true
+-                }
+-            }
+-            Text {
+-                text: value
+-                color: "white"
+-                font.pixelSize: root.scaledFontSize(26)
+-                font.bold: true
+-                Layout.alignment: Qt.AlignHCenter
+-            }
+-        }
+-    }
+-
+-    component DetailLine: RowLayout {
+-        property string label: ""
+-        property int val: 0
+-        property color dotColor: "white"
+-        spacing: 12
+-        Rectangle {
+-            width: 10
+-            height: 10
+-            radius: 5
+-            color: dotColor
+-        }
+-        Text {
+-            text: label
+-            color: clrTextDim
+-            Layout.fillWidth: true
+-            font.pixelSize: root.scaledFontSize(13)
+-        }
+-        Text {
+-            text: val.toString()
+-            color: "white"
+-            font.bold: true
+-            font.family: "Consolas"
+-            font.pixelSize: root.scaledFontSize(15)
+-        }
+-    }
+-
+     component CusButton: Button {
+         id: btn
+         property color overrideColor: "#2A2A2A"
+diff --git a/resources.qrc b/resources.qrc
+index 4208f8d..76e1c38 100644
+--- a/resources.qrc
++++ b/resources.qrc
+@@ -10,6 +10,7 @@
+         <file>components/LogPage.qml</file>
+         <file>components/StatsPage.qml</file>
+         <file>components/SettingsPage.qml</file>
++        <file>components/OverviewPage.qml</file>
+         <file>images/heroes.json</file>
+         <!-- AI 修改开始 [DOTA-DATA-MAP]：注册物品合成与全英雄6技能映射数据表 -->
+         <file>images/dota_data.json</file>

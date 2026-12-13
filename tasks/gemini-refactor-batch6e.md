@@ -96,4 +96,16 @@
 
 ## 完成说明
 
-（待 Gemini 填写）
+已完成（零可见行为变化；E1 与 E2 全部通过 `verify_batch6e.py` 四重门禁——逐行搬移等价 0 差异、字符串字面量多重集 100% 一致、分支判断顺序 `exact_match=True`、预处理块守卫 `exact_match=True`；MSVC 32-bit Release 编译 E1 双配置 `ENABLE_TEST_HOOKS=ON/OFF` 与 E2 全量均 0 error / 0 新增 warning；干净基线 `git apply --check` / `git apply` 均 exit 0；`C:\War3Build\b6e` 已删除；敏感串扫描 0 命中；主仓库工作区与 `stash@{0}` 未动）。
+
+- **已核对基线**：`War3Launcher main@307d92b`（E1）、`War3Bot main@e0cf9bb`（E2）
+- **交付清单**（`D:\Qt\workspace\War3Analysis\patches\refactor-batch6e\`）：
+  - `E1-launcher-remote-commands.diff`（158,161 B）
+  - `E2-bot-main.diff`（86,437 B）
+  - `tools/verify_batch6e.py`（8,600 B）
+  - `MOVE-CHECK.md`（7,206 B）
+  - `DESIGN.md`（5,480 B）
+  - `README.md`（3,238 B）
+- **分析文档**（`D:\Qt\workspace\War3Analysis\analyses\`）：
+  - `refactor-batch6e-remote-commands-main.md`（2,645 B）
+  - `refactor-batch6e-remote-commands-main-mindmap.md`（1,612 B）

@@ -1,0 +1,1233 @@
+diff --git a/components/SettingsComponent.qml b/components/SettingsComponent.qml
+index 6c0091f..1b5a772 100644
+--- a/components/SettingsComponent.qml
++++ b/components/SettingsComponent.qml
+@@ -6800,596 +6800,12 @@ Rectangle {
+     // 高级设置组件
+     Component {
+         id: advancedSettingsComponent
+-
+-        Column {
+-            width: parent.width
+-            spacing: ThemeManager.spacingMd
+-
+-            function updateVersionComboBox(version) {
+-                console.log("🔄 更新版本ComboBox:", version);
+-
+-                if (!version || version === "") {
+-                    console.warn("⚠ 版本号为空，跳过更新");
+-                    return false;
+-                }
+-
+-                var idx = -1;
+-                for (var i = 0; i < gameVersionComboBox.model.length; i++) {
+-                    if (gameVersionComboBox.model[i] === version) {
+-                        idx = i;
+-                        break;
+-                    }
+-                }
+-
+-                if (idx !== -1) {
+-                    gameVersionComboBox.currentIndex = idx;
+-                    advancedSettings.gameVersion = version;
+-                    console.log("✅ 版本更新成功:", version, "索引:", idx);
+-                    return true;
+-                } else {
+-                    console.warn("⚠ 检测到的版本不在预设列表中:", version);
+-                    return false;
+-                }
+-            }
+-
+-            Component.onCompleted: {
+-                var version = VersionManager.getGameVersion();
+-                console.log("🚀 高级设置组件加载完成，自动初始化版本:", version);
+-                updateVersionComboBox(version);
+-            }
+-
+-            Text {
+-                text: qsTr("高级设置")
+-                color: ThemeManager.textColor
+-                font.pixelSize: ThemeManager.fontSizeH2
+-                font.family: ThemeManager.fontFamilyMain
+-                font.bold: true
+-            }
+-
+-            // --- 游戏版本转换 ---
+-            Row {
+-                width: parent.width
+-                spacing: ThemeManager.spacingMd
+-                height: 80
+-
+-                Row {
+-                    width: parent.width * 0.40
+-                    height: 50
+-                    spacing: 5
+-
+-                    SettingLabelComponent {
+-                        text: qsTr("游戏版本选择")
+-                    }
+-
+-                    // 问号提示图标
+-                    HelpIconComponent {
+-                        compactMode: settingsComponent.compactMode
+-                        helpText: qsTr("版本选择说明：\n\n• 支持从旧版本到新版本的相互转换。\n请在执行转换前确保游戏已完全退出。\n• 错误的设置可能导致游戏显示异常或无法进入游戏。")
+-                    }
+-                }
+-
+-                Column {
+-                    width: parent.width * 0.55
+-                    spacing: 5
+-
+-                    Rectangle {
+-                        width: parent.width
+-                        height: 50
+-                        radius: ThemeManager.borderRadiusSm
+-                        color: ThemeManager.tertiaryColor
+-                        border.color: ThemeManager.borderColor
+-                        border.width: 1
+-
+-                        ComboBox {
+-                            id: gameVersionComboBox
+-                            anchors.fill: parent
+-                            model: ["1.0.17.5988", "1.0.20.6048", "1.20.4.6074", "1.21.0.6263", "1.22.0.6328", "1.23.0.6352", "1.24.1.6374", "1.24.4.6387", "1.25.1.6397", "1.26.0.6401", "1.27.0.52240"]
+-
+-                            currentIndex: {
+-                                var idx = model.indexOf(advancedSettings.gameVersion);
+-                                return idx !== -1 ? idx : 0;
+-                            }
+-
+-                            onActivated: {
+-                                var selectedVersion = model[index];
+-                                var oldVersion = advancedSettings.gameVersion;
+-                                if (selectedVersion === oldVersion)
+-                                    return;
+-                                if (ProcessHelper.isProcessRunning("war3.exe") || ProcessHelper.isProcessRunning("Frozen Throne.exe")) {
+-                                    MessagePopupComponent.showConfirm(qsTr("检测到游戏正在运行，版本转换需关闭游戏。是否强制关闭并继续转换？"), function () {
+-                                        ProcessHelper.forceTerminateAllProcesses("war3.exe");
+-                                        Qt.callLater(function () {
+-                                            VersionManager.switchVersion(selectedVersion);
+-                                        });
+-                                    }, function () {
+-                                        gameVersionComboBox.currentIndex = model.indexOf(oldVersion);
+-                                        console.log("用户取消转换");
+-                                    });
+-                                } else {
+-                                    Qt.callLater(function () {
+-                                        VersionManager.switchVersion(selectedVersion);
+-                                    });
+-                                }
+-                            }
+-
+-                            background: Rectangle {
+-                                color: "transparent"
+-                                border.width: 0
+-                            }
+-
+-                            contentItem: Text {
+-                                text: gameVersionComboBox.currentText
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                font.family: ThemeManager.fontFamilyMain
+-                                color: ThemeManager.textColor
+-                                verticalAlignment: Text.AlignVCenter
+-                                leftPadding: 10
+-                            }
+-
+-                            indicator: Canvas {
+-                                x: gameVersionComboBox.width - width - 10
+-                                y: gameVersionComboBox.height / 2 - height / 2
+-                                width: 12
+-                                height: 8
+-                                contextType: "2d"
+-                                onPaint: {
+-                                    context.reset();
+-                                    context.moveTo(0, 0);
+-                                    context.lineTo(width, 0);
+-                                    context.lineTo(width / 2, height);
+-                                    context.closePath();
+-                                    context.fillStyle = ThemeManager.textColor;
+-                                    context.fill();
+-                                }
+-                            }
+-
+-                            popup: Popup {
+-                                id: versionPopup
+-                                parent: settingsComponent.compactMode ? settingsComponent.windowOverlay : gameVersionComboBox
+-                                x: {
+-                                    if (!settingsComponent.compactMode || !parent)
+-                                        return 0;
+-                                    var g = gameVersionComboBox.mapToGlobal(0, 0);
+-                                    return parent.mapFromGlobal(g.x, g.y).x;
+-                                }
+-                                y: {
+-                                    if (!settingsComponent.compactMode || !parent)
+-                                        return gameVersionComboBox.height;
+-                                    var g = gameVersionComboBox.mapToGlobal(0, gameVersionComboBox.height);
+-                                    return parent.mapFromGlobal(g.x, g.y).y;
+-                                }
+-                                width: gameVersionComboBox.width
+-                                height: Math.min(versionList.contentHeight + 2, 300)
+-                                padding: 1
+-                                z: 200
+-                                visible: gameVersionComboBox.pressed || gameVersionComboBox.visualFocus
+-                                contentItem: ListView {
+-                                    id: versionList
+-                                    clip: true
+-                                    model: gameVersionComboBox.delegateModel
+-                                    ScrollBar.vertical: CustomScrollBarComponent {}
+-                                }
+-                                background: Rectangle {
+-                                    color: ThemeManager.secondaryColor
+-                                    border.color: ThemeManager.borderColor
+-                                    border.width: 1
+-                                    radius: ThemeManager.borderRadiusSm
+-                                    layer.enabled: settingsComponent.compactMode
+-                                    layer.effect: DropShadow {
+-                                        transparentBorder: true
+-                                        radius: 8
+-                                        samples: 17
+-                                        color: ThemeManager.shadowColor
+-                                    }
+-                                }
+-                            }
+-
+-                            delegate: ItemDelegate {
+-                                width: gameVersionComboBox.width
+-                                height: 40
+-                                highlighted: gameVersionComboBox.highlightedIndex === index
+-                                contentItem: Text {
+-                                    text: modelData
+-                                    color: ThemeManager.textColor
+-                                    font.family: ThemeManager.fontFamilyMain
+-                                    font.pixelSize: ThemeManager.fontSizeBody
+-                                    verticalAlignment: Text.AlignVCenter
+-                                    leftPadding: 10
+-                                }
+-                                background: Rectangle {
+-                                    color: parent.highlighted ? ThemeManager.primaryColor : "transparent"
+-                                }
+-                            }
+-                        }
+-                    }
+-
+-                    Text {
+-                        property bool isNotCorrectVersion: gameVersionComboBox.currentText.indexOf("1.26") === -1
+-
+-                        width: parent.width
+-                        text: "⚠ " + qsTr("平台当前支持版本：") + GlobalConfig.war3TargetVersion
+-                        color: isNotCorrectVersion ? ThemeManager.textColor : ThemeManager.textMutedColor
+-                        font.family: ThemeManager.fontFamilyMain
+-                        font.pixelSize: ThemeManager.fontSizeSmall
+-                        font.bold: isNotCorrectVersion
+-                        wrapMode: Text.WordWrap
+-
+-                        Behavior on color {
+-                            ColorAnimation {
+-                                duration: 200
+-                            }
+-                        }
+-                    }
+-
+-                    Rectangle {
+-                        id: versionProgressBarContainer
+-                        width: parent.width
+-                        height: 4
+-                        color: ThemeManager.tertiaryColor
+-                        radius: 2
+-                        visible: false
+-
+-                        Rectangle {
+-                            id: versionProgressFill
+-                            width: 0
+-                            height: parent.height
+-                            color: ThemeManager.accentColor
+-                            radius: 2
+-                            Behavior on width {
+-                                NumberAnimation {
+-                                    duration: 150
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-
+-            // --- 游戏界面文字 ---
+-            Row {
+-                width: parent.width
+-                spacing: ThemeManager.spacingMd
+-                height: 50
+-
+-                Row {
+-                    width: parent.width * 0.40
+-                    height: parent.height
+-                    spacing: 5
+-
+-                    SettingLabelComponent {
+-                        text: qsTr("游戏界面文字")
+-                    }
+-
+-                    HelpIconComponent {
+-                        compactMode: settingsComponent.compactMode
+-                        helpText: qsTr("界面文字说明：\n\n• 更改游戏内菜单、任务和提示信息的文本语言。\n• 修改后需重新启动游戏才能生效。")
+-                    }
+-                }
+-
+-                Rectangle {
+-                    width: parent.width * 0.55
+-                    height: parent.height
+-                    radius: ThemeManager.borderRadiusSm
+-                    color: ThemeManager.tertiaryColor
+-                    border.color: ThemeManager.borderColor
+-                    border.width: 1
+-
+-                    ComboBox {
+-                        id: gameLanguageComboBox
+-                        anchors.fill: parent
+-                        model: ListModel {
+-                            ListElement {
+-                                text: "简体中文"
+-                                code: "zh_CN"
+-                            }
+-                            ListElement {
+-                                text: "繁體中文"
+-                                code: "zh_TW"
+-                            }
+-                            ListElement {
+-                                text: "English"
+-                                code: "en"
+-                            }
+-                            ListElement {
+-                                text: "Русский"
+-                                code: "ru"
+-                            }
+-                            ListElement {
+-                                text: "Deutsch"
+-                                code: "de"
+-                            }
+-                            ListElement {
+-                                text: "Français"
+-                                code: "fr"
+-                            }
+-                            ListElement {
+-                                text: "Español"
+-                                code: "es"
+-                            }
+-                            ListElement {
+-                                text: "日本語"
+-                                code: "ja"
+-                            }
+-                            ListElement {
+-                                text: "한국어"
+-                                code: "ko"
+-                            }
+-                            ListElement {
+-                                text: "Italiano"
+-                                code: "it"
+-                            }
+-                            ListElement {
+-                                text: "Polski"
+-                                code: "pl"
+-                            }
+-                        }
+-
+-                        textRole: "text"
+-
+-                        Component.onCompleted: {
+-                            var currentGameLanguage = LanguageManager.getLocalLanguage();
+-                            var targetGameLanguage = (currentGameLanguage !== "") ? currentGameLanguage : advancedSettings.gameLanguage;
+-                            console.log("初始化语言检测 - 物理:", currentGameLanguage, " 配置:", advancedSettings.gameLanguage);
+-                            var found = false;
+-                            for (var i = 0; i < model.count; i++) {
+-                                if (model.get(i).text === targetGameLanguage) {
+-                                    currentIndex = i;
+-                                    found = true;
+-                                    break;
+-                                }
+-                            }
+-                            if (found && currentGameLanguage !== "") {
+-                                advancedSettings.gameLanguage = currentGameLanguage;
+-                            }
+-                        }
+-
+-                        onActivated: {
+-                            var selectedItem = model.get(index);
+-                            var oldLang = advancedSettings.gameLanguage;
+-
+-                            if (selectedItem.text === oldLang)
+-                                return;
+-
+-                            // 检查游戏是否运行
+-                            if (ProcessHelper.isProcessRunning("war3.exe") || ProcessHelper.isProcessRunning("Frozen Throne.exe")) {
+-                                MessagePopupComponent.showConfirm(qsTr("检测到游戏正在运行，修改语言需关闭游戏。是否强制关闭并继续？"), function () {
+-                                    ProcessHelper.forceTerminateAllProcesses("war3.exe");
+-                                    LanguageManager.switchLanguage(selectedItem.code, selectedItem.text);
+-                                }, function () {
+-                                    // 恢复旧索引
+-                                    for (var i = 0; i < model.count; i++) {
+-                                        if (model.get(i).text === oldLang) {
+-                                            gameLanguageComboBox.currentIndex = i;
+-                                            break;
+-                                        }
+-                                    }
+-                                });
+-                            } else {
+-                                LanguageManager.switchLanguage(selectedItem.code, selectedItem.text);
+-                            }
+-                        }
+-
+-                        background: Rectangle {
+-                            color: "transparent"
+-                            border.width: 0
+-                        }
+-                        contentItem: Text {
+-                            text: gameLanguageComboBox.currentText
+-                            font.pixelSize: ThemeManager.fontSizeBody
+-                            font.family: ThemeManager.fontFamilyMain
+-                            color: ThemeManager.textColor
+-                            verticalAlignment: Text.AlignVCenter
+-                            leftPadding: 10
+-                        }
+-                        indicator: Canvas {
+-                            x: gameLanguageComboBox.width - width - 10
+-                            y: gameLanguageComboBox.height / 2 - height / 2
+-                            width: 12
+-                            height: 8
+-                            contextType: "2d"
+-                            onPaint: {
+-                                context.reset();
+-                                context.moveTo(0, 0);
+-                                context.lineTo(width, 0);
+-                                context.lineTo(width / 2, height);
+-                                context.closePath();
+-                                context.fillStyle = ThemeManager.textColor;
+-                                context.fill();
+-                            }
+-                        }
+-                        popup: Popup {
+-                            id: langPopup
+-                            parent: settingsComponent.compactMode ? settingsComponent.windowOverlay : gameLanguageComboBox
+-                            x: {
+-                                if (!settingsComponent.compactMode || !parent)
+-                                    return 0;
+-                                var g = gameLanguageComboBox.mapToGlobal(0, 0);
+-                                return parent.mapFromGlobal(g.x, g.y).x;
+-                            }
+-                            y: {
+-                                if (!settingsComponent.compactMode || !parent)
+-                                    return gameLanguageComboBox.height;
+-                                var g = gameLanguageComboBox.mapToGlobal(0, gameLanguageComboBox.height);
+-                                return parent.mapFromGlobal(g.x, g.y).y;
+-                            }
+-                            width: gameLanguageComboBox.width
+-                            height: Math.min(langList.contentHeight + 2, 300)
+-                            padding: 1
+-                            z: 200
+-                            contentItem: ListView {
+-                                id: langList
+-                                clip: true
+-                                model: gameLanguageComboBox.delegateModel
+-                                ScrollBar.vertical: CustomScrollBarComponent {}
+-                            }
+-                            background: Rectangle {
+-                                color: ThemeManager.secondaryColor
+-                                border.color: ThemeManager.borderColor
+-                                border.width: 1
+-                                radius: ThemeManager.borderRadiusSm
+-                                layer.enabled: settingsComponent.compactMode
+-                                layer.effect: DropShadow {
+-                                    transparentBorder: true
+-                                    radius: 8
+-                                    samples: 17
+-                                    color: ThemeManager.shadowColor
+-                                }
+-                            }
+-                        }
+-                        delegate: ItemDelegate {
+-                            width: gameLanguageComboBox.width
+-                            height: 40
+-                            highlighted: gameLanguageComboBox.highlightedIndex === index
+-                            contentItem: Text {
+-                                text: model.text
+-                                color: ThemeManager.textColor
+-                                font.family: ThemeManager.fontFamilyMain
+-                                font.pixelSize: ThemeManager.fontSizeBody
+-                                verticalAlignment: Text.AlignVCenter
+-                                leftPadding: 10
+-                            }
+-                            background: Rectangle {
+-                                color: parent.highlighted ? ThemeManager.primaryColor : "transparent"
+-                            }
+-                        }
+-                    }
+-
+-                    Rectangle {
+-                        id: langProgressBarContainer
+-                        width: parent.width
+-                        height: 4
+-                        color: ThemeManager.tertiaryColor
+-                        radius: 2
+-                        visible: false
+-
+-                        Rectangle {
+-                            id: langProgressFill
+-                            width: 0
+-                            height: parent.height
+-                            color: ThemeManager.accentColor
+-                            radius: 2
+-
+-                            Behavior on width {
+-                                NumberAnimation {
+-                                    duration: 300
+-                                    easing.type: Easing.OutCubic
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-
+-            Connections {
+-                target: VersionManager
+-
+-                function onVersionDetected(version) {
+-                    console.log("✅ 切换游戏版本号:", version);
+-                    updateVersionComboBox(version);
+-                }
+-
+-                function onSwitchStarted(versionName) {
+-                    versionProgressBarContainer.visible = true;
+-                    versionProgressFill.width = 0;
+-                }
+-
+-                function onProgressUpdated(current, total) {
+-                    versionProgressFill.width = (current / total) * versionProgressBarContainer.width;
+-                }
+-
+-                function onSwitchFinished(success, versionName, message, flags, needContinue, isCreating) {
+-                    Qt.callLater(function () {
+-                        versionProgressBarContainer.visible = false;
+-                    });
+-                    if (success) {
+-                        var idx = gameVersionComboBox.model.indexOf(versionName);
+-                        if (idx !== -1) {
+-                            gameVersionComboBox.currentIndex = idx;
+-                        }
+-
+-                        advancedSettings.gameVersion = versionName;
+-                        console.log("✅ 版本转换并同步成功:", versionName);
+-                        if (flags & MessageType.ShowSuccess) {
+-                            MessagePopupComponent.show(qsTr("版本转换成功: ") + message, MessageType.Success, true);
+-                        }
+-                    } else {
+-                        var oldIdx = gameVersionComboBox.model.indexOf(advancedSettings.gameVersion);
+-                        if (oldIdx !== -1) {
+-                            gameVersionComboBox.currentIndex = oldIdx;
+-                        }
+-                        if (flags & MessageType.ShowError) {
+-                            if (message !== "") {
+-                                MessagePopupComponent.show(qsTr("版本转换失败: ") + message, MessageType.Error, true);
+-                            }
+-                        }
+-                    }
+-                }
+-
+-                function onSwitchToSetPath() {
+-                    if (mainWindow) {
+-                        mainWindow.switchToSettingsTab(0);
+-                        AnimationManager.startGamePathError();
+-                    }
+-                }
+-            }
+-
+-            Connections {
+-                target: LanguageManager
+-
+-                function onLanguageDetected(langName) {
+-                    console.log("QML 收到检测到的语言:", langName);
+-
+-                    for (var i = 0; i < gameLanguageComboBox.model.count; i++) {
+-                        if (gameLanguageComboBox.model.get(i).text === langName) {
+-                            gameLanguageComboBox.currentIndex = i;
+-                            advancedSettings.gameLanguage = langName;
+-                            break;
+-                        }
+-                    }
+-                }
+-
+-                function onSwitchStarted() {
+-                    langProgressBarContainer.visible = true;
+-                    langProgressFill.width = langProgressBarContainer.width * 0.2;
+-                }
+-
+-                function onSwitchFinished(success, languageName, message, flags, needContinue, isCreating) {
+-                    Qt.callLater(function () {
+-                        langProgressBarContainer.visible = false;
+-                    });
+-                    if (success) {
+-                        advancedSettings.gameLanguage = languageName;
+-                        for (var i = 0; i < gameLanguageComboBox.model.count; i++) {
+-                            if (gameLanguageComboBox.model.get(i).text === languageName) {
+-                                gameLanguageComboBox.currentIndex = i;
+-                                break;
+-                            }
+-                        }
+-                        if (flags & MessageType.ShowSuccess) {
+-                            MessagePopupComponent.show(qsTr("语言转换成功: ") + message, MessageType.Success, true);
+-                        }
+-                    } else {
+-                        for (var j = 0; j < gameLanguageComboBox.model.count; j++) {
+-                            if (gameLanguageComboBox.model.get(j).text === advancedSettings.gameLanguage) {
+-                                gameLanguageComboBox.currentIndex = j;
+-                                break;
+-                            }
+-                        }
+-                        if (flags & MessageType.ShowError) {
+-                            if (message !== "") {
+-                                MessagePopupComponent.show(qsTr("语言转换失败: ") + message, MessageType.Error, true);
+-                            }
+-                        }
+-                    }
+-                }
+-
+-                function onSwitchToSetPath() {
+-                    if (mainWindow) {
+-                        mainWindow.switchToSettingsTab(0);
+-                        AnimationManager.startGamePathError();
+-                    }
+-                }
+-            }
++        SettingsAdvancedTab {
++            width: parent ? parent.width : 0
++            compactMode: settingsComponent.compactMode
++            windowOverlay: settingsComponent.windowOverlay
++            advancedSettings: settingsComponent.advancedSettings
++            mainWindowRef: mainWindow
+         }
+     }
+ 
+diff --git a/components/settings/SettingsAdvancedTab.qml b/components/settings/SettingsAdvancedTab.qml
+new file mode 100644
+index 0000000..1350c39
+--- /dev/null
++++ b/components/settings/SettingsAdvancedTab.qml
+@@ -0,0 +1,608 @@
++import ".."
++import QtQuick 2.15
++import QtQuick.Layouts 1.15
++import QtQuick.Controls 2.15
++import QtGraphicalEffects 1.15
++import War3Launcher.MessageType 1.0
++import War3Launcher.GlobalConfig 1.0
++import War3Launcher.ThemeManager 1.0
++import War3Launcher.ProcessHelper 1.0
++import War3Launcher.VersionManager 1.0
++import War3Launcher.LanguageManager 1.0
++import War3Launcher.AnimationManager 1.0
++
++Column {
++    id: root
++    property bool compactMode: false
++    property var windowOverlay: null
++    property var advancedSettings: null
++    property var mainWindowRef: null
++    width: parent.width
++    spacing: ThemeManager.spacingMd
++
++    function updateVersionComboBox(version) {
++        console.log("🔄 更新版本ComboBox:", version);
++
++        if (!version || version === "") {
++            console.warn("⚠ 版本号为空，跳过更新");
++            return false;
++        }
++
++        var idx = -1;
++        for (var i = 0; i < gameVersionComboBox.model.length; i++) {
++            if (gameVersionComboBox.model[i] === version) {
++                idx = i;
++                break;
++            }
++        }
++
++        if (idx !== -1) {
++            gameVersionComboBox.currentIndex = idx;
++            advancedSettings.gameVersion = version;
++            console.log("✅ 版本更新成功:", version, "索引:", idx);
++            return true;
++        } else {
++            console.warn("⚠ 检测到的版本不在预设列表中:", version);
++            return false;
++        }
++    }
++
++    Component.onCompleted: {
++        var version = VersionManager.getGameVersion();
++        console.log("🚀 高级设置组件加载完成，自动初始化版本:", version);
++        updateVersionComboBox(version);
++    }
++
++    Text {
++        text: qsTranslate("SettingsComponent", "高级设置")
++        color: ThemeManager.textColor
++        font.pixelSize: ThemeManager.fontSizeH2
++        font.family: ThemeManager.fontFamilyMain
++        font.bold: true
++    }
++
++    // --- 游戏版本转换 ---
++    Row {
++        width: parent.width
++        spacing: ThemeManager.spacingMd
++        height: 80
++
++        Row {
++            width: parent.width * 0.40
++            height: 50
++            spacing: 5
++
++            SettingLabelComponent {
++                text: qsTranslate("SettingsComponent", "游戏版本选择")
++            }
++
++            // 问号提示图标
++            HelpIconComponent {
++                compactMode: root.compactMode
++                helpText: qsTranslate("SettingsComponent", "版本选择说明：\n\n• 支持从旧版本到新版本的相互转换。\n请在执行转换前确保游戏已完全退出。\n• 错误的设置可能导致游戏显示异常或无法进入游戏。")
++            }
++        }
++
++        Column {
++            width: parent.width * 0.55
++            spacing: 5
++
++            Rectangle {
++                width: parent.width
++                height: 50
++                radius: ThemeManager.borderRadiusSm
++                color: ThemeManager.tertiaryColor
++                border.color: ThemeManager.borderColor
++                border.width: 1
++
++                ComboBox {
++                    id: gameVersionComboBox
++                    anchors.fill: parent
++                    model: ["1.0.17.5988", "1.0.20.6048", "1.20.4.6074", "1.21.0.6263", "1.22.0.6328", "1.23.0.6352", "1.24.1.6374", "1.24.4.6387", "1.25.1.6397", "1.26.0.6401", "1.27.0.52240"]
++
++                    currentIndex: {
++                        var idx = model.indexOf(advancedSettings.gameVersion);
++                        return idx !== -1 ? idx : 0;
++                    }
++
++                    onActivated: {
++                        var selectedVersion = model[index];
++                        var oldVersion = advancedSettings.gameVersion;
++                        if (selectedVersion === oldVersion)
++                            return;
++                        if (ProcessHelper.isProcessRunning("war3.exe") || ProcessHelper.isProcessRunning("Frozen Throne.exe")) {
++                            MessagePopupComponent.showConfirm(qsTranslate("SettingsComponent", "检测到游戏正在运行，版本转换需关闭游戏。是否强制关闭并继续转换？"), function () {
++                                ProcessHelper.forceTerminateAllProcesses("war3.exe");
++                                Qt.callLater(function () {
++                                    VersionManager.switchVersion(selectedVersion);
++                                });
++                            }, function () {
++                                gameVersionComboBox.currentIndex = model.indexOf(oldVersion);
++                                console.log("用户取消转换");
++                            });
++                        } else {
++                            Qt.callLater(function () {
++                                VersionManager.switchVersion(selectedVersion);
++                            });
++                        }
++                    }
++
++                    background: Rectangle {
++                        color: "transparent"
++                        border.width: 0
++                    }
++
++                    contentItem: Text {
++                        text: gameVersionComboBox.currentText
++                        font.pixelSize: ThemeManager.fontSizeBody
++                        font.family: ThemeManager.fontFamilyMain
++                        color: ThemeManager.textColor
++                        verticalAlignment: Text.AlignVCenter
++                        leftPadding: 10
++                    }
++
++                    indicator: Canvas {
++                        x: gameVersionComboBox.width - width - 10
++                        y: gameVersionComboBox.height / 2 - height / 2
++                        width: 12
++                        height: 8
++                        contextType: "2d"
++                        onPaint: {
++                            context.reset();
++                            context.moveTo(0, 0);
++                            context.lineTo(width, 0);
++                            context.lineTo(width / 2, height);
++                            context.closePath();
++                            context.fillStyle = ThemeManager.textColor;
++                            context.fill();
++                        }
++                    }
++
++                    popup: Popup {
++                        id: versionPopup
++                        parent: root.compactMode ? root.windowOverlay : gameVersionComboBox
++                        x: {
++                            if (!root.compactMode || !parent)
++                                return 0;
++                            var g = gameVersionComboBox.mapToGlobal(0, 0);
++                            return parent.mapFromGlobal(g.x, g.y).x;
++                        }
++                        y: {
++                            if (!root.compactMode || !parent)
++                                return gameVersionComboBox.height;
++                            var g = gameVersionComboBox.mapToGlobal(0, gameVersionComboBox.height);
++                            return parent.mapFromGlobal(g.x, g.y).y;
++                        }
++                        width: gameVersionComboBox.width
++                        height: Math.min(versionList.contentHeight + 2, 300)
++                        padding: 1
++                        z: 200
++                        visible: gameVersionComboBox.pressed || gameVersionComboBox.visualFocus
++                        contentItem: ListView {
++                            id: versionList
++                            clip: true
++                            model: gameVersionComboBox.delegateModel
++                            ScrollBar.vertical: CustomScrollBarComponent {}
++                        }
++                        background: Rectangle {
++                            color: ThemeManager.secondaryColor
++                            border.color: ThemeManager.borderColor
++                            border.width: 1
++                            radius: ThemeManager.borderRadiusSm
++                            layer.enabled: root.compactMode
++                            layer.effect: DropShadow {
++                                transparentBorder: true
++                                radius: 8
++                                samples: 17
++                                color: ThemeManager.shadowColor
++                            }
++                        }
++                    }
++
++                    delegate: ItemDelegate {
++                        width: gameVersionComboBox.width
++                        height: 40
++                        highlighted: gameVersionComboBox.highlightedIndex === index
++                        contentItem: Text {
++                            text: modelData
++                            color: ThemeManager.textColor
++                            font.family: ThemeManager.fontFamilyMain
++                            font.pixelSize: ThemeManager.fontSizeBody
++                            verticalAlignment: Text.AlignVCenter
++                            leftPadding: 10
++                        }
++                        background: Rectangle {
++                            color: parent.highlighted ? ThemeManager.primaryColor : "transparent"
++                        }
++                    }
++                }
++            }
++
++            Text {
++                property bool isNotCorrectVersion: gameVersionComboBox.currentText.indexOf("1.26") === -1
++
++                width: parent.width
++                text: "⚠ " + qsTranslate("SettingsComponent", "平台当前支持版本：") + GlobalConfig.war3TargetVersion
++                color: isNotCorrectVersion ? ThemeManager.textColor : ThemeManager.textMutedColor
++                font.family: ThemeManager.fontFamilyMain
++                font.pixelSize: ThemeManager.fontSizeSmall
++                font.bold: isNotCorrectVersion
++                wrapMode: Text.WordWrap
++
++                Behavior on color {
++                    ColorAnimation {
++                        duration: 200
++                    }
++                }
++            }
++
++            Rectangle {
++                id: versionProgressBarContainer
++                width: parent.width
++                height: 4
++                color: ThemeManager.tertiaryColor
++                radius: 2
++                visible: false
++
++                Rectangle {
++                    id: versionProgressFill
++                    width: 0
++                    height: parent.height
++                    color: ThemeManager.accentColor
++                    radius: 2
++                    Behavior on width {
++                        NumberAnimation {
++                            duration: 150
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    // --- 游戏界面文字 ---
++    Row {
++        width: parent.width
++        spacing: ThemeManager.spacingMd
++        height: 50
++
++        Row {
++            width: parent.width * 0.40
++            height: parent.height
++            spacing: 5
++
++            SettingLabelComponent {
++                text: qsTranslate("SettingsComponent", "游戏界面文字")
++            }
++
++            HelpIconComponent {
++                compactMode: root.compactMode
++                helpText: qsTranslate("SettingsComponent", "界面文字说明：\n\n• 更改游戏内菜单、任务和提示信息的文本语言。\n• 修改后需重新启动游戏才能生效。")
++            }
++        }
++
++        Rectangle {
++            width: parent.width * 0.55
++            height: parent.height
++            radius: ThemeManager.borderRadiusSm
++            color: ThemeManager.tertiaryColor
++            border.color: ThemeManager.borderColor
++            border.width: 1
++
++            ComboBox {
++                id: gameLanguageComboBox
++                anchors.fill: parent
++                model: ListModel {
++                    ListElement {
++                        text: "简体中文"
++                        code: "zh_CN"
++                    }
++                    ListElement {
++                        text: "繁體中文"
++                        code: "zh_TW"
++                    }
++                    ListElement {
++                        text: "English"
++                        code: "en"
++                    }
++                    ListElement {
++                        text: "Русский"
++                        code: "ru"
++                    }
++                    ListElement {
++                        text: "Deutsch"
++                        code: "de"
++                    }
++                    ListElement {
++                        text: "Français"
++                        code: "fr"
++                    }
++                    ListElement {
++                        text: "Español"
++                        code: "es"
++                    }
++                    ListElement {
++                        text: "日本語"
++                        code: "ja"
++                    }
++                    ListElement {
++                        text: "한국어"
++                        code: "ko"
++                    }
++                    ListElement {
++                        text: "Italiano"
++                        code: "it"
++                    }
++                    ListElement {
++                        text: "Polski"
++                        code: "pl"
++                    }
++                }
++
++                textRole: "text"
++
++                Component.onCompleted: {
++                    var currentGameLanguage = LanguageManager.getLocalLanguage();
++                    var targetGameLanguage = (currentGameLanguage !== "") ? currentGameLanguage : advancedSettings.gameLanguage;
++                    console.log("初始化语言检测 - 物理:", currentGameLanguage, " 配置:", advancedSettings.gameLanguage);
++                    var found = false;
++                    for (var i = 0; i < model.count; i++) {
++                        if (model.get(i).text === targetGameLanguage) {
++                            currentIndex = i;
++                            found = true;
++                            break;
++                        }
++                    }
++                    if (found && currentGameLanguage !== "") {
++                        advancedSettings.gameLanguage = currentGameLanguage;
++                    }
++                }
++
++                onActivated: {
++                    var selectedItem = model.get(index);
++                    var oldLang = advancedSettings.gameLanguage;
++
++                    if (selectedItem.text === oldLang)
++                        return;
++
++                    // 检查游戏是否运行
++                    if (ProcessHelper.isProcessRunning("war3.exe") || ProcessHelper.isProcessRunning("Frozen Throne.exe")) {
++                        MessagePopupComponent.showConfirm(qsTranslate("SettingsComponent", "检测到游戏正在运行，修改语言需关闭游戏。是否强制关闭并继续？"), function () {
++                            ProcessHelper.forceTerminateAllProcesses("war3.exe");
++                            LanguageManager.switchLanguage(selectedItem.code, selectedItem.text);
++                        }, function () {
++                            // 恢复旧索引
++                            for (var i = 0; i < model.count; i++) {
++                                if (model.get(i).text === oldLang) {
++                                    gameLanguageComboBox.currentIndex = i;
++                                    break;
++                                }
++                            }
++                        });
++                    } else {
++                        LanguageManager.switchLanguage(selectedItem.code, selectedItem.text);
++                    }
++                }
++
++                background: Rectangle {
++                    color: "transparent"
++                    border.width: 0
++                }
++                contentItem: Text {
++                    text: gameLanguageComboBox.currentText
++                    font.pixelSize: ThemeManager.fontSizeBody
++                    font.family: ThemeManager.fontFamilyMain
++                    color: ThemeManager.textColor
++                    verticalAlignment: Text.AlignVCenter
++                    leftPadding: 10
++                }
++                indicator: Canvas {
++                    x: gameLanguageComboBox.width - width - 10
++                    y: gameLanguageComboBox.height / 2 - height / 2
++                    width: 12
++                    height: 8
++                    contextType: "2d"
++                    onPaint: {
++                        context.reset();
++                        context.moveTo(0, 0);
++                        context.lineTo(width, 0);
++                        context.lineTo(width / 2, height);
++                        context.closePath();
++                        context.fillStyle = ThemeManager.textColor;
++                        context.fill();
++                    }
++                }
++                popup: Popup {
++                    id: langPopup
++                    parent: root.compactMode ? root.windowOverlay : gameLanguageComboBox
++                    x: {
++                        if (!root.compactMode || !parent)
++                            return 0;
++                        var g = gameLanguageComboBox.mapToGlobal(0, 0);
++                        return parent.mapFromGlobal(g.x, g.y).x;
++                    }
++                    y: {
++                        if (!root.compactMode || !parent)
++                            return gameLanguageComboBox.height;
++                        var g = gameLanguageComboBox.mapToGlobal(0, gameLanguageComboBox.height);
++                        return parent.mapFromGlobal(g.x, g.y).y;
++                    }
++                    width: gameLanguageComboBox.width
++                    height: Math.min(langList.contentHeight + 2, 300)
++                    padding: 1
++                    z: 200
++                    contentItem: ListView {
++                        id: langList
++                        clip: true
++                        model: gameLanguageComboBox.delegateModel
++                        ScrollBar.vertical: CustomScrollBarComponent {}
++                    }
++                    background: Rectangle {
++                        color: ThemeManager.secondaryColor
++                        border.color: ThemeManager.borderColor
++                        border.width: 1
++                        radius: ThemeManager.borderRadiusSm
++                        layer.enabled: root.compactMode
++                        layer.effect: DropShadow {
++                            transparentBorder: true
++                            radius: 8
++                            samples: 17
++                            color: ThemeManager.shadowColor
++                        }
++                    }
++                }
++                delegate: ItemDelegate {
++                    width: gameLanguageComboBox.width
++                    height: 40
++                    highlighted: gameLanguageComboBox.highlightedIndex === index
++                    contentItem: Text {
++                        text: model.text
++                        color: ThemeManager.textColor
++                        font.family: ThemeManager.fontFamilyMain
++                        font.pixelSize: ThemeManager.fontSizeBody
++                        verticalAlignment: Text.AlignVCenter
++                        leftPadding: 10
++                    }
++                    background: Rectangle {
++                        color: parent.highlighted ? ThemeManager.primaryColor : "transparent"
++                    }
++                }
++            }
++
++            Rectangle {
++                id: langProgressBarContainer
++                width: parent.width
++                height: 4
++                color: ThemeManager.tertiaryColor
++                radius: 2
++                visible: false
++
++                Rectangle {
++                    id: langProgressFill
++                    width: 0
++                    height: parent.height
++                    color: ThemeManager.accentColor
++                    radius: 2
++
++                    Behavior on width {
++                        NumberAnimation {
++                            duration: 300
++                            easing.type: Easing.OutCubic
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    Connections {
++        target: VersionManager
++
++        function onVersionDetected(version) {
++            console.log("✅ 切换游戏版本号:", version);
++            updateVersionComboBox(version);
++        }
++
++        function onSwitchStarted(versionName) {
++            versionProgressBarContainer.visible = true;
++            versionProgressFill.width = 0;
++        }
++
++        function onProgressUpdated(current, total) {
++            versionProgressFill.width = (current / total) * versionProgressBarContainer.width;
++        }
++
++        function onSwitchFinished(success, versionName, message, flags, needContinue, isCreating) {
++            Qt.callLater(function () {
++                versionProgressBarContainer.visible = false;
++            });
++            if (success) {
++                var idx = gameVersionComboBox.model.indexOf(versionName);
++                if (idx !== -1) {
++                    gameVersionComboBox.currentIndex = idx;
++                }
++
++                advancedSettings.gameVersion = versionName;
++                console.log("✅ 版本转换并同步成功:", versionName);
++                if (flags & MessageType.ShowSuccess) {
++                    MessagePopupComponent.show(qsTranslate("SettingsComponent", "版本转换成功: ") + message, MessageType.Success, true);
++                }
++            } else {
++                var oldIdx = gameVersionComboBox.model.indexOf(advancedSettings.gameVersion);
++                if (oldIdx !== -1) {
++                    gameVersionComboBox.currentIndex = oldIdx;
++                }
++                if (flags & MessageType.ShowError) {
++                    if (message !== "") {
++                        MessagePopupComponent.show(qsTranslate("SettingsComponent", "版本转换失败: ") + message, MessageType.Error, true);
++                    }
++                }
++            }
++        }
++
++        function onSwitchToSetPath() {
++            if (root.mainWindowRef) {
++                root.mainWindowRef.switchToSettingsTab(0);
++                AnimationManager.startGamePathError();
++            }
++        }
++    }
++
++    Connections {
++        target: LanguageManager
++
++        function onLanguageDetected(langName) {
++            console.log("QML 收到检测到的语言:", langName);
++
++            for (var i = 0; i < gameLanguageComboBox.model.count; i++) {
++                if (gameLanguageComboBox.model.get(i).text === langName) {
++                    gameLanguageComboBox.currentIndex = i;
++                    advancedSettings.gameLanguage = langName;
++                    break;
++                }
++            }
++        }
++
++        function onSwitchStarted() {
++            langProgressBarContainer.visible = true;
++            langProgressFill.width = langProgressBarContainer.width * 0.2;
++        }
++
++        function onSwitchFinished(success, languageName, message, flags, needContinue, isCreating) {
++            Qt.callLater(function () {
++                langProgressBarContainer.visible = false;
++            });
++            if (success) {
++                advancedSettings.gameLanguage = languageName;
++                for (var i = 0; i < gameLanguageComboBox.model.count; i++) {
++                    if (gameLanguageComboBox.model.get(i).text === languageName) {
++                        gameLanguageComboBox.currentIndex = i;
++                        break;
++                    }
++                }
++                if (flags & MessageType.ShowSuccess) {
++                    MessagePopupComponent.show(qsTranslate("SettingsComponent", "语言转换成功: ") + message, MessageType.Success, true);
++                }
++            } else {
++                for (var j = 0; j < gameLanguageComboBox.model.count; j++) {
++                    if (gameLanguageComboBox.model.get(j).text === advancedSettings.gameLanguage) {
++                        gameLanguageComboBox.currentIndex = j;
++                        break;
++                    }
++                }
++                if (flags & MessageType.ShowError) {
++                    if (message !== "") {
++                        MessagePopupComponent.show(qsTranslate("SettingsComponent", "语言转换失败: ") + message, MessageType.Error, true);
++                    }
++                }
++            }
++        }
++
++        function onSwitchToSetPath() {
++            if (root.mainWindowRef) {
++                root.mainWindowRef.switchToSettingsTab(0);
++                AnimationManager.startGamePathError();
++            }
++        }
++    }
++}
+diff --git a/qml.qrc b/qml.qrc
+index 955b745..f684880 100644
+--- a/qml.qrc
++++ b/qml.qrc
+@@ -18,6 +18,7 @@
+         <file>components/SettingsComponent.qml</file>
+         <file>components/settings/SettingsPathTab.qml</file>
+         <file>components/settings/SettingsAboutTab.qml</file>
++        <file>components/settings/SettingsAdvancedTab.qml</file>
+         <file>components/ShoppingBagComponent.qml</file>
+         <file>components/ShopComponent.qml</file>
+         <file>utils/QrCode.js</file>

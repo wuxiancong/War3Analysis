@@ -1,0 +1,1659 @@
+diff --git a/components/SettingsPage.qml b/components/SettingsPage.qml
+new file mode 100644
+index 0000000..d792b83
+--- /dev/null
++++ b/components/SettingsPage.qml
+@@ -0,0 +1,833 @@
++import QtQuick 2.15
++import QtQuick.Controls 2.15
++import QtQuick.Layouts 1.15
++import Qt.labs.platform 1.1 as Platform
++
++Item {
++    id: settingsPage
++    property var rootWindow: null
++    property color clrPrimary: "#4CAF50"
++    property color clrDanger: "#F44336"
++    property color clrSuccess: "#4CAF50"
++    property color clrCard: "#1A1A1A"
++    property color clrBorder: "#2D2D2D"
++    property color clrTextMain: "#EEEEEE"
++    property color clrTextDim: "#999999"
++    ScrollView {
++        id: settingsScroll
++        anchors.fill: parent
++        clip: true
++        contentWidth: -1
++        ColumnLayout {
++            width: settingsScroll.width
++            spacing: 20
++
++            // Card 1: 战网连接
++            ConfigCard {
++                title: qsTr("战网连接 [Bnet]")
++                GridLayout {
++                    columns: 2
++                    columnSpacing: 30
++                    rowSpacing: 15
++                    Layout.fillWidth: true
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("服务器地址:")
++                        color: clrTextDim
++                    }
++                    StyledField {
++                        text: war3bot.bnetServer
++                        onTextEdited: war3bot.bnetServer = text
++                    }
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("服务器端口:")
++                        color: clrTextDim
++                    }
++                    StyledField {
++                        text: war3bot.bnetPort.toString()
++                        onTextEdited: war3bot.bnetPort = parseInt(text) || 0
++                    }
++                }
++            }
++
++            // Card 2: 控制连接
++            ConfigCard {
++                title: qsTr("控制连接 [Control]")
++                GridLayout {
++                    columns: 2
++                    columnSpacing: 30
++                    rowSpacing: 15
++                    Layout.fillWidth: true
++
++                    // 1. 本地测试模式开关
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("本地局域网模式:")
++                        color: clrTextDim
++                    }
++                    RowLayout {
++                        spacing: 12
++                        Switch {
++                            id: localSwitch
++                            checked: war3bot.isLocal
++                            onToggled: {
++                                war3bot.isLocal = checked;
++                                war3bot.switchLocalMode(checked);
++                                rootWindow.showNotification("🔄 " + (checked ? qsTr("已切换为局域网模式...") : qsTr("已切换为公网模式...")));
++                            }
++                            indicator: Rectangle {
++                                implicitWidth: 48
++                                implicitHeight: 24
++                                radius: 12
++                                color: localSwitch.checked ? clrSuccess : "#555"
++                                Rectangle {
++                                    x: localSwitch.checked ? 26 : 2
++                                    y: 2
++                                    width: 20
++                                    height: 20
++                                    radius: 10
++                                    color: "white"
++                                    Behavior on x {
++                                        NumberAnimation {
++                                            duration: 150
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                        Text {
++                            text: localSwitch.checked ? qsTr("已激活") : qsTr("已关闭")
++                            color: localSwitch.checked ? clrSuccess : clrTextDim
++                            font.pixelSize: rootWindow.scaledFontSize(12)
++                        }
++                    }
++
++                    // 2. 控制服务物理 IP (局域网支持下拉选择，公网只读显示)
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("当前对外端点:")
++                        color: clrTextDim
++                    }
++                    RowLayout {
++                        spacing: 10
++                        Layout.fillWidth: true
++
++                        // 局域网模式显示网卡下拉框，公网模式显示只读输入框
++                        ComboBox {
++                            id: ipComboBox
++                            visible: localSwitch.checked
++                            Layout.fillWidth: true
++                            Layout.preferredHeight: 38
++                            model: war3bot.availableLocalIps
++
++                            // 自动对齐当前生效的 IP
++                            currentIndex: Math.max(0, model.indexOf(war3bot.controlAddr))
++
++                            onActivated: function (index) {
++                                var selectedIp = model[index];
++                                war3bot.selectControlAddr(selectedIp);
++                                rootWindow.showNotification("🎯 " + qsTr("端点已切换为: ") + selectedIp);
++                            }
++
++                            // 1. 文本内容（统一字体与内边距）
++                            contentItem: Text {
++                                text: ipComboBox.currentText
++                                color: clrTextMain
++                                font.pixelSize: rootWindow.scaledFontSize(13)
++                                verticalAlignment: Text.AlignVCenter
++                                leftPadding: 10
++                                rightPadding: 24
++                                elide: Text.ElideRight
++                            }
++
++                            // 2. 下拉箭头（跟随悬浮状态高亮为主题绿）
++                            indicator: Text {
++                                anchors.right: parent.right
++                                anchors.rightMargin: 10
++                                anchors.verticalCenter: parent.verticalCenter
++                                text: "▾"
++                                color: (ipComboBox.hovered || ipComboBox.activeFocus) ? clrPrimary : clrTextDim
++                                font.pixelSize: rootWindow.scaledFontSize(12)
++                            }
++
++                            // 3. 输入框背景（统一暗黑 #1A1A1A，悬浮/激活时变为 #222222，边框为 clrBorder / clrPrimary）
++                            background: Rectangle {
++                                color: ipComboBox.down ? "#333333" : ((ipComboBox.hovered || ipComboBox.activeFocus) ? "#222222" : "#1A1A1A")
++                                radius: 5
++                                border.color: (ipComboBox.activeFocus || ipComboBox.hovered) ? clrPrimary : clrBorder
++                                border.width: 1
++                            }
++
++                            // 4. 下拉弹出菜单 Popup（统一为 #181818 暗色背景与统一边框）
++                            popup: Popup {
++                                y: ipComboBox.height + 4
++                                width: ipComboBox.width
++                                implicitHeight: Math.min(contentItem.implicitHeight + 12, 220)
++                                padding: 6
++                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
++
++                                background: Rectangle {
++                                    color: "#181818"
++                                    border.color: clrBorder
++                                    border.width: 1
++                                    radius: 6
++                                }
++
++                                contentItem: ListView {
++                                    clip: true
++                                    implicitHeight: contentHeight
++                                    model: ipComboBox.popup.visible ? ipComboBox.delegateModel : null
++                                    currentIndex: ipComboBox.highlightedIndex
++                                    ScrollBar.vertical: ScrollBar {
++                                        policy: ScrollBar.AsNeeded
++                                    }
++                                }
++                            }
++
++                            // 5. 菜单项样式（选中项采用主题绿底高亮，悬浮为 #2A2A2A）
++                            delegate: ItemDelegate {
++                                width: ipComboBox.width - 12
++                                height: 32
++                                highlighted: ipComboBox.highlightedIndex === index
++                                contentItem: Text {
++                                    text: modelData
++                                    color: highlighted ? clrPrimary : (hovered ? "white" : "#AAAAAA")
++                                    font.pixelSize: rootWindow.scaledFontSize(12)
++                                    font.bold: highlighted
++                                    verticalAlignment: Text.AlignVCenter
++                                    leftPadding: 8
++                                    rightPadding: 8
++                                    elide: Text.ElideRight
++                                }
++                                background: Rectangle {
++                                    radius: 4
++                                    color: highlighted ? Qt.darker(clrPrimary, 2.0) : (hovered ? "#2A2A2A" : "transparent")
++                                }
++                            }
++                        }
++
++                        StyledField {
++                            id: controlAddrField
++                            visible: !localSwitch.checked
++                            text: war3bot.controlAddr
++                            Layout.fillWidth: true
++                            readOnly: true
++                            color: "#FF9800"
++                            font.bold: true
++                        }
++
++                        // 复制按钮
++                        CusButton {
++                            text: "📋 " + qsTr("复制")
++                            Layout.preferredHeight: 38
++                            onClicked: {
++                                var currentIp = localSwitch.checked ? ipComboBox.currentText : controlAddrField.text;
++                                if (currentIp.length > 0) {
++                                    // 复制到剪贴板
++                                    controlAddrField.text = currentIp;
++                                    controlAddrField.selectAll();
++                                    controlAddrField.copy();
++                                    controlAddrField.deselect();
++                                    rootWindow.showNotification("📋 " + qsTr("端点地址已成功复制到剪贴板: ") + currentIp);
++                                }
++                            }
++                        }
++
++                        // 重新探测 / 刷新按钮
++                        CusButton {
++                            text: "🔄 " + (localSwitch.checked ? qsTr("刷新网卡") : qsTr("重新探测"))
++                            Layout.preferredHeight: 38
++                            onClicked: {
++                                war3bot.switchLocalMode(localSwitch.checked);
++                                rootWindow.showNotification("🌐 " + qsTr("网络端点已刷新"));
++                            }
++                        }
++                    }
++
++                    // 3. 外部控制端口
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("外部控制端口:")
++                        color: clrTextDim
++                    }
++                    StyledField {
++                        text: war3bot.controlPort.toString()
++                        onTextEdited: war3bot.controlPort = parseInt(text) || 6116
++                        Layout.preferredWidth: 120
++                    }
++
++                    // 提示框
++                    Item {
++                        Layout.columnSpan: 2
++                        height: 5
++                    }
++                    Rectangle {
++                        Layout.columnSpan: 2
++                        Layout.fillWidth: true
++                        implicitHeight: 65
++                        color: "#161D24"
++                        radius: 6
++                        border.color: "#1E3A5F"
++                        RowLayout {
++                            anchors.fill: parent
++                            anchors.margins: 12
++                            spacing: 10
++                            Text {
++                                text: "💡"
++                                font.pixelSize: rootWindow.scaledFontSize(20)
++                                Layout.alignment: Qt.AlignTop
++                            }
++                            Text {
++                                text: localSwitch.checked ? qsTr("提示：检测到当前系统存在多块网卡。请在下拉菜单中直接选择与宿主机互通的网卡 IP（推荐 192.168.x.x）。") : qsTr("提示：公网模式下会自动获取公网出口 IP。")
++                                color: "#90CAF9"
++                                font.pixelSize: rootWindow.scaledFontSize(11)
++                                wrapMode: Text.WordWrap
++                                Layout.fillWidth: true
++                            }
++                        }
++                    }
++                }
++            }
++
++            // Card 3: 通讯端口
++            ConfigCard {
++                title: qsTr("端口范围 [Ports]")
++                GridLayout {
++                    columns: 2
++                    columnSpacing: 30
++                    rowSpacing: 15
++                    Layout.fillWidth: true
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("房间监听端口:")
++                        color: clrTextDim
++                    }
++                    RowLayout {
++                        spacing: 10
++                        StyledField {
++                            text: war3bot.portStart.toString()
++                            onTextEdited: war3bot.portStart = parseInt(text) || 0
++                            Layout.preferredWidth: 100
++                        }
++                        Text {
++                            text: "→"
++                            color: clrTextDim
++                            font.pixelSize: rootWindow.scaledFontSize(16)
++                        }
++                        StyledField {
++                            text: war3bot.portEnd.toString()
++                            onTextEdited: war3bot.portEnd = parseInt(text) || 0
++                            Layout.preferredWidth: 100
++                        }
++                    }
++                }
++            }
++
++            // Card 4: 日志设置
++            ConfigCard {
++                title: qsTr("日志设置 [Log]")
++                GridLayout {
++                    columns: 2
++                    columnSpacing: 30
++                    rowSpacing: 15
++                    Layout.fillWidth: true
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("日志级别:")
++                        color: clrTextDim
++                    }
++                    ComboBox {
++                        id: logLevelCombo
++                        Layout.fillWidth: true
++                        Layout.preferredHeight: 38
++                        model: ["debug", "info", "warning", "error"]
++
++                        // 绑定 C++ 后端属性
++                        currentIndex: Math.max(0, model.indexOf(war3bot.logLevel))
++                        onActivated: war3bot.logLevel = model[index]
++
++                        background: Rectangle {
++                            color: logLevelCombo.activeFocus ? "#222" : "#1A1A1A"
++                            radius: 5
++                            border.color: logLevelCombo.activeFocus ? clrPrimary : clrBorder
++                        }
++                        contentItem: Text {
++                            text: logLevelCombo.currentText
++                            color: "white"
++                            font.pixelSize: rootWindow.scaledFontSize(13)
++                            verticalAlignment: Text.AlignVCenter
++                            leftPadding: 10
++                        }
++                    }
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("控制台输出:")
++                        color: clrTextDim
++                    }
++                    Switch {
++                        id: consoleSwitch
++                        checked: war3bot.logEnableConsole
++                        onToggled: war3bot.logEnableConsole = checked
++                        indicator: Rectangle {
++                            implicitWidth: 48
++                            implicitHeight: 24
++                            radius: 12
++                            color: consoleSwitch.checked ? clrSuccess : clrDanger
++                            Rectangle {
++                                x: consoleSwitch.checked ? 26 : 2
++                                y: 2
++                                width: 20
++                                height: 20
++                                radius: 10
++                                color: "white"
++                                Behavior on x {
++                                    NumberAnimation {
++                                        duration: 150
++                                    }
++                                }
++                            }
++                        }
++                    }
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("日志文件路径:")
++                        color: clrTextDim
++                    }
++                    StyledField {
++                        text: war3bot.logFile
++                        onTextEdited: war3bot.logFile = text
++                    }
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("最大文件大小(Bytes):")
++                        color: clrTextDim
++                    }
++                    StyledField {
++                        text: war3bot.logMaxSize.toString()
++                        onTextEdited: war3bot.logMaxSize = parseInt(text) || 5000000
++                    }
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("备份数量:")
++                        color: clrTextDim
++                    }
++                    StyledField {
++                        text: war3bot.logBackupCount.toString()
++                        onTextEdited: war3bot.logBackupCount = parseInt(text) || 5
++                    }
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("记录游戏动作:")
++                        color: clrTextDim
++                    }
++                    Switch {
++                        id: gameTickSwitch
++                        checked: war3bot.enableGameTickLog
++                        onToggled: war3bot.enableGameTickLog = checked
++                        indicator: Rectangle {
++                            implicitWidth: 48
++                            implicitHeight: 24
++                            radius: 12
++                            color: gameTickSwitch.checked ? clrSuccess : clrDanger
++                            Rectangle {
++                                x: gameTickSwitch.checked ? 26 : 2
++                                y: 2
++                                width: 20
++                                height: 20
++                                radius: 10
++                                color: "white"
++                                Behavior on x {
++                                    NumberAnimation {
++                                        duration: 150
++                                    }
++                                }
++                            }
++                        }
++                    }
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("动作记录频率(包/次):")
++                        color: clrTextDim
++                    }
++                    StyledField {
++                        text: war3bot.gameTickLogFrequency.toString()
++                        onTextEdited: war3bot.gameTickLogFrequency = Math.max(1, parseInt(text) || 1)
++                    }
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("仅记录特定动作:")
++                        color: clrTextDim
++                    }
++                    Switch {
++                        id: specificActionSwitch
++                        checked: war3bot.gameTickLogSpecificActionOnly
++                        onToggled: war3bot.gameTickLogSpecificActionOnly = checked
++                        indicator: Rectangle {
++                            implicitWidth: 48
++                            implicitHeight: 24
++                            radius: 12
++                            color: specificActionSwitch.checked ? clrSuccess : clrDanger
++                            Rectangle {
++                                x: specificActionSwitch.checked ? 26 : 2
++                                y: 2
++                                width: 20
++                                height: 20
++                                radius: 10
++                                color: "white"
++                                Behavior on x {
++                                    NumberAnimation {
++                                        duration: 150
++                                    }
++                                }
++                            }
++                        }
++                    }
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("允许记录空动作:")
++                        color: clrTextDim
++                    }
++                    Switch {
++                        id: emptyActionSwitch
++                        checked: war3bot.enableEmptyActionLog
++                        onToggled: war3bot.enableEmptyActionLog = checked
++                        indicator: Rectangle {
++                            implicitWidth: 48
++                            implicitHeight: 24
++                            radius: 12
++                            color: emptyActionSwitch.checked ? clrSuccess : clrDanger
++                            Rectangle {
++                                x: emptyActionSwitch.checked ? 26 : 2
++                                y: 2
++                                width: 20
++                                height: 20
++                                radius: 10
++                                color: "white"
++                                Behavior on x {
++                                    NumberAnimation {
++                                        duration: 150
++                                    }
++                                }
++                            }
++                        }
++                    }
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("允许记录心跳包:")
++                        color: clrTextDim
++                    }
++                    Switch {
++                        id: keepAliveSwitch
++                        checked: war3bot.enableKeepAliveLog
++                        onToggled: war3bot.enableKeepAliveLog = checked
++                        indicator: Rectangle {
++                            implicitWidth: 48
++                            implicitHeight: 24
++                            radius: 12
++                            color: keepAliveSwitch.checked ? clrSuccess : clrDanger
++                            Rectangle {
++                                x: keepAliveSwitch.checked ? 26 : 2
++                                y: 2
++                                width: 20
++                                height: 20
++                                radius: 10
++                                color: "white"
++                                Behavior on x {
++                                    NumberAnimation {
++                                        duration: 150
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++
++            // Card 5: 机器人设置
++            ConfigCard {
++                title: qsTr("机器人设置 [Bots]")
++                GridLayout {
++                    columns: 2
++                    columnSpacing: 30
++                    rowSpacing: 15
++                    Layout.fillWidth: true
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("机器人库序号:")
++                        color: clrTextDim
++                    }
++                    StyledField {
++                        text: war3bot.listNumber.toString()
++                        onTextEdited: {
++                            var n = parseInt(text);
++                            war3bot.listNumber = isNaN(n) ? 0 : n;
++                        }
++                    }
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("机器人初始量:")
++                        color: clrTextDim
++                    }
++                    SpinBox {
++                        id: control
++                        value: war3bot.initCount
++                        editable: true
++                        onValueModified: {
++                            if (war3bot)
++                                war3bot.initCount = value;
++                        }
++
++                        background: Rectangle {
++                            implicitWidth: 140
++                            implicitHeight: 40
++                            color: "#252525"
++                            radius: 4
++                            border.color: clrBorder
++                        }
++
++                        contentItem: TextInput {
++                            text: control.textFromValue(control.value, control.locale)
++                            color: "white"
++                            font.pixelSize: rootWindow.scaledFontSize(14)
++                            horizontalAlignment: Qt.AlignHCenter
++                            verticalAlignment: Qt.AlignVCenter
++                            readOnly: !control.editable
++                            validator: control.validator
++                            inputMethodHints: Qt.ImhDigitsOnly
++                        }
++                    }
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("自动生成账号:")
++                        color: clrTextDim
++                        Layout.alignment: Qt.AlignTop
++                        Layout.topMargin: 5
++                    }
++                    ColumnLayout {
++                        spacing: 10
++                        Layout.fillWidth: true
++                        Switch {
++                            id: genSwitch
++                            checked: war3bot.autoGenerate
++                            onToggled: war3bot.autoGenerate = checked
++                            indicator: Rectangle {
++                                implicitWidth: 48
++                                implicitHeight: 24
++                                radius: 12
++                                color: genSwitch.checked ? clrSuccess : clrDanger
++                                Rectangle {
++                                    x: genSwitch.checked ? 26 : 2
++                                    y: 2
++                                    width: 20
++                                    height: 20
++                                    radius: 10
++                                    color: "white"
++                                    Behavior on x {
++                                        NumberAnimation {
++                                            duration: 150
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                        Rectangle {
++                            Layout.fillWidth: true
++                            implicitHeight: 75
++                            color: "#2A1D0A"
++                            radius: 6
++                            border.color: "#664D00"
++                            RowLayout {
++                                anchors.fill: parent
++                                anchors.margins: 12
++                                spacing: 10
++                                Text {
++                                    text: "⚠"
++                                    font.pixelSize: rootWindow.scaledFontSize(20)
++                                    Layout.alignment: Qt.AlignTop
++                                }
++                                Text {
++                                    text: qsTr("当找不到对应序号的列表时开启此选项，将会自动生成机器人列表数据到Json文件。此时会随机生成大量账号和密码并注册到服务器，生成完毕后请务必保存此文件。")
++                                    color: "#FFCC80"
++                                    font.pixelSize: rootWindow.scaledFontSize(11)
++                                    wrapMode: Text.WordWrap
++                                    Layout.fillWidth: true
++                                }
++                            }
++                        }
++                    }
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("机器人显示名称:")
++                        color: clrTextDim
++                    }
++                    StyledField {
++                        text: war3bot.botDisplayName
++                        onTextEdited: war3bot.botDisplayName = text
++                    }
++
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("服务器名称:")
++                        color: clrTextDim
++                    }
++                    StyledField {
++                        text: war3bot.serverName
++                        onTextEdited: war3bot.serverName = text
++                    }
++                }
++            }
++
++            // Card 6: 本地数据库
++            ConfigCard {
++                title: qsTr("本地数据库 [MySQL]")
++                GridLayout {
++                    columns: 2
++                    columnSpacing: 30
++                    rowSpacing: 15
++                    Layout.fillWidth: true
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("数据库主机:")
++                        color: clrTextDim
++                    }
++                    StyledField {
++                        text: war3bot.dbHost
++                        onTextEdited: war3bot.dbHost = text
++                    }
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("访问端口:")
++                        color: clrTextDim
++                    }
++                    StyledField {
++                        text: war3bot.dbPort.toString()
++                        onTextEdited: war3bot.dbPort = parseInt(text) || 3306
++                    }
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("用户名:")
++                        color: clrTextDim
++                    }
++                    StyledField {
++                        text: war3bot.dbUser
++                        onTextEdited: war3bot.dbUser = text
++                    }
++                    Label {
++                        font.pixelSize: rootWindow.scaledFontSize(14)
++                        text: qsTr("密码凭据:")
++                        color: clrTextDim
++                    }
++                    StyledField {
++                        text: war3bot.dbPass
++                        onTextEdited: war3bot.dbPass = text
++                        echoMode: TextInput.Password
++                    }
++                }
++            }
++
++            CusButton {
++                text: "💾 " + qsTr("保存并应用所有配置")
++                Layout.fillWidth: true
++                Layout.preferredHeight: 50
++                overrideColor: clrPrimary
++                onClicked: {
++                    war3bot.saveAllSettings();
++                    rootWindow.showNotification("✔ " + qsTr("配置文件同步成功 (config/war3bot.ini)"));
++                }
++            }
++
++            Item {
++                Layout.preferredHeight: 30
++            }
++        }
++    }
++
++    component ConfigCard: Rectangle {
++        property string title: ""
++        default property alias content: container.data
++        color: clrCard
++        radius: 12
++        border.color: clrBorder
++        implicitHeight: mainCol.implicitHeight + 40
++        Layout.fillWidth: true
++        ColumnLayout {
++            id: mainCol
++            anchors.fill: parent
++            anchors.margins: 25
++            spacing: 20
++            RowLayout {
++                Rectangle {
++                    width: 4
++                    height: 18
++                    color: clrPrimary
++                    radius: 2
++                }
++                Text {
++                    text: title
++                    color: "white"
++                    font.bold: true
++                    font.pixelSize: rootWindow.scaledFontSize(15)
++                }
++            }
++            ColumnLayout {
++                id: container
++                Layout.fillWidth: true
++                spacing: 15
++            }
++        }
++    }
++
++    component StyledField: TextField {
++        id: sf
++        color: "white"
++        padding: 10
++        font.pixelSize: rootWindow.scaledFontSize(13)
++        verticalAlignment: TextInput.AlignVCenter
++        Layout.fillWidth: true
++        selectByMouse: true
++        selectionColor: clrPrimary
++        selectedTextColor: "#000000"
++        background: Rectangle {
++            color: sf.activeFocus ? "#222" : "#1A1A1A"
++            radius: 5
++            border.color: sf.activeFocus ? clrPrimary : clrBorder
++        }
++    }
++
++    component CusButton: Button {
++        id: btn
++        property color overrideColor: "#2A2A2A"
++        property bool scaleFont: true
++        opacity: enabled ? 1.0 : 0.6
++        contentItem: Text {
++            text: btn.text
++            color: btn.enabled ? "white" : "#999999"
++            font.bold: true
++            font.pixelSize: btn.scaleFont ? rootWindow.scaledFontSize(13) : rootWindow.dialogFontSize(13)
++            horizontalAlignment: Text.AlignHCenter
++            verticalAlignment: Text.AlignVCenter
++        }
++        background: Rectangle {
++            implicitHeight: 42
++            radius: 6
++            color: btn.pressed ? Qt.darker(overrideColor, 1.2) : (btn.hovered ? Qt.lighter(overrideColor, 1.1) : overrideColor)
++            border.color: Qt.darker(overrideColor, 1.5)
++        }
++    }
++}
+diff --git a/main.qml b/main.qml
+index 508da6c..2a9c49e 100644
+--- a/main.qml
++++ b/main.qml
+@@ -850,751 +850,16 @@ Window {
+             }
+ 
+             // === 设置页 ===
+-            Item {
+-                ScrollView {
+-                    id: settingsScroll
+-                    anchors.fill: parent
+-                    clip: true
+-                    contentWidth: -1
+-                    ColumnLayout {
+-                        width: settingsScroll.width
+-                        spacing: 20
+-
+-                        // Card 1: 战网连接
+-                        ConfigCard {
+-                            title: qsTr("战网连接 [Bnet]")
+-                            GridLayout {
+-                                columns: 2
+-                                columnSpacing: 30
+-                                rowSpacing: 15
+-                                Layout.fillWidth: true
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("服务器地址:")
+-                                    color: clrTextDim
+-                                }
+-                                StyledField {
+-                                    text: war3bot.bnetServer
+-                                    onTextEdited: war3bot.bnetServer = text
+-                                }
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("服务器端口:")
+-                                    color: clrTextDim
+-                                }
+-                                StyledField {
+-                                    text: war3bot.bnetPort.toString()
+-                                    onTextEdited: war3bot.bnetPort = parseInt(text) || 0
+-                                }
+-                            }
+-                        }
+-
+-                        // Card 2: 控制连接
+-                        ConfigCard {
+-                            title: qsTr("控制连接 [Control]")
+-                            GridLayout {
+-                                columns: 2
+-                                columnSpacing: 30
+-                                rowSpacing: 15
+-                                Layout.fillWidth: true
+-
+-                                // 1. 本地测试模式开关
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("本地局域网模式:")
+-                                    color: clrTextDim
+-                                }
+-                                RowLayout {
+-                                    spacing: 12
+-                                    Switch {
+-                                        id: localSwitch
+-                                        checked: war3bot.isLocal
+-                                        onToggled: {
+-                                            war3bot.isLocal = checked;
+-                                            war3bot.switchLocalMode(checked);
+-                                            root.showNotification("🔄 " + (checked ? qsTr("已切换为局域网模式...") : qsTr("已切换为公网模式...")));
+-                                        }
+-                                        indicator: Rectangle {
+-                                            implicitWidth: 48
+-                                            implicitHeight: 24
+-                                            radius: 12
+-                                            color: localSwitch.checked ? clrSuccess : "#555"
+-                                            Rectangle {
+-                                                x: localSwitch.checked ? 26 : 2
+-                                                y: 2
+-                                                width: 20
+-                                                height: 20
+-                                                radius: 10
+-                                                color: "white"
+-                                                Behavior on x {
+-                                                    NumberAnimation {
+-                                                        duration: 150
+-                                                    }
+-                                                }
+-                                            }
+-                                        }
+-                                    }
+-                                    Text {
+-                                        text: localSwitch.checked ? qsTr("已激活") : qsTr("已关闭")
+-                                        color: localSwitch.checked ? clrSuccess : clrTextDim
+-                                        font.pixelSize: root.scaledFontSize(12)
+-                                    }
+-                                }
+-
+-                                // 2. 控制服务物理 IP (局域网支持下拉选择，公网只读显示)
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("当前对外端点:")
+-                                    color: clrTextDim
+-                                }
+-                                RowLayout {
+-                                    spacing: 10
+-                                    Layout.fillWidth: true
+-
+-                                    // 局域网模式显示网卡下拉框，公网模式显示只读输入框
+-                                    ComboBox {
+-                                        id: ipComboBox
+-                                        visible: localSwitch.checked
+-                                        Layout.fillWidth: true
+-                                        Layout.preferredHeight: 38
+-                                        model: war3bot.availableLocalIps
+-
+-                                        // 自动对齐当前生效的 IP
+-                                        currentIndex: Math.max(0, model.indexOf(war3bot.controlAddr))
+-
+-                                        onActivated: function (index) {
+-                                            var selectedIp = model[index];
+-                                            war3bot.selectControlAddr(selectedIp);
+-                                            root.showNotification("🎯 " + qsTr("端点已切换为: ") + selectedIp);
+-                                        }
+-
+-                                        // 1. 文本内容（统一字体与内边距）
+-                                        contentItem: Text {
+-                                            text: ipComboBox.currentText
+-                                            color: clrTextMain
+-                                            font.pixelSize: root.scaledFontSize(13)
+-                                            verticalAlignment: Text.AlignVCenter
+-                                            leftPadding: 10
+-                                            rightPadding: 24
+-                                            elide: Text.ElideRight
+-                                        }
+-
+-                                        // 2. 下拉箭头（跟随悬浮状态高亮为主题绿）
+-                                        indicator: Text {
+-                                            anchors.right: parent.right
+-                                            anchors.rightMargin: 10
+-                                            anchors.verticalCenter: parent.verticalCenter
+-                                            text: "▾"
+-                                            color: (ipComboBox.hovered || ipComboBox.activeFocus) ? clrPrimary : clrTextDim
+-                                            font.pixelSize: root.scaledFontSize(12)
+-                                        }
+-
+-                                        // 3. 输入框背景（统一暗黑 #1A1A1A，悬浮/激活时变为 #222222，边框为 clrBorder / clrPrimary）
+-                                        background: Rectangle {
+-                                            color: ipComboBox.down ? "#333333" : ((ipComboBox.hovered || ipComboBox.activeFocus) ? "#222222" : "#1A1A1A")
+-                                            radius: 5
+-                                            border.color: (ipComboBox.activeFocus || ipComboBox.hovered) ? clrPrimary : clrBorder
+-                                            border.width: 1
+-                                        }
+-
+-                                        // 4. 下拉弹出菜单 Popup（统一为 #181818 暗色背景与统一边框）
+-                                        popup: Popup {
+-                                            y: ipComboBox.height + 4
+-                                            width: ipComboBox.width
+-                                            implicitHeight: Math.min(contentItem.implicitHeight + 12, 220)
+-                                            padding: 6
+-                                            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+-
+-                                            background: Rectangle {
+-                                                color: "#181818"
+-                                                border.color: clrBorder
+-                                                border.width: 1
+-                                                radius: 6
+-                                            }
+-
+-                                            contentItem: ListView {
+-                                                clip: true
+-                                                implicitHeight: contentHeight
+-                                                model: ipComboBox.popup.visible ? ipComboBox.delegateModel : null
+-                                                currentIndex: ipComboBox.highlightedIndex
+-                                                ScrollBar.vertical: ScrollBar {
+-                                                    policy: ScrollBar.AsNeeded
+-                                                }
+-                                            }
+-                                        }
+-
+-                                        // 5. 菜单项样式（选中项采用主题绿底高亮，悬浮为 #2A2A2A）
+-                                        delegate: ItemDelegate {
+-                                            width: ipComboBox.width - 12
+-                                            height: 32
+-                                            highlighted: ipComboBox.highlightedIndex === index
+-                                            contentItem: Text {
+-                                                text: modelData
+-                                                color: highlighted ? clrPrimary : (hovered ? "white" : "#AAAAAA")
+-                                                font.pixelSize: root.scaledFontSize(12)
+-                                                font.bold: highlighted
+-                                                verticalAlignment: Text.AlignVCenter
+-                                                leftPadding: 8
+-                                                rightPadding: 8
+-                                                elide: Text.ElideRight
+-                                            }
+-                                            background: Rectangle {
+-                                                radius: 4
+-                                                color: highlighted ? Qt.darker(clrPrimary, 2.0) : (hovered ? "#2A2A2A" : "transparent")
+-                                            }
+-                                        }
+-                                    }
+-
+-                                    StyledField {
+-                                        id: controlAddrField
+-                                        visible: !localSwitch.checked
+-                                        text: war3bot.controlAddr
+-                                        Layout.fillWidth: true
+-                                        readOnly: true
+-                                        color: "#FF9800"
+-                                        font.bold: true
+-                                    }
+-
+-                                    // 复制按钮
+-                                    CusButton {
+-                                        text: "📋 " + qsTr("复制")
+-                                        Layout.preferredHeight: 38
+-                                        onClicked: {
+-                                            var currentIp = localSwitch.checked ? ipComboBox.currentText : controlAddrField.text;
+-                                            if (currentIp.length > 0) {
+-                                                // 复制到剪贴板
+-                                                controlAddrField.text = currentIp;
+-                                                controlAddrField.selectAll();
+-                                                controlAddrField.copy();
+-                                                controlAddrField.deselect();
+-                                                root.showNotification("📋 " + qsTr("端点地址已成功复制到剪贴板: ") + currentIp);
+-                                            }
+-                                        }
+-                                    }
+-
+-                                    // 重新探测 / 刷新按钮
+-                                    CusButton {
+-                                        text: "🔄 " + (localSwitch.checked ? qsTr("刷新网卡") : qsTr("重新探测"))
+-                                        Layout.preferredHeight: 38
+-                                        onClicked: {
+-                                            war3bot.switchLocalMode(localSwitch.checked);
+-                                            root.showNotification("🌐 " + qsTr("网络端点已刷新"));
+-                                        }
+-                                    }
+-                                }
+-
+-                                // 3. 外部控制端口
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("外部控制端口:")
+-                                    color: clrTextDim
+-                                }
+-                                StyledField {
+-                                    text: war3bot.controlPort.toString()
+-                                    onTextEdited: war3bot.controlPort = parseInt(text) || 6116
+-                                    Layout.preferredWidth: 120
+-                                }
+-
+-                                // 提示框
+-                                Item {
+-                                    Layout.columnSpan: 2
+-                                    height: 5
+-                                }
+-                                Rectangle {
+-                                    Layout.columnSpan: 2
+-                                    Layout.fillWidth: true
+-                                    implicitHeight: 65
+-                                    color: "#161D24"
+-                                    radius: 6
+-                                    border.color: "#1E3A5F"
+-                                    RowLayout {
+-                                        anchors.fill: parent
+-                                        anchors.margins: 12
+-                                        spacing: 10
+-                                        Text {
+-                                            text: "💡"
+-                                            font.pixelSize: root.scaledFontSize(20)
+-                                            Layout.alignment: Qt.AlignTop
+-                                        }
+-                                        Text {
+-                                            text: localSwitch.checked ? qsTr("提示：检测到当前系统存在多块网卡。请在下拉菜单中直接选择与宿主机互通的网卡 IP（推荐 192.168.x.x）。") : qsTr("提示：公网模式下会自动获取公网出口 IP。")
+-                                            color: "#90CAF9"
+-                                            font.pixelSize: root.scaledFontSize(11)
+-                                            wrapMode: Text.WordWrap
+-                                            Layout.fillWidth: true
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        // Card 3: 通讯端口
+-                        ConfigCard {
+-                            title: qsTr("端口范围 [Ports]")
+-                            GridLayout {
+-                                columns: 2
+-                                columnSpacing: 30
+-                                rowSpacing: 15
+-                                Layout.fillWidth: true
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("房间监听端口:")
+-                                    color: clrTextDim
+-                                }
+-                                RowLayout {
+-                                    spacing: 10
+-                                    StyledField {
+-                                        text: war3bot.portStart.toString()
+-                                        onTextEdited: war3bot.portStart = parseInt(text) || 0
+-                                        Layout.preferredWidth: 100
+-                                    }
+-                                    Text {
+-                                        text: "→"
+-                                        color: clrTextDim
+-                                        font.pixelSize: root.scaledFontSize(16)
+-                                    }
+-                                    StyledField {
+-                                        text: war3bot.portEnd.toString()
+-                                        onTextEdited: war3bot.portEnd = parseInt(text) || 0
+-                                        Layout.preferredWidth: 100
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        // Card 4: 日志设置
+-                        ConfigCard {
+-                            title: qsTr("日志设置 [Log]")
+-                            GridLayout {
+-                                columns: 2
+-                                columnSpacing: 30
+-                                rowSpacing: 15
+-                                Layout.fillWidth: true
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("日志级别:")
+-                                    color: clrTextDim
+-                                }
+-                                ComboBox {
+-                                    id: logLevelCombo
+-                                    Layout.fillWidth: true
+-                                    Layout.preferredHeight: 38
+-                                    model: ["debug", "info", "warning", "error"]
+-
+-                                    // 绑定 C++ 后端属性
+-                                    currentIndex: Math.max(0, model.indexOf(war3bot.logLevel))
+-                                    onActivated: war3bot.logLevel = model[index]
+-
+-                                    background: Rectangle {
+-                                        color: logLevelCombo.activeFocus ? "#222" : "#1A1A1A"
+-                                        radius: 5
+-                                        border.color: logLevelCombo.activeFocus ? clrPrimary : clrBorder
+-                                    }
+-                                    contentItem: Text {
+-                                        text: logLevelCombo.currentText
+-                                        color: "white"
+-                                        font.pixelSize: root.scaledFontSize(13)
+-                                        verticalAlignment: Text.AlignVCenter
+-                                        leftPadding: 10
+-                                    }
+-                                }
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("控制台输出:")
+-                                    color: clrTextDim
+-                                }
+-                                Switch {
+-                                    id: consoleSwitch
+-                                    checked: war3bot.logEnableConsole
+-                                    onToggled: war3bot.logEnableConsole = checked
+-                                    indicator: Rectangle {
+-                                        implicitWidth: 48
+-                                        implicitHeight: 24
+-                                        radius: 12
+-                                        color: consoleSwitch.checked ? clrSuccess : clrDanger
+-                                        Rectangle {
+-                                            x: consoleSwitch.checked ? 26 : 2
+-                                            y: 2
+-                                            width: 20
+-                                            height: 20
+-                                            radius: 10
+-                                            color: "white"
+-                                            Behavior on x {
+-                                                NumberAnimation {
+-                                                    duration: 150
+-                                                }
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("日志文件路径:")
+-                                    color: clrTextDim
+-                                }
+-                                StyledField {
+-                                    text: war3bot.logFile
+-                                    onTextEdited: war3bot.logFile = text
+-                                }
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("最大文件大小(Bytes):")
+-                                    color: clrTextDim
+-                                }
+-                                StyledField {
+-                                    text: war3bot.logMaxSize.toString()
+-                                    onTextEdited: war3bot.logMaxSize = parseInt(text) || 5000000
+-                                }
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("备份数量:")
+-                                    color: clrTextDim
+-                                }
+-                                StyledField {
+-                                    text: war3bot.logBackupCount.toString()
+-                                    onTextEdited: war3bot.logBackupCount = parseInt(text) || 5
+-                                }
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("记录游戏动作:")
+-                                    color: clrTextDim
+-                                }
+-                                Switch {
+-                                    id: gameTickSwitch
+-                                    checked: war3bot.enableGameTickLog
+-                                    onToggled: war3bot.enableGameTickLog = checked
+-                                    indicator: Rectangle {
+-                                        implicitWidth: 48
+-                                        implicitHeight: 24
+-                                        radius: 12
+-                                        color: gameTickSwitch.checked ? clrSuccess : clrDanger
+-                                        Rectangle {
+-                                            x: gameTickSwitch.checked ? 26 : 2
+-                                            y: 2
+-                                            width: 20
+-                                            height: 20
+-                                            radius: 10
+-                                            color: "white"
+-                                            Behavior on x {
+-                                                NumberAnimation {
+-                                                    duration: 150
+-                                                }
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("动作记录频率(包/次):")
+-                                    color: clrTextDim
+-                                }
+-                                StyledField {
+-                                    text: war3bot.gameTickLogFrequency.toString()
+-                                    onTextEdited: war3bot.gameTickLogFrequency = Math.max(1, parseInt(text) || 1)
+-                                }
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("仅记录特定动作:")
+-                                    color: clrTextDim
+-                                }
+-                                Switch {
+-                                    id: specificActionSwitch
+-                                    checked: war3bot.gameTickLogSpecificActionOnly
+-                                    onToggled: war3bot.gameTickLogSpecificActionOnly = checked
+-                                    indicator: Rectangle {
+-                                        implicitWidth: 48
+-                                        implicitHeight: 24
+-                                        radius: 12
+-                                        color: specificActionSwitch.checked ? clrSuccess : clrDanger
+-                                        Rectangle {
+-                                            x: specificActionSwitch.checked ? 26 : 2
+-                                            y: 2
+-                                            width: 20
+-                                            height: 20
+-                                            radius: 10
+-                                            color: "white"
+-                                            Behavior on x {
+-                                                NumberAnimation {
+-                                                    duration: 150
+-                                                }
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("允许记录空动作:")
+-                                    color: clrTextDim
+-                                }
+-                                Switch {
+-                                    id: emptyActionSwitch
+-                                    checked: war3bot.enableEmptyActionLog
+-                                    onToggled: war3bot.enableEmptyActionLog = checked
+-                                    indicator: Rectangle {
+-                                        implicitWidth: 48
+-                                        implicitHeight: 24
+-                                        radius: 12
+-                                        color: emptyActionSwitch.checked ? clrSuccess : clrDanger
+-                                        Rectangle {
+-                                            x: emptyActionSwitch.checked ? 26 : 2
+-                                            y: 2
+-                                            width: 20
+-                                            height: 20
+-                                            radius: 10
+-                                            color: "white"
+-                                            Behavior on x {
+-                                                NumberAnimation {
+-                                                    duration: 150
+-                                                }
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("允许记录心跳包:")
+-                                    color: clrTextDim
+-                                }
+-                                Switch {
+-                                    id: keepAliveSwitch
+-                                    checked: war3bot.enableKeepAliveLog
+-                                    onToggled: war3bot.enableKeepAliveLog = checked
+-                                    indicator: Rectangle {
+-                                        implicitWidth: 48
+-                                        implicitHeight: 24
+-                                        radius: 12
+-                                        color: keepAliveSwitch.checked ? clrSuccess : clrDanger
+-                                        Rectangle {
+-                                            x: keepAliveSwitch.checked ? 26 : 2
+-                                            y: 2
+-                                            width: 20
+-                                            height: 20
+-                                            radius: 10
+-                                            color: "white"
+-                                            Behavior on x {
+-                                                NumberAnimation {
+-                                                    duration: 150
+-                                                }
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        // Card 5: 机器人设置
+-                        ConfigCard {
+-                            title: qsTr("机器人设置 [Bots]")
+-                            GridLayout {
+-                                columns: 2
+-                                columnSpacing: 30
+-                                rowSpacing: 15
+-                                Layout.fillWidth: true
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("机器人库序号:")
+-                                    color: clrTextDim
+-                                }
+-                                StyledField {
+-                                    text: war3bot.listNumber.toString()
+-                                    onTextEdited: {
+-                                        var n = parseInt(text);
+-                                        war3bot.listNumber = isNaN(n) ? 0 : n;
+-                                    }
+-                                }
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("机器人初始量:")
+-                                    color: clrTextDim
+-                                }
+-                                SpinBox {
+-                                    id: control
+-                                    value: war3bot.initCount
+-                                    editable: true
+-                                    onValueModified: {
+-                                        if (war3bot)
+-                                            war3bot.initCount = value;
+-                                    }
+-
+-                                    background: Rectangle {
+-                                        implicitWidth: 140
+-                                        implicitHeight: 40
+-                                        color: "#252525"
+-                                        radius: 4
+-                                        border.color: clrBorder
+-                                    }
+-
+-                                    contentItem: TextInput {
+-                                        text: control.textFromValue(control.value, control.locale)
+-                                        color: "white"
+-                                        font.pixelSize: root.scaledFontSize(14)
+-                                        horizontalAlignment: Qt.AlignHCenter
+-                                        verticalAlignment: Qt.AlignVCenter
+-                                        readOnly: !control.editable
+-                                        validator: control.validator
+-                                        inputMethodHints: Qt.ImhDigitsOnly
+-                                    }
+-                                }
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("自动生成账号:")
+-                                    color: clrTextDim
+-                                    Layout.alignment: Qt.AlignTop
+-                                    Layout.topMargin: 5
+-                                }
+-                                ColumnLayout {
+-                                    spacing: 10
+-                                    Layout.fillWidth: true
+-                                    Switch {
+-                                        id: genSwitch
+-                                        checked: war3bot.autoGenerate
+-                                        onToggled: war3bot.autoGenerate = checked
+-                                        indicator: Rectangle {
+-                                            implicitWidth: 48
+-                                            implicitHeight: 24
+-                                            radius: 12
+-                                            color: genSwitch.checked ? clrSuccess : clrDanger
+-                                            Rectangle {
+-                                                x: genSwitch.checked ? 26 : 2
+-                                                y: 2
+-                                                width: 20
+-                                                height: 20
+-                                                radius: 10
+-                                                color: "white"
+-                                                Behavior on x {
+-                                                    NumberAnimation {
+-                                                        duration: 150
+-                                                    }
+-                                                }
+-                                            }
+-                                        }
+-                                    }
+-                                    Rectangle {
+-                                        Layout.fillWidth: true
+-                                        implicitHeight: 75
+-                                        color: "#2A1D0A"
+-                                        radius: 6
+-                                        border.color: "#664D00"
+-                                        RowLayout {
+-                                            anchors.fill: parent
+-                                            anchors.margins: 12
+-                                            spacing: 10
+-                                            Text {
+-                                                text: "⚠"
+-                                                font.pixelSize: root.scaledFontSize(20)
+-                                                Layout.alignment: Qt.AlignTop
+-                                            }
+-                                            Text {
+-                                                text: qsTr("当找不到对应序号的列表时开启此选项，将会自动生成机器人列表数据到Json文件。此时会随机生成大量账号和密码并注册到服务器，生成完毕后请务必保存此文件。")
+-                                                color: "#FFCC80"
+-                                                font.pixelSize: root.scaledFontSize(11)
+-                                                wrapMode: Text.WordWrap
+-                                                Layout.fillWidth: true
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("机器人显示名称:")
+-                                    color: clrTextDim
+-                                }
+-                                StyledField {
+-                                    text: war3bot.botDisplayName
+-                                    onTextEdited: war3bot.botDisplayName = text
+-                                }
+-
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("服务器名称:")
+-                                    color: clrTextDim
+-                                }
+-                                StyledField {
+-                                    text: war3bot.serverName
+-                                    onTextEdited: war3bot.serverName = text
+-                                }
+-                            }
+-                        }
+-
+-                        // Card 6: 本地数据库
+-                        ConfigCard {
+-                            title: qsTr("本地数据库 [MySQL]")
+-                            GridLayout {
+-                                columns: 2
+-                                columnSpacing: 30
+-                                rowSpacing: 15
+-                                Layout.fillWidth: true
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("数据库主机:")
+-                                    color: clrTextDim
+-                                }
+-                                StyledField {
+-                                    text: war3bot.dbHost
+-                                    onTextEdited: war3bot.dbHost = text
+-                                }
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("访问端口:")
+-                                    color: clrTextDim
+-                                }
+-                                StyledField {
+-                                    text: war3bot.dbPort.toString()
+-                                    onTextEdited: war3bot.dbPort = parseInt(text) || 3306
+-                                }
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("用户名:")
+-                                    color: clrTextDim
+-                                }
+-                                StyledField {
+-                                    text: war3bot.dbUser
+-                                    onTextEdited: war3bot.dbUser = text
+-                                }
+-                                Label {
+-                                    font.pixelSize: root.scaledFontSize(14)
+-                                    text: qsTr("密码凭据:")
+-                                    color: clrTextDim
+-                                }
+-                                StyledField {
+-                                    text: war3bot.dbPass
+-                                    onTextEdited: war3bot.dbPass = text
+-                                    echoMode: TextInput.Password
+-                                }
+-                            }
+-                        }
+-
+-                        CusButton {
+-                            text: "💾 " + qsTr("保存并应用所有配置")
+-                            Layout.fillWidth: true
+-                            Layout.preferredHeight: 50
+-                            overrideColor: clrPrimary
+-                            onClicked: {
+-                                war3bot.saveAllSettings();
+-                                showNotification("✔ " + qsTr("配置文件同步成功 (config/war3bot.ini)"));
+-                            }
+-                        }
+-
+-                        Item {
+-                            Layout.preferredHeight: 30
+-                        }
+-                    }
+-                }
++            SettingsPage {
++                id: settingsPage
++                rootWindow: root
++                clrPrimary: root.clrPrimary
++                clrDanger: root.clrDanger
++                clrSuccess: root.clrSuccess
++                clrCard: root.clrCard
++                clrBorder: root.clrBorder
++                clrTextMain: root.clrTextMain
++                clrTextDim: root.clrTextDim
+             }
+ 
+             Item {
+@@ -2212,41 +1477,6 @@ Window {
+         }
+     }
+ 
+-    component ConfigCard: Rectangle {
+-        property string title: ""
+-        default property alias content: container.data
+-        color: clrCard
+-        radius: 12
+-        border.color: clrBorder
+-        implicitHeight: mainCol.implicitHeight + 40
+-        Layout.fillWidth: true
+-        ColumnLayout {
+-            id: mainCol
+-            anchors.fill: parent
+-            anchors.margins: 25
+-            spacing: 20
+-            RowLayout {
+-                Rectangle {
+-                    width: 4
+-                    height: 18
+-                    color: clrPrimary
+-                    radius: 2
+-                }
+-                Text {
+-                    text: title
+-                    color: "white"
+-                    font.bold: true
+-                    font.pixelSize: root.scaledFontSize(15)
+-                }
+-            }
+-            ColumnLayout {
+-                id: container
+-                Layout.fillWidth: true
+-                spacing: 15
+-            }
+-        }
+-    }
+-
+     component Legend: Row {
+         property color clr: "white"
+         property string txt: ""
+diff --git a/resources.qrc b/resources.qrc
+index 888bd81..4208f8d 100644
+--- a/resources.qrc
++++ b/resources.qrc
+@@ -9,6 +9,7 @@
+         <file>components/PortPage.qml</file>
+         <file>components/LogPage.qml</file>
+         <file>components/StatsPage.qml</file>
++        <file>components/SettingsPage.qml</file>
+         <file>images/heroes.json</file>
+         <!-- AI 修改开始 [DOTA-DATA-MAP]：注册物品合成与全英雄6技能映射数据表 -->
+         <file>images/dota_data.json</file>
