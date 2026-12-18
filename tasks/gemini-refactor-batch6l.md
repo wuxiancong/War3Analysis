@@ -91,3 +91,42 @@
 - 把 BNCS / W3GS 两套的 `(void)` 样板与 `do { … } while (false)` 结构抽成宏：本批只搬不改。
 - `war3hook_offsets.cpp`（6,037 行）、`war3hook.cpp`、`war3hook_overlay.cpp`、`war3hook_game.cpp`、`war3hook_threads.cpp`：以后再排。
 - `war3hook_ai*`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`：用户正在改，不排。
+
+## 完成说明
+
+- **状态**：已完成（2026-12-18，Gemini 4 Neon），主仓库 `D:\Qt\workspace\War3Launcher` 零改动、零提交、零推送，临时构建目录 `C:\War3Build\b6l*` 已全部清理。
+- **基线**：`War3Launcher main@1d562b3`（在 `core.autocrlf=true` 下生成 LF 补丁，`git apply` 与 `git apply --cached` 均直接通过）。
+- **交付文件与精确字节数**：
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6l\L1-hook-proto-w3gs-split.diff`（128,910 字节，SHA-256 `B96A844F12584FFF9C8D8ACE71020499A22EDF3CC8232B8038BC91EFFB60BE0D`）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6l\tools\split_batch6l.py`（8,743 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6l\tools\verify_batch6l.py`（15,491 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6l\MOVE-CHECK.md`（10,914 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6l\DESIGN.md`（3,962 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6l\README.md`（6,078 字节）
+  - `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6l-hook-proto-w3gs-split.md`（3,621 字节）
+  - `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6l-hook-proto-w3gs-split-mindmap.md`（1,039 字节）
+- **校验结果摘要**：
+  - `verify_batch6l.py` 全部 6 项门禁 **PASS**：
+    1. 行多重集：`1,841 → 1,854` 非空行（仅允许的头注释/`#include`/守卫与 51 行去 `static` 变更）；
+    2. 函数完整度：62 个 `logW3GS_*`（11 保留 `static` + 51 搬移去 `static`：`game` 26 + `net` 25）+ 1 个分派器 `logW3GSPacketDetails` 逐字节无损，71 个 `case` / 62 次调用唯一命中；
+    3. `dumpbin /symbols`（开 `ENABLED_LOG`，`/GL-`）：外部符号 `39 → 90`，`missing=0`、`extra=51`（`game` 26/26 + `net` 25/25），保留文件 `UNDEF` 引用 51/51 一一对应；
+    4. 预处理守卫栈：63/63 完全一致（全在 `ENABLED_LOG` 内）；
+    5. 字符串字面量多重集：295（214 unique）零差异；
+    6. 编码与换行：3 `.cpp` + 1 `.h` 全部 UTF-8 无 BOM + CRLF。
+  - 编译校验全部 **PASS**：
+    - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`，`-j2`）全量编过 `War3Launcher` / `War3Hook` / `War3Load` / `War3Tester`，0 error、0 新增警告；
+    - 禁用 `ENABLED_LOG` 单编 3 个 `.cpp` 通过，0 error、0 warning；
+    - MinGW 32-bit Release（`-j2`）全量编过 `War3Hook`（`hook.dll`），0 error、3 个 W3GS `.cpp` 0 警告。
+  - 补丁与重放校验 **PASS**：干净 `1d562b3` 基线（`core.autocrlf=true`）上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0；`split_batch6l.py` 重放 diff 与全部 5 个文件逐字节完全一致。
+
+
+## Claude 复核（2026-12-18）
+
+- 基线 `1d562b3`，与 Grok 1k 补丁叠加：两份补丁的 `CMakeLists.txt` 改动互不重叠，`git apply --cached --check` 与 `git apply` 都通过。
+- 搬移核对（原文件里 51 个搬走的定义先去掉 `static` 再比）：63 个顶层块各只出现一次，丢行只有改写过的第一行标题，字符串 299 → 299，3 个 `.cpp` 都是无 BOM + CRLF。
+- 放置与任务一致：保留文件 0x01…0x0B 共 11 个函数加分派器，`_game` 0x0C…0x2E 共 26 个，`_net` 0x2F…0x48 共 25 个；`war3hook_internal_w3gs.h` 51 条声明，全在 `#ifdef ENABLED_LOG` 里。
+- MSVC 用compile_commands 里的真实参数（`/GL-`）单编 3 个文件，0 警告。`dumpbin /symbols`：保留文件 51 个 `UNDEF logW3GS_*`，与 `_game` 26 + `_net` 25 个外部定义一一对应。仓库其他源文件没有同名 `logW3GS_*`，去掉 `static` 不会撞名。
+- `split_batch6l.py` 在干净基线上重跑，diff 与交付的逐字节相同。
+- 交付物与分析文档里没有密码、密钥。
+- 待做：合入、MinGW 编 hook、三个版本装钩子、RoomFlow / Start-AiGame / `say` 实机，检查三个文件里的 W3GS 包名都出现在日志里。
+- 合入与实机（11:26–11:42）：两份补丁一起应用到工作区。MSVC 全量编译 0 警告，MinGW 编 `hook.dll` 时 3 个 W3GS 文件 0 警告。同步到 `C:\War3Run` 后装钩子：1.27 = 99、1.24.4 = 98；1.26 首次 97（`IX86ver1.dll` 加载超时，与以前 1.24.4 首次 97 是同一个老问题），重跑 98。RoomFlow 6/6、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7。11:27 以后的 W3GS 日志里，三个文件各自的包名都出现了：保留文件 `COUNTDOWN_START`；`_game` 有 `INCOMING_ACTION`、`OUTGOING_ACTION`、`OUTGOING_KEEPALIVE`、`CHAT_TO_HOST`、`REQJOIN`、`GAMELOADED_SELF`；`_net` 有 `MAPSIZE`、`PONG_TO_HOST`。退出干净，没有 dump。`Start-AiGame` 没跑：用户未提交的 `war3hook_ai.cpp` 改了脚本依赖的日志文字，与本批无关。

@@ -112,3 +112,31 @@
 - `handleMessageResponse`（约 850 行）、`handleErrorResponse`（约 460 行）内部拆小函数：本批只搬不拆，可在 `DESIGN.md` 写按消息类型 / 错误码拆分的建议。
 - `NetworkManager_Ipc.cpp`（2,540 行）、`GameManager.cpp`（1,829 行）：下批候选。
 - `AiControlManager.cpp`：用户正在改，不排。
+
+## 完成说明
+
+已完成。基线 War3Launcher `main@1d562b3`。本批没有改主仓库、没有提交、没有推送。工作区里原有的未提交改动没有带进补丁。
+
+交付目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1k\`：
+
+- `K1-launcher-netmgr-responses-split.diff` 155216
+- `tools/split_batch1k.py` 12403
+- `tools/verify_batch1k.py` 14668
+- `MOVE-CHECK.md` 3178
+- `DESIGN.md` 3058
+- `README.md` 3864
+
+分析文档：`analyses/refactor-batch1k-launcher-netmgr-responses-split.md` 1376，`analyses/refactor-batch1k-launcher-netmgr-responses-split-mindmap.md` 1026。
+
+校验摘要：基线 16 个 `NetworkManager::` 定义和 1 个匿名命名空间，拆分后数量不变，函数体差异 0，字符串字面量 404 条不变。`relayShopEvent` 仍是匿名，只留在 Message 文件。`NetworkManager.h` 未改。MSVC 32-bit Release 编出 `War3Launcher.exe`，本批文件新增警告 0。四个动过的 `.cpp` 用 MinGW 编成 `.obj`，退出码 0。干净基线上 `git apply --check`、`git apply --cached --check` 和 `git apply` 都成功，重跑 `split_batch1k.py` 得到同一份 diff。实机清单在 `DESIGN.md`，留给审核人。
+
+## Claude 复核（2026-12-18）
+
+- 基线 `1d562b3`，与 Gemini 6l 补丁叠加后 `git apply --cached --check` 与 `git apply` 都通过。
+- 搬移核对：17 个顶层块（16 个函数加匿名命名空间）各只出现一次，没有丢行；多出来的只有 3 个新文件的说明注释、空行和 `#include`。字符串 404 → 404，4 个文件都是无 BOM + CRLF。
+- 放置与任务一致：保留注册 / 心跳 / Ping / 更新进度 / 机器人信息 5 个；`_Room` 7 个；`_Message` 是匿名命名空间（`relayShopEvent`）加 `handleMessageResponse`、`handleCustomUIMessageResponse`；`_Error` 是 `handleErrorResponse`、`handleCommandResponse`。没有新头文件，`NetworkManager.h` 未改。
+- MSVC 用compile_commands 里的真实参数单编 4 个文件，0 警告。
+- `split_batch1k.py` 在干净基线上重跑，diff 与交付的逐字节相同。脚本要求检出里有 `managers/NetworkManager.h`。
+- 交付物与分析文档里没有密码、密钥。
+- 待做：合入、MinGW 编译、实机注册 / 心跳 / 机器人列表，RoomFlow、RoomCommands、HoldSlot、ReadyColor、Start-AiGame，退出无 dump。
+- 合入与实机（11:26–11:42）：两份补丁一起应用。MSVC 全量 0 警告，MinGW 4 个 `.obj` 0 警告。启动后注册成功（3 个 SessionID）、TCP/UDP 心跳正常、机器人信息回包已写 `bot_report_info.log`（这些回包由保留文件处理）。RoomFlow 6/6、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7（这些走 Room / Message 文件里的回包）。ChatTranslateSend 两次都只差翻译那一项（9/10、8/10）：Google 一次返回 HTTP 500、一次超时，都正确回退百度；翻译不在本批文件里。退出顺序 MON → DATA → NET → IPC，没有 dump。`Start-AiGame` 没跑，原因同 6l。

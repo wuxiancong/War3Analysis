@@ -24,8 +24,8 @@
 
 ## 以后
 
-- Gemini 下一批是 `6l`；Grok 下一批是 `1k`（6g … 6k、1f … 1j 已合入）。
-- 提交标题写「重构 Batch 6l：…」（Gemini）或「重构 Grok Batch 1k：…」（Grok）。
+- Gemini 下一批是 `6m`；Grok 下一批是 `1l`（6g … 6l、1f … 1k 已合入）。
+- 提交标题写「重构 Batch 6m：…」（Gemini）或「重构 Grok Batch 1l：…」（Grok）。
 
 ## 更早的同名目录
 

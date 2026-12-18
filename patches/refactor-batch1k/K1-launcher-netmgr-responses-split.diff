@@ -1,0 +1,3782 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d237243..7b7acdb 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -602,6 +602,9 @@ set(PROJECT_SOURCES
+     managers/NetworkManager_Ipc.cpp
+     managers/NetworkManager_Chat.cpp
+     managers/NetworkManager_Responses.cpp
++    managers/NetworkManager_Responses_Error.cpp
++    managers/NetworkManager_Responses_Message.cpp
++    managers/NetworkManager_Responses_Room.cpp
+     managers/NetworkManager_Commands.cpp
+     managers/NetworkManager_Receive.cpp
+     managers/NetworkManager_Timers.cpp
+diff --git a/managers/NetworkManager_Responses.cpp b/managers/NetworkManager_Responses.cpp
+index 74a37da..cde92d5 100644
+--- a/managers/NetworkManager_Responses.cpp
++++ b/managers/NetworkManager_Responses.cpp
+@@ -46,17 +46,6 @@
+ #include <vector>
+ 
+ 
+-namespace {
+-void relayShopEvent(const std::function<void()> &fn)
+-{
+-    ShopEvents *events = ShopEvents::instance();
+-    if (QThread::currentThread() == events->thread())
+-        fn();
+-    else
+-        QMetaObject::invokeMethod(events, fn, Qt::QueuedConnection);
+-}
+-}
+-
+ void NetworkManager::handleRegisterResponse(const SCRegisterPacket *packet) {
+   const QString logFile = "server_change";
+ 
+@@ -317,203 +306,6 @@ void NetworkManager::handleRoomPingResponse(const QHostAddress &sender,
+                        probe.roomName);
+ }
+ 
+-void NetworkManager::handleCheckMapCRCResponse(
+-    const SCCheckMapCRCPacket *packet) {
+-  const QString logFile = "map_crc";
+-  QString crcHex = QString::fromUtf8(packet->crcHex, int(qstrnlen(packet->crcHex, sizeof(packet->crcHex)))).trimmed();
+-  bool exists = (packet->exists == 1);
+-
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("┌─ 📥 [CRC 响应] 收到地图 CRC 校验回执 | CRC: %1").arg(crcHex),
+-      0);
+-
+-  if (exists) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ ✅ 服务端已缓存该地图校验文件，跳过上传流程", 0, true);
+-  } else {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "└─ 📤 服务端缺失该文件，立即启动脚本上传 (uploadDebugScripts)", 0,
+-        true);
+-    uploadDebugScripts(crcHex);
+-  }
+-}
+-
+-void NetworkManager::handlePreJoinRoomResponse(
+-    const SCPreJoinRoomPacket *packet, quint16 payloadLen) {
+-  if (!packet)
+-    return;
+-
+-  const QString logFile = "pre_join_room";
+-  quint32 serverCrc = packet->mapCRC;
+-  const quint32 packetRoomId = packet->roomId;
+-  QString crcHex =
+-      QString("0x%1").arg(QString::number(serverCrc, 16).toUpper());
+-
+-  if (packet->status == 1) {
+-    if (packetRoomId != 0) {
+-      RoomManager::instance().setCurrentRoomId(packetRoomId,
+-                                               QStringLiteral("PreJoinSuccess"));
+-    }
+-    // 1. 成功分支树状记录
+-    DebugHelper::recordTreeLog(
+-        logFile, "┌─ 📥 [身份申报成功] 收到 PreJoin ACK 确认回执", 0);
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("├─ 🔑 房间下发地图校验码: %1").arg(crcHex), 1);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "└─ 🚀 准入确认通过，通知 RoomManager 发起 TCP 建连 (requestJoin)", 0,
+-        true);
+-
+-    // 同步通知地图验证专有日志
+-    DebugHelper::recordTreeLog(
+-        "map_verify",
+-        QString("📥 PreJoin 申报通过 | 房间下发 CRC: %1 | 发起 TCP 连接")
+-            .arg(crcHex),
+-        0, true);
+-
+-    QMetaObject::invokeMethod(
+-        &RoomManager::instance(), "setServerMapCrc", Qt::QueuedConnection,
+-        Q_ARG(quint32, serverCrc),
+-        Q_ARG(QString,
+-              QStringLiteral("Handle Pre Join Room Response Success")));
+-
+-    QMetaObject::invokeMethod(&RoomManager::instance(), "requestJoin",
+-                              Qt::QueuedConnection);
+-  } else {
+-    // 2. 失败分支树状记录
+-    ErrorCode code = static_cast<ErrorCode>(packet->errorCode);
+-    QString errorMsg = getErrorMessage(code);
+-
+-    DebugHelper::recordTreeLog(logFile,
+-                               "┌─ ❌ [身份申报被拒] 收到 PreJoin 拒绝响应", 0);
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("├─ 🏷 错误代码: %1").arg(static_cast<int>(code)), 1);
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("└─ 🛑 拒绝原因: %1").arg(errorMsg), 0, true);
+-
+-    // 同步记录至地图验证专有日志
+-    DebugHelper::recordTreeLog(
+-        "map_verify",
+-        QString("❌ PreJoin 申报被拒 | 错误码: %1 | 原因: %2")
+-            .arg(static_cast<int>(code))
+-            .arg(errorMsg),
+-        0, true);
+-
+-    QMetaObject::invokeMethod(
+-        &RoomManager::instance(), "setServerMapCrc", Qt::QueuedConnection,
+-        Q_ARG(quint32, serverCrc),
+-        Q_ARG(QString, QStringLiteral("Handle Pre Join Room Response Fail")));
+-
+-    const QString failMsg = tr("无法加入房间: ") + errorMsg;
+-    QMetaObject::invokeMethod(
+-        &RoomManager::instance(),
+-        [failMsg]() { emit RoomManager::instance().showMessage(failMsg, 3); },
+-        Qt::QueuedConnection);
+-    RoomManager::instance().cleanup();
+-  }
+-}
+-
+-void NetworkManager::handleStartWar3Response(const char *payload,
+-                                             quint16 length) {
+-  if (length < sizeof(SCStartWar3Packet))
+-    return;
+-
+-  const QString logFile = "start_war3";
+-  const SCStartWar3Packet *packet =
+-      reinterpret_cast<const SCStartWar3Packet *>(payload);
+-
+-  // 1. 解析白名单
+-  QStringList playerList;
+-  if (length > sizeof(SCStartWar3Packet)) {
+-    QByteArray jsonBytes(payload + sizeof(SCStartWar3Packet),
+-                         length - sizeof(SCStartWar3Packet));
+-    QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
+-    if (doc.isArray()) {
+-      QJsonArray jsonArray = doc.array();
+-      for (const QJsonValue &v : qAsConst(jsonArray)) {
+-        playerList << v.toString();
+-      }
+-    }
+-  }
+-
+-  // 2. 状态判定
+-  quint8 status = packet->status;
+-  bool success = (status == 1 || status == 2);
+-  ErrorCode code = static_cast<ErrorCode>(packet->errorCode);
+-  QString errorMsg = getErrorMessage(code);
+-
+-  // 3. 增强版树状日志记录
+-  DebugHelper::recordTreeLog(
+-      logFile, "┌─ 📥 收到 War3 启动准入回执 (SCStartWar3Packet)", 0);
+-
+-  if (success) {
+-    QString modeStr = (status == 1) ? "物理启动" : "状态同步";
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("├─ 🏁 准入状态: ✅ 准入通过 [%1]").arg(modeStr), 1);
+-
+-    if (!playerList.isEmpty()) {
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("├─ ️ 锁定白名单成员 (共 %1 人):").arg(playerList.size()), 1);
+-      for (int i = 0; i < playerList.size(); ++i) {
+-        QString branch = (i == playerList.size() - 1) ? "│  └─ " : "│  ├─ ";
+-        DebugHelper::recordTreeLog(
+-            logFile, QString("%1👤 %2").arg(branch, playerList[i]), 2);
+-      }
+-    } else {
+-      DebugHelper::recordTreeLog(logFile, "├─ 🛡 锁定白名单: (空)", 1);
+-    }
+-  } else {
+-    DebugHelper::recordTreeLog(logFile, "├─ 🛑 准入状态: ❌ 准入拒绝", 1);
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("└─ 📝 拒绝原因: [%1] %2")
+-                                   .arg(static_cast<int>(code))
+-                                   .arg(errorMsg),
+-                               0, true);
+-  }
+-
+-  // 4. 调用 RoomManager 业务逻辑
+-  QMetaObject::invokeMethod(&RoomManager::instance(), "startWar3",
+-                            Qt::QueuedConnection, Q_ARG(bool, success),
+-                            Q_ARG(QString, errorMsg),
+-                            Q_ARG(QStringList, playerList));
+-
+-  // 5. 状态清理与初始化
+-  resetLaunchingState();
+-
+-  // 6. 通知 DLL 处理
+-  if (success) {
+-    m_lockedPlayerList = playerList;
+-    int initialProgress = (status == 2) ? 255 : 5;
+-    sendLaunchProgress(initialProgress, LSC_IDLE, false);
+-    IpcManager::instance().lockLaunchPlayerList(playerList);
+-
+-    PlayerListPayload payload;
+-    memset(&payload, 0, sizeof(payload));
+-    payload.count = qMin(playerList.size(), 12);
+-
+-    for (int i = 0; i < payload.count; ++i) {
+-      strncpy_s(payload.names[i], 32, playerList[i].toUtf8().constData(),
+-                _TRUNCATE);
+-    }
+-
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "├─ 🔄 正在向 DLL 注入准入名单 (MSG_TYPE_START_WAR3_RECIVED)...", 1);
+-
+-    if (sendIpcBufferMessage(MSG_TYPE_START_WAR3_RECIVED, &payload,
+-                             sizeof(payload))) {
+-      DebugHelper::recordTreeLog(
+-          logFile, "└─ ✅ IPC 准入名单已成功送达 DLL 并激活启动保护", 0, true);
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          logFile, "└─ ❌ IPC 提交失败 (共享内存积压或未就绪)", 0, true);
+-    }
+-  }
+-}
+-
+ void NetworkManager::handleUpdateProgressResponse(
+     const SCUpdateProgressPacket *packet) {
+   auto *sharedData = IpcManager::instance().m_pSharedData;
+@@ -639,105 +431,6 @@ void NetworkManager::handleUpdateProgressResponse(
+   }
+ }
+ 
+-void NetworkManager::handleDesignatedActionReceived(
+-    const SCDesignatedActionPacket *packet) {
+-  // 1. 数据解析
+-  QString userName =
+-      QString::fromUtf8(packet->userName, strnlen(packet->userName, 32))
+-          .trimmed();
+-  QString data =
+-      QString::fromUtf8(packet->data, strnlen(packet->data, 64)).trimmed();
+-
+-  quint8 actionId = packet->actionId;
+-  quint32 interval = packet->interval;
+-  quint32 pid = packet->pid;
+-
+-  // 2. 日志文件准备
+-  QString logFile = "action_report";
+-  QString actionName =
+-      (actionId == 0x60)
+-          ? "💬 聊天动作 (0x60)"
+-          : (actionId == 0x6B ? "⚙ 同步动作 (0x6B)" : "❓ 未知动作");
+-
+-  // 3. 记录树状日志
+-  DebugHelper::recordTreeLog(
+-      logFile, QString("📡 收到服务器动作回执 | 动作: %1").arg(actionName), 0,
+-      false);
+-  DebugHelper::recordTreeLog(
+-      logFile, QString("├─ 👤 来源玩家: %1 (PID: %2)").arg(userName).arg(pid),
+-      1, false);
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("├─ 📝 指令内容: [%1]").arg(data.isEmpty() ? "无文本载荷" : data),
+-      1, false);
+-
+-  if (actionId == 0x60) {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "└─ ⏱ 状态: 阶段 1 (因) 已触发，正在等待全员确认及地图脚本响应...", 1,
+-        true);
+-  } else if (actionId == 0x6B) {
+-    if (interval > 0) {
+-      // 这里体现了从 0x60 到 0x6B 的真实全链路耗时
+-      QString timingStatus =
+-          (interval > 1500) ? "⚠ [响应较慢 - 10人局风险]" : "✅ [响应迅速]";
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("├─ ⏱ 物理间隔: %1 ms %2").arg(interval).arg(timingStatus), 1,
+-          false);
+-      DebugHelper::recordTreeLog(
+-          logFile, "└─ 🏁 结论: 触发链条闭环，地图命令已触发", 1, true);
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          logFile, "└─ ⏱ 状态: 收到系统/地图自动产生的同步包", 1, true);
+-    }
+-  } else {
+-    DebugHelper::recordTreeLog(logFile, "└─ ⏱ 状态: 收到未知动作指令", 1, true);
+-  }
+-}
+-
+-void NetworkManager::handleMapCommandActionReceived(
+-    const SCSendSyncMapCommandPacket *packet) {
+-  const QString logFile = "action_report";
+-
+-  // 1. 数据解析
+-  QString receivedMapCommand =
+-      QString::fromUtf8(packet->receivedMapCommand,
+-                        strnlen(packet->receivedMapCommand, 32))
+-          .trimmed();
+-
+-  // 2. 展开树状记录
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      "┌─ 🚀 [同步控制] 收到服务端下发的 0x6B 补发指令 (S_C_MAPCOMMAND_ACTION)",
+-      0);
+-  DebugHelper::recordTreeLog(
+-      logFile, "├─ ℹ 触发条件: 服务端已确认房间内全员收到 0x60 数据包", 1);
+-  DebugHelper::recordTreeLog(
+-      logFile, QString("├─ 🎯 模式指令: [%1]").arg(receivedMapCommand), 1);
+-  DebugHelper::recordTreeLog(
+-      logFile, "├─ 📡 正在通过快速 IPC 通道派发至游戏 DLL 同步钩子...", 1);
+-
+-  // 3. 通过高速 IPC 通道通知 DLL 内部的同步钩子逻辑
+-  QByteArray cmdData = receivedMapCommand.toUtf8();
+-  bool ok = sendIpcBufferMessage(MSG_TYPE_MAPCOMMAND_ACTION_RECEIVED,
+-                                 cmdData.constData(),
+-                                 static_cast<quint32>(cmdData.size()));
+-
+-  // 4. 根据实际投递结果严谨闭环
+-  if (ok) {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("└─ ✅ 全员确认完成，指令已成功送达 DLL -> [%1]")
+-            .arg(receivedMapCommand),
+-        0, true);
+-  } else {
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ ❌ 指令下发失败: IPC 缓冲区溢出或共享内存未初始化", 0,
+-        true);
+-  }
+-}
+-
+ void NetworkManager::handleReportBotInfoResponse(
+     const SCReportBotInfoPacket *packet, quint16 payloadLength) {
+   if (!packet)
+@@ -969,1486 +662,3 @@ void NetworkManager::handleReportBotInfoResponse(
+   // 4. 对外派发信号通知 UI 或 RoomManager
+   emit botInfosUpdated(m_cachedBotInfos);
+ }
+-
+-void NetworkManager::handleGamePingListResponse(const char *payload,
+-                                                quint16 length) {
+-  const QString logFile = "room_ping";
+-
+-  // 1. 基础长度检查
+-  if (!payload || length == 0) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "⚠ [TCP] 收到空的 Ping 列表数据包，已忽略", 0, true);
+-    return;
+-  }
+-
+-  // 2. 将原始二进制转为 QByteArray
+-  QByteArray jsonData(payload, length);
+-
+-  // 3. 执行 JSON 解析
+-  QJsonParseError parseError;
+-  QJsonDocument doc = QJsonDocument::fromJson(jsonData, &parseError);
+-
+-  if (parseError.error != QJsonParseError::NoError) {
+-    DebugHelper::recordTreeLog(logFile,
+-                               "┌─ ❌ [TCP] 解析 Game Ping 列表 JSON 失败", 0);
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("├─ 错误详情: %1").arg(parseError.errorString()), 1);
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("├─ 原始十六进制: %1")
+-                                   .arg(QString(jsonData.toHex(' ').toUpper())),
+-                               1);
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("└─ 原始明文: %1").arg(QString::fromUtf8(jsonData)), 0,
+-        true);
+-    return;
+-  }
+-
+-  // 4. 转换并向外发射信号
+-  if (doc.isObject()) {
+-    QVariantMap pingMap = doc.object().toVariantMap();
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("┌─ 📶 [TCP] 收到玩家 Game Ping 列表 "
+-                                       "(S_C_GAME_PING_LIST | 包含 %1 项)")
+-                                   .arg(pingMap.size()),
+-                               0);
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ ✅ Game Ping 列表已成功解析并派发 gamePingsReceived 信号",
+-        0, true);
+-
+-    emit gamePingsReceived(pingMap);
+-  } else {
+-    DebugHelper::recordTreeLog(
+-        logFile, "❌ [TCP] Ping 列表格式异常: 期望根节点为 JSON Object", 0,
+-        true);
+-  }
+-}
+-
+-void NetworkManager::handleReadyListResponse(const char *payload,
+-                                             quint16 length) {
+-  const QString logFile = "room_ready";
+-
+-  // 1. 基础长度检查
+-  if (!payload || length == 0) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "⚠ [TCP] 收到空的 Ready 状态列表包，已忽略", 0, true);
+-    return;
+-  }
+-
+-  // 2. 将原始二进制转为 QByteArray
+-  QByteArray jsonData(payload, length);
+-
+-  // 3. 执行 JSON 解析
+-  QJsonParseError parseError;
+-  QJsonDocument doc = QJsonDocument::fromJson(jsonData, &parseError);
+-
+-  if (parseError.error != QJsonParseError::NoError) {
+-    DebugHelper::recordTreeLog(logFile, "┌─ ❌ [TCP] 解析 Ready 列表 JSON 失败",
+-                               0);
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("├─ 错误详情: %1").arg(parseError.errorString()), 1);
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("└─ 原始明文: %1").arg(QString::fromUtf8(jsonData)), 0,
+-        true);
+-    return;
+-  }
+-
+-  // 4. 校验格式并处理
+-  if (doc.isObject()) {
+-    QVariantMap readyMap = doc.object().toVariantMap();
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("┌─ 📥 [TCP] 收到房间准备状态同步 "
+-                                       "(S_C_READY_LIST | 包含 %1 位玩家)")
+-                                   .arg(readyMap.size()),
+-                               0);
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("├─ 📄 原始数据: %1").arg(QString::fromUtf8(jsonData)),
+-        1);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "└─ ✅ 准备状态表已成功解析并派发 roomReadyStatesReceived 信号", 0,
+-        true);
+-
+-    emit roomReadyStatesReceived(readyMap);
+-  } else {
+-    DebugHelper::recordTreeLog(
+-        logFile, "❌ [TCP] Ready 列表格式错误: 期望根节点为 JSON Object", 0,
+-        true);
+-  }
+-}
+-
+-void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
+-                                           quint16 payloadLen) {
+-  if (!packet)
+-    return;
+-
+-  const QString logFile = "server_message";
+-  quint8 msgCode = packet->code;
+-  quint64 msgData = packet->data;
+-  const quint32 packetRoomId = packet->roomId;
+-
+-  if (msgCode == MSG_SHOP_BALANCE || msgCode == MSG_SHOP_ITEM || msgCode == MSG_SHOP_NOTICE || msgCode == MSG_SHOP_ORDER) {
+-    const QString tag = QString::fromUtf8(packet->tag, int(strnlen(packet->tag, sizeof(packet->tag)))).trimmed();
+-    if (msgCode == MSG_SHOP_BALANCE) {
+-      const int coins = int(msgData);
+-      relayShopEvent([coins, tag]() {
+-          GlobalConfig::instance().setNickname(tag.section(QLatin1Char('\n'), 0, 0));
+-          const QString country = tag.section(QLatin1Char('\n'), 1, 1).trimmed();
+-          if (!country.isEmpty()) {
+-              GlobalConfig::instance().setCountry(country);
+-          }
+-          emit ShopEvents::instance()->shopBalanceReceived(coins);
+-      });
+-    } else if (msgCode == MSG_SHOP_ITEM) {
+-      const int quantity = int(msgData & 0xFFFFFFFF);
+-      const int expiresUnix = int(msgData >> 32);
+-      relayShopEvent([tag, quantity, expiresUnix]() {
+-          emit ShopEvents::instance()->shopItemReceived(tag, quantity, expiresUnix);
+-      });
+-    } else if (msgCode == MSG_SHOP_ORDER) {
+-      const int quantity = int((msgData >> 16) & 0xFFFF);
+-      const int price = int(msgData & 0xFFFF);
+-      const int createdUnix = int(msgData >> 32);
+-      relayShopEvent([tag, quantity, price, createdUnix]() {
+-          emit ShopEvents::instance()->shopOrderReceived(tag, quantity, price, createdUnix);
+-      });
+-    } else {
+-      const bool vipOn = (msgData & 1) != 0;
+-      if (vipOn) {
+-        GlobalConfig::instance().setIsVip(true);
+-      }
+-      relayShopEvent([tag, vipOn]() { emit ShopEvents::instance()->shopNotice(tag, vipOn); });
+-    }
+-    return;
+-  }
+-
+-  if (msgCode == MSG_PARTY_INVITE || msgCode == MSG_PARTY_STATE || msgCode == MSG_PARTY_NOTICE) {
+-    const QString tag = QString::fromUtf8(packet->tag, int(strnlen(packet->tag, sizeof(packet->tag)))).trimmed();
+-    if (msgCode == MSG_PARTY_INVITE) {
+-      const int partyId = int(msgData);
+-      relayShopEvent([partyId, tag]() { emit ShopEvents::instance()->partyInviteReceived(partyId, tag); });
+-    } else if (msgCode == MSG_PARTY_NOTICE) {
+-      relayShopEvent([tag]() { emit ShopEvents::instance()->partyNotice(tag); });
+-    } else if (msgData == 0) {
+-      relayShopEvent([]() { emit ShopEvents::instance()->partyCleared(); });
+-    } else {
+-      const int partyId = int(msgData >> 32);
+-      const int count = int((msgData >> 16) & 0xFFFF);
+-      const int index = int(msgData & 0xFFFF);
+-      relayShopEvent([partyId, count, index, tag]() {
+-          emit ShopEvents::instance()->partyMember(partyId, count, index, tag);
+-      });
+-    }
+-    return;
+-  }
+-
+-  // 房间范围下行消息过滤（MSG_HOST_CREATED_GAME 仅在建房流程中或无当前房间时置位 currentRoomId）
+-  if (msgCode == MSG_HOST_CREATED_GAME) {
+-    if (packetRoomId != 0) {
+-      if (RoomManager::instance().isRetiredRoomId(packetRoomId)) {
+-        DebugHelper::recordTreeLog(
+-            logFile,
+-            QString("⏭ [已退役房间] 丢弃旧房间 MSG_HOST_CREATED_GAME (packetRoomId=0x%1)")
+-                .arg(QString::number(packetRoomId, 16).toUpper()),
+-            0, true);
+-        return;
+-      }
+-      // N-1：仅在本地正处于建房流程（或当前无房间，如匹配建房）时才置位 currentRoomId
+-      if (m_hostCreateValidation == HostCreateValidation::Pending ||
+-          RoomManager::instance().isCreating() ||
+-          RoomManager::instance().currentRoomId() == 0) {
+-        RoomManager::instance().setCurrentRoomId(
+-            packetRoomId, QStringLiteral("HostCreatedGame"));
+-      }
+-    }
+-  } else {
+-    const bool isRoomScopedMessage =
+-        (msgCode == MSG_HOST_JOINED_GAME ||
+-         msgCode == MSG_CHECK_MAP_CRC ||
+-         msgCode == MSG_HOST_LEAVE_GAME ||
+-         msgCode == MSG_PLAYER_LEAVE_GAME ||
+-         msgCode == MSG_HOST_UNHOST_GAME ||
+-         msgCode == MSG_ROOM_HOST_CHANGE ||
+-         msgCode == MSG_REJECT_REJOIN ||
+-         msgCode == MSG_GAME_STATE_CHANGE ||
+-         msgCode == MSG_NOT_IN_ROOM ||
+-         msgCode == MSG_STOP_PROTECTION ||
+-         msgCode == MSG_PLAYER_REPLACE_OK ||
+-         msgCode == MSG_SYNC_PROTECTION_TIME ||
+-         msgCode == MSG_ROOM_SETTINGS_CHANGED);
+-    if (isRoomScopedMessage && packetRoomId != 0) {
+-      // R-2：已退役房间消息无论 currentRoomId 是否为 0 一律丢弃，堵住离房后至进新房前的空窗期
+-      if (RoomManager::instance().isRetiredRoomId(packetRoomId)) {
+-        DebugHelper::recordTreeLog(
+-            logFile,
+-            QString("⏭ [已退役房间] 丢弃旧房间 S_C_MESSAGE (code=%1, packetRoomId=0x%2)")
+-                .arg(msgCode)
+-                .arg(QString::number(packetRoomId, 16).toUpper()),
+-            0, true);
+-        return;
+-      }
+-      const quint32 currentRoomId = RoomManager::instance().currentRoomId();
+-      if (currentRoomId != 0 && packetRoomId != currentRoomId) {
+-        DebugHelper::recordTreeLog(
+-            logFile,
+-            QString("⏭ [过时消息] 丢弃旧房间 S_C_MESSAGE (code=%1, packetRoomId=0x%2 != currentRoomId=0x%3)")
+-                .arg(msgCode)
+-                .arg(QString::number(packetRoomId, 16).toUpper())
+-                .arg(QString::number(currentRoomId, 16).toUpper()),
+-            0, true);
+-        return;
+-      }
+-      if (currentRoomId == 0 &&
+-          (msgCode == MSG_ROOM_HOST_CHANGE || msgCode == MSG_HOST_JOINED_GAME)) {
+-        RoomManager::instance().setCurrentRoomId(
+-            packetRoomId, QStringLiteral("RoomMsgSync"));
+-      }
+-    }
+-  }
+-
+-  // 解析包内携带的 tag 信息（格式: roomName 或 roomName|hostName）
+-  QString tagInfo =
+-      QString::fromUtf8(packet->tag, strnlen(packet->tag, sizeof(packet->tag)))
+-          .trimmed();
+-  QString tagRoomName = tagInfo.section('|', 0, 0).trimmed();
+-  QString tagHostName = tagInfo.section('|', 1, 1).trimmed();
+-
+-  if (msgCode == MSG_HOST_CREATED_GAME) {
+-    recordCommandTiming(CommandTimingEvent::HostCreatedAckReceived,
+-                        "客户端收到建房确认");
+-    const qint64 serverCreateAckAtMs =
+-        m_commandTimingMs.value(CommandTimingEvent::HostCreatedAckReceived);
+-    quint16 botPort =
+-        static_cast<quint16>(qFromBigEndian<quint64>(packet->data));
+-    if (botPort == 0 && packet->data != 0) {
+-      botPort = static_cast<quint16>(packet->data);
+-    }
+-
+-    QString serverRoomName;
+-    const QString roomTagPrefix = "ROOM:";
+-    bool roomTagPresent = false;
+-    bool roomTagDecodeValid = false;
+-    QByteArray encodedRoomName;
+-    if (tagInfo.startsWith(roomTagPrefix)) {
+-      roomTagPresent = true;
+-      encodedRoomName = tagInfo.mid(roomTagPrefix.size()).toLatin1();
+-      const QByteArray decodedRoomName = QByteArray::fromBase64(
+-          encodedRoomName, QByteArray::Base64UrlEncoding);
+-      roomTagDecodeValid =
+-          !decodedRoomName.isEmpty() &&
+-          decodedRoomName.toBase64(QByteArray::Base64UrlEncoding |
+-                                   QByteArray::OmitTrailingEquals) ==
+-              encodedRoomName;
+-      if (roomTagDecodeValid) {
+-        serverRoomName = QString::fromUtf8(decodedRoomName).trimmed();
+-      }
+-    } else {
+-      serverRoomName = tagRoomName;
+-    }
+-
+-    const QString localExpectedRoomName = m_expectedHostRoomName;
+-    const QByteArray rawTagBytes(packet->tag,
+-                                 strnlen(packet->tag, sizeof(packet->tag)));
+-    const bool namesMatch =
+-        compareCreatedRoomInfo(localExpectedRoomName, serverRoomName);
+-    DebugHelper::recordTreeLog(
+-        logFile, "┌─ 🧾 [建房回执诊断] 收到 MSG_HOST_CREATED_GAME", 0);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("📦 协议数据: code=%1 | data=%2 | 端口=%3")
+-            .arg(msgCode)
+-            .arg(msgData)
+-            .arg(botPort),
+-        1);
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("🏷 原始 tag: [%1] | UTF-8 长度=%2")
+-                                   .arg(QString::fromUtf8(rawTagBytes).isEmpty()
+-                                            ? "空"
+-                                            : QString::fromUtf8(rawTagBytes))
+-                                   .arg(rawTagBytes.size()),
+-                               1);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("🔐 房名字段: ROOM 标签=%1 | Base64URL=%2 | 解码结果=[%3]")
+-            .arg(roomTagPresent ? "存在" : "缺失")
+-            .arg(roomTagDecodeValid ? "有效" : "无效/未使用")
+-            .arg(serverRoomName.isEmpty() ? "空" : serverRoomName),
+-        1);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("🏠 客户端预期: [%1] | %2 字节")
+-            .arg(localExpectedRoomName.isEmpty() ? "空" : localExpectedRoomName)
+-            .arg(localExpectedRoomName.toUtf8().size()),
+-        1);
+-    const bool validationPending =
+-        (m_hostCreateValidation == HostCreateValidation::Pending);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("🚦 校验状态: pending=%1 | token=%2 | 比较结果=%3")
+-            .arg(validationPending ? "true" : "false")
+-            .arg(m_hostCreateValidationToken)
+-            .arg(namesMatch ? "一致" : "不一致"),
+-        1);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("🧭 判定: %1")
+-            .arg(namesMatch ? "房名通过，继续检查端口并等待/派发 ENTER_ROOM"
+-                            : (localExpectedRoomName.trimmed().isEmpty()
+-                                   ? "没有本地预期房名，拒绝进房"
+-                                   : (serverRoomName.trimmed().isEmpty()
+-                                          ? "回执未携带可用服务器房名，拒绝进房"
+-                                          : "两端房名不同，拒绝进房"))),
+-        1, true);
+-
+-    if (!validationPending ||
+-        !compareCreatedRoomInfo(localExpectedRoomName, serverRoomName)) {
+-      if (!validationPending) {
+-        DebugHelper::recordTreeLog(
+-            logFile,
+-            "└─ ❌ 收到建房回执但没有对应的本地待校验请求，拒绝继续进房", 0,
+-            true);
+-      }
+-      rollbackMismatchedRoomCreation(localExpectedRoomName, serverRoomName);
+-      return;
+-    }
+-
+-    if (botPort == 0) {
+-      DebugHelper::recordTreeLog(
+-          logFile, "└─ ❌ 服务器建房回执端口无效，停止进房并回滚建房", 0, true);
+-      rollbackMismatchedRoomCreation(localExpectedRoomName, serverRoomName);
+-      return;
+-    }
+-
+-    m_expectedHostRoomName.clear();
+-    m_validatedHostRoomName = serverRoomName;
+-    m_hostCreateValidation = m_validatedHostRoomName.isEmpty()
+-                                 ? HostCreateValidation::None
+-                                 : HostCreateValidation::Passed;
+-    if (m_hostCreateValidation != HostCreateValidation::Passed) {
+-      DebugHelper::recordTreeLog(
+-          logFile, "└─ ❌ 服务器建房回执未包含房间名，拒绝继续进房", 0, true);
+-      rollbackMismatchedRoomCreation(localExpectedRoomName,
+-                                     RoomManager::instance().roomName());
+-      return;
+-    }
+-
+-    const QString pendingEnterRoomName = m_pendingServerEnterRoomName;
+-    m_pendingServerEnterRoomName.clear();
+-    if (!pendingEnterRoomName.isEmpty()) {
+-      if (!dispatchValidatedHostEnterRoom(pendingEnterRoomName)) {
+-        return;
+-      }
+-    } else {
+-      const quint64 validationToken = m_hostCreateValidationToken;
+-      QTimer::singleShot(LauncherTimeouts::HOST_CREATE_VALIDATION_TIMEOUT_MS, this, [this, validationToken]() {
+-        if (m_hostCreateValidationToken != validationToken ||
+-            m_hostCreateValidation != HostCreateValidation::Passed) {
+-          return;
+-        }
+-        m_hostCreateValidation = HostCreateValidation::None;
+-        m_validatedHostRoomName.clear();
+-        DebugHelper::recordTreeLog(
+-            "server_command",
+-            "⌛ [进房门控] 等待 ENTER_ROOM 超时，已清除本次建房校验状态", 0,
+-            true);
+-      });
+-    }
+-
+-    DebugHelper::recordTreeLog(
+-        logFile, "┌─ 📥 [TCP] 收到房间开启通知 (MSG_HOST_CREATED_GAME)", 0);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ 🕒 [房间命令时序] 客户端收到建房确认UTC=%1 | epoch_ms=%2 | "
+-                "建房命令发送至确认耗时=%3 ms")
+-            .arg(QDateTime::fromMSecsSinceEpoch(serverCreateAckAtMs, Qt::UTC)
+-                     .toString(Qt::ISODateWithMs))
+-            .arg(serverCreateAckAtMs)
+-            .arg(m_commandTimingMs.value(CommandTimingEvent::HostCommandSent) >
+-                         0
+-                     ? serverCreateAckAtMs -
+-                           m_commandTimingMs.value(
+-                               CommandTimingEvent::HostCommandSent)
+-                     : -1),
+-        1);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ 📄 原始数值: 0x%1 (%2)")
+-            .arg(QString::number(packet->data, 16).toUpper())
+-            .arg(packet->data),
+-        1);
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("├─ 🔌 解析动态端口: %1").arg(botPort), 1);
+-
+-    QString roomName = RoomManager::instance().roomName();
+-    QString finalRoomName = serverRoomName;
+-    if (finalRoomName.isEmpty()) {
+-      finalRoomName = roomName.isEmpty()
+-                          ? RoomManager::instance().lastRoomName()
+-                          : roomName;
+-    }
+-
+-    // 记录该房间在映射表中的初始状态
+-    {
+-      QMutexLocker locker(&m_stateMutex);
+-      if (!finalRoomName.isEmpty()) {
+-        m_roomGameStates[finalRoomName.toLower()] = GAME_STATE_INROOM;
+-      }
+-    }
+-
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ 🏠 目标房间: %1 (当前: %2)")
+-            .arg(finalRoomName, roomName.isEmpty() ? "空" : roomName),
+-        1);
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ 🚀 通知 RoomManager 发起进房连接 (joinGameRoom)", 0, true);
+-
+-    QMetaObject::invokeMethod(
+-        &RoomManager::instance(), "joinGameRoom", Qt::QueuedConnection,
+-        Q_ARG(QString, finalRoomName), Q_ARG(quint16, botPort));
+-  } else if (msgCode == MSG_CHECK_MAP_CRC) {
+-    quint32 serverCrc = static_cast<quint32>(msgData & 0xFFFFFFFF);
+-    QString crcHex =
+-        QString("0x%1").arg(QString::number(serverCrc, 16).toUpper());
+-    RoomManager::JoinSource currentSource =
+-        RoomManager::instance().joinSource();
+-
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("┌─ 📥 [TCP] 收到服务端地图校验值广播 (MSG_CHECK_MAP_CRC): %1")
+-            .arg(crcHex),
+-        0);
+-
+-    if (currentSource == RoomManager::JoinSource::War3Client ||
+-        currentSource == RoomManager::JoinSource::Unknown) {
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          "└─ ⏭ 当前来源为 War3Client 或未知来源，跳过 Launcher 地图校验", 0,
+-          true);
+-      return;
+-    }
+-
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString(
+-            "└─ ✅ 当前来源 [%1] 需要校验，通知 RoomManager 执行 verifyMapCrc")
+-            .arg(static_cast<int>(currentSource)),
+-        0, true);
+-
+-    QMetaObject::invokeMethod(&RoomManager::instance(), "verifyMapCrc",
+-                              Qt::QueuedConnection, Q_ARG(quint32, serverCrc));
+-  } else if (msgCode == MSG_HOST_JOINED_GAME) {
+-    recordCommandTiming(CommandTimingEvent::HostJoinedNoticeReceived,
+-                        "客户端收到房主进房通知");
+-    const qint64 hostJoinedAtMs =
+-        m_commandTimingMs.value(CommandTimingEvent::HostJoinedNoticeReceived);
+-    bool isMigration = (msgData == 1);
+-    IpcMessageType type =
+-        isMigration ? MSG_TYPE_ROOM_HOT_REFRESH : MSG_TYPE_HOST_JOINED_GAME;
+-    QString actionLabel =
+-        isMigration ? "房主交接完成 (热更新模式)" : "房主已进入游戏 (常规模式)";
+-
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("┌─ 📥 [TCP] 收到房主进房通知: %1").arg(actionLabel),
+-        0);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ 🕒 [房间命令时序] 客户端收到房主进房通知UTC=%1 | "
+-                "epoch_ms=%2 | 距建房确认=%3 ms")
+-            .arg(QDateTime::fromMSecsSinceEpoch(hostJoinedAtMs, Qt::UTC)
+-                     .toString(Qt::ISODateWithMs))
+-            .arg(hostJoinedAtMs)
+-            .arg(m_commandTimingMs.value(
+-                     CommandTimingEvent::HostCreatedAckReceived) > 0
+-                     ? hostJoinedAtMs -
+-                           m_commandTimingMs.value(
+-                               CommandTimingEvent::HostCreatedAckReceived)
+-                     : -1),
+-        1);
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("├─ ⏰ 关联时间戳/状态: %1").arg(msgData), 1);
+-
+-    emit RoomManager::instance().roomCreatedSuccessfully(isMigration);
+-
+-    bool success = sendIpcBufferMessage(type, &msgData, sizeof(uint64_t));
+-
+-    if (success) {
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("└─ ✅ [IPC Buffer] %1 事件已同步至 DLL 队列")
+-              .arg(isMigration ? "房主交接" : "房主进入"),
+-          0, true);
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          "└─ ❌ [IPC Buffer] 房主进房消息转发失败 (缓冲区积压或内存未就绪)", 0,
+-          true);
+-    }
+-  } else if (msgCode == MSG_HOST_UNHOST_GAME) {
+-    m_expectedHostRoomName.clear();
+-    m_validatedHostRoomName.clear();
+-    m_pendingServerEnterRoomName.clear();
+-    ++m_hostCreateValidationToken;
+-    m_hostCreateValidation = HostCreateValidation::None;
+-    DebugHelper::recordTreeLog(
+-        logFile, "┌─ 📥 [TCP] 收到取消房间确认 (MSG_HOST_UNHOST_GAME)", 0);
+-    bool success = sendIpcBufferMessage(MSG_TYPE_HOST_UNHOST_GAME, nullptr, 0);
+-
+-    if (success) {
+-      DebugHelper::recordTreeLog(
+-          logFile, "└─ ✅ [IPC Buffer] 取消房间事件已成功派发至 DLL 队列", 0,
+-          true);
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          logFile, "└─ ❌ [IPC Buffer] 转发取消房间消息失败 (共享内存未就绪)",
+-          0, true);
+-    }
+-
+-    // 清理当前房间的状态映射
+-    QString targetRoom = tagRoomName.isEmpty()
+-                             ? RoomManager::instance().roomName()
+-                             : tagRoomName;
+-    clearGameState(targetRoom);
+-
+-    emit unhostResponseReceived();
+-  } else if (msgCode == MSG_HOST_LEAVE_GAME) {
+-    quint8 newHostPid = static_cast<quint8>(msgData & 0xFF);
+-    DebugHelper::recordTreeLog(
+-        logFile, "┌─ 📥 [TCP] 收到房主离开通知 (MSG_HOST_LEAVE_GAME)", 0);
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("├─ 📄 原始数值: %1").arg(msgData), 1);
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("└─ 👑 继承新房主 PID: %1").arg(newHostPid), 0, true);
+-
+-    // 重置房间的房主信息
+-    RoomManager::instance().updateHostByPid(newHostPid);
+-
+-    // 仅清理当前房间的状态记录
+-    QString curRoom = tagRoomName.isEmpty() ? RoomManager::instance().roomName()
+-                                            : tagRoomName;
+-    clearGameState(curRoom);
+-  } else if (msgCode == MSG_PLAYER_LEAVE_GAME) {
+-    quint64 leaveTimestamp = msgData >> 8;
+-    quint8 reasonCode = static_cast<quint8>(msgData & 0xFF);
+-    DisconnectFlag disconnectFlag = static_cast<DisconnectFlag>(reasonCode);
+-
+-    QString timeStr = QDateTime::fromMSecsSinceEpoch(leaveTimestamp)
+-                          .toString("yyyy-MM-dd hh:mm:ss.zzz");
+-    QString reasonStr = "未知原因";
+-    if (disconnectFlag == Flag_UserKicked) {
+-      reasonStr = "被房主踢出房间 (Flag_UserKicked)";
+-    } else if (disconnectFlag == Flag_UserLeft) {
+-      reasonStr = "正常主动离开房间 (Flag_UserLeft)";
+-    } else if (disconnectFlag == Flag_GhostSession) {
+-      reasonStr = "幽灵残留会话清理 (Flag_GhostSession)";
+-    }
+-
+-    DebugHelper::recordTreeLog(
+-        logFile, "┌─ 📥 [TCP] 收到玩家/房主离开通知 (MSG_PLAYER_LEAVE_GAME)",
+-        0);
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("├─ 📄 原始打包数值: %1").arg(msgData), 1);
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("├─ ⏰ 离开绝对时间: %1 (原始戳: %2)")
+-                                   .arg(timeStr)
+-                                   .arg(leaveTimestamp),
+-                               1);
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("└─ 🎯 判定断开原因: [%1] (代码: %2)")
+-                                   .arg(reasonStr)
+-                                   .arg(reasonCode),
+-                               0, true);
+-
+-    // 仅清理指定房间状态
+-    QString curRoom = tagRoomName.isEmpty() ? RoomManager::instance().roomName()
+-                                            : tagRoomName;
+-    clearGameState(curRoom);
+-  } else if (msgCode == MSG_ROOM_HOST_CHANGE) {
+-    quint8 newHostPid = static_cast<quint8>(msgData & 0xFF);
+-    bool amIHeir = (newHostPid == RoomManager::instance().myPid());
+-    RoomManager::instance().setIsOnHost(
+-        amIHeir, "NetworkManager Room Host Change From Dll");
+-
+-    QString newHostName =
+-        amIHeir ? GlobalConfig::instance().userName()
+-                : RoomManager::instance().getPlayerName(newHostPid);
+-
+-    DebugHelper::recordTreeLog(
+-        logFile, "┌─ 📣 [TCP] 收到房主变更广播 (MSG_ROOM_HOST_CHANGE)", 0);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ 🎯 继承 PID: %1 | 身份判别: %2")
+-            .arg(newHostPid)
+-            .arg(amIHeir ? "👑 成为新房主" : "👤 普通成员"),
+-        1);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ 👤 解析房主名称: %1")
+-            .arg(newHostName.isEmpty() ? "空" : newHostName),
+-        1);
+-
+-    QMetaObject::invokeMethod(
+-        &RoomManager::instance(),
+-        []() { emit RoomManager::instance().slotUpdated(); },
+-        Qt::QueuedConnection);
+-    if (newHostName.isEmpty()) {
+-      DebugHelper::recordTreeLog(
+-          logFile, "└─ ❌ 获取新房主名称失败，中止变更派发", 0, true);
+-      return;
+-    }
+-
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ ✅ 房主状态变更完毕，派发 roomHostChanged 信号", 0, true);
+-    QMetaObject::invokeMethod(
+-        &RoomManager::instance(),
+-        [amIHeir, newHostName]() {
+-          emit RoomManager::instance().roomHostChanged(amIHeir, newHostName);
+-        },
+-        Qt::QueuedConnection);
+-  } else if (msgCode == MSG_ROOM_SETTINGS_CHANGED) {
+-    QString serverRoomName;
+-    const QString roomTagPrefix = "ROOM:";
+-    if (tagInfo.startsWith(roomTagPrefix)) {
+-      const QByteArray encodedRoomName =
+-          tagInfo.mid(roomTagPrefix.size()).toLatin1();
+-      const QByteArray decodedRoomName = QByteArray::fromBase64(
+-          encodedRoomName, QByteArray::Base64UrlEncoding);
+-      if (!decodedRoomName.isEmpty()) {
+-        serverRoomName = QString::fromUtf8(decodedRoomName).trimmed();
+-      }
+-    } else if (!tagRoomName.isEmpty()) {
+-      serverRoomName = tagRoomName;
+-    }
+-
+-    const bool hasPassword = (msgData != 0);
+-    DebugHelper::recordTreeLog(
+-        logFile, "┌─ ♻ [TCP] 收到房间设置热更新 (MSG_ROOM_SETTINGS_CHANGED)",
+-        0);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ 🏠 新房名: [%1]")
+-            .arg(serverRoomName.isEmpty() ? "空" : serverRoomName),
+-        1);
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("└─ 🔐 是否有密码: %1").arg(hasPassword ? "是" : "否"),
+-        0, true);
+-
+-    if (serverRoomName.isEmpty()) {
+-      return;
+-    }
+-
+-    const QString oldRoomName = RoomManager::instance().roomName();
+-    if (!oldRoomName.isEmpty() &&
+-        oldRoomName.compare(serverRoomName, Qt::CaseInsensitive) != 0) {
+-      clearGameState(oldRoomName);
+-    }
+-    setGameState(serverRoomName, GAME_STATE_INROOM);
+-    setExpectedHostRoomName(serverRoomName);
+-
+-    QString bracketToken;
+-    QString customName = serverRoomName;
+-    if (serverRoomName.startsWith(QLatin1Char('['))) {
+-      const int closeIdx = serverRoomName.indexOf(QLatin1Char(']'));
+-      if (closeIdx > 1) {
+-        bracketToken = serverRoomName.mid(1, closeIdx - 1).trimmed();
+-        customName = serverRoomName.mid(closeIdx + 1).trimmed();
+-      }
+-    }
+-
+-    // bracketToken 形如 AP83 / APTB83 / SOLO83，需拆成 selectedMode +
+-    // selectedMap
+-    if (!bracketToken.isEmpty()) {
+-      static QRegularExpression modeRegex(
+-          QStringLiteral("^([a-zA-Z]+)(\\d*)([a-zA-Z]*)$"),
+-          QRegularExpression::CaseInsensitiveOption);
+-      const QRegularExpressionMatch modeMatch = modeRegex.match(bracketToken);
+-      if (modeMatch.hasMatch()) {
+-        const QString prefixMode = modeMatch.captured(1).toUpper();
+-        const QString mapAlias = modeMatch.captured(2);
+-        const QString suffixMode = modeMatch.captured(3).toUpper();
+-        RoomManager::instance().setSelectedMode(
+-            prefixMode + suffixMode, "NetworkManager Room Settings Changed");
+-        if (mapAlias == QLatin1String("83")) {
+-          RoomManager::instance().setSelectedMap(
+-              QStringLiteral("DotA v6.83d.w3x"),
+-              "NetworkManager Room Settings Changed");
+-        } else if (prefixMode == QLatin1String("TEST")) {
+-          RoomManager::instance().setSelectedMap(
+-              QStringLiteral("W3Test.w3x"),
+-              "NetworkManager Room Settings Changed");
+-        }
+-      }
+-    }
+-    if (!customName.isEmpty()) {
+-      RoomManager::instance().setSendName(
+-          customName, "NetworkManager Room Settings Changed");
+-    }
+-    if (!hasPassword) {
+-      RoomManager::instance().setSendPassword(
+-          QString(), "NetworkManager Room Settings Changed");
+-    }
+-    RoomManager::instance().setRoomName(serverRoomName,
+-                                        "NetworkManager Room Settings Changed");
+-    RoomManager::instance().syncConfirmedRoomSettings(serverRoomName,
+-                                                      hasPassword);
+-    QMetaObject::invokeMethod(
+-        &RoomManager::instance(),
+-        [serverRoomName, hasPassword]() {
+-          emit RoomManager::instance().roomSettingsUpdated(serverRoomName,
+-                                                           hasPassword);
+-        },
+-        Qt::QueuedConnection);
+-  } else if (msgCode == MSG_PLAYER_REPLACE_OK) {
+-    if (!RoomManager::instance().isLaunching())
+-      return;
+-    DebugHelper::recordTreeLog(logFile,
+-                               "📣 [TCP] 收到虚拟槽位替换确认 "
+-                               "(MSG_PLAYER_REPLACE_OK)，更新启动进度为 255%",
+-                               0, true);
+-    sendLaunchProgress(255, LSC_PLAYER_AUTO_READY_AND_REPLACE_SLOT_WAS_SUCCESS,
+-                       false);
+-    RoomManager::instance().confirmGameConnection();
+-  } else if (msgCode == MSG_SYNC_PROTECTION_TIME) {
+-    uint8_t remaining = static_cast<uint8_t>(msgData & 0xFF);
+-
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData)
+-      return;
+-
+-    sharedData->protectionCountdown = remaining;
+-    DebugHelper::recordTreeLog(
+-        "launch_process_tick",
+-        QString("⏱ [SHM同步] 更新启动保护倒计时: %1s").arg(remaining), 0, true);
+-  } else if (msgCode == MSG_GAME_STATE_CHANGE) {
+-    GameState newState = static_cast<GameState>(msgData & 0xFF);
+-
+-    // 1. 提取包头/tag 中携带的权威房间与房主标识
+-    QString syncRoomName = tagRoomName;
+-    QString syncHostName = tagHostName;
+-
+-    // 如果服务端未附带房间名，回退使用本地当前房间名
+-    if (syncRoomName.isEmpty()) {
+-      syncRoomName = RoomManager::instance().roomName();
+-      if (syncRoomName.isEmpty()) {
+-        syncRoomName = RoomManager::instance().lastRoomName();
+-      }
+-    }
+-
+-    // 2. 线程安全写入本地房间状态哈希表
+-    {
+-      QMutexLocker locker(&m_stateMutex);
+-      if (!syncRoomName.isEmpty()) {
+-        m_roomGameStates[syncRoomName.toLower()] = newState;
+-        if (!syncHostName.isEmpty()) {
+-          m_roomHostMap[syncRoomName.toLower()] = syncHostName;
+-        }
+-      }
+-    }
+-
+-    QString stateName;
+-    switch (newState) {
+-    case GAME_STATE_IDLE:
+-      stateName = "IDLE (空闲大厅)";
+-      break;
+-    case GAME_STATE_INROOM:
+-      stateName = "INROOM (房间等待)";
+-      break;
+-    case GAME_STATE_STARTING:
+-      stateName = "STARTING (启动拉起)";
+-      break;
+-    case GAME_STATE_LOADING:
+-      stateName = "LOADING (地图加载)";
+-      break;
+-    case GAME_STATE_STARTED:
+-      stateName = "STARTED (对局进行中)";
+-      break;
+-    case GAME_STATE_FINISHED:
+-      stateName = "FINISHED (对局结算)";
+-      break;
+-    default:
+-      stateName = QString("UNKNOWN (%1)").arg(static_cast<int>(newState));
+-      break;
+-    }
+-
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("┌─ 📣 [TCP] 收到房间 [%1] 状态变更 -> %2 (房主: %3)")
+-            .arg(syncRoomName.isEmpty() ? "未知房间" : syncRoomName, stateName,
+-                 syncHostName.isEmpty() ? "未知" : syncHostName),
+-        0);
+-
+-    // 3.
+-    // 无论是否为本地房间，均派发携带房间与房主信息的全量信号供外界/QML独立监听
+-    emit gameStateChanged(newState, syncRoomName, syncHostName);
+-
+-    // 4. 【多机器人隔离核心】：判断当前状态包是否属于我所在的房间
+-    // 优先按 roomId 精确匹配；仅在 roomId 为 0（建房确认前等过渡窗口）时回退房名匹配
+-    const quint32 myRoomId = RoomManager::instance().currentRoomId();
+-    QString myCurrentRoom = RoomManager::instance().roomName();
+-    if (myCurrentRoom.isEmpty() && RoomManager::instance().isCreating()) {
+-      myCurrentRoom = RoomManager::instance().lastRoomName();
+-    }
+-
+-    bool isTargetingMyRoom = false;
+-    if (packetRoomId != 0 && myRoomId != 0) {
+-      isTargetingMyRoom = (packetRoomId == myRoomId);
+-    } else if (myRoomId == 0 &&
+-               RoomManager::instance().phase() == RoomManager::RoomPhase::Lobby &&
+-               RoomManager::instance().isLeftRoomGuardActive()) {
+-      // 已离房（离房守卫生效）且本地 roomId 为 0：不做房名回退匹配，
+-      // 否则 war3 仍停留的原房间的迟到状态包会按房名把 Launcher 拉回房间
+-      isTargetingMyRoom = false;
+-    } else {
+-      isTargetingMyRoom =
+-          !myCurrentRoom.isEmpty() &&
+-          (syncRoomName.compare(myCurrentRoom, Qt::CaseInsensitive) == 0);
+-    }
+-
+-    // 如果变动的不是我所在的房间，直接结束，严禁干扰本地 RoomManager 的 UI
+-    // 及进程状态！
+-    if (!isTargetingMyRoom) {
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("└─ ℹ [多房间隔离] 状态变更属于房间 [%1]，当前本地房间为 "
+-                  "[%2]，跳过本端流程干预")
+-              .arg(syncRoomName,
+-                   myCurrentRoom.isEmpty() ? "大厅" : myCurrentRoom),
+-          0, true);
+-      return;
+-    }
+-
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ ✅ [房间匹配] 命中本地房间，依据=%1 (包 roomId=0x%2，本地 roomId=0x%3)")
+-            .arg((packetRoomId != 0 && myRoomId != 0) ? QStringLiteral("roomId") : QStringLiteral("房名"))
+-            .arg(QString::number(packetRoomId, 16).toUpper())
+-            .arg(QString::number(myRoomId, 16).toUpper()),
+-        1, true);
+-
+-    // 5. 命中本地房间，驱动 RoomManager 进行状态流转
+-    switch (newState) {
+-    case GAME_STATE_INROOM:
+-      if (!RoomManager::instance().isInRoom()) {
+-        DebugHelper::recordTreeLog(
+-            logFile,
+-            "└─ 🛰 [状态自动修正] 检测到魔兽已物理进房，同步开启 Launcher 房间 "
+-            "UI",
+-            0, true);
+-      } else {
+-        DebugHelper::recordTreeLog(
+-            logFile, "└─ ✅ 本地已在房间内，状态保持同步", 0, true);
+-      }
+-      RoomManager::instance().transition(
+-          RoomManager::RoomPhase::InRoom,
+-          QStringLiteral("NetworkManager Revert To InRoom (GAME_STATE_INROOM)"),
+-          RoomManager::LaunchRevertPolicy::KeepReplaceProtection);
+-      break;
+-
+-    case GAME_STATE_STARTING:
+-      DebugHelper::recordTreeLog(
+-          logFile, "└─ 🎬 游戏进程状态: 正在唤醒拉起游戏客户端...", 0, true);
+-      RoomManager::instance().transition(
+-          RoomManager::RoomPhase::Launching,
+-          QStringLiteral("NetworkManager::GAME_STATE_STARTING"));
+-      RoomManager::instance().setIsEditingSettings(
+-          false, "NetworkManager Change Game State Starting");
+-      break;
+-
+-    case GAME_STATE_LOADING:
+-      DebugHelper::recordTreeLog(
+-          logFile, "└─ 🎮 游戏进程状态: 正在读取地图数据...", 0, true);
+-      RoomManager::instance().transition(
+-          RoomManager::RoomPhase::Launching,
+-          QStringLiteral("NetworkManager::GAME_STATE_LOADING"));
+-      RoomManager::instance().setIsEditingSettings(
+-          false, "NetworkManager Change Game State Loading");
+-      break;
+-
+-    case GAME_STATE_STARTED:
+-      if (!RoomManager::instance().isInRoom()) {
+-        DebugHelper::recordTreeLog(
+-            logFile, "[状态同步] 房间已清理，忽略迟到的开局通知", 0, true);
+-        break;
+-      }
+-      DebugHelper::recordTreeLog(
+-          logFile, "└─ ⚔ 游戏进程状态: 战斗正式打响，切换至对局状态", 0, true);
+-      RoomManager::instance().confirmGameConnection();
+-      RoomManager::instance().finishLaunch(
+-          "NetworkManager Game Started Launch Finished");
+-      RoomManager::instance().transition(
+-          RoomManager::RoomPhase::InGame,
+-          QStringLiteral("NetworkManager::GAME_STATE_STARTED"));
+-      RoomManager::instance().setIsEditingSettings(
+-          false, "NetworkManager Change Game State Started");
+-      RoomManager::instance().setIsChatPopupVisible(
+-          false, "NetworkManager Change Game State Started");
+-      RoomManager::instance().setIsScorePopupVisible(
+-          false, "NetworkManager Change Game State Started");
+-      break;
+-
+-    case GAME_STATE_FINISHED:
+-    case GAME_STATE_IDLE:
+-      if (RoomManager::instance().isInRoom() ||
+-          RoomManager::instance().isInGame()) {
+-        DebugHelper::recordTreeLog(
+-            logFile, "└─ 🏠 状态回归: 对局结束或处于空闲，执行本地房间数据清理",
+-            0, true);
+-        RoomManager::instance().cleanup();
+-        clearGameState(syncRoomName);
+-      } else {
+-        DebugHelper::recordTreeLog(
+-            logFile, "└─ 🏠 状态回归: 当前已处于空闲大厅", 0, true);
+-      }
+-      break;
+-
+-    default:
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("└─ ⚠ 捕获未定义的未知游戏状态码: %1，保持当前状态不变")
+-              .arg(static_cast<int>(newState)),
+-          0, true);
+-      break;
+-    }
+-  } else if (msgCode == MSG_REJECT_REJOIN) {
+-    quint32 remainingMs = static_cast<quint32>(msgData & 0xFFFFFFFF);
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("📣 [TCP] 收到拒绝重入房间消息 "
+-                                       "(MSG_REJECT_REJOIN) | 冷却剩余: %1 ms")
+-                                   .arg(remainingMs),
+-                               0, true);
+-    emit RoomManager::instance().rejoinRejected(remainingMs);
+-  } else if (msgCode == MSG_STOP_PROTECTION) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "🛡 [服务端指令] 120s 启动保护期已过，已解除本地 DLL 拦截状态",
+-        0, true);
+-    RoomManager::instance().setLaunchProtecting(
+-        false, QStringLiteral("MSG_STOP_PROTECTION"));
+-    m_lockedPlayerList.clear();
+-    RoomManager::instance().expireLaunchProtection();
+-  }
+-}
+-
+-void NetworkManager::handleCustomUIMessageResponse(
+-    const SCCustomUIMessagePacket *packet) {
+-  QString id =
+-      QString::fromUtf8(packet->id, strnlen(packet->id, sizeof(packet->id)))
+-          .trimmed();
+-  QString text = QString::fromUtf8(packet->text,
+-                                   strnlen(packet->text, sizeof(packet->text)))
+-                     .trimmed();
+-
+-  quint32 color = packet->color;
+-  quint32 duration = packet->duration;
+-  quint8 effects = packet->effects;
+-  int fontSize = packet->fontSize;
+-
+-  QString logFile = "custom_ui_message";
+-
+-  DebugHelper::recordTreeLog(logFile, "📥 [TCP] 收到自定义 UI 消息", 0, false);
+-  DebugHelper::recordTreeLog(logFile, QString("标识 ID  : %1").arg(id), 1,
+-                             false);
+-  DebugHelper::recordTreeLog(logFile, QString("消息内容 : %1").arg(text), 1,
+-                             false);
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("颜色数值 : 0x%1")
+-          .arg(QString::number(color, 16).toUpper().rightJustified(8, '0')),
+-      1, false);
+-  DebugHelper::recordTreeLog(logFile, QString("显示时长 : %1 ms").arg(duration),
+-                             1, false);
+-  DebugHelper::recordTreeLog(logFile, QString("特效掩码 : %1").arg(effects), 1,
+-                             false);
+-  DebugHelper::recordTreeLog(logFile, QString("字体大小 : %1 pt").arg(fontSize),
+-                             1, false);
+-
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      "IPC 动作 : 已投递到共享内存缓冲区 (MSG_TYPE_SHOW_CUSTOM_UI_MSG)", 1,
+-      true);
+-
+-  sendIpcBufferMessage(MSG_TYPE_SHOW_CUSTOM_UI_MSG, packet,
+-                       sizeof(SCCustomUIMessagePacket));
+-
+-  m_lastCustomUIMessageTime =
+-      QDateTime::currentMSecsSinceEpoch() + packet->duration + 3000;
+-}
+-
+-void NetworkManager::handleErrorResponse(const SCMessagePacket *packet,
+-                                         quint16 payloadLen) {
+-  if (!packet)
+-    return;
+-
+-  const QString logFile = "server_error";
+-  ErrorCode code = static_cast<ErrorCode>(packet->code);
+-  const quint32 packetRoomId = packet->roomId;
+-
+-  // 0. 操作成功直接快速闭环
+-  if (code == ERR_OK) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "✅ [TCP] 服务端响应: 操作成功 (ERR_OK)", 0, true);
+-    return;
+-  }
+-
+-  // 房间范围错误码过滤（ERR_ROOM_EXPIRED 及全局错误不丢弃）
+-  const bool isGlobalError =
+-      (code == ERR_ROOM_EXPIRED ||
+-       code == ERR_DUPLICATE_CLIENTID ||
+-       code == ERR_INVALID_SESSION ||
+-       code == ERR_ALREADY_IN_QUEUE ||
+-       code == ERR_NOT_IN_QUEUE ||
+-       code == ERR_MATCH_PROPOSAL_INVALID ||
+-       code == ERR_PARTY_NOT_SUPPORTED ||
+-       code == ERR_MATCH_COOLDOWN ||
+-       code == ERR_NO_BOTS_AVAILABLE ||
+-       code == ERR_VERSION_SWITCH_FAILED ||
+-       code == ERR_BANNED_USER);
+-  if (!isGlobalError && packetRoomId != 0) {
+-    // R-2：已退役房间的错误包无论 currentRoomId 是否为 0 一律丢弃
+-    if (RoomManager::instance().isRetiredRoomId(packetRoomId)) {
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("⏭ [已退役房间] 丢弃旧房间 S_C_ERROR (code=%1, packetRoomId=0x%2)")
+-              .arg(static_cast<int>(code))
+-              .arg(QString::number(packetRoomId, 16).toUpper()),
+-          0, true);
+-      return;
+-    }
+-    const quint32 currentRoomId = RoomManager::instance().currentRoomId();
+-    if (currentRoomId != 0 && packetRoomId != currentRoomId) {
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("⏭ [过时错误] 丢弃旧房间 S_C_ERROR (code=%1, packetRoomId=0x%2 != currentRoomId=0x%3)")
+-              .arg(static_cast<int>(code))
+-              .arg(QString::number(packetRoomId, 16).toUpper())
+-              .arg(QString::number(currentRoomId, 16).toUpper()),
+-          0, true);
+-      return;
+-    }
+-  }
+-
+-  // 提取标签
+-  QString tag =
+-      QString::fromUtf8(packet->tag, strnlen(packet->tag, sizeof(packet->tag)))
+-          .trimmed();
+-  QString typeHex =
+-      QString("0x%1").arg(packet->type, 2, 16, QLatin1Char('0')).toUpper();
+-  QString codeEnumName = errorCodeToString(code);
+-  QString errorMsg = getErrorMessage(code);
+-
+-  if (m_hostCreateValidation == HostCreateValidation::Pending &&
+-      tag.contains("cmd=/host", Qt::CaseInsensitive)) {
+-    m_expectedHostRoomName.clear();
+-    m_pendingServerEnterRoomName.clear();
+-    ++m_hostCreateValidationToken;
+-    m_hostCreateValidation = HostCreateValidation::None;
+-    m_validatedHostRoomName.clear();
+-  }
+-
+-  const bool isRoomsetError = tag.contains("cmd=/roomset", Qt::CaseInsensitive);
+-  if (isRoomsetError) {
+-    RoomManager::instance().clearPendingRoomSettingsPassword();
+-    QMetaObject::invokeMethod(
+-        &RoomManager::instance(),
+-        [errorMsg, code]() {
+-          emit RoomManager::instance().roomSettingsUpdateFailed(
+-              errorMsg, static_cast<int>(code));
+-        },
+-        Qt::QueuedConnection);
+-  }
+-
+-  // 区分“无会话”与“实际在另一房间”两种 ERR_ROOM_EXPIRED 场景
+-  if (code == ERR_ROOM_EXPIRED) {
+-    const quint32 localRoomId = RoomManager::instance().currentRoomId();
+-    // 仅当本地确在某个房间、且 Bot 回报的是另一个尚未退役的房间时才重同步；
+-    // 本地已离房（roomId=0）或回报的是刚离开的旧房（已退役），都按“无会话”处理，避免离房后又认回旧房
+-    const bool hasNoSession = (packetRoomId == 0 || packetRoomId == localRoomId || localRoomId == 0 ||
+-                               RoomManager::instance().isRetiredRoomId(packetRoomId));
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("⏭ [ERR_ROOM_EXPIRED] 房间已变更，指令未执行 (tag=%1, packetRoomId=0x%2, localRoomId=0x%3, mode=%4)")
+-            .arg(tag.isEmpty() ? "空" : tag,
+-                 QString::number(packetRoomId, 16).toUpper(),
+-                 QString::number(localRoomId, 16).toUpper(),
+-                 hasNoSession ? QStringLiteral("无会话-清理") : QStringLiteral("重同步-不清场")),
+-        0, true);
+-    if (!hasNoSession) {
+-      RoomManager::instance().setCurrentRoomId(
+-          packetRoomId, QStringLiteral("ErrRoomExpiredResync"));
+-    }
+-    QMetaObject::invokeMethod(
+-        &RoomManager::instance(),
+-        [errorMsg, hasNoSession]() {
+-          RoomManager &rm = RoomManager::instance();
+-          if (hasNoSession) {
+-            // 已不在房间（如刚离房后的迟到回包）：静默收尾，不再弹“房间已变更”
+-            if (!rm.isInRoom()) {
+-              return;
+-            }
+-            rm.setCurrentRoomId(0, QStringLiteral("ErrRoomExpired"));
+-            if (!rm.isInGame()) {
+-              rm.cleanup(true);
+-            }
+-          }
+-          emit rm.showMessage(errorMsg, 3);
+-        },
+-        Qt::QueuedConnection);
+-    return;
+-  }
+-
+-  // 通知上游（RoomManager::serverErrorReceived -> MatchComponent.qml 等），不改动现有日志与弹窗
+-  emit errorReceived(static_cast<int>(code), errorMsg);
+-
+-  // 1. 致命异常捕获与会话重置
+-  if (code == ERR_DUPLICATE_CLIENTID) {
+-    DebugHelper::recordTreeLog(logFile,
+-                               "┌─ 🚨 [ERR_DUPLICATE_CLIENTID] 硬件客户端标识 "
+-                               "(ClientId) 与服务端记录冲突！",
+-                               0);
+-    DebugHelper::recordTreeLog(
+-        logFile, "├─ 动作处理: 正在重置本地 ClientId 并重新向服务端发起注册...",
+-        1);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "└─ 上下文说明: 服务端因检测到设备唯一标识重复而拒绝了本次会话", 0,
+-        true);
+-
+-    DebugHelper::recordTreeLog(
+-        "server_register",
+-        "🚨 [冲突拦截] 收到 ERR_DUPLICATE_CLIENTID，重新生成 ClientId "
+-        "并重新注册",
+-        0, true);
+-    GlobalConfig::instance().resetClientId();
+-    m_registrationState = Unregistered;
+-    registerToServer();
+-    return;
+-  } else if (code == ERR_INVALID_SESSION) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "┌─ 🚨 [ERR_INVALID_SESSION] 会话凭据无效或已在服务端过期", 0);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "└─ 动作处理: 清空本地 SessionId，状态回退至 Unregistered 并重新注册",
+-        0, true);
+-    m_sessionId = 0;
+-    m_registrationState = Unregistered;
+-    registerToServer();
+-    return;
+-  }
+-
+-  // 2. 格式化日志树根节点
+-  DebugHelper::recordTreeLog(logFile, "┌─ ❌ [TCP 服务端报错]", 0);
+-  DebugHelper::recordTreeLog(logFile, QString("├─ 报文类型 : %1").arg(typeHex),
+-                             1);
+-  DebugHelper::recordTreeLog(logFile,
+-                             QString("├─ 错误编码 : %1 (%2)")
+-                                 .arg(codeEnumName)
+-                                 .arg(static_cast<int>(code)),
+-                             1);
+-  DebugHelper::recordTreeLog(logFile, QString("├─ 错误文本 : %1").arg(errorMsg),
+-                             1);
+-  DebugHelper::recordTreeLog(
+-      logFile, QString("├─ 附加标签 : [%1]").arg(tag.isEmpty() ? "空" : tag),
+-      1);
+-
+-  // 3. 结构化错误分发处理
+-  switch (code) {
+-
+-  // A. 房间内交互与玩家槽位状态错误
+-  case ERR_NOT_IN_ROOM: {
+-    QString triggerCmd = tag.isEmpty() ? "未知指令" : ("/" + tag);
+-    bool localInRoom = RoomManager::instance().isInRoom();
+-    QString currentRoom = RoomManager::instance().roomName();
+-
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "├─ 🚫 [ERR_NOT_IN_ROOM] 服务端拒绝执行房间内操作: "
+-        "客户端或玩家未在房间槽位列表中！",
+-        1);
+-    DebugHelper::recordTreeLog(
+-        logFile, QString("│   ├─ 触发指令 : %1").arg(triggerCmd), 1);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("│   ├─ 本地处于房间 : %1").arg(localInRoom ? "是" : "否"), 1);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("│   └─ 本地房间名称 : [%1]")
+-            .arg(currentRoom.isEmpty() ? "无" : currentRoom),
+-        1);
+-
+-    // 如果客户端本地还认为自己在房间里，但服务端坚称不在房间：执行自愈同步，防止状态卡死
+-    if (localInRoom && commandNeedInRoom(tag)) {
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          "├─ 🩹 [状态自愈] 检测到本地状态与服务端失步，正在重置 RoomManager "
+-          "回到大厅...",
+-          1);
+-      RoomManager::instance().cleanup();
+-    }
+-
+-    QMetaObject::invokeMethod(
+-        &RoomManager::instance(),
+-        [errorMsg]() { emit RoomManager::instance().showMessage(errorMsg, 2); },
+-        Qt::QueuedConnection); // 警告级别（排队在 cleanup 之后）
+-    break;
+-  }
+-
+-  case ERR_NOT_ROOM_HOST: {
+-    QString triggerCmd = tag.isEmpty() ? "管理指令" : ("/" + tag);
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ 🛡 [ERR_NOT_ROOM_HOST] 执行指令 [%1] 失败: "
+-                "该操作需要房主权限，普通成员无法执行")
+-            .arg(triggerCmd),
+-        1);
+-    emit RoomManager::instance().showMessage(errorMsg, 2);
+-    break;
+-  }
+-
+-  case ERR_ALREADY_IN_ROOM:
+-  case ERR_ALREADY_IN_GAME: {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "├─ ℹ [ERR_ALREADY_IN_ROOM] "
+-        "玩家当前已在活跃房间或对局中，仅提示警告，保持本地房间状态不变",
+-        1);
+-    emit RoomManager::instance().showMessage(errorMsg, 2);
+-    break;
+-  }
+-
+-  case ERR_COOLDOWN: {
+-    quint32 remaining = static_cast<quint32>(packet->data);
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("├─ ⏳ [ERR_COOLDOWN] 指令触发频率限制 "
+-                                       "| 目标动作: [%1] | 剩余冷却: %2 毫秒")
+-                                   .arg(tag.isEmpty() ? "常规指令" : tag)
+-                                   .arg(remaining),
+-                               1);
+-
+-    if (tag == "host") {
+-      emit RoomManager::instance().roomCreatedFailed(errorMsg,
+-                                                     static_cast<int>(code));
+-    } else {
+-      emit RoomManager::instance().showMessage(errorMsg, 2);
+-    }
+-    break;
+-  }
+-
+-  case ERR_PERMISSION_DENIED: {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ 🚫 [ERR_PERMISSION_DENIED] 服务端拒绝操作: 权限不足 | "
+-                "附加标签: [%1]")
+-            .arg(tag),
+-        1);
+-    if (tag.contains("cmd=/unhost", Qt::CaseInsensitive)) {
+-      recordCommandTiming(CommandTimingEvent::PermissionDeniedReceived,
+-                          "客户端收到 /unhost 权限拒绝");
+-      const qint64 deniedAtMs =
+-          m_commandTimingMs.value(CommandTimingEvent::PermissionDeniedReceived);
+-      RoomManager &roomManager = RoomManager::instance();
+-      const qint64 unhostSentAtMs =
+-          m_commandTimingMs.value(CommandTimingEvent::UnhostCommandSent);
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("├─ 🕒 [/unhost 时序诊断] 客户端收到拒绝UTC=%1 | epoch_ms=%2 "
+-                  "| 最近一次/unhost发送至拒绝耗时=%3 ms")
+-              .arg(QDateTime::fromMSecsSinceEpoch(deniedAtMs, Qt::UTC)
+-                       .toString(Qt::ISODateWithMs))
+-              .arg(deniedAtMs)
+-              .arg(unhostSentAtMs > 0 ? deniedAtMs - unhostSentAtMs : -1),
+-          1);
+-      DebugHelper::recordTreeLog(logFile,
+-                                 QString("│   ├─ 最近建房命令发送epoch_ms: %1")
+-                                     .arg(m_commandTimingMs.value(
+-                                         CommandTimingEvent::HostCommandSent)),
+-                                 1);
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("│   ├─ 收到服务端建房确认epoch_ms: %1")
+-              .arg(m_commandTimingMs.value(
+-                  CommandTimingEvent::HostCreatedAckReceived)),
+-          1);
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("│   ├─ 收到房主进房通知epoch_ms: %1")
+-              .arg(m_commandTimingMs.value(
+-                  CommandTimingEvent::HostJoinedNoticeReceived)),
+-          1);
+-      DebugHelper::recordTreeLog(logFile,
+-                                 QString("│   ├─ 本地预置房主状态epoch_ms: %1")
+-                                     .arg(m_commandTimingMs.value(
+-                                         CommandTimingEvent::LocalHostFlagSet)),
+-                                 1);
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("│   └─ 收到拒绝时客户端状态: isInRoom=%1 | isOnHost=%2 | "
+-                  "roomName=[%3] | hostName=[%4]")
+-              .arg(roomManager.isInRoom() ? "true" : "false",
+-                   roomManager.isOnHost() ? "true" : "false",
+-                   roomManager.roomName(), roomManager.hostName()),
+-          1);
+-    }
+-    emit RoomManager::instance().showMessage(errorMsg, 2);
+-    break;
+-  }
+-
+-  case ERR_PLAYERS_NOT_READY: {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "├─ ⏳ [ERR_PLAYERS_NOT_READY] 游戏启动中止: 房间内仍有玩家未准备就绪",
+-        1);
+-    emit RoomManager::instance().showMessage(errorMsg, 2);
+-    break;
+-  }
+-
+-  case ERR_NOT_ENOUGH_PLAYERS: {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "├─ 👥 [ERR_NOT_ENOUGH_PLAYERS] 游戏启动中止: 房间有效玩家人数不足", 1);
+-    emit RoomManager::instance().showMessage(errorMsg, 2);
+-    break;
+-  }
+-
+-    // B. 创建房间失败
+-  case ERR_NO_BOTS_AVAILABLE:
+-  case ERR_WAIT_HOST_TIMEOUT:
+-  case ERR_CREATE_ERROR:
+-  case ERR_TASK_TIMEOUT:
+-  case ERR_CREATE_INTERRUPTED:
+-  case ERR_TASK_INTERRUPTED:
+-  case ERR_BANNED_USER: {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ 🏠 [建房失败] 服务端建房流程异常中断 (%1)，正在重置并清理 "
+-                "RoomManager")
+-            .arg(getErrorMessage(code)),
+-        1);
+-    // 同时发 showMessage：即使 RoomComponent 尚未激活/未收到 roomCreatedFailed，也能弹出提示
+-    emit RoomManager::instance().showMessage(errorMsg, 3);
+-    emit RoomManager::instance().roomCreatedFailed(errorMsg,
+-                                                   static_cast<int>(code));
+-    break;
+-  }
+-
+-  case ERR_MAP_NOT_SUPPORTED:
+-  case ERR_NAME_TOO_LONG:
+-  case ERR_GAME_NAME_EXISTS: {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ 📝 [参数校验失败] 房间参数被服务端拒绝 "
+-                "(地图不支持/名称过长/重名: %1)")
+-            .arg(getErrorMessage(code)),
+-        1);
+-    if (!isRoomsetError) {
+-      emit RoomManager::instance().roomCreatedFailed(errorMsg,
+-                                                     static_cast<int>(code));
+-    }
+-    break;
+-  }
+-
+-    // C. 加入房间失败
+-  case ERR_GAME_NOT_FOUND:
+-  case ERR_GAME_FULL:
+-  case ERR_DUPLICATE_NAME: {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ 🚪 [加房失败] 加入目标房间失败 "
+-                "(未找到/已满员/重名: %1)，清理进房状态")
+-            .arg(getErrorMessage(code)),
+-        1);
+-    emit RoomManager::instance().roomJoinedFailed(errorMsg,
+-                                                  static_cast<int>(code));
+-    break;
+-  }
+-
+-  case ERR_GAME_STARTED: {
+-    const bool stayInRoom = RoomManager::instance().isInRoom() ||
+-                            RoomManager::instance().isInGame() ||
+-                            RoomManager::instance().isLaunching() ||
+-                            RoomManager::instance().isGameRunning();
+-    if (stayInRoom) {
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          "├─ 🛡 [ERR_GAME_STARTED] 游戏已经开始，离开被服务器拦截，保留当前房间",
+-          1);
+-      emit RoomManager::instance().showMessage(errorMsg, 2);
+-    } else {
+-      DebugHelper::recordTreeLog(
+-          logFile,
+-          QString("├─ 🚪 [加房失败] 加入目标房间失败 (对局已开始: %1)，清理进房状态")
+-              .arg(errorMsg),
+-          1);
+-      emit RoomManager::instance().roomJoinedFailed(errorMsg,
+-                                                    static_cast<int>(code));
+-    }
+-    break;
+-  }
+-
+-    // D. 机器人状态异常
+-  case ERR_BOT_NOT_ACTIVE:
+-  case ERR_BOT_STATE_NOT_RIGHT:
+-  case ERR_HOST_DATA_NOT_FOUND: {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ 🤖 [节点异常] 分配的机器人节点未就绪或状态异常 (%1)")
+-            .arg(getErrorMessage(code)),
+-        1);
+-    emit RoomManager::instance().showMessage(errorMsg, 3);
+-    break;
+-  }
+-
+-    // E. 参数错误 / 版本切换失败 / 未知错误
+-  case ERR_PARAM_ERROR: {
+-    DebugHelper::recordTreeLog(
+-        logFile, "├─ ⚠ [ERR_PARAM_ERROR] 请求数据包参数错误或格式异常", 1);
+-    emit RoomManager::instance().showMessage(errorMsg, 3);
+-    break;
+-  }
+-
+-  case ERR_VERSION_SWITCH_FAILED: {
+-    DebugHelper::recordTreeLog(
+-        logFile, "├─ 🔧 [ERR_VERSION_SWITCH_FAILED] 主机魔兽版本/补丁切换失败",
+-        1);
+-    emit RoomManager::instance().showMessage(errorMsg, 3);
+-    break;
+-  }
+-
+-  case ERR_UNKNOWN:
+-  default: {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("├─ ❓ [未分类错误] 错误码 %1 尚无专用分支，弹出默认提示气泡")
+-            .arg(static_cast<int>(code)),
+-        1);
+-    emit RoomManager::instance().showMessage(errorMsg, 3);
+-    break;
+-  }
+-  }
+-
+-  // 4. 将错误文本写入共享内存供游戏内
+-  if (sendIpcBufferMessage(MSG_TYPE_SHOW_ERROR_MSG, errorMsg)) {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "└─ ✅ 错误文本已成功注入 IPC 共享内存，同步至游戏内 HUD 弹出提示", 0,
+-        true);
+-  } else {
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ ⚠ IPC 错误同步失败: 缓冲区积压或共享内存未就绪", 0, true);
+-  }
+-}
+-
+-void NetworkManager::handleCommandResponse(const SCCommandPacket *packet,
+-                                           quint16 payloadLen) {
+-  if (!packet)
+-    return;
+-
+-  // 安全获取命令与负载文本，防止越界
+-  QString command =
+-      QString::fromUtf8(packet->command,
+-                        strnlen(packet->command, sizeof(packet->command)))
+-          .trimmed();
+-  QString text = QString::fromUtf8(packet->text,
+-                                   strnlen(packet->text, sizeof(packet->text)))
+-                     .trimmed();
+-  const quint32 packetRoomId = packet->roomId;
+-
+-  handleServerCommand(command, text, packetRoomId);
+-}
+diff --git a/managers/NetworkManager_Responses_Error.cpp b/managers/NetworkManager_Responses_Error.cpp
+new file mode 100644
+index 0000000..b47a89e
+--- /dev/null
++++ b/managers/NetworkManager_Responses_Error.cpp
+@@ -0,0 +1,528 @@
++// 由 NetworkManager_Responses.cpp 按职责切分。函数体保持原样。
++#include "../managers/NetworkManager.h"
++#include "../PerformanceProbe.h"
++#include "../helpers/DebugHelper.h"
++#include "../helpers/FileHelper.h"
++#include "../helpers/KeyboardHelper.h"
++#include "../helpers/ProcessHelper.h"
++#include "../managers/ChatManager.h"
++#include "../managers/ClientManager.h"
++#include "../managers/GameManager.h"
++#include "../managers/IpcManager.h"
++#include "../managers/ReplayManager.h"
++#include "../managers/SettingsManager.h"
++#include "../shared/Timeouts.h"
++#include "../managers/ThreadManager.h"
++#include "../managers/TranslateManager.h"
++#include "../shared/SharedMemory.h"
++#include "../shared/DotaActiveItemAbbrev.h"
++#include "../shared/DotaHeroAbbrev.h"
++#include "../shared/DotaTavernAbbrev.h"
++#include "../monitors/DataMonitor.h"
++#include "../helpers/DotaHeroHelper.h"
++#include <QCoreApplication>
++#include <functional>
++#include <QCryptographicHash>
++#include <QDataStream>
++#include <QDateTime>
++#include <QDir>
++#include <QFileInfo>
++#include <QImage>
++#include <QUrl>
++#include <QElapsedTimer>
++#include <QHostInfo>
++#include <QNetworkDatagram>
++#include <QNetworkInterface>
++#include <QNetworkProxy>
++#include <QPointer>
++#include <QRandomGenerator>
++#include <QRegularExpression>
++#include <QSettings>
++#include <QStandardPaths>
++#include <QThread>
++#include <QtConcurrentRun>
++#include <QtEndian>
++#include <cstddef>
++#include <limits>
++#include <vector>
++
++void NetworkManager::handleErrorResponse(const SCMessagePacket *packet,
++                                         quint16 payloadLen) {
++  if (!packet)
++    return;
++
++  const QString logFile = "server_error";
++  ErrorCode code = static_cast<ErrorCode>(packet->code);
++  const quint32 packetRoomId = packet->roomId;
++
++  // 0. 操作成功直接快速闭环
++  if (code == ERR_OK) {
++    DebugHelper::recordTreeLog(
++        logFile, "✅ [TCP] 服务端响应: 操作成功 (ERR_OK)", 0, true);
++    return;
++  }
++
++  // 房间范围错误码过滤（ERR_ROOM_EXPIRED 及全局错误不丢弃）
++  const bool isGlobalError =
++      (code == ERR_ROOM_EXPIRED ||
++       code == ERR_DUPLICATE_CLIENTID ||
++       code == ERR_INVALID_SESSION ||
++       code == ERR_ALREADY_IN_QUEUE ||
++       code == ERR_NOT_IN_QUEUE ||
++       code == ERR_MATCH_PROPOSAL_INVALID ||
++       code == ERR_PARTY_NOT_SUPPORTED ||
++       code == ERR_MATCH_COOLDOWN ||
++       code == ERR_NO_BOTS_AVAILABLE ||
++       code == ERR_VERSION_SWITCH_FAILED ||
++       code == ERR_BANNED_USER);
++  if (!isGlobalError && packetRoomId != 0) {
++    // R-2：已退役房间的错误包无论 currentRoomId 是否为 0 一律丢弃
++    if (RoomManager::instance().isRetiredRoomId(packetRoomId)) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("⏭ [已退役房间] 丢弃旧房间 S_C_ERROR (code=%1, packetRoomId=0x%2)")
++              .arg(static_cast<int>(code))
++              .arg(QString::number(packetRoomId, 16).toUpper()),
++          0, true);
++      return;
++    }
++    const quint32 currentRoomId = RoomManager::instance().currentRoomId();
++    if (currentRoomId != 0 && packetRoomId != currentRoomId) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("⏭ [过时错误] 丢弃旧房间 S_C_ERROR (code=%1, packetRoomId=0x%2 != currentRoomId=0x%3)")
++              .arg(static_cast<int>(code))
++              .arg(QString::number(packetRoomId, 16).toUpper())
++              .arg(QString::number(currentRoomId, 16).toUpper()),
++          0, true);
++      return;
++    }
++  }
++
++  // 提取标签
++  QString tag =
++      QString::fromUtf8(packet->tag, strnlen(packet->tag, sizeof(packet->tag)))
++          .trimmed();
++  QString typeHex =
++      QString("0x%1").arg(packet->type, 2, 16, QLatin1Char('0')).toUpper();
++  QString codeEnumName = errorCodeToString(code);
++  QString errorMsg = getErrorMessage(code);
++
++  if (m_hostCreateValidation == HostCreateValidation::Pending &&
++      tag.contains("cmd=/host", Qt::CaseInsensitive)) {
++    m_expectedHostRoomName.clear();
++    m_pendingServerEnterRoomName.clear();
++    ++m_hostCreateValidationToken;
++    m_hostCreateValidation = HostCreateValidation::None;
++    m_validatedHostRoomName.clear();
++  }
++
++  const bool isRoomsetError = tag.contains("cmd=/roomset", Qt::CaseInsensitive);
++  if (isRoomsetError) {
++    RoomManager::instance().clearPendingRoomSettingsPassword();
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(),
++        [errorMsg, code]() {
++          emit RoomManager::instance().roomSettingsUpdateFailed(
++              errorMsg, static_cast<int>(code));
++        },
++        Qt::QueuedConnection);
++  }
++
++  // 区分“无会话”与“实际在另一房间”两种 ERR_ROOM_EXPIRED 场景
++  if (code == ERR_ROOM_EXPIRED) {
++    const quint32 localRoomId = RoomManager::instance().currentRoomId();
++    // 仅当本地确在某个房间、且 Bot 回报的是另一个尚未退役的房间时才重同步；
++    // 本地已离房（roomId=0）或回报的是刚离开的旧房（已退役），都按“无会话”处理，避免离房后又认回旧房
++    const bool hasNoSession = (packetRoomId == 0 || packetRoomId == localRoomId || localRoomId == 0 ||
++                               RoomManager::instance().isRetiredRoomId(packetRoomId));
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("⏭ [ERR_ROOM_EXPIRED] 房间已变更，指令未执行 (tag=%1, packetRoomId=0x%2, localRoomId=0x%3, mode=%4)")
++            .arg(tag.isEmpty() ? "空" : tag,
++                 QString::number(packetRoomId, 16).toUpper(),
++                 QString::number(localRoomId, 16).toUpper(),
++                 hasNoSession ? QStringLiteral("无会话-清理") : QStringLiteral("重同步-不清场")),
++        0, true);
++    if (!hasNoSession) {
++      RoomManager::instance().setCurrentRoomId(
++          packetRoomId, QStringLiteral("ErrRoomExpiredResync"));
++    }
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(),
++        [errorMsg, hasNoSession]() {
++          RoomManager &rm = RoomManager::instance();
++          if (hasNoSession) {
++            // 已不在房间（如刚离房后的迟到回包）：静默收尾，不再弹“房间已变更”
++            if (!rm.isInRoom()) {
++              return;
++            }
++            rm.setCurrentRoomId(0, QStringLiteral("ErrRoomExpired"));
++            if (!rm.isInGame()) {
++              rm.cleanup(true);
++            }
++          }
++          emit rm.showMessage(errorMsg, 3);
++        },
++        Qt::QueuedConnection);
++    return;
++  }
++
++  // 通知上游（RoomManager::serverErrorReceived -> MatchComponent.qml 等），不改动现有日志与弹窗
++  emit errorReceived(static_cast<int>(code), errorMsg);
++
++  // 1. 致命异常捕获与会话重置
++  if (code == ERR_DUPLICATE_CLIENTID) {
++    DebugHelper::recordTreeLog(logFile,
++                               "┌─ 🚨 [ERR_DUPLICATE_CLIENTID] 硬件客户端标识 "
++                               "(ClientId) 与服务端记录冲突！",
++                               0);
++    DebugHelper::recordTreeLog(
++        logFile, "├─ 动作处理: 正在重置本地 ClientId 并重新向服务端发起注册...",
++        1);
++    DebugHelper::recordTreeLog(
++        logFile,
++        "└─ 上下文说明: 服务端因检测到设备唯一标识重复而拒绝了本次会话", 0,
++        true);
++
++    DebugHelper::recordTreeLog(
++        "server_register",
++        "🚨 [冲突拦截] 收到 ERR_DUPLICATE_CLIENTID，重新生成 ClientId "
++        "并重新注册",
++        0, true);
++    GlobalConfig::instance().resetClientId();
++    m_registrationState = Unregistered;
++    registerToServer();
++    return;
++  } else if (code == ERR_INVALID_SESSION) {
++    DebugHelper::recordTreeLog(
++        logFile, "┌─ 🚨 [ERR_INVALID_SESSION] 会话凭据无效或已在服务端过期", 0);
++    DebugHelper::recordTreeLog(
++        logFile,
++        "└─ 动作处理: 清空本地 SessionId，状态回退至 Unregistered 并重新注册",
++        0, true);
++    m_sessionId = 0;
++    m_registrationState = Unregistered;
++    registerToServer();
++    return;
++  }
++
++  // 2. 格式化日志树根节点
++  DebugHelper::recordTreeLog(logFile, "┌─ ❌ [TCP 服务端报错]", 0);
++  DebugHelper::recordTreeLog(logFile, QString("├─ 报文类型 : %1").arg(typeHex),
++                             1);
++  DebugHelper::recordTreeLog(logFile,
++                             QString("├─ 错误编码 : %1 (%2)")
++                                 .arg(codeEnumName)
++                                 .arg(static_cast<int>(code)),
++                             1);
++  DebugHelper::recordTreeLog(logFile, QString("├─ 错误文本 : %1").arg(errorMsg),
++                             1);
++  DebugHelper::recordTreeLog(
++      logFile, QString("├─ 附加标签 : [%1]").arg(tag.isEmpty() ? "空" : tag),
++      1);
++
++  // 3. 结构化错误分发处理
++  switch (code) {
++
++  // A. 房间内交互与玩家槽位状态错误
++  case ERR_NOT_IN_ROOM: {
++    QString triggerCmd = tag.isEmpty() ? "未知指令" : ("/" + tag);
++    bool localInRoom = RoomManager::instance().isInRoom();
++    QString currentRoom = RoomManager::instance().roomName();
++
++    DebugHelper::recordTreeLog(
++        logFile,
++        "├─ 🚫 [ERR_NOT_IN_ROOM] 服务端拒绝执行房间内操作: "
++        "客户端或玩家未在房间槽位列表中！",
++        1);
++    DebugHelper::recordTreeLog(
++        logFile, QString("│   ├─ 触发指令 : %1").arg(triggerCmd), 1);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("│   ├─ 本地处于房间 : %1").arg(localInRoom ? "是" : "否"), 1);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("│   └─ 本地房间名称 : [%1]")
++            .arg(currentRoom.isEmpty() ? "无" : currentRoom),
++        1);
++
++    // 如果客户端本地还认为自己在房间里，但服务端坚称不在房间：执行自愈同步，防止状态卡死
++    if (localInRoom && commandNeedInRoom(tag)) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          "├─ 🩹 [状态自愈] 检测到本地状态与服务端失步，正在重置 RoomManager "
++          "回到大厅...",
++          1);
++      RoomManager::instance().cleanup();
++    }
++
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(),
++        [errorMsg]() { emit RoomManager::instance().showMessage(errorMsg, 2); },
++        Qt::QueuedConnection); // 警告级别（排队在 cleanup 之后）
++    break;
++  }
++
++  case ERR_NOT_ROOM_HOST: {
++    QString triggerCmd = tag.isEmpty() ? "管理指令" : ("/" + tag);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 🛡 [ERR_NOT_ROOM_HOST] 执行指令 [%1] 失败: "
++                "该操作需要房主权限，普通成员无法执行")
++            .arg(triggerCmd),
++        1);
++    emit RoomManager::instance().showMessage(errorMsg, 2);
++    break;
++  }
++
++  case ERR_ALREADY_IN_ROOM:
++  case ERR_ALREADY_IN_GAME: {
++    DebugHelper::recordTreeLog(
++        logFile,
++        "├─ ℹ [ERR_ALREADY_IN_ROOM] "
++        "玩家当前已在活跃房间或对局中，仅提示警告，保持本地房间状态不变",
++        1);
++    emit RoomManager::instance().showMessage(errorMsg, 2);
++    break;
++  }
++
++  case ERR_COOLDOWN: {
++    quint32 remaining = static_cast<quint32>(packet->data);
++    DebugHelper::recordTreeLog(logFile,
++                               QString("├─ ⏳ [ERR_COOLDOWN] 指令触发频率限制 "
++                                       "| 目标动作: [%1] | 剩余冷却: %2 毫秒")
++                                   .arg(tag.isEmpty() ? "常规指令" : tag)
++                                   .arg(remaining),
++                               1);
++
++    if (tag == "host") {
++      emit RoomManager::instance().roomCreatedFailed(errorMsg,
++                                                     static_cast<int>(code));
++    } else {
++      emit RoomManager::instance().showMessage(errorMsg, 2);
++    }
++    break;
++  }
++
++  case ERR_PERMISSION_DENIED: {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 🚫 [ERR_PERMISSION_DENIED] 服务端拒绝操作: 权限不足 | "
++                "附加标签: [%1]")
++            .arg(tag),
++        1);
++    if (tag.contains("cmd=/unhost", Qt::CaseInsensitive)) {
++      recordCommandTiming(CommandTimingEvent::PermissionDeniedReceived,
++                          "客户端收到 /unhost 权限拒绝");
++      const qint64 deniedAtMs =
++          m_commandTimingMs.value(CommandTimingEvent::PermissionDeniedReceived);
++      RoomManager &roomManager = RoomManager::instance();
++      const qint64 unhostSentAtMs =
++          m_commandTimingMs.value(CommandTimingEvent::UnhostCommandSent);
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("├─ 🕒 [/unhost 时序诊断] 客户端收到拒绝UTC=%1 | epoch_ms=%2 "
++                  "| 最近一次/unhost发送至拒绝耗时=%3 ms")
++              .arg(QDateTime::fromMSecsSinceEpoch(deniedAtMs, Qt::UTC)
++                       .toString(Qt::ISODateWithMs))
++              .arg(deniedAtMs)
++              .arg(unhostSentAtMs > 0 ? deniedAtMs - unhostSentAtMs : -1),
++          1);
++      DebugHelper::recordTreeLog(logFile,
++                                 QString("│   ├─ 最近建房命令发送epoch_ms: %1")
++                                     .arg(m_commandTimingMs.value(
++                                         CommandTimingEvent::HostCommandSent)),
++                                 1);
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("│   ├─ 收到服务端建房确认epoch_ms: %1")
++              .arg(m_commandTimingMs.value(
++                  CommandTimingEvent::HostCreatedAckReceived)),
++          1);
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("│   ├─ 收到房主进房通知epoch_ms: %1")
++              .arg(m_commandTimingMs.value(
++                  CommandTimingEvent::HostJoinedNoticeReceived)),
++          1);
++      DebugHelper::recordTreeLog(logFile,
++                                 QString("│   ├─ 本地预置房主状态epoch_ms: %1")
++                                     .arg(m_commandTimingMs.value(
++                                         CommandTimingEvent::LocalHostFlagSet)),
++                                 1);
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("│   └─ 收到拒绝时客户端状态: isInRoom=%1 | isOnHost=%2 | "
++                  "roomName=[%3] | hostName=[%4]")
++              .arg(roomManager.isInRoom() ? "true" : "false",
++                   roomManager.isOnHost() ? "true" : "false",
++                   roomManager.roomName(), roomManager.hostName()),
++          1);
++    }
++    emit RoomManager::instance().showMessage(errorMsg, 2);
++    break;
++  }
++
++  case ERR_PLAYERS_NOT_READY: {
++    DebugHelper::recordTreeLog(
++        logFile,
++        "├─ ⏳ [ERR_PLAYERS_NOT_READY] 游戏启动中止: 房间内仍有玩家未准备就绪",
++        1);
++    emit RoomManager::instance().showMessage(errorMsg, 2);
++    break;
++  }
++
++  case ERR_NOT_ENOUGH_PLAYERS: {
++    DebugHelper::recordTreeLog(
++        logFile,
++        "├─ 👥 [ERR_NOT_ENOUGH_PLAYERS] 游戏启动中止: 房间有效玩家人数不足", 1);
++    emit RoomManager::instance().showMessage(errorMsg, 2);
++    break;
++  }
++
++    // B. 创建房间失败
++  case ERR_NO_BOTS_AVAILABLE:
++  case ERR_WAIT_HOST_TIMEOUT:
++  case ERR_CREATE_ERROR:
++  case ERR_TASK_TIMEOUT:
++  case ERR_CREATE_INTERRUPTED:
++  case ERR_TASK_INTERRUPTED:
++  case ERR_BANNED_USER: {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 🏠 [建房失败] 服务端建房流程异常中断 (%1)，正在重置并清理 "
++                "RoomManager")
++            .arg(getErrorMessage(code)),
++        1);
++    // 同时发 showMessage：即使 RoomComponent 尚未激活/未收到 roomCreatedFailed，也能弹出提示
++    emit RoomManager::instance().showMessage(errorMsg, 3);
++    emit RoomManager::instance().roomCreatedFailed(errorMsg,
++                                                   static_cast<int>(code));
++    break;
++  }
++
++  case ERR_MAP_NOT_SUPPORTED:
++  case ERR_NAME_TOO_LONG:
++  case ERR_GAME_NAME_EXISTS: {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 📝 [参数校验失败] 房间参数被服务端拒绝 "
++                "(地图不支持/名称过长/重名: %1)")
++            .arg(getErrorMessage(code)),
++        1);
++    if (!isRoomsetError) {
++      emit RoomManager::instance().roomCreatedFailed(errorMsg,
++                                                     static_cast<int>(code));
++    }
++    break;
++  }
++
++    // C. 加入房间失败
++  case ERR_GAME_NOT_FOUND:
++  case ERR_GAME_FULL:
++  case ERR_DUPLICATE_NAME: {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 🚪 [加房失败] 加入目标房间失败 "
++                "(未找到/已满员/重名: %1)，清理进房状态")
++            .arg(getErrorMessage(code)),
++        1);
++    emit RoomManager::instance().roomJoinedFailed(errorMsg,
++                                                  static_cast<int>(code));
++    break;
++  }
++
++  case ERR_GAME_STARTED: {
++    const bool stayInRoom = RoomManager::instance().isInRoom() ||
++                            RoomManager::instance().isInGame() ||
++                            RoomManager::instance().isLaunching() ||
++                            RoomManager::instance().isGameRunning();
++    if (stayInRoom) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          "├─ 🛡 [ERR_GAME_STARTED] 游戏已经开始，离开被服务器拦截，保留当前房间",
++          1);
++      emit RoomManager::instance().showMessage(errorMsg, 2);
++    } else {
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("├─ 🚪 [加房失败] 加入目标房间失败 (对局已开始: %1)，清理进房状态")
++              .arg(errorMsg),
++          1);
++      emit RoomManager::instance().roomJoinedFailed(errorMsg,
++                                                    static_cast<int>(code));
++    }
++    break;
++  }
++
++    // D. 机器人状态异常
++  case ERR_BOT_NOT_ACTIVE:
++  case ERR_BOT_STATE_NOT_RIGHT:
++  case ERR_HOST_DATA_NOT_FOUND: {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 🤖 [节点异常] 分配的机器人节点未就绪或状态异常 (%1)")
++            .arg(getErrorMessage(code)),
++        1);
++    emit RoomManager::instance().showMessage(errorMsg, 3);
++    break;
++  }
++
++    // E. 参数错误 / 版本切换失败 / 未知错误
++  case ERR_PARAM_ERROR: {
++    DebugHelper::recordTreeLog(
++        logFile, "├─ ⚠ [ERR_PARAM_ERROR] 请求数据包参数错误或格式异常", 1);
++    emit RoomManager::instance().showMessage(errorMsg, 3);
++    break;
++  }
++
++  case ERR_VERSION_SWITCH_FAILED: {
++    DebugHelper::recordTreeLog(
++        logFile, "├─ 🔧 [ERR_VERSION_SWITCH_FAILED] 主机魔兽版本/补丁切换失败",
++        1);
++    emit RoomManager::instance().showMessage(errorMsg, 3);
++    break;
++  }
++
++  case ERR_UNKNOWN:
++  default: {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ ❓ [未分类错误] 错误码 %1 尚无专用分支，弹出默认提示气泡")
++            .arg(static_cast<int>(code)),
++        1);
++    emit RoomManager::instance().showMessage(errorMsg, 3);
++    break;
++  }
++  }
++
++  // 4. 将错误文本写入共享内存供游戏内
++  if (sendIpcBufferMessage(MSG_TYPE_SHOW_ERROR_MSG, errorMsg)) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        "└─ ✅ 错误文本已成功注入 IPC 共享内存，同步至游戏内 HUD 弹出提示", 0,
++        true);
++  } else {
++    DebugHelper::recordTreeLog(
++        logFile, "└─ ⚠ IPC 错误同步失败: 缓冲区积压或共享内存未就绪", 0, true);
++  }
++}
++
++void NetworkManager::handleCommandResponse(const SCCommandPacket *packet,
++                                           quint16 payloadLen) {
++  if (!packet)
++    return;
++
++  // 安全获取命令与负载文本，防止越界
++  QString command =
++      QString::fromUtf8(packet->command,
++                        strnlen(packet->command, sizeof(packet->command)))
++          .trimmed();
++  QString text = QString::fromUtf8(packet->text,
++                                   strnlen(packet->text, sizeof(packet->text)))
++                     .trimmed();
++  const quint32 packetRoomId = packet->roomId;
++
++  handleServerCommand(command, text, packetRoomId);
++}
+diff --git a/managers/NetworkManager_Responses_Message.cpp b/managers/NetworkManager_Responses_Message.cpp
+new file mode 100644
+index 0000000..a3d1e3c
+--- /dev/null
++++ b/managers/NetworkManager_Responses_Message.cpp
+@@ -0,0 +1,954 @@
++// 由 NetworkManager_Responses.cpp 按职责切分。函数体保持原样。
++#include "../managers/NetworkManager.h"
++#include "../PerformanceProbe.h"
++#include "../helpers/DebugHelper.h"
++#include "../helpers/FileHelper.h"
++#include "../helpers/KeyboardHelper.h"
++#include "../helpers/ProcessHelper.h"
++#include "../managers/ChatManager.h"
++#include "../managers/ClientManager.h"
++#include "../managers/GameManager.h"
++#include "../managers/IpcManager.h"
++#include "../managers/ReplayManager.h"
++#include "../managers/SettingsManager.h"
++#include "../shared/Timeouts.h"
++#include "../managers/ThreadManager.h"
++#include "../managers/TranslateManager.h"
++#include "../shared/SharedMemory.h"
++#include "../shared/DotaActiveItemAbbrev.h"
++#include "../shared/DotaHeroAbbrev.h"
++#include "../shared/DotaTavernAbbrev.h"
++#include "../monitors/DataMonitor.h"
++#include "../helpers/DotaHeroHelper.h"
++#include <QCoreApplication>
++#include <functional>
++#include <QCryptographicHash>
++#include <QDataStream>
++#include <QDateTime>
++#include <QDir>
++#include <QFileInfo>
++#include <QImage>
++#include <QUrl>
++#include <QElapsedTimer>
++#include <QHostInfo>
++#include <QNetworkDatagram>
++#include <QNetworkInterface>
++#include <QNetworkProxy>
++#include <QPointer>
++#include <QRandomGenerator>
++#include <QRegularExpression>
++#include <QSettings>
++#include <QStandardPaths>
++#include <QThread>
++#include <QtConcurrentRun>
++#include <QtEndian>
++#include <cstddef>
++#include <limits>
++#include <vector>
++
++namespace {
++void relayShopEvent(const std::function<void()> &fn)
++{
++    ShopEvents *events = ShopEvents::instance();
++    if (QThread::currentThread() == events->thread())
++        fn();
++    else
++        QMetaObject::invokeMethod(events, fn, Qt::QueuedConnection);
++}
++}
++
++void NetworkManager::handleMessageResponse(const SCMessagePacket *packet,
++                                           quint16 payloadLen) {
++  if (!packet)
++    return;
++
++  const QString logFile = "server_message";
++  quint8 msgCode = packet->code;
++  quint64 msgData = packet->data;
++  const quint32 packetRoomId = packet->roomId;
++
++  if (msgCode == MSG_SHOP_BALANCE || msgCode == MSG_SHOP_ITEM || msgCode == MSG_SHOP_NOTICE || msgCode == MSG_SHOP_ORDER) {
++    const QString tag = QString::fromUtf8(packet->tag, int(strnlen(packet->tag, sizeof(packet->tag)))).trimmed();
++    if (msgCode == MSG_SHOP_BALANCE) {
++      const int coins = int(msgData);
++      relayShopEvent([coins, tag]() {
++          GlobalConfig::instance().setNickname(tag.section(QLatin1Char('\n'), 0, 0));
++          const QString country = tag.section(QLatin1Char('\n'), 1, 1).trimmed();
++          if (!country.isEmpty()) {
++              GlobalConfig::instance().setCountry(country);
++          }
++          emit ShopEvents::instance()->shopBalanceReceived(coins);
++      });
++    } else if (msgCode == MSG_SHOP_ITEM) {
++      const int quantity = int(msgData & 0xFFFFFFFF);
++      const int expiresUnix = int(msgData >> 32);
++      relayShopEvent([tag, quantity, expiresUnix]() {
++          emit ShopEvents::instance()->shopItemReceived(tag, quantity, expiresUnix);
++      });
++    } else if (msgCode == MSG_SHOP_ORDER) {
++      const int quantity = int((msgData >> 16) & 0xFFFF);
++      const int price = int(msgData & 0xFFFF);
++      const int createdUnix = int(msgData >> 32);
++      relayShopEvent([tag, quantity, price, createdUnix]() {
++          emit ShopEvents::instance()->shopOrderReceived(tag, quantity, price, createdUnix);
++      });
++    } else {
++      const bool vipOn = (msgData & 1) != 0;
++      if (vipOn) {
++        GlobalConfig::instance().setIsVip(true);
++      }
++      relayShopEvent([tag, vipOn]() { emit ShopEvents::instance()->shopNotice(tag, vipOn); });
++    }
++    return;
++  }
++
++  if (msgCode == MSG_PARTY_INVITE || msgCode == MSG_PARTY_STATE || msgCode == MSG_PARTY_NOTICE) {
++    const QString tag = QString::fromUtf8(packet->tag, int(strnlen(packet->tag, sizeof(packet->tag)))).trimmed();
++    if (msgCode == MSG_PARTY_INVITE) {
++      const int partyId = int(msgData);
++      relayShopEvent([partyId, tag]() { emit ShopEvents::instance()->partyInviteReceived(partyId, tag); });
++    } else if (msgCode == MSG_PARTY_NOTICE) {
++      relayShopEvent([tag]() { emit ShopEvents::instance()->partyNotice(tag); });
++    } else if (msgData == 0) {
++      relayShopEvent([]() { emit ShopEvents::instance()->partyCleared(); });
++    } else {
++      const int partyId = int(msgData >> 32);
++      const int count = int((msgData >> 16) & 0xFFFF);
++      const int index = int(msgData & 0xFFFF);
++      relayShopEvent([partyId, count, index, tag]() {
++          emit ShopEvents::instance()->partyMember(partyId, count, index, tag);
++      });
++    }
++    return;
++  }
++
++  // 房间范围下行消息过滤（MSG_HOST_CREATED_GAME 仅在建房流程中或无当前房间时置位 currentRoomId）
++  if (msgCode == MSG_HOST_CREATED_GAME) {
++    if (packetRoomId != 0) {
++      if (RoomManager::instance().isRetiredRoomId(packetRoomId)) {
++        DebugHelper::recordTreeLog(
++            logFile,
++            QString("⏭ [已退役房间] 丢弃旧房间 MSG_HOST_CREATED_GAME (packetRoomId=0x%1)")
++                .arg(QString::number(packetRoomId, 16).toUpper()),
++            0, true);
++        return;
++      }
++      // N-1：仅在本地正处于建房流程（或当前无房间，如匹配建房）时才置位 currentRoomId
++      if (m_hostCreateValidation == HostCreateValidation::Pending ||
++          RoomManager::instance().isCreating() ||
++          RoomManager::instance().currentRoomId() == 0) {
++        RoomManager::instance().setCurrentRoomId(
++            packetRoomId, QStringLiteral("HostCreatedGame"));
++      }
++    }
++  } else {
++    const bool isRoomScopedMessage =
++        (msgCode == MSG_HOST_JOINED_GAME ||
++         msgCode == MSG_CHECK_MAP_CRC ||
++         msgCode == MSG_HOST_LEAVE_GAME ||
++         msgCode == MSG_PLAYER_LEAVE_GAME ||
++         msgCode == MSG_HOST_UNHOST_GAME ||
++         msgCode == MSG_ROOM_HOST_CHANGE ||
++         msgCode == MSG_REJECT_REJOIN ||
++         msgCode == MSG_GAME_STATE_CHANGE ||
++         msgCode == MSG_NOT_IN_ROOM ||
++         msgCode == MSG_STOP_PROTECTION ||
++         msgCode == MSG_PLAYER_REPLACE_OK ||
++         msgCode == MSG_SYNC_PROTECTION_TIME ||
++         msgCode == MSG_ROOM_SETTINGS_CHANGED);
++    if (isRoomScopedMessage && packetRoomId != 0) {
++      // R-2：已退役房间消息无论 currentRoomId 是否为 0 一律丢弃，堵住离房后至进新房前的空窗期
++      if (RoomManager::instance().isRetiredRoomId(packetRoomId)) {
++        DebugHelper::recordTreeLog(
++            logFile,
++            QString("⏭ [已退役房间] 丢弃旧房间 S_C_MESSAGE (code=%1, packetRoomId=0x%2)")
++                .arg(msgCode)
++                .arg(QString::number(packetRoomId, 16).toUpper()),
++            0, true);
++        return;
++      }
++      const quint32 currentRoomId = RoomManager::instance().currentRoomId();
++      if (currentRoomId != 0 && packetRoomId != currentRoomId) {
++        DebugHelper::recordTreeLog(
++            logFile,
++            QString("⏭ [过时消息] 丢弃旧房间 S_C_MESSAGE (code=%1, packetRoomId=0x%2 != currentRoomId=0x%3)")
++                .arg(msgCode)
++                .arg(QString::number(packetRoomId, 16).toUpper())
++                .arg(QString::number(currentRoomId, 16).toUpper()),
++            0, true);
++        return;
++      }
++      if (currentRoomId == 0 &&
++          (msgCode == MSG_ROOM_HOST_CHANGE || msgCode == MSG_HOST_JOINED_GAME)) {
++        RoomManager::instance().setCurrentRoomId(
++            packetRoomId, QStringLiteral("RoomMsgSync"));
++      }
++    }
++  }
++
++  // 解析包内携带的 tag 信息（格式: roomName 或 roomName|hostName）
++  QString tagInfo =
++      QString::fromUtf8(packet->tag, strnlen(packet->tag, sizeof(packet->tag)))
++          .trimmed();
++  QString tagRoomName = tagInfo.section('|', 0, 0).trimmed();
++  QString tagHostName = tagInfo.section('|', 1, 1).trimmed();
++
++  if (msgCode == MSG_HOST_CREATED_GAME) {
++    recordCommandTiming(CommandTimingEvent::HostCreatedAckReceived,
++                        "客户端收到建房确认");
++    const qint64 serverCreateAckAtMs =
++        m_commandTimingMs.value(CommandTimingEvent::HostCreatedAckReceived);
++    quint16 botPort =
++        static_cast<quint16>(qFromBigEndian<quint64>(packet->data));
++    if (botPort == 0 && packet->data != 0) {
++      botPort = static_cast<quint16>(packet->data);
++    }
++
++    QString serverRoomName;
++    const QString roomTagPrefix = "ROOM:";
++    bool roomTagPresent = false;
++    bool roomTagDecodeValid = false;
++    QByteArray encodedRoomName;
++    if (tagInfo.startsWith(roomTagPrefix)) {
++      roomTagPresent = true;
++      encodedRoomName = tagInfo.mid(roomTagPrefix.size()).toLatin1();
++      const QByteArray decodedRoomName = QByteArray::fromBase64(
++          encodedRoomName, QByteArray::Base64UrlEncoding);
++      roomTagDecodeValid =
++          !decodedRoomName.isEmpty() &&
++          decodedRoomName.toBase64(QByteArray::Base64UrlEncoding |
++                                   QByteArray::OmitTrailingEquals) ==
++              encodedRoomName;
++      if (roomTagDecodeValid) {
++        serverRoomName = QString::fromUtf8(decodedRoomName).trimmed();
++      }
++    } else {
++      serverRoomName = tagRoomName;
++    }
++
++    const QString localExpectedRoomName = m_expectedHostRoomName;
++    const QByteArray rawTagBytes(packet->tag,
++                                 strnlen(packet->tag, sizeof(packet->tag)));
++    const bool namesMatch =
++        compareCreatedRoomInfo(localExpectedRoomName, serverRoomName);
++    DebugHelper::recordTreeLog(
++        logFile, "┌─ 🧾 [建房回执诊断] 收到 MSG_HOST_CREATED_GAME", 0);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("📦 协议数据: code=%1 | data=%2 | 端口=%3")
++            .arg(msgCode)
++            .arg(msgData)
++            .arg(botPort),
++        1);
++    DebugHelper::recordTreeLog(logFile,
++                               QString("🏷 原始 tag: [%1] | UTF-8 长度=%2")
++                                   .arg(QString::fromUtf8(rawTagBytes).isEmpty()
++                                            ? "空"
++                                            : QString::fromUtf8(rawTagBytes))
++                                   .arg(rawTagBytes.size()),
++                               1);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("🔐 房名字段: ROOM 标签=%1 | Base64URL=%2 | 解码结果=[%3]")
++            .arg(roomTagPresent ? "存在" : "缺失")
++            .arg(roomTagDecodeValid ? "有效" : "无效/未使用")
++            .arg(serverRoomName.isEmpty() ? "空" : serverRoomName),
++        1);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("🏠 客户端预期: [%1] | %2 字节")
++            .arg(localExpectedRoomName.isEmpty() ? "空" : localExpectedRoomName)
++            .arg(localExpectedRoomName.toUtf8().size()),
++        1);
++    const bool validationPending =
++        (m_hostCreateValidation == HostCreateValidation::Pending);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("🚦 校验状态: pending=%1 | token=%2 | 比较结果=%3")
++            .arg(validationPending ? "true" : "false")
++            .arg(m_hostCreateValidationToken)
++            .arg(namesMatch ? "一致" : "不一致"),
++        1);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("🧭 判定: %1")
++            .arg(namesMatch ? "房名通过，继续检查端口并等待/派发 ENTER_ROOM"
++                            : (localExpectedRoomName.trimmed().isEmpty()
++                                   ? "没有本地预期房名，拒绝进房"
++                                   : (serverRoomName.trimmed().isEmpty()
++                                          ? "回执未携带可用服务器房名，拒绝进房"
++                                          : "两端房名不同，拒绝进房"))),
++        1, true);
++
++    if (!validationPending ||
++        !compareCreatedRoomInfo(localExpectedRoomName, serverRoomName)) {
++      if (!validationPending) {
++        DebugHelper::recordTreeLog(
++            logFile,
++            "└─ ❌ 收到建房回执但没有对应的本地待校验请求，拒绝继续进房", 0,
++            true);
++      }
++      rollbackMismatchedRoomCreation(localExpectedRoomName, serverRoomName);
++      return;
++    }
++
++    if (botPort == 0) {
++      DebugHelper::recordTreeLog(
++          logFile, "└─ ❌ 服务器建房回执端口无效，停止进房并回滚建房", 0, true);
++      rollbackMismatchedRoomCreation(localExpectedRoomName, serverRoomName);
++      return;
++    }
++
++    m_expectedHostRoomName.clear();
++    m_validatedHostRoomName = serverRoomName;
++    m_hostCreateValidation = m_validatedHostRoomName.isEmpty()
++                                 ? HostCreateValidation::None
++                                 : HostCreateValidation::Passed;
++    if (m_hostCreateValidation != HostCreateValidation::Passed) {
++      DebugHelper::recordTreeLog(
++          logFile, "└─ ❌ 服务器建房回执未包含房间名，拒绝继续进房", 0, true);
++      rollbackMismatchedRoomCreation(localExpectedRoomName,
++                                     RoomManager::instance().roomName());
++      return;
++    }
++
++    const QString pendingEnterRoomName = m_pendingServerEnterRoomName;
++    m_pendingServerEnterRoomName.clear();
++    if (!pendingEnterRoomName.isEmpty()) {
++      if (!dispatchValidatedHostEnterRoom(pendingEnterRoomName)) {
++        return;
++      }
++    } else {
++      const quint64 validationToken = m_hostCreateValidationToken;
++      QTimer::singleShot(LauncherTimeouts::HOST_CREATE_VALIDATION_TIMEOUT_MS, this, [this, validationToken]() {
++        if (m_hostCreateValidationToken != validationToken ||
++            m_hostCreateValidation != HostCreateValidation::Passed) {
++          return;
++        }
++        m_hostCreateValidation = HostCreateValidation::None;
++        m_validatedHostRoomName.clear();
++        DebugHelper::recordTreeLog(
++            "server_command",
++            "⌛ [进房门控] 等待 ENTER_ROOM 超时，已清除本次建房校验状态", 0,
++            true);
++      });
++    }
++
++    DebugHelper::recordTreeLog(
++        logFile, "┌─ 📥 [TCP] 收到房间开启通知 (MSG_HOST_CREATED_GAME)", 0);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 🕒 [房间命令时序] 客户端收到建房确认UTC=%1 | epoch_ms=%2 | "
++                "建房命令发送至确认耗时=%3 ms")
++            .arg(QDateTime::fromMSecsSinceEpoch(serverCreateAckAtMs, Qt::UTC)
++                     .toString(Qt::ISODateWithMs))
++            .arg(serverCreateAckAtMs)
++            .arg(m_commandTimingMs.value(CommandTimingEvent::HostCommandSent) >
++                         0
++                     ? serverCreateAckAtMs -
++                           m_commandTimingMs.value(
++                               CommandTimingEvent::HostCommandSent)
++                     : -1),
++        1);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 📄 原始数值: 0x%1 (%2)")
++            .arg(QString::number(packet->data, 16).toUpper())
++            .arg(packet->data),
++        1);
++    DebugHelper::recordTreeLog(
++        logFile, QString("├─ 🔌 解析动态端口: %1").arg(botPort), 1);
++
++    QString roomName = RoomManager::instance().roomName();
++    QString finalRoomName = serverRoomName;
++    if (finalRoomName.isEmpty()) {
++      finalRoomName = roomName.isEmpty()
++                          ? RoomManager::instance().lastRoomName()
++                          : roomName;
++    }
++
++    // 记录该房间在映射表中的初始状态
++    {
++      QMutexLocker locker(&m_stateMutex);
++      if (!finalRoomName.isEmpty()) {
++        m_roomGameStates[finalRoomName.toLower()] = GAME_STATE_INROOM;
++      }
++    }
++
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 🏠 目标房间: %1 (当前: %2)")
++            .arg(finalRoomName, roomName.isEmpty() ? "空" : roomName),
++        1);
++    DebugHelper::recordTreeLog(
++        logFile, "└─ 🚀 通知 RoomManager 发起进房连接 (joinGameRoom)", 0, true);
++
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(), "joinGameRoom", Qt::QueuedConnection,
++        Q_ARG(QString, finalRoomName), Q_ARG(quint16, botPort));
++  } else if (msgCode == MSG_CHECK_MAP_CRC) {
++    quint32 serverCrc = static_cast<quint32>(msgData & 0xFFFFFFFF);
++    QString crcHex =
++        QString("0x%1").arg(QString::number(serverCrc, 16).toUpper());
++    RoomManager::JoinSource currentSource =
++        RoomManager::instance().joinSource();
++
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("┌─ 📥 [TCP] 收到服务端地图校验值广播 (MSG_CHECK_MAP_CRC): %1")
++            .arg(crcHex),
++        0);
++
++    if (currentSource == RoomManager::JoinSource::War3Client ||
++        currentSource == RoomManager::JoinSource::Unknown) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          "└─ ⏭ 当前来源为 War3Client 或未知来源，跳过 Launcher 地图校验", 0,
++          true);
++      return;
++    }
++
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString(
++            "└─ ✅ 当前来源 [%1] 需要校验，通知 RoomManager 执行 verifyMapCrc")
++            .arg(static_cast<int>(currentSource)),
++        0, true);
++
++    QMetaObject::invokeMethod(&RoomManager::instance(), "verifyMapCrc",
++                              Qt::QueuedConnection, Q_ARG(quint32, serverCrc));
++  } else if (msgCode == MSG_HOST_JOINED_GAME) {
++    recordCommandTiming(CommandTimingEvent::HostJoinedNoticeReceived,
++                        "客户端收到房主进房通知");
++    const qint64 hostJoinedAtMs =
++        m_commandTimingMs.value(CommandTimingEvent::HostJoinedNoticeReceived);
++    bool isMigration = (msgData == 1);
++    IpcMessageType type =
++        isMigration ? MSG_TYPE_ROOM_HOT_REFRESH : MSG_TYPE_HOST_JOINED_GAME;
++    QString actionLabel =
++        isMigration ? "房主交接完成 (热更新模式)" : "房主已进入游戏 (常规模式)";
++
++    DebugHelper::recordTreeLog(
++        logFile, QString("┌─ 📥 [TCP] 收到房主进房通知: %1").arg(actionLabel),
++        0);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 🕒 [房间命令时序] 客户端收到房主进房通知UTC=%1 | "
++                "epoch_ms=%2 | 距建房确认=%3 ms")
++            .arg(QDateTime::fromMSecsSinceEpoch(hostJoinedAtMs, Qt::UTC)
++                     .toString(Qt::ISODateWithMs))
++            .arg(hostJoinedAtMs)
++            .arg(m_commandTimingMs.value(
++                     CommandTimingEvent::HostCreatedAckReceived) > 0
++                     ? hostJoinedAtMs -
++                           m_commandTimingMs.value(
++                               CommandTimingEvent::HostCreatedAckReceived)
++                     : -1),
++        1);
++    DebugHelper::recordTreeLog(
++        logFile, QString("├─ ⏰ 关联时间戳/状态: %1").arg(msgData), 1);
++
++    emit RoomManager::instance().roomCreatedSuccessfully(isMigration);
++
++    bool success = sendIpcBufferMessage(type, &msgData, sizeof(uint64_t));
++
++    if (success) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("└─ ✅ [IPC Buffer] %1 事件已同步至 DLL 队列")
++              .arg(isMigration ? "房主交接" : "房主进入"),
++          0, true);
++    } else {
++      DebugHelper::recordTreeLog(
++          logFile,
++          "└─ ❌ [IPC Buffer] 房主进房消息转发失败 (缓冲区积压或内存未就绪)", 0,
++          true);
++    }
++  } else if (msgCode == MSG_HOST_UNHOST_GAME) {
++    m_expectedHostRoomName.clear();
++    m_validatedHostRoomName.clear();
++    m_pendingServerEnterRoomName.clear();
++    ++m_hostCreateValidationToken;
++    m_hostCreateValidation = HostCreateValidation::None;
++    DebugHelper::recordTreeLog(
++        logFile, "┌─ 📥 [TCP] 收到取消房间确认 (MSG_HOST_UNHOST_GAME)", 0);
++    bool success = sendIpcBufferMessage(MSG_TYPE_HOST_UNHOST_GAME, nullptr, 0);
++
++    if (success) {
++      DebugHelper::recordTreeLog(
++          logFile, "└─ ✅ [IPC Buffer] 取消房间事件已成功派发至 DLL 队列", 0,
++          true);
++    } else {
++      DebugHelper::recordTreeLog(
++          logFile, "└─ ❌ [IPC Buffer] 转发取消房间消息失败 (共享内存未就绪)",
++          0, true);
++    }
++
++    // 清理当前房间的状态映射
++    QString targetRoom = tagRoomName.isEmpty()
++                             ? RoomManager::instance().roomName()
++                             : tagRoomName;
++    clearGameState(targetRoom);
++
++    emit unhostResponseReceived();
++  } else if (msgCode == MSG_HOST_LEAVE_GAME) {
++    quint8 newHostPid = static_cast<quint8>(msgData & 0xFF);
++    DebugHelper::recordTreeLog(
++        logFile, "┌─ 📥 [TCP] 收到房主离开通知 (MSG_HOST_LEAVE_GAME)", 0);
++    DebugHelper::recordTreeLog(logFile,
++                               QString("├─ 📄 原始数值: %1").arg(msgData), 1);
++    DebugHelper::recordTreeLog(
++        logFile, QString("└─ 👑 继承新房主 PID: %1").arg(newHostPid), 0, true);
++
++    // 重置房间的房主信息
++    RoomManager::instance().updateHostByPid(newHostPid);
++
++    // 仅清理当前房间的状态记录
++    QString curRoom = tagRoomName.isEmpty() ? RoomManager::instance().roomName()
++                                            : tagRoomName;
++    clearGameState(curRoom);
++  } else if (msgCode == MSG_PLAYER_LEAVE_GAME) {
++    quint64 leaveTimestamp = msgData >> 8;
++    quint8 reasonCode = static_cast<quint8>(msgData & 0xFF);
++    DisconnectFlag disconnectFlag = static_cast<DisconnectFlag>(reasonCode);
++
++    QString timeStr = QDateTime::fromMSecsSinceEpoch(leaveTimestamp)
++                          .toString("yyyy-MM-dd hh:mm:ss.zzz");
++    QString reasonStr = "未知原因";
++    if (disconnectFlag == Flag_UserKicked) {
++      reasonStr = "被房主踢出房间 (Flag_UserKicked)";
++    } else if (disconnectFlag == Flag_UserLeft) {
++      reasonStr = "正常主动离开房间 (Flag_UserLeft)";
++    } else if (disconnectFlag == Flag_GhostSession) {
++      reasonStr = "幽灵残留会话清理 (Flag_GhostSession)";
++    }
++
++    DebugHelper::recordTreeLog(
++        logFile, "┌─ 📥 [TCP] 收到玩家/房主离开通知 (MSG_PLAYER_LEAVE_GAME)",
++        0);
++    DebugHelper::recordTreeLog(
++        logFile, QString("├─ 📄 原始打包数值: %1").arg(msgData), 1);
++    DebugHelper::recordTreeLog(logFile,
++                               QString("├─ ⏰ 离开绝对时间: %1 (原始戳: %2)")
++                                   .arg(timeStr)
++                                   .arg(leaveTimestamp),
++                               1);
++    DebugHelper::recordTreeLog(logFile,
++                               QString("└─ 🎯 判定断开原因: [%1] (代码: %2)")
++                                   .arg(reasonStr)
++                                   .arg(reasonCode),
++                               0, true);
++
++    // 仅清理指定房间状态
++    QString curRoom = tagRoomName.isEmpty() ? RoomManager::instance().roomName()
++                                            : tagRoomName;
++    clearGameState(curRoom);
++  } else if (msgCode == MSG_ROOM_HOST_CHANGE) {
++    quint8 newHostPid = static_cast<quint8>(msgData & 0xFF);
++    bool amIHeir = (newHostPid == RoomManager::instance().myPid());
++    RoomManager::instance().setIsOnHost(
++        amIHeir, "NetworkManager Room Host Change From Dll");
++
++    QString newHostName =
++        amIHeir ? GlobalConfig::instance().userName()
++                : RoomManager::instance().getPlayerName(newHostPid);
++
++    DebugHelper::recordTreeLog(
++        logFile, "┌─ 📣 [TCP] 收到房主变更广播 (MSG_ROOM_HOST_CHANGE)", 0);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 🎯 继承 PID: %1 | 身份判别: %2")
++            .arg(newHostPid)
++            .arg(amIHeir ? "👑 成为新房主" : "👤 普通成员"),
++        1);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 👤 解析房主名称: %1")
++            .arg(newHostName.isEmpty() ? "空" : newHostName),
++        1);
++
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(),
++        []() { emit RoomManager::instance().slotUpdated(); },
++        Qt::QueuedConnection);
++    if (newHostName.isEmpty()) {
++      DebugHelper::recordTreeLog(
++          logFile, "└─ ❌ 获取新房主名称失败，中止变更派发", 0, true);
++      return;
++    }
++
++    DebugHelper::recordTreeLog(
++        logFile, "└─ ✅ 房主状态变更完毕，派发 roomHostChanged 信号", 0, true);
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(),
++        [amIHeir, newHostName]() {
++          emit RoomManager::instance().roomHostChanged(amIHeir, newHostName);
++        },
++        Qt::QueuedConnection);
++  } else if (msgCode == MSG_ROOM_SETTINGS_CHANGED) {
++    QString serverRoomName;
++    const QString roomTagPrefix = "ROOM:";
++    if (tagInfo.startsWith(roomTagPrefix)) {
++      const QByteArray encodedRoomName =
++          tagInfo.mid(roomTagPrefix.size()).toLatin1();
++      const QByteArray decodedRoomName = QByteArray::fromBase64(
++          encodedRoomName, QByteArray::Base64UrlEncoding);
++      if (!decodedRoomName.isEmpty()) {
++        serverRoomName = QString::fromUtf8(decodedRoomName).trimmed();
++      }
++    } else if (!tagRoomName.isEmpty()) {
++      serverRoomName = tagRoomName;
++    }
++
++    const bool hasPassword = (msgData != 0);
++    DebugHelper::recordTreeLog(
++        logFile, "┌─ ♻ [TCP] 收到房间设置热更新 (MSG_ROOM_SETTINGS_CHANGED)",
++        0);
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ 🏠 新房名: [%1]")
++            .arg(serverRoomName.isEmpty() ? "空" : serverRoomName),
++        1);
++    DebugHelper::recordTreeLog(
++        logFile, QString("└─ 🔐 是否有密码: %1").arg(hasPassword ? "是" : "否"),
++        0, true);
++
++    if (serverRoomName.isEmpty()) {
++      return;
++    }
++
++    const QString oldRoomName = RoomManager::instance().roomName();
++    if (!oldRoomName.isEmpty() &&
++        oldRoomName.compare(serverRoomName, Qt::CaseInsensitive) != 0) {
++      clearGameState(oldRoomName);
++    }
++    setGameState(serverRoomName, GAME_STATE_INROOM);
++    setExpectedHostRoomName(serverRoomName);
++
++    QString bracketToken;
++    QString customName = serverRoomName;
++    if (serverRoomName.startsWith(QLatin1Char('['))) {
++      const int closeIdx = serverRoomName.indexOf(QLatin1Char(']'));
++      if (closeIdx > 1) {
++        bracketToken = serverRoomName.mid(1, closeIdx - 1).trimmed();
++        customName = serverRoomName.mid(closeIdx + 1).trimmed();
++      }
++    }
++
++    // bracketToken 形如 AP83 / APTB83 / SOLO83，需拆成 selectedMode +
++    // selectedMap
++    if (!bracketToken.isEmpty()) {
++      static QRegularExpression modeRegex(
++          QStringLiteral("^([a-zA-Z]+)(\\d*)([a-zA-Z]*)$"),
++          QRegularExpression::CaseInsensitiveOption);
++      const QRegularExpressionMatch modeMatch = modeRegex.match(bracketToken);
++      if (modeMatch.hasMatch()) {
++        const QString prefixMode = modeMatch.captured(1).toUpper();
++        const QString mapAlias = modeMatch.captured(2);
++        const QString suffixMode = modeMatch.captured(3).toUpper();
++        RoomManager::instance().setSelectedMode(
++            prefixMode + suffixMode, "NetworkManager Room Settings Changed");
++        if (mapAlias == QLatin1String("83")) {
++          RoomManager::instance().setSelectedMap(
++              QStringLiteral("DotA v6.83d.w3x"),
++              "NetworkManager Room Settings Changed");
++        } else if (prefixMode == QLatin1String("TEST")) {
++          RoomManager::instance().setSelectedMap(
++              QStringLiteral("W3Test.w3x"),
++              "NetworkManager Room Settings Changed");
++        }
++      }
++    }
++    if (!customName.isEmpty()) {
++      RoomManager::instance().setSendName(
++          customName, "NetworkManager Room Settings Changed");
++    }
++    if (!hasPassword) {
++      RoomManager::instance().setSendPassword(
++          QString(), "NetworkManager Room Settings Changed");
++    }
++    RoomManager::instance().setRoomName(serverRoomName,
++                                        "NetworkManager Room Settings Changed");
++    RoomManager::instance().syncConfirmedRoomSettings(serverRoomName,
++                                                      hasPassword);
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(),
++        [serverRoomName, hasPassword]() {
++          emit RoomManager::instance().roomSettingsUpdated(serverRoomName,
++                                                           hasPassword);
++        },
++        Qt::QueuedConnection);
++  } else if (msgCode == MSG_PLAYER_REPLACE_OK) {
++    if (!RoomManager::instance().isLaunching())
++      return;
++    DebugHelper::recordTreeLog(logFile,
++                               "📣 [TCP] 收到虚拟槽位替换确认 "
++                               "(MSG_PLAYER_REPLACE_OK)，更新启动进度为 255%",
++                               0, true);
++    sendLaunchProgress(255, LSC_PLAYER_AUTO_READY_AND_REPLACE_SLOT_WAS_SUCCESS,
++                       false);
++    RoomManager::instance().confirmGameConnection();
++  } else if (msgCode == MSG_SYNC_PROTECTION_TIME) {
++    uint8_t remaining = static_cast<uint8_t>(msgData & 0xFF);
++
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData)
++      return;
++
++    sharedData->protectionCountdown = remaining;
++    DebugHelper::recordTreeLog(
++        "launch_process_tick",
++        QString("⏱ [SHM同步] 更新启动保护倒计时: %1s").arg(remaining), 0, true);
++  } else if (msgCode == MSG_GAME_STATE_CHANGE) {
++    GameState newState = static_cast<GameState>(msgData & 0xFF);
++
++    // 1. 提取包头/tag 中携带的权威房间与房主标识
++    QString syncRoomName = tagRoomName;
++    QString syncHostName = tagHostName;
++
++    // 如果服务端未附带房间名，回退使用本地当前房间名
++    if (syncRoomName.isEmpty()) {
++      syncRoomName = RoomManager::instance().roomName();
++      if (syncRoomName.isEmpty()) {
++        syncRoomName = RoomManager::instance().lastRoomName();
++      }
++    }
++
++    // 2. 线程安全写入本地房间状态哈希表
++    {
++      QMutexLocker locker(&m_stateMutex);
++      if (!syncRoomName.isEmpty()) {
++        m_roomGameStates[syncRoomName.toLower()] = newState;
++        if (!syncHostName.isEmpty()) {
++          m_roomHostMap[syncRoomName.toLower()] = syncHostName;
++        }
++      }
++    }
++
++    QString stateName;
++    switch (newState) {
++    case GAME_STATE_IDLE:
++      stateName = "IDLE (空闲大厅)";
++      break;
++    case GAME_STATE_INROOM:
++      stateName = "INROOM (房间等待)";
++      break;
++    case GAME_STATE_STARTING:
++      stateName = "STARTING (启动拉起)";
++      break;
++    case GAME_STATE_LOADING:
++      stateName = "LOADING (地图加载)";
++      break;
++    case GAME_STATE_STARTED:
++      stateName = "STARTED (对局进行中)";
++      break;
++    case GAME_STATE_FINISHED:
++      stateName = "FINISHED (对局结算)";
++      break;
++    default:
++      stateName = QString("UNKNOWN (%1)").arg(static_cast<int>(newState));
++      break;
++    }
++
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("┌─ 📣 [TCP] 收到房间 [%1] 状态变更 -> %2 (房主: %3)")
++            .arg(syncRoomName.isEmpty() ? "未知房间" : syncRoomName, stateName,
++                 syncHostName.isEmpty() ? "未知" : syncHostName),
++        0);
++
++    // 3.
++    // 无论是否为本地房间，均派发携带房间与房主信息的全量信号供外界/QML独立监听
++    emit gameStateChanged(newState, syncRoomName, syncHostName);
++
++    // 4. 【多机器人隔离核心】：判断当前状态包是否属于我所在的房间
++    // 优先按 roomId 精确匹配；仅在 roomId 为 0（建房确认前等过渡窗口）时回退房名匹配
++    const quint32 myRoomId = RoomManager::instance().currentRoomId();
++    QString myCurrentRoom = RoomManager::instance().roomName();
++    if (myCurrentRoom.isEmpty() && RoomManager::instance().isCreating()) {
++      myCurrentRoom = RoomManager::instance().lastRoomName();
++    }
++
++    bool isTargetingMyRoom = false;
++    if (packetRoomId != 0 && myRoomId != 0) {
++      isTargetingMyRoom = (packetRoomId == myRoomId);
++    } else if (myRoomId == 0 &&
++               RoomManager::instance().phase() == RoomManager::RoomPhase::Lobby &&
++               RoomManager::instance().isLeftRoomGuardActive()) {
++      // 已离房（离房守卫生效）且本地 roomId 为 0：不做房名回退匹配，
++      // 否则 war3 仍停留的原房间的迟到状态包会按房名把 Launcher 拉回房间
++      isTargetingMyRoom = false;
++    } else {
++      isTargetingMyRoom =
++          !myCurrentRoom.isEmpty() &&
++          (syncRoomName.compare(myCurrentRoom, Qt::CaseInsensitive) == 0);
++    }
++
++    // 如果变动的不是我所在的房间，直接结束，严禁干扰本地 RoomManager 的 UI
++    // 及进程状态！
++    if (!isTargetingMyRoom) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("└─ ℹ [多房间隔离] 状态变更属于房间 [%1]，当前本地房间为 "
++                  "[%2]，跳过本端流程干预")
++              .arg(syncRoomName,
++                   myCurrentRoom.isEmpty() ? "大厅" : myCurrentRoom),
++          0, true);
++      return;
++    }
++
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("├─ ✅ [房间匹配] 命中本地房间，依据=%1 (包 roomId=0x%2，本地 roomId=0x%3)")
++            .arg((packetRoomId != 0 && myRoomId != 0) ? QStringLiteral("roomId") : QStringLiteral("房名"))
++            .arg(QString::number(packetRoomId, 16).toUpper())
++            .arg(QString::number(myRoomId, 16).toUpper()),
++        1, true);
++
++    // 5. 命中本地房间，驱动 RoomManager 进行状态流转
++    switch (newState) {
++    case GAME_STATE_INROOM:
++      if (!RoomManager::instance().isInRoom()) {
++        DebugHelper::recordTreeLog(
++            logFile,
++            "└─ 🛰 [状态自动修正] 检测到魔兽已物理进房，同步开启 Launcher 房间 "
++            "UI",
++            0, true);
++      } else {
++        DebugHelper::recordTreeLog(
++            logFile, "└─ ✅ 本地已在房间内，状态保持同步", 0, true);
++      }
++      RoomManager::instance().transition(
++          RoomManager::RoomPhase::InRoom,
++          QStringLiteral("NetworkManager Revert To InRoom (GAME_STATE_INROOM)"),
++          RoomManager::LaunchRevertPolicy::KeepReplaceProtection);
++      break;
++
++    case GAME_STATE_STARTING:
++      DebugHelper::recordTreeLog(
++          logFile, "└─ 🎬 游戏进程状态: 正在唤醒拉起游戏客户端...", 0, true);
++      RoomManager::instance().transition(
++          RoomManager::RoomPhase::Launching,
++          QStringLiteral("NetworkManager::GAME_STATE_STARTING"));
++      RoomManager::instance().setIsEditingSettings(
++          false, "NetworkManager Change Game State Starting");
++      break;
++
++    case GAME_STATE_LOADING:
++      DebugHelper::recordTreeLog(
++          logFile, "└─ 🎮 游戏进程状态: 正在读取地图数据...", 0, true);
++      RoomManager::instance().transition(
++          RoomManager::RoomPhase::Launching,
++          QStringLiteral("NetworkManager::GAME_STATE_LOADING"));
++      RoomManager::instance().setIsEditingSettings(
++          false, "NetworkManager Change Game State Loading");
++      break;
++
++    case GAME_STATE_STARTED:
++      if (!RoomManager::instance().isInRoom()) {
++        DebugHelper::recordTreeLog(
++            logFile, "[状态同步] 房间已清理，忽略迟到的开局通知", 0, true);
++        break;
++      }
++      DebugHelper::recordTreeLog(
++          logFile, "└─ ⚔ 游戏进程状态: 战斗正式打响，切换至对局状态", 0, true);
++      RoomManager::instance().confirmGameConnection();
++      RoomManager::instance().finishLaunch(
++          "NetworkManager Game Started Launch Finished");
++      RoomManager::instance().transition(
++          RoomManager::RoomPhase::InGame,
++          QStringLiteral("NetworkManager::GAME_STATE_STARTED"));
++      RoomManager::instance().setIsEditingSettings(
++          false, "NetworkManager Change Game State Started");
++      RoomManager::instance().setIsChatPopupVisible(
++          false, "NetworkManager Change Game State Started");
++      RoomManager::instance().setIsScorePopupVisible(
++          false, "NetworkManager Change Game State Started");
++      break;
++
++    case GAME_STATE_FINISHED:
++    case GAME_STATE_IDLE:
++      if (RoomManager::instance().isInRoom() ||
++          RoomManager::instance().isInGame()) {
++        DebugHelper::recordTreeLog(
++            logFile, "└─ 🏠 状态回归: 对局结束或处于空闲，执行本地房间数据清理",
++            0, true);
++        RoomManager::instance().cleanup();
++        clearGameState(syncRoomName);
++      } else {
++        DebugHelper::recordTreeLog(
++            logFile, "└─ 🏠 状态回归: 当前已处于空闲大厅", 0, true);
++      }
++      break;
++
++    default:
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("└─ ⚠ 捕获未定义的未知游戏状态码: %1，保持当前状态不变")
++              .arg(static_cast<int>(newState)),
++          0, true);
++      break;
++    }
++  } else if (msgCode == MSG_REJECT_REJOIN) {
++    quint32 remainingMs = static_cast<quint32>(msgData & 0xFFFFFFFF);
++    DebugHelper::recordTreeLog(logFile,
++                               QString("📣 [TCP] 收到拒绝重入房间消息 "
++                                       "(MSG_REJECT_REJOIN) | 冷却剩余: %1 ms")
++                                   .arg(remainingMs),
++                               0, true);
++    emit RoomManager::instance().rejoinRejected(remainingMs);
++  } else if (msgCode == MSG_STOP_PROTECTION) {
++    DebugHelper::recordTreeLog(
++        logFile, "🛡 [服务端指令] 120s 启动保护期已过，已解除本地 DLL 拦截状态",
++        0, true);
++    RoomManager::instance().setLaunchProtecting(
++        false, QStringLiteral("MSG_STOP_PROTECTION"));
++    m_lockedPlayerList.clear();
++    RoomManager::instance().expireLaunchProtection();
++  }
++}
++
++void NetworkManager::handleCustomUIMessageResponse(
++    const SCCustomUIMessagePacket *packet) {
++  QString id =
++      QString::fromUtf8(packet->id, strnlen(packet->id, sizeof(packet->id)))
++          .trimmed();
++  QString text = QString::fromUtf8(packet->text,
++                                   strnlen(packet->text, sizeof(packet->text)))
++                     .trimmed();
++
++  quint32 color = packet->color;
++  quint32 duration = packet->duration;
++  quint8 effects = packet->effects;
++  int fontSize = packet->fontSize;
++
++  QString logFile = "custom_ui_message";
++
++  DebugHelper::recordTreeLog(logFile, "📥 [TCP] 收到自定义 UI 消息", 0, false);
++  DebugHelper::recordTreeLog(logFile, QString("标识 ID  : %1").arg(id), 1,
++                             false);
++  DebugHelper::recordTreeLog(logFile, QString("消息内容 : %1").arg(text), 1,
++                             false);
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("颜色数值 : 0x%1")
++          .arg(QString::number(color, 16).toUpper().rightJustified(8, '0')),
++      1, false);
++  DebugHelper::recordTreeLog(logFile, QString("显示时长 : %1 ms").arg(duration),
++                             1, false);
++  DebugHelper::recordTreeLog(logFile, QString("特效掩码 : %1").arg(effects), 1,
++                             false);
++  DebugHelper::recordTreeLog(logFile, QString("字体大小 : %1 pt").arg(fontSize),
++                             1, false);
++
++  DebugHelper::recordTreeLog(
++      logFile,
++      "IPC 动作 : 已投递到共享内存缓冲区 (MSG_TYPE_SHOW_CUSTOM_UI_MSG)", 1,
++      true);
++
++  sendIpcBufferMessage(MSG_TYPE_SHOW_CUSTOM_UI_MSG, packet,
++                       sizeof(SCCustomUIMessagePacket));
++
++  m_lastCustomUIMessageTime =
++      QDateTime::currentMSecsSinceEpoch() + packet->duration + 3000;
++}
+diff --git a/managers/NetworkManager_Responses_Room.cpp b/managers/NetworkManager_Responses_Room.cpp
+new file mode 100644
+index 0000000..0cb7442
+--- /dev/null
++++ b/managers/NetworkManager_Responses_Room.cpp
+@@ -0,0 +1,449 @@
++// 由 NetworkManager_Responses.cpp 按职责切分。函数体保持原样。
++#include "../managers/NetworkManager.h"
++#include "../PerformanceProbe.h"
++#include "../helpers/DebugHelper.h"
++#include "../helpers/FileHelper.h"
++#include "../helpers/KeyboardHelper.h"
++#include "../helpers/ProcessHelper.h"
++#include "../managers/ChatManager.h"
++#include "../managers/ClientManager.h"
++#include "../managers/GameManager.h"
++#include "../managers/IpcManager.h"
++#include "../managers/ReplayManager.h"
++#include "../managers/SettingsManager.h"
++#include "../shared/Timeouts.h"
++#include "../managers/ThreadManager.h"
++#include "../managers/TranslateManager.h"
++#include "../shared/SharedMemory.h"
++#include "../shared/DotaActiveItemAbbrev.h"
++#include "../shared/DotaHeroAbbrev.h"
++#include "../shared/DotaTavernAbbrev.h"
++#include "../monitors/DataMonitor.h"
++#include "../helpers/DotaHeroHelper.h"
++#include <QCoreApplication>
++#include <functional>
++#include <QCryptographicHash>
++#include <QDataStream>
++#include <QDateTime>
++#include <QDir>
++#include <QFileInfo>
++#include <QImage>
++#include <QUrl>
++#include <QElapsedTimer>
++#include <QHostInfo>
++#include <QNetworkDatagram>
++#include <QNetworkInterface>
++#include <QNetworkProxy>
++#include <QPointer>
++#include <QRandomGenerator>
++#include <QRegularExpression>
++#include <QSettings>
++#include <QStandardPaths>
++#include <QThread>
++#include <QtConcurrentRun>
++#include <QtEndian>
++#include <cstddef>
++#include <limits>
++#include <vector>
++
++void NetworkManager::handleCheckMapCRCResponse(
++    const SCCheckMapCRCPacket *packet) {
++  const QString logFile = "map_crc";
++  QString crcHex = QString::fromUtf8(packet->crcHex, int(qstrnlen(packet->crcHex, sizeof(packet->crcHex)))).trimmed();
++  bool exists = (packet->exists == 1);
++
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("┌─ 📥 [CRC 响应] 收到地图 CRC 校验回执 | CRC: %1").arg(crcHex),
++      0);
++
++  if (exists) {
++    DebugHelper::recordTreeLog(
++        logFile, "└─ ✅ 服务端已缓存该地图校验文件，跳过上传流程", 0, true);
++  } else {
++    DebugHelper::recordTreeLog(
++        logFile,
++        "└─ 📤 服务端缺失该文件，立即启动脚本上传 (uploadDebugScripts)", 0,
++        true);
++    uploadDebugScripts(crcHex);
++  }
++}
++
++void NetworkManager::handlePreJoinRoomResponse(
++    const SCPreJoinRoomPacket *packet, quint16 payloadLen) {
++  if (!packet)
++    return;
++
++  const QString logFile = "pre_join_room";
++  quint32 serverCrc = packet->mapCRC;
++  const quint32 packetRoomId = packet->roomId;
++  QString crcHex =
++      QString("0x%1").arg(QString::number(serverCrc, 16).toUpper());
++
++  if (packet->status == 1) {
++    if (packetRoomId != 0) {
++      RoomManager::instance().setCurrentRoomId(packetRoomId,
++                                               QStringLiteral("PreJoinSuccess"));
++    }
++    // 1. 成功分支树状记录
++    DebugHelper::recordTreeLog(
++        logFile, "┌─ 📥 [身份申报成功] 收到 PreJoin ACK 确认回执", 0);
++    DebugHelper::recordTreeLog(
++        logFile, QString("├─ 🔑 房间下发地图校验码: %1").arg(crcHex), 1);
++    DebugHelper::recordTreeLog(
++        logFile,
++        "└─ 🚀 准入确认通过，通知 RoomManager 发起 TCP 建连 (requestJoin)", 0,
++        true);
++
++    // 同步通知地图验证专有日志
++    DebugHelper::recordTreeLog(
++        "map_verify",
++        QString("📥 PreJoin 申报通过 | 房间下发 CRC: %1 | 发起 TCP 连接")
++            .arg(crcHex),
++        0, true);
++
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(), "setServerMapCrc", Qt::QueuedConnection,
++        Q_ARG(quint32, serverCrc),
++        Q_ARG(QString,
++              QStringLiteral("Handle Pre Join Room Response Success")));
++
++    QMetaObject::invokeMethod(&RoomManager::instance(), "requestJoin",
++                              Qt::QueuedConnection);
++  } else {
++    // 2. 失败分支树状记录
++    ErrorCode code = static_cast<ErrorCode>(packet->errorCode);
++    QString errorMsg = getErrorMessage(code);
++
++    DebugHelper::recordTreeLog(logFile,
++                               "┌─ ❌ [身份申报被拒] 收到 PreJoin 拒绝响应", 0);
++    DebugHelper::recordTreeLog(
++        logFile, QString("├─ 🏷 错误代码: %1").arg(static_cast<int>(code)), 1);
++    DebugHelper::recordTreeLog(
++        logFile, QString("└─ 🛑 拒绝原因: %1").arg(errorMsg), 0, true);
++
++    // 同步记录至地图验证专有日志
++    DebugHelper::recordTreeLog(
++        "map_verify",
++        QString("❌ PreJoin 申报被拒 | 错误码: %1 | 原因: %2")
++            .arg(static_cast<int>(code))
++            .arg(errorMsg),
++        0, true);
++
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(), "setServerMapCrc", Qt::QueuedConnection,
++        Q_ARG(quint32, serverCrc),
++        Q_ARG(QString, QStringLiteral("Handle Pre Join Room Response Fail")));
++
++    const QString failMsg = tr("无法加入房间: ") + errorMsg;
++    QMetaObject::invokeMethod(
++        &RoomManager::instance(),
++        [failMsg]() { emit RoomManager::instance().showMessage(failMsg, 3); },
++        Qt::QueuedConnection);
++    RoomManager::instance().cleanup();
++  }
++}
++
++void NetworkManager::handleStartWar3Response(const char *payload,
++                                             quint16 length) {
++  if (length < sizeof(SCStartWar3Packet))
++    return;
++
++  const QString logFile = "start_war3";
++  const SCStartWar3Packet *packet =
++      reinterpret_cast<const SCStartWar3Packet *>(payload);
++
++  // 1. 解析白名单
++  QStringList playerList;
++  if (length > sizeof(SCStartWar3Packet)) {
++    QByteArray jsonBytes(payload + sizeof(SCStartWar3Packet),
++                         length - sizeof(SCStartWar3Packet));
++    QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
++    if (doc.isArray()) {
++      QJsonArray jsonArray = doc.array();
++      for (const QJsonValue &v : qAsConst(jsonArray)) {
++        playerList << v.toString();
++      }
++    }
++  }
++
++  // 2. 状态判定
++  quint8 status = packet->status;
++  bool success = (status == 1 || status == 2);
++  ErrorCode code = static_cast<ErrorCode>(packet->errorCode);
++  QString errorMsg = getErrorMessage(code);
++
++  // 3. 增强版树状日志记录
++  DebugHelper::recordTreeLog(
++      logFile, "┌─ 📥 收到 War3 启动准入回执 (SCStartWar3Packet)", 0);
++
++  if (success) {
++    QString modeStr = (status == 1) ? "物理启动" : "状态同步";
++    DebugHelper::recordTreeLog(
++        logFile, QString("├─ 🏁 准入状态: ✅ 准入通过 [%1]").arg(modeStr), 1);
++
++    if (!playerList.isEmpty()) {
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("├─ ️ 锁定白名单成员 (共 %1 人):").arg(playerList.size()), 1);
++      for (int i = 0; i < playerList.size(); ++i) {
++        QString branch = (i == playerList.size() - 1) ? "│  └─ " : "│  ├─ ";
++        DebugHelper::recordTreeLog(
++            logFile, QString("%1👤 %2").arg(branch, playerList[i]), 2);
++      }
++    } else {
++      DebugHelper::recordTreeLog(logFile, "├─ 🛡 锁定白名单: (空)", 1);
++    }
++  } else {
++    DebugHelper::recordTreeLog(logFile, "├─ 🛑 准入状态: ❌ 准入拒绝", 1);
++    DebugHelper::recordTreeLog(logFile,
++                               QString("└─ 📝 拒绝原因: [%1] %2")
++                                   .arg(static_cast<int>(code))
++                                   .arg(errorMsg),
++                               0, true);
++  }
++
++  // 4. 调用 RoomManager 业务逻辑
++  QMetaObject::invokeMethod(&RoomManager::instance(), "startWar3",
++                            Qt::QueuedConnection, Q_ARG(bool, success),
++                            Q_ARG(QString, errorMsg),
++                            Q_ARG(QStringList, playerList));
++
++  // 5. 状态清理与初始化
++  resetLaunchingState();
++
++  // 6. 通知 DLL 处理
++  if (success) {
++    m_lockedPlayerList = playerList;
++    int initialProgress = (status == 2) ? 255 : 5;
++    sendLaunchProgress(initialProgress, LSC_IDLE, false);
++    IpcManager::instance().lockLaunchPlayerList(playerList);
++
++    PlayerListPayload payload;
++    memset(&payload, 0, sizeof(payload));
++    payload.count = qMin(playerList.size(), 12);
++
++    for (int i = 0; i < payload.count; ++i) {
++      strncpy_s(payload.names[i], 32, playerList[i].toUtf8().constData(),
++                _TRUNCATE);
++    }
++
++    DebugHelper::recordTreeLog(
++        logFile,
++        "├─ 🔄 正在向 DLL 注入准入名单 (MSG_TYPE_START_WAR3_RECIVED)...", 1);
++
++    if (sendIpcBufferMessage(MSG_TYPE_START_WAR3_RECIVED, &payload,
++                             sizeof(payload))) {
++      DebugHelper::recordTreeLog(
++          logFile, "└─ ✅ IPC 准入名单已成功送达 DLL 并激活启动保护", 0, true);
++    } else {
++      DebugHelper::recordTreeLog(
++          logFile, "└─ ❌ IPC 提交失败 (共享内存积压或未就绪)", 0, true);
++    }
++  }
++}
++
++void NetworkManager::handleDesignatedActionReceived(
++    const SCDesignatedActionPacket *packet) {
++  // 1. 数据解析
++  QString userName =
++      QString::fromUtf8(packet->userName, strnlen(packet->userName, 32))
++          .trimmed();
++  QString data =
++      QString::fromUtf8(packet->data, strnlen(packet->data, 64)).trimmed();
++
++  quint8 actionId = packet->actionId;
++  quint32 interval = packet->interval;
++  quint32 pid = packet->pid;
++
++  // 2. 日志文件准备
++  QString logFile = "action_report";
++  QString actionName =
++      (actionId == 0x60)
++          ? "💬 聊天动作 (0x60)"
++          : (actionId == 0x6B ? "⚙ 同步动作 (0x6B)" : "❓ 未知动作");
++
++  // 3. 记录树状日志
++  DebugHelper::recordTreeLog(
++      logFile, QString("📡 收到服务器动作回执 | 动作: %1").arg(actionName), 0,
++      false);
++  DebugHelper::recordTreeLog(
++      logFile, QString("├─ 👤 来源玩家: %1 (PID: %2)").arg(userName).arg(pid),
++      1, false);
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("├─ 📝 指令内容: [%1]").arg(data.isEmpty() ? "无文本载荷" : data),
++      1, false);
++
++  if (actionId == 0x60) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        "└─ ⏱ 状态: 阶段 1 (因) 已触发，正在等待全员确认及地图脚本响应...", 1,
++        true);
++  } else if (actionId == 0x6B) {
++    if (interval > 0) {
++      // 这里体现了从 0x60 到 0x6B 的真实全链路耗时
++      QString timingStatus =
++          (interval > 1500) ? "⚠ [响应较慢 - 10人局风险]" : "✅ [响应迅速]";
++      DebugHelper::recordTreeLog(
++          logFile,
++          QString("├─ ⏱ 物理间隔: %1 ms %2").arg(interval).arg(timingStatus), 1,
++          false);
++      DebugHelper::recordTreeLog(
++          logFile, "└─ 🏁 结论: 触发链条闭环，地图命令已触发", 1, true);
++    } else {
++      DebugHelper::recordTreeLog(
++          logFile, "└─ ⏱ 状态: 收到系统/地图自动产生的同步包", 1, true);
++    }
++  } else {
++    DebugHelper::recordTreeLog(logFile, "└─ ⏱ 状态: 收到未知动作指令", 1, true);
++  }
++}
++
++void NetworkManager::handleMapCommandActionReceived(
++    const SCSendSyncMapCommandPacket *packet) {
++  const QString logFile = "action_report";
++
++  // 1. 数据解析
++  QString receivedMapCommand =
++      QString::fromUtf8(packet->receivedMapCommand,
++                        strnlen(packet->receivedMapCommand, 32))
++          .trimmed();
++
++  // 2. 展开树状记录
++  DebugHelper::recordTreeLog(
++      logFile,
++      "┌─ 🚀 [同步控制] 收到服务端下发的 0x6B 补发指令 (S_C_MAPCOMMAND_ACTION)",
++      0);
++  DebugHelper::recordTreeLog(
++      logFile, "├─ ℹ 触发条件: 服务端已确认房间内全员收到 0x60 数据包", 1);
++  DebugHelper::recordTreeLog(
++      logFile, QString("├─ 🎯 模式指令: [%1]").arg(receivedMapCommand), 1);
++  DebugHelper::recordTreeLog(
++      logFile, "├─ 📡 正在通过快速 IPC 通道派发至游戏 DLL 同步钩子...", 1);
++
++  // 3. 通过高速 IPC 通道通知 DLL 内部的同步钩子逻辑
++  QByteArray cmdData = receivedMapCommand.toUtf8();
++  bool ok = sendIpcBufferMessage(MSG_TYPE_MAPCOMMAND_ACTION_RECEIVED,
++                                 cmdData.constData(),
++                                 static_cast<quint32>(cmdData.size()));
++
++  // 4. 根据实际投递结果严谨闭环
++  if (ok) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("└─ ✅ 全员确认完成，指令已成功送达 DLL -> [%1]")
++            .arg(receivedMapCommand),
++        0, true);
++  } else {
++    DebugHelper::recordTreeLog(
++        logFile, "└─ ❌ 指令下发失败: IPC 缓冲区溢出或共享内存未初始化", 0,
++        true);
++  }
++}
++
++void NetworkManager::handleGamePingListResponse(const char *payload,
++                                                quint16 length) {
++  const QString logFile = "room_ping";
++
++  // 1. 基础长度检查
++  if (!payload || length == 0) {
++    DebugHelper::recordTreeLog(
++        logFile, "⚠ [TCP] 收到空的 Ping 列表数据包，已忽略", 0, true);
++    return;
++  }
++
++  // 2. 将原始二进制转为 QByteArray
++  QByteArray jsonData(payload, length);
++
++  // 3. 执行 JSON 解析
++  QJsonParseError parseError;
++  QJsonDocument doc = QJsonDocument::fromJson(jsonData, &parseError);
++
++  if (parseError.error != QJsonParseError::NoError) {
++    DebugHelper::recordTreeLog(logFile,
++                               "┌─ ❌ [TCP] 解析 Game Ping 列表 JSON 失败", 0);
++    DebugHelper::recordTreeLog(
++        logFile, QString("├─ 错误详情: %1").arg(parseError.errorString()), 1);
++    DebugHelper::recordTreeLog(logFile,
++                               QString("├─ 原始十六进制: %1")
++                                   .arg(QString(jsonData.toHex(' ').toUpper())),
++                               1);
++    DebugHelper::recordTreeLog(
++        logFile, QString("└─ 原始明文: %1").arg(QString::fromUtf8(jsonData)), 0,
++        true);
++    return;
++  }
++
++  // 4. 转换并向外发射信号
++  if (doc.isObject()) {
++    QVariantMap pingMap = doc.object().toVariantMap();
++    DebugHelper::recordTreeLog(logFile,
++                               QString("┌─ 📶 [TCP] 收到玩家 Game Ping 列表 "
++                                       "(S_C_GAME_PING_LIST | 包含 %1 项)")
++                                   .arg(pingMap.size()),
++                               0);
++    DebugHelper::recordTreeLog(
++        logFile, "└─ ✅ Game Ping 列表已成功解析并派发 gamePingsReceived 信号",
++        0, true);
++
++    emit gamePingsReceived(pingMap);
++  } else {
++    DebugHelper::recordTreeLog(
++        logFile, "❌ [TCP] Ping 列表格式异常: 期望根节点为 JSON Object", 0,
++        true);
++  }
++}
++
++void NetworkManager::handleReadyListResponse(const char *payload,
++                                             quint16 length) {
++  const QString logFile = "room_ready";
++
++  // 1. 基础长度检查
++  if (!payload || length == 0) {
++    DebugHelper::recordTreeLog(
++        logFile, "⚠ [TCP] 收到空的 Ready 状态列表包，已忽略", 0, true);
++    return;
++  }
++
++  // 2. 将原始二进制转为 QByteArray
++  QByteArray jsonData(payload, length);
++
++  // 3. 执行 JSON 解析
++  QJsonParseError parseError;
++  QJsonDocument doc = QJsonDocument::fromJson(jsonData, &parseError);
++
++  if (parseError.error != QJsonParseError::NoError) {
++    DebugHelper::recordTreeLog(logFile, "┌─ ❌ [TCP] 解析 Ready 列表 JSON 失败",
++                               0);
++    DebugHelper::recordTreeLog(
++        logFile, QString("├─ 错误详情: %1").arg(parseError.errorString()), 1);
++    DebugHelper::recordTreeLog(
++        logFile, QString("└─ 原始明文: %1").arg(QString::fromUtf8(jsonData)), 0,
++        true);
++    return;
++  }
++
++  // 4. 校验格式并处理
++  if (doc.isObject()) {
++    QVariantMap readyMap = doc.object().toVariantMap();
++    DebugHelper::recordTreeLog(logFile,
++                               QString("┌─ 📥 [TCP] 收到房间准备状态同步 "
++                                       "(S_C_READY_LIST | 包含 %1 位玩家)")
++                                   .arg(readyMap.size()),
++                               0);
++    DebugHelper::recordTreeLog(
++        logFile, QString("├─ 📄 原始数据: %1").arg(QString::fromUtf8(jsonData)),
++        1);
++    DebugHelper::recordTreeLog(
++        logFile,
++        "└─ ✅ 准备状态表已成功解析并派发 roomReadyStatesReceived 信号", 0,
++        true);
++
++    emit roomReadyStatesReceived(readyMap);
++  } else {
++    DebugHelper::recordTreeLog(
++        logFile, "❌ [TCP] Ready 列表格式错误: 期望根节点为 JSON Object", 0,
++        true);
++  }
++}
