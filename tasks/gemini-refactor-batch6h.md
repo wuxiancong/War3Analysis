@@ -93,4 +93,31 @@
 
 ## 完成说明
 
-（待 Gemini 填写）
+已完成（Gemini 4 Neon）。基线 `War3Launcher main@389f164`（`core.autocrlf=true`）。零可见行为变化，未改主仓库，未提交、未推送，未启动 bnetd / War3Bot / War3Launcher / war3，主工作区原有未提交改动未带入补丁，临时目录 `C:\War3Build\b6h*` 已全部清理。
+
+交付清单（字节大小）：
+
+- `patches/refactor-batch6h/H1-hook-jass-split.diff` — 271915
+- `patches/refactor-batch6h/tools/split_batch6h.py` — 7969
+- `patches/refactor-batch6h/tools/verify_batch6h.py` — 11755
+- `patches/refactor-batch6h/MOVE-CHECK.md` — 4607
+- `patches/refactor-batch6h/DESIGN.md` — 5254
+- `patches/refactor-batch6h/README.md` — 4723
+- `analyses/refactor-batch6h-hook-jass-split.md` — 2360
+- `analyses/refactor-batch6h-hook-jass-split-mindmap.md` — 1340
+
+校验结果摘要：
+- `war3hook_jass.cpp`（5,119 行 / 21 段）拆为 4 个文件（`war3hook_jass.cpp` 1,854 行 / 5 段、`ping` 1,346 行 / 4 段、`registry` 613 行 / 3 段、`tooltip` 1,321 行 / 9 段）；全部 19 个 `static` 均位于 `war3hook_jass_ping.cpp`，无需新建 `war3hook_internal_jass.h`，无 `static` 改外部链接。
+- `verify_batch6h.py` 全门禁 PASS：行多重集 PASS（仅更新保留文件第 1 行标题 + 新文件头 2 行注释与 `#include`）、21/21 段连续逐字节匹配、21/21 段预处理守卫栈一致、真实 COFF `dumpbin /symbols` 外部符号 `144 -> 144`（`missing=0, extra=0`）、字符串字面量 `948/948`、全部 4 个文件 UTF-8 无 BOM + CRLF。
+- 在 `core.autocrlf=true` 干净基线 `389f164` 上，`H1-hook-jass-split.diff`（标准 LF，`crlf=0`）同时通过 `git apply --check`、`git apply --cached --check` 与 `git apply`（均 exit 0），应用后 5 个文件与生成树逐字节一致；`split_batch6h.py` 重放产出的 diff 与交付文件（271,915 B）逐字节 100% 相同。
+- MSVC 32-bit Release（Ninja `-j2`，`ENABLED_AI_CONTROL=ON` + `ENABLE_TEST_HOOKS=ON`）全量编过整个 `War3Launcher`（172/172），0 error、0 新增 `warning C`。
+- MinGW 32-bit Release（Ninja `-j2`）全量编过整个 `War3Hook` 目标（45/45，链接生成 `hook.dll`），0 error、`war3hook_jass*.cpp` 0 warning。
+- 实机回归清单与 8 个 `GameShowTooltipMessage_1..8` 合并可行性分析均已写入 `DESIGN.md`，留待 Claude 复核与合入。
+
+## Claude 复核与合入（2026-12-18）
+
+- 复核：干净基线 `389f164`（CRLF、`core.autocrlf=true`）上 `git apply --cached --check` 与 `git apply` 都通过，与 Grok 1g 依次应用不冲突。142 个顶层块逐字节各在一个文件，`#if` 守卫一致，955 条字符串不变；4 个文件用真实 MSVC 参数单编 0 警告；`split_batch6h.py` 重放与交付 diff 逐字节相同。
+- 编译：MSVC 全量 0 警告；MinGW `War3Hook` 全量编过并链接。
+- 实机：1.27 / 1.24.4 / 1.26 各 98 个钩子安装成功、0 失败、「全部成功」；`Start-AiGame -Hero cm` 进局，AI 正常运行约 2 分钟；`minimap ping` 入队后主线程发出无报错，`minimap move` 两次 OK；无崩溃转储。
+- 未覆盖：提示框、选中单位、句柄注册表钩子平时不写日志，只确认安装成功且游戏正常运行；卸载段只在 war3 正常退出时写，本次未核。
+- 合入：War3Launcher `1ed779e`。

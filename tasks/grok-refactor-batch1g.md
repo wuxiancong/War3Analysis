@@ -95,4 +95,25 @@
 
 ## 完成说明
 
-（待 Grok 填写）
+已完成。基线 War3Launcher `main@389f164`。主仓库未改、未提交、未推送。用户原有的 `hooker/`、`tester/` 未提交改动没有带进补丁。
+
+交付目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1g\`：
+
+- `G1-launcher-roommanager-split.diff` 322528
+- `tools/split_batch1g.py` 9955
+- `tools/verify_batch1g.py` 10792
+- `MOVE-CHECK.md` 2837
+- `DESIGN.md` 3290
+- `README.md` 158969
+
+分析文档：`analyses/refactor-batch1g-launcher-roommanager-split.md` 1163，`analyses/refactor-batch1g-launcher-roommanager-split-mindmap.md` 993。
+
+校验摘要：基线实际 155 个 `RoomManager::` 定义，拆分后仍是 155 个，函数体差异 0，字符串字面量 869 条不变。`RoomManager.h` 未改。MSVC 32-bit Release 编出 `War3Launcher.exe`，新增警告 0。六个动过的 `.cpp` 用 MinGW 编成 `.obj`，退出码 0。干净基线上 `git apply --check` 和 `git apply` 都成功，重跑 `split_batch1g.py` 得到同一份 diff。实机清单在 `DESIGN.md`，留给审核人。
+
+## Claude 复核与合入（2026-12-18）
+
+- 复核：干净基线 `389f164` 上 `git apply --cached --check` 与 `git apply` 都通过，与 Gemini 6h 依次应用不冲突。155 个方法逐字节各在一个文件，原文件没有丢行，876 条字符串不变；6 个文件用真实 MSVC 参数单编 0 警告；`split_batch1g.py` 重放与交付 diff 逐字节相同。
+- 编译：MSVC 全量 0 警告；MinGW 6 个文件单编 0 警告。
+- 实机：Test-RoomFlow 6/6、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7、ChatTranslate 8/8；`Start-AiGame` 建房到进局正常；战绩页排位称号与基础统计正常。
+- 未覆盖：战绩页在线数据请求 `127.0.0.1:4000`（本地没有这个服务，12-17 旧版本同样 Connection refused），所以详细战绩、天梯、排行榜查询的回包处理没测到。
+- 合入：War3Launcher `bfb0875`。
