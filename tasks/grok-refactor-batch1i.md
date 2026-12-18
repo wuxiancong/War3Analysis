@@ -94,4 +94,26 @@
 
 ## 完成说明
 
-（待 Grok 填写）
+已完成。基线 War3Launcher `main@d22b8b9`。本批没有改主仓库、没有提交、没有推送。工作区里原有的 `hooker/`、`tester/` 以及 `main.cpp` 未提交改动没有带进补丁。
+
+交付目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1i\`：
+
+- `I1-launcher-replaymanager-split.diff` 191717
+- `tools/split_batch1i.py` 12930
+- `tools/verify_batch1i.py` 14392
+- `MOVE-CHECK.md` 4080
+- `DESIGN.md` 3821
+- `README.md` 6572
+
+分析文档：`analyses/refactor-batch1i-launcher-replaymanager-split.md` 1374，`analyses/refactor-batch1i-launcher-replaymanager-split-mindmap.md` 994。
+
+校验摘要：基线实际 82 个 `ReplayManager::` 定义，拆分后仍是 82 个，函数体差异 0，字符串字面量 272 条不变。匿名命名空间整块进入 `ReplayManager_W3g.cpp`，用户是 `finalizeAndRepairW3gFile` 和 `parseW3gHeader`。`ReplayManager.h` 未改。MSVC 32-bit Release 编出 `War3Launcher.exe`，本批文件新增警告 0。五个动过的 `.cpp` 用 MinGW 编成 `.obj`，退出码 0。干净基线上 `git apply --check`、`git apply --cached --check` 和 `git apply` 都成功，重跑 `split_batch1i.py` 得到同一份 diff。实机清单在 `DESIGN.md`，留给审核人。
+
+## Claude 复核与合入（2026-12-18）
+
+- 复核：基线 `d22b8b9`，在当前 `main@6c69a28` 上 `git apply --cached --check` 与 `git apply` 都通过，在 Gemini 6j 之后应用不冲突。83 个顶层块逐字节各在一个文件，`#ifdef Q_OS_WIN` 块完整，277 条字符串不变，无 BOM、全 CRLF；`ReplayManager.h` 未改；`split_batch1i.py` 重跑与交付补丁逐字节相同。
+- 任务书更正：直接用匿名命名空间的是 `finalizeAndRepairW3gFile` 和 `parseW3gHeader`（不是 `copyReplayFileShared`），三者都在 `ReplayManager_W3g.cpp`，无需提成共享声明。
+- 编译：5 个文件 MSVC 单编与 MinGW 单编都 0 警告；MSVC 全量通过。
+- 实机：录像设置页列出 216 个录像，版本与时长解析正确；局中 `setting set replaySaveIntervalMinutes 10` 后间隔计时器启动，10 分钟后按时保存 `TempReplay.w3g`（469 KB）；`killgame` 后游戏结束保存按 800 ms…7 s 重试等待（进程被杀，war3 不写 LastReplay，属预期）。测试后间隔已恢复 0。
+- 未覆盖：正常结束一局后的自动保存。
+- 合入：War3Launcher `2411da0`。

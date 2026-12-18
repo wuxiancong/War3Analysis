@@ -1,0 +1,3618 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8024676..5604211 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -359,6 +359,8 @@ add_library(War3Hook SHARED
+     hooker/war3hook_engine_offsets.cpp
+     hooker/war3hook_engine_offsettest.cpp
+     hooker/war3hook_gfx.cpp
++    hooker/war3hook_gfx_draw.cpp
++    hooker/war3hook_gfx_limits.cpp
+     hooker/war3hook_ui.cpp
+     hooker/war3hook_ui_bnet.cpp
+     hooker/war3hook_ui_ingame.cpp
+diff --git a/hooker/war3hook_gfx.cpp b/hooker/war3hook_gfx.cpp
+index 910946d..04abedc 100644
+--- a/hooker/war3hook_gfx.cpp
++++ b/hooker/war3hook_gfx.cpp
+@@ -1,4 +1,4 @@
+-// war3hook_gfx.cpp —— 渲染相关 Hook：输入键码、D3D/OGL 场景、精灵批处理、帧率、录像倍速、光标、UI 元素绘制、纹理
++// war3hook_gfx.cpp —— 输入键码、D3D/OpenGL 场景、设备释放、精灵批处理与通用 GX 设备创建 Hook
+ // 由 war3hook.cpp 按子系统拆分；共享声明见 war3hook_internal.h
+ #include "war3hook_internal.h"
+ 
+@@ -1181,311 +1181,6 @@ int __stdcall doSomeThingsBeforeCallGameRenderSpriteBatching(float offsetX, floa
+ }
+ #endif
+ 
+-// ============================================================================
+-// 地图文件大小限制解除
+-// 三处都是普通 CMP EAX, imm / JA，不是函数调用，所以使用 HookType::Other。
+-// 1.22 以下、1.22、1.23 到 1.26、1.27 以上的特征码分组处理，1.21 单独覆盖。
+-// 跳板用 NOP 覆盖比较和跳转，EAX 中的文件大小保持不变。
+-// 大小检查在各版本都会跳过。低版本仍然可能无法创建游戏，原因是地图脚本，不是大小限制还在。
+-// 有的地图脚本需要游戏版本大于等于 1.24 才能创建。用 DotA 6.88f AI.w3x 实测时，1.24B 及以上可以创建，更低版本不能。
+-// ============================================================================
+-
+-DWORD mapFileSizeUnLimitHookSize(DWORD address)
+-{
+-    PERF_FUNCTION();
+-    if (!isReadable(reinterpret_cast<void*>(address), 7)) return 0;
+-    const BYTE *code = reinterpret_cast<const BYTE*>(address);
+-    if (code[0] != OPCODE_CMP_EAX_IMM) return 0;
+-    if (code[5] == 0x77) return 7;
+-    if (isReadable(reinterpret_cast<void*>(address), 11) && code[5] == 0x0F && code[6] == 0x87) return 11;
+-    return 0;
+-}
+-
+-DWORD savedMapFileSizeUnLimitHookSize(const BYTE *originalBytes)
+-{
+-    PERF_FUNCTION();
+-    if (originalBytes[5] == 0x77) return 7;
+-    if (originalBytes[5] == 0x0F && originalBytes[6] == 0x87) return 11;
+-    return 0;
+-}
+-
+-bool hookGameMapFileSizeUnLimit(const wchar_t *siteName,
+-                                      const char *jumpName,
+-                                      void *jumpFunc,
+-                                      DWORD &offset,
+-                                      const VersionOffsetTable &offsets,
+-                                      const std::vector<std::string> &signs,
+-                                      BYTE *originalBytes,
+-                                      BYTE *currentBytes,
+-                                      Trampoline *trampolines,
+-                                      void *&reviseAddress,
+-                                      void **originalFunc)
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll %s Hook...", siteName);
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (offset == 0) offset = findVersionOffset(offsets, g_detectedWar3Version, signs);
+-
+-    if (g_gameDllBaseAddress == 0 || offset == 0 || !detectAndSetWar3Version()) {
+-        *originalFunc = nullptr;
+-        return false;
+-    }
+-
+-    DWORD siteAddress = g_gameDllBaseAddress + offset;
+-    DWORD hookSize = mapFileSizeUnLimitHookSize(siteAddress);
+-    if (hookSize == 0 || !isReadable(reinterpret_cast<void*>(siteAddress), hookSize)) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不是地图大小比较 基地址: 0x%08X 偏移: 0x%08X", siteAddress, g_gameDllBaseAddress, offset);
+-        *originalFunc = nullptr;
+-        return false;
+-    }
+-
+-    trampolines[0].offset = 0;
+-    trampolines[0].code = g_nopBytesForGameMapFileSizeUnLimit;
+-    trampolines[0].codeSize = hookSize;
+-
+-    InlineHookResult inlineHookResult;
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                jumpName,
+-                jumpFunc,
+-                offset,
+-                offset + hookSize,
+-                0,
+-                originalBytes,
+-                currentBytes,
+-                hookSize,
+-                HookType::Other,
+-                trampolines,
+-                1,
+-                inlineHookResult
+-                );
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            *originalFunc = inlineHookResult.trampolineAddress;
+-        }
+-        if (isReadable(reinterpret_cast<void*>(inlineHookResult.reviseAddress), sizeof(void*))) {
+-            reviseAddress = reinterpret_cast<void*>(inlineHookResult.reviseAddress);
+-        }
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] %s 钩子安装成功。", siteName);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", siteAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 覆盖长度: %u", hookSize);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        *originalFunc = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] %s 钩子安装失败！", siteName);
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, siteName);
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameMapFileSizeUnLimit(void *reviseAddress, BYTE *originalBytes)
+-{
+-    PERF_FUNCTION();
+-    if (!reviseAddress) return true;
+-    DWORD hookSize = savedMapFileSizeUnLimitHookSize(originalBytes);
+-    if (hookSize == 0) return false;
+-    return uninstallInlineHook(DWORD(reviseAddress), originalBytes, hookSize);
+-}
+-
+-bool hookGameMapFileSizeUnLimit_1()
+-{
+-    PERF_FUNCTION();
+-    return hookGameMapFileSizeUnLimit(
+-                L"MapFileSizeUnLimit_1",
+-                "jumpWhenCallGameMapFileSizeUnLimit_1",
+-                (void*)jumpWhenCallGameMapFileSizeUnLimit_1,
+-                g_offsetForGameMapFileSizeUnLimit_1,
+-                g_offsetsForGameMapFileSizeUnLimit_1,
+-                g_signForGameMapFileSizeUnLimit_1,
+-                g_originalBytesForCallGameMapFileSizeUnLimit_1,
+-                g_currentBytesForCallGameMapFileSizeUnLimit_1,
+-                g_trampolinesForCallGameMapFileSizeUnLimit_1,
+-                g_gameMapFileSizeUnLimit_1ReviseAddress,
+-                reinterpret_cast<void**>(&g_originalGameMapFileSizeUnLimit_1)
+-                );
+-}
+-
+-bool unhookGameMapFileSizeUnLimit_1()
+-{
+-    PERF_FUNCTION();
+-    return unhookGameMapFileSizeUnLimit(g_gameMapFileSizeUnLimit_1ReviseAddress, g_originalBytesForCallGameMapFileSizeUnLimit_1);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameMapFileSizeUnLimit_1() {
+-    __asm {
+-        pushad
+-        pushfd
+-        push eax
+-        call doSomeThingsBeforeCallGameMapFileSizeUnLimit_1
+-        mov dword ptr [g_gameMapFileSizeUnLimit_1ReturnValue], eax
+-        popfd
+-        popad
+-        jmp dword ptr [g_originalGameMapFileSizeUnLimit_1]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameMapFileSizeUnLimit_1()
+-{
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-                "pushl %%eax\n\t"
+-                "call %0\n\t"
+-                "movl %%eax, %1\n\t"
+-                "popf\n\t"
+-                "popa\n\t"
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameMapFileSizeUnLimit_1),
+-                "m"(g_gameMapFileSizeUnLimit_1ReturnValue),
+-                "m"(g_originalGameMapFileSizeUnLimit_1)
+-                : "eax", "memory", "cc"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameMapFileSizeUnLimit_1(uint32_t fileSize)
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"MapFileSizeUnLimit_1 跳过大小检查, 文件大小: %u", fileSize);
+-    return 1;
+-}
+-
+-bool hookGameMapFileSizeUnLimit_2()
+-{
+-    PERF_FUNCTION();
+-    return hookGameMapFileSizeUnLimit(
+-                L"MapFileSizeUnLimit_2",
+-                "jumpWhenCallGameMapFileSizeUnLimit_2",
+-                (void*)jumpWhenCallGameMapFileSizeUnLimit_2,
+-                g_offsetForGameMapFileSizeUnLimit_2,
+-                g_offsetsForGameMapFileSizeUnLimit_2,
+-                g_signForGameMapFileSizeUnLimit_2,
+-                g_originalBytesForCallGameMapFileSizeUnLimit_2,
+-                g_currentBytesForCallGameMapFileSizeUnLimit_2,
+-                g_trampolinesForCallGameMapFileSizeUnLimit_2,
+-                g_gameMapFileSizeUnLimit_2ReviseAddress,
+-                reinterpret_cast<void**>(&g_originalGameMapFileSizeUnLimit_2)
+-                );
+-}
+-
+-bool unhookGameMapFileSizeUnLimit_2()
+-{
+-    PERF_FUNCTION();
+-    return unhookGameMapFileSizeUnLimit(g_gameMapFileSizeUnLimit_2ReviseAddress, g_originalBytesForCallGameMapFileSizeUnLimit_2);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameMapFileSizeUnLimit_2() {
+-    __asm {
+-        pushad
+-        pushfd
+-        push eax
+-        call doSomeThingsBeforeCallGameMapFileSizeUnLimit_2
+-        mov dword ptr [g_gameMapFileSizeUnLimit_2ReturnValue], eax
+-        popfd
+-        popad
+-        jmp dword ptr [g_originalGameMapFileSizeUnLimit_2]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameMapFileSizeUnLimit_2()
+-{
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-                "pushl %%eax\n\t"
+-                "call %0\n\t"
+-                "movl %%eax, %1\n\t"
+-                "popf\n\t"
+-                "popa\n\t"
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameMapFileSizeUnLimit_2),
+-                "m"(g_gameMapFileSizeUnLimit_2ReturnValue),
+-                "m"(g_originalGameMapFileSizeUnLimit_2)
+-                : "eax", "memory", "cc"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameMapFileSizeUnLimit_2(uint32_t fileSize)
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"MapFileSizeUnLimit_2 跳过大小检查, 文件大小: %u", fileSize);
+-    return 1;
+-}
+-
+-bool hookGameMapFileSizeUnLimit_3()
+-{
+-    PERF_FUNCTION();
+-    return hookGameMapFileSizeUnLimit(
+-                L"MapFileSizeUnLimit_3",
+-                "jumpWhenCallGameMapFileSizeUnLimit_3",
+-                (void*)jumpWhenCallGameMapFileSizeUnLimit_3,
+-                g_offsetForGameMapFileSizeUnLimit_3,
+-                g_offsetsForGameMapFileSizeUnLimit_3,
+-                g_signForGameMapFileSizeUnLimit_3,
+-                g_originalBytesForCallGameMapFileSizeUnLimit_3,
+-                g_currentBytesForCallGameMapFileSizeUnLimit_3,
+-                g_trampolinesForCallGameMapFileSizeUnLimit_3,
+-                g_gameMapFileSizeUnLimit_3ReviseAddress,
+-                reinterpret_cast<void**>(&g_originalGameMapFileSizeUnLimit_3)
+-                );
+-}
+-
+-bool unhookGameMapFileSizeUnLimit_3()
+-{
+-    PERF_FUNCTION();
+-    return unhookGameMapFileSizeUnLimit(g_gameMapFileSizeUnLimit_3ReviseAddress, g_originalBytesForCallGameMapFileSizeUnLimit_3);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameMapFileSizeUnLimit_3() {
+-    __asm {
+-        pushad
+-        pushfd
+-        push eax
+-        call doSomeThingsBeforeCallGameMapFileSizeUnLimit_3
+-        mov dword ptr [g_gameMapFileSizeUnLimit_3ReturnValue], eax
+-        popfd
+-        popad
+-        jmp dword ptr [g_originalGameMapFileSizeUnLimit_3]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameMapFileSizeUnLimit_3()
+-{
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-                "pushl %%eax\n\t"
+-                "call %0\n\t"
+-                "movl %%eax, %1\n\t"
+-                "popf\n\t"
+-                "popa\n\t"
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameMapFileSizeUnLimit_3),
+-                "m"(g_gameMapFileSizeUnLimit_3ReturnValue),
+-                "m"(g_originalGameMapFileSizeUnLimit_3)
+-                : "eax", "memory", "cc"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameMapFileSizeUnLimit_3(uint32_t fileSize)
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"MapFileSizeUnLimit_3 跳过大小检查, 文件大小: %u", fileSize);
+-    return 1;
+-}
+-
+ // ============================================================================
+ // GameCommonGxDeviceCreate Hook 实现
+ // ============================================================================
+@@ -1715,1479 +1410,3 @@ int __stdcall doSomeThingsBeforeCallGameCommonGxDeviceCreate(
+     return 1;
+ }
+ 
+-// ============================================================================
+-// GameFramePerSecUnLimit_1 Hook 实现
+-// ============================================================================
+-
+-bool hookGameFramePerSecUnLimit_1()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameFramePerSecUnLimit_1 Hook...");
+-#ifdef ENABLED_LOG
+-    DWORD baseAddress = 0;
+-#endif
+-    if (g_detectedWar3VersionFlag == 0) {
+-        if (g_war3ExeBaseAddress == 0) g_war3ExeBaseAddress = getModuleBaseAddress("war3.exe");
+-    }
+-    else  {
+-        if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    }
+-
+-    if (g_offsetForGameFramePerSecUnLimit_1[0] == 0) g_offsetForGameFramePerSecUnLimit_1[0] = findVersionOffsetEx(g_offsetsForGameFramePerSecUnLimit_1[0], g_detectedWar3Version, g_signForGameFramePerSecUnLimit_1);
+-    if (g_offsetForGameFramePerSecUnLimit_1[1] == 0) g_offsetForGameFramePerSecUnLimit_1[1] = findVersionOffsetEx(g_offsetsForGameFramePerSecUnLimit_1[1], g_detectedWar3Version, g_signForGameFramePerSecUnLimit_1, true);
+-
+-    if (g_detectedWar3VersionFlag == 0) {
+-        if (g_war3ExeBaseAddress == 0 || g_offsetForGameFramePerSecUnLimit_1[0] == 0 || g_offsetForGameFramePerSecUnLimit_1[1] == 0 || !detectAndSetWar3Version()) {
+-            g_originalGameFramePerSecUnLimit_1 = nullptr;
+-            return false;
+-        }
+-    }
+-    else {
+-        if (g_gameDllBaseAddress == 0 || g_offsetForGameFramePerSecUnLimit_1[0] == 0 || g_offsetForGameFramePerSecUnLimit_1[1] == 0 || !detectAndSetWar3Version()) {
+-            g_originalGameFramePerSecUnLimit_1 = nullptr;
+-            return false;
+-        }
+-    }
+-
+-    DWORD gameFramePerSecUnLimit_1Address0 = 0;
+-    DWORD gameFramePerSecUnLimit_1Address1 = 0;
+-    if (g_detectedWar3VersionFlag == 0) {
+-#ifdef ENABLED_LOG
+-        baseAddress = g_war3ExeBaseAddress;
+-#endif
+-        gameFramePerSecUnLimit_1Address0 = g_war3ExeBaseAddress + g_offsetForGameFramePerSecUnLimit_1[0];
+-        gameFramePerSecUnLimit_1Address1 = g_war3ExeBaseAddress + g_offsetForGameFramePerSecUnLimit_1[1];
+-    }
+-    else  {
+-#ifdef ENABLED_LOG
+-        baseAddress = g_gameDllBaseAddress;
+-#endif
+-        gameFramePerSecUnLimit_1Address0 = g_gameDllBaseAddress + g_offsetForGameFramePerSecUnLimit_1[0];
+-        gameFramePerSecUnLimit_1Address1 = g_gameDllBaseAddress + g_offsetForGameFramePerSecUnLimit_1[1];
+-    }
+-
+-    if (!isReadable((void*)gameFramePerSecUnLimit_1Address0)){
+-#ifdef ENABLED_LOG
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameFramePerSecUnLimit_1Address0, baseAddress, g_offsetForGameFramePerSecUnLimit_1[0]);
+-#endif
+-        g_originalGameFramePerSecUnLimit_1 = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameFramePerSecUnLimit_1Address1)){
+-#ifdef ENABLED_LOG
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameFramePerSecUnLimit_1Address1, baseAddress, g_offsetForGameFramePerSecUnLimit_1[1]);
+-#endif
+-        g_originalGameFramePerSecUnLimit_1 = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameFramePerSecUnLimit_1[0];
+-    [[maybe_unused]] DWORD rva1 = g_offsetForGameFramePerSecUnLimit_1[1];
+-    bool success = installInlineHook(
+-                g_detectedWar3VersionFlag == 0 ? "war3.exe" : "game.dll",
+-                g_detectedWar3VersionFlag == 0 ? "war3.exe" : "game.dll",
+-                "jumpWhenCallGameFramePerSecUnLimit_1",
+-                (void*)jumpWhenCallGameFramePerSecUnLimit_1,
+-                rva0,
+-                rva0 + 5,
+-                0, // 可以不使用 rva1，函数内部会自动计算
+-                g_originalBytesForCallGameFramePerSecUnLimit_1,
+-                g_currentBytesForCallGameFramePerSecUnLimit_1,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameFramePerSecUnLimit_1,
+-                sizeof(g_trampolinesForCallGameFramePerSecUnLimit_1) / sizeof(g_trampolinesForCallGameFramePerSecUnLimit_1[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (inlineHookResult.trampolineAddress) {
+-            g_originalGameFramePerSecUnLimit_1 = (GameFramePerSecUnLimit_1Func)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameFramePerSecUnLimit_1ReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameFramePerSecUnLimit_1 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameFramePerSecUnLimit_1Address0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameFramePerSecUnLimit_1Address1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameFramePerSecUnLimit_1 = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameFramePerSecUnLimit_1 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameFramePerSecUnLimit_1");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameFramePerSecUnLimit_1()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameFramePerSecUnLimit_1ReturnAddress) - 5, g_originalBytesForCallGameFramePerSecUnLimit_1, 5);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameFramePerSecUnLimit_1() {
+-    __asm {
+-        pushad
+-        pushfd
+-        call doSomeThingsBeforeCallGameFramePerSecUnLimit_1
+-        mov dword ptr [g_gameFramePerSecUnLimit_1ReturnValue], eax
+-        popfd
+-        popad
+-
+-        cmp dword ptr [g_gameFramePerSecUnLimit_1ReturnValue], 1
+-        je __tag_unlock
+-
+-        and eax, 0xFFFFFFFB
+-        jmp __tag_apply
+-
+-    __tag_unlock:
+-        or eax, 0x4
+-
+-    __tag_apply:
+-        cmp dword ptr [g_detectedWar3VersionFlag], 2
+-        jl __tag_use_esi
+-
+-        mov dword ptr [edi + 0x44], eax
+-        jmp __tag_done
+-
+-    __tag_use_esi:
+-        mov dword ptr [esi + 0x44], eax
+-
+-    __tag_done:
+-        cmp dword ptr [g_originalGameFramePerSecUnLimit_1], 0
+-        je __tag_safety_exit
+-        jmp dword ptr [g_originalGameFramePerSecUnLimit_1]
+-
+-    __tag_safety_exit:
+-        ret
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameFramePerSecUnLimit_1() {
+-    __asm__ __volatile__ (
+-        "pusha\n\t"
+-        "pushf\n\t"
+-        "call %0\n\t"
+-        "movl %%eax, %1\n\t"
+-        "popf\n\t"
+-        "popa\n\t"
+-
+-        "cmpl $1, %1\n\t"
+-        "je 1f\n\t"
+-
+-        "andl $0xFFFFFFFB, %%eax\n\t"
+-        "jmp 2f\n\t"
+-
+-        "1:\n\t"
+-        "orl $0x4, %%eax\n\t"
+-
+-        "2:\n\t"
+-        "cmpl $2, %3\n\t"
+-        "jl 3f\n\t"
+-
+-        "movl %%eax, 0x44(%%edi)\n\t"
+-        "jmp 4f\n\t"
+-
+-        "3:\n\t"
+-        "movl %%eax, 0x44(%%esi)\n\t"
+-
+-        "4:\n\t"
+-        "cmpl $0, %2\n\t"
+-        "je 5f\n\t"
+-        "jmp *%2\n\t"
+-
+-        "5:\n\t"
+-        "ret\n\t"
+-        :
+-        : "m"(doSomeThingsBeforeCallGameFramePerSecUnLimit_1),
+-          "m"(g_gameFramePerSecUnLimit_1ReturnValue),
+-          "m"(g_originalGameFramePerSecUnLimit_1),
+-          "m"(g_detectedWar3VersionFlag)
+-        : "eax", "memory", "cc"
+-    );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameFramePerSecUnLimit_1()
+-{
+-    PERF_FUNCTION();
+-    // 返回 1 表示解锁帧率
+-    // 返回 0 表示维持游戏原生锁频
+-    return 1;
+-}
+-
+-// ============================================================================
+-// GameReplayPlaySpeedLimit Hook 实现（解除录像播放速率 8x 上限）
+-// ============================================================================
+-
+-bool hookGameReplayPlaySpeedLimit()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameReplayPlaySpeedLimit Hook...");
+-#ifdef ENABLED_LOG
+-    DWORD baseAddress = 0;
+-#endif
+-    if (g_detectedWar3VersionFlag == 0) {
+-        if (g_war3ExeBaseAddress == 0) g_war3ExeBaseAddress = getModuleBaseAddress("war3.exe");
+-    }
+-    else {
+-        if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    }
+-
+-    if (g_offsetForGameReplayPlaySpeedLimit[0] == 0) g_offsetForGameReplayPlaySpeedLimit[0] = findVersionOffsetEx(g_offsetsForGameReplayPlaySpeedLimit[0], g_detectedWar3Version, g_signForGameReplayPlaySpeedLimit);
+-    if (g_offsetForGameReplayPlaySpeedLimit[1] == 0) g_offsetForGameReplayPlaySpeedLimit[1] = findVersionOffsetEx(g_offsetsForGameReplayPlaySpeedLimit[1], g_detectedWar3Version, g_signForGameReplayPlaySpeedLimit, true);
+-
+-    if (g_detectedWar3VersionFlag == 0) {
+-        if (g_war3ExeBaseAddress == 0 || g_offsetForGameReplayPlaySpeedLimit[0] == 0 || g_offsetForGameReplayPlaySpeedLimit[1] == 0 || !detectAndSetWar3Version()) {
+-            g_originalGameReplayPlaySpeedLimit = nullptr;
+-            return false;
+-        }
+-    }
+-    else {
+-        if (g_gameDllBaseAddress == 0 || g_offsetForGameReplayPlaySpeedLimit[0] == 0 || g_offsetForGameReplayPlaySpeedLimit[1] == 0 || !detectAndSetWar3Version()) {
+-            g_originalGameReplayPlaySpeedLimit = nullptr;
+-            return false;
+-        }
+-    }
+-
+-    DWORD gameReplayPlaySpeedLimitAddress0 = 0;
+-    DWORD gameReplayPlaySpeedLimitAddress1 = 0;
+-    if (g_detectedWar3VersionFlag == 0) {
+-#ifdef ENABLED_LOG
+-        baseAddress = g_war3ExeBaseAddress;
+-#endif
+-        gameReplayPlaySpeedLimitAddress0 = g_war3ExeBaseAddress + g_offsetForGameReplayPlaySpeedLimit[0];
+-        gameReplayPlaySpeedLimitAddress1 = g_war3ExeBaseAddress + g_offsetForGameReplayPlaySpeedLimit[1];
+-    }
+-    else {
+-#ifdef ENABLED_LOG
+-        baseAddress = g_gameDllBaseAddress;
+-#endif
+-        gameReplayPlaySpeedLimitAddress0 = g_gameDllBaseAddress + g_offsetForGameReplayPlaySpeedLimit[0];
+-        gameReplayPlaySpeedLimitAddress1 = g_gameDllBaseAddress + g_offsetForGameReplayPlaySpeedLimit[1];
+-    }
+-
+-    if (!isReadable((void*)gameReplayPlaySpeedLimitAddress0)){
+-#ifdef ENABLED_LOG
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameReplayPlaySpeedLimitAddress0, baseAddress, g_offsetForGameReplayPlaySpeedLimit[0]);
+-#endif
+-        g_originalGameReplayPlaySpeedLimit = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameReplayPlaySpeedLimitAddress1)){
+-#ifdef ENABLED_LOG
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameReplayPlaySpeedLimitAddress1, baseAddress, g_offsetForGameReplayPlaySpeedLimit[1]);
+-#endif
+-        g_originalGameReplayPlaySpeedLimit = nullptr;
+-        return false;
+-    }
+-
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameReplayPlaySpeedLimit[0];
+-    [[maybe_unused]] DWORD rva1 = g_offsetForGameReplayPlaySpeedLimit[1];
+-    bool success = installInlineHook(
+-                g_detectedWar3VersionFlag == 0 ? "war3.exe" : "game.dll",
+-                g_detectedWar3VersionFlag == 0 ? "war3.exe" : "game.dll",
+-                "jumpWhenCallGameReplayPlaySpeedLimit",
+-                (void*)jumpWhenCallGameReplayPlaySpeedLimit,
+-                rva0,
+-                rva0 + 5,
+-                0,
+-                g_originalBytesForCallGameReplayPlaySpeedLimit,
+-                g_currentBytesForCallGameReplayPlaySpeedLimit,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameReplayPlaySpeedLimit,
+-                sizeof(g_trampolinesForCallGameReplayPlaySpeedLimit) / sizeof(g_trampolinesForCallGameReplayPlaySpeedLimit[0]),
+-                inlineHookResult
+-                );
+-
+-    if (success) {
+-        if (inlineHookResult.trampolineAddress) {
+-            g_originalGameReplayPlaySpeedLimit = (GameReplayPlaySpeedLimitFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameReplayPlaySpeedLimitReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameReplayPlaySpeedLimit 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameReplayPlaySpeedLimitAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameReplayPlaySpeedLimitAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        g_originalGameReplayPlaySpeedLimit = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameReplayPlaySpeedLimit 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameReplayPlaySpeedLimit");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameReplayPlaySpeedLimit()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameReplayPlaySpeedLimitReturnAddress) - 5, g_originalBytesForCallGameReplayPlaySpeedLimit, 5);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameReplayPlaySpeedLimit() {
+-    __asm {
+-        pushad
+-        pushfd
+-        push ecx
+-        call doSomeThingsBeforeCallGameReplayPlaySpeedLimit
+-        popfd
+-        popad
+-
+-        cmp dword ptr [g_originalGameReplayPlaySpeedLimit], 0
+-        je __tag_safety_exit_speed
+-        jmp dword ptr [g_originalGameReplayPlaySpeedLimit]
+-
+-    __tag_safety_exit_speed:
+-        ret
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameReplayPlaySpeedLimit() {
+-    __asm__ __volatile__ (
+-        "pusha\n\t"
+-        "pushf\n\t"
+-        "push %%ecx\n\t"
+-        "call *%0\n\t"
+-        "popf\n\t"
+-        "popa\n\t"
+-        "cmpl $0, %1\n\t"
+-        "je 1f\n\t"
+-        "jmp *%1\n\t"
+-        "1:\n\t"
+-        "ret\n\t"
+-        :
+-        : "m"(doSomeThingsBeforeCallGameReplayPlaySpeedLimit),
+-          "m"(g_originalGameReplayPlaySpeedLimit)
+-        : "eax", "memory", "cc"
+-    );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameReplayPlaySpeedLimit(void *pPanel)
+-{
+-    PERF_FUNCTION();
+-    // 当用户点击 SpeedUp 按钮时，原生逻辑在 8x 档位时会将 SpeedUp 按钮置灰禁用
+-    // 此处检查面板对象中的 SpeedUp 按钮子对象，若达到上限则重置状态或提升倍率限制
+-    if (pPanel != nullptr && isReadable(pPanel, 0x180)) {
+-        // [pPanel + 0x148] 为 SpeedUp 按钮指针，[pPanel + 0x14C] 为 SpeedDown 按钮指针
+-        void **ppSpeedUpBtn = (void**)((uintptr_t)pPanel + 0x148);
+-        if (isReadable(ppSpeedUpBtn, sizeof(void*)) && *ppSpeedUpBtn != nullptr) {
+-            void *pSpeedUpBtn = *ppSpeedUpBtn;
+-            if (isReadable(pSpeedUpBtn, 0x170)) {
+-                // 确保 SpeedUp 按钮启用标志保持有效（不被置灰禁用）
+-                int *pState = (int*)((uintptr_t)pSpeedUpBtn + 0x168);
+-                if (isReadable(pState, sizeof(int)) && *pState == 0) {
+-                    *pState = 1;
+-                }
+-            }
+-        }
+-    }
+-    return 1;
+-}
+-
+-// ============================================================================
+-// GameGetCursorPosWhenMove Hook 实现
+-// ============================================================================
+-
+-bool hookGameGetCursorPosWhenMove()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameGetCursorPosWhenMove Hook...");
+-#ifdef ENABLED_LOG
+-    DWORD baseAddress = 0;
+-#endif
+-    if (g_detectedWar3VersionFlag == 0) {
+-        if (g_war3ExeBaseAddress == 0) g_war3ExeBaseAddress = getModuleBaseAddress("war3.exe");
+-    }
+-    else  {
+-        if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    }
+-
+-    if (g_offsetForGameGetCursorPosWhenMove[0] == 0) g_offsetForGameGetCursorPosWhenMove[0] = findVersionOffsetEx(g_offsetsForGameGetCursorPosWhenMove[0], g_detectedWar3Version, g_signForGameGetCursorPosWhenMove);
+-    if (g_offsetForGameGetCursorPosWhenMove[1] == 0) g_offsetForGameGetCursorPosWhenMove[1] = findVersionOffsetEx(g_offsetsForGameGetCursorPosWhenMove[1], g_detectedWar3Version, g_signForGameGetCursorPosWhenMove, true);
+-
+-    if (g_detectedWar3VersionFlag == 0) {
+-        if (g_war3ExeBaseAddress == 0 || g_offsetForGameGetCursorPosWhenMove[0] == 0 || g_offsetForGameGetCursorPosWhenMove[1] == 0 || !detectAndSetWar3Version()) {
+-            g_originalGameGetCursorPosWhenMove = nullptr;
+-            return false;
+-        }
+-    }
+-    else {
+-        if (g_gameDllBaseAddress == 0 || g_offsetForGameGetCursorPosWhenMove[0] == 0 || g_offsetForGameGetCursorPosWhenMove[1] == 0 || !detectAndSetWar3Version()) {
+-            g_originalGameGetCursorPosWhenMove = nullptr;
+-            return false;
+-        }
+-    }
+-
+-    DWORD gameGetCursorPosWhenMoveAddress0 = 0;
+-    DWORD gameGetCursorPosWhenMoveAddress1 = 0;
+-    if (g_detectedWar3VersionFlag == 0) {
+-#ifdef ENABLED_LOG
+-        baseAddress = g_war3ExeBaseAddress;
+-#endif
+-        gameGetCursorPosWhenMoveAddress0 = g_war3ExeBaseAddress + g_offsetForGameGetCursorPosWhenMove[0];
+-        gameGetCursorPosWhenMoveAddress1 = g_war3ExeBaseAddress + g_offsetForGameGetCursorPosWhenMove[1];
+-    }
+-    else  {
+-#ifdef ENABLED_LOG
+-        baseAddress = g_gameDllBaseAddress;
+-#endif
+-        gameGetCursorPosWhenMoveAddress0 = g_gameDllBaseAddress + g_offsetForGameGetCursorPosWhenMove[0];
+-        gameGetCursorPosWhenMoveAddress1 = g_gameDllBaseAddress + g_offsetForGameGetCursorPosWhenMove[1];
+-    }
+-
+-    if (!isReadable((void*)gameGetCursorPosWhenMoveAddress0)){
+-#ifdef ENABLED_LOG
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameGetCursorPosWhenMoveAddress0, baseAddress, g_offsetForGameGetCursorPosWhenMove[0]);
+-#endif
+-        g_originalGameGetCursorPosWhenMove = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameGetCursorPosWhenMoveAddress1)){
+-#ifdef ENABLED_LOG
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameGetCursorPosWhenMoveAddress1, baseAddress, g_offsetForGameGetCursorPosWhenMove[1]);
+-#endif
+-        g_originalGameGetCursorPosWhenMove = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameGetCursorPosWhenMove[0];
+-    [[maybe_unused]] DWORD rva1 = g_offsetForGameGetCursorPosWhenMove[1];
+-    bool success = installInlineHook(
+-                "user32.dll",
+-                g_detectedWar3VersionFlag == 0 ? "war3.exe" : "game.dll",
+-                "jumpWhenCallGameGetCursorPosWhenMove",
+-                (void*)jumpWhenCallGameGetCursorPosWhenMove,
+-                rva0,
+-                rva0 + 6,
+-                0, // 可以不使用 rva1，函数内部会自动计算
+-                g_originalBytesForCallGameGetCursorPosWhenMove,
+-                g_currentBytesForCallGameGetCursorPosWhenMove,
+-                6,
+-                HookType::IndirectCall,
+-                g_trampolinesForCallGameGetCursorPosWhenMove,
+-                sizeof(g_trampolinesForCallGameGetCursorPosWhenMove) / sizeof(g_trampolinesForCallGameGetCursorPosWhenMove[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (inlineHookResult.trampolineAddress && inlineHookResult.originalCallAddress) {
+-            g_originalGameGetCursorPosWhenMove = (GameGetCursorPosWhenMoveFunc)(inlineHookResult.trampolineAddress);
+-            g_originalGameGetCursorPosWhenMoveEx = (GameGetCursorPosWhenMoveFunc)(inlineHookResult.originalCallAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameGetCursorPosWhenMoveReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameGetCursorPosWhenMove 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameGetCursorPosWhenMoveAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - IAT地址: 0x%08X", gameGetCursorPosWhenMoveAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", g_originalGameGetCursorPosWhenMoveEx);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameGetCursorPosWhenMove = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameGetCursorPosWhenMove 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameGetCursorPosWhenMove");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameGetCursorPosWhenMove()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameGetCursorPosWhenMoveReturnAddress) - 6, g_originalBytesForCallGameGetCursorPosWhenMove, 6);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameGetCursorPosWhenMove() {
+-    __asm {
+-        pushad
+-                pushfd
+-                mov eax, [esp + 0x24]
+-                push eax
+-                call doSomeThingsBeforeCallGameGetCursorPosWhenMove
+-                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
+-                popfd
+-                popad
+-
+-                test eax, eax
+-                jz exit_hook
+-
+-                push [esp]
+-                call dword ptr [g_originalGameGetCursorPosWhenMoveEx]
+-
+-                pushad
+-                pushfd
+-                mov eax, [esp + 0x24]
+-                push eax
+-                call doSomeThingsAfterCallGameGetCursorPosWhenMove
+-                popfd
+-                popad
+-
+-                exit_hook:
+-            add esp, 0x4
+-            jmp dword ptr [g_gameGetCursorPosWhenMoveReturnAddress]
+-    }
+-    }
+-  #elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameGetCursorPosWhenMove() {
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-                "movl 0x24(%%esp), %%eax\n\t"
+-                "pushl %%eax\n\t"
+-                "call %0\n\t"
+-                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "testl %%eax, %%eax\n\t"
+-                "jz 1f\n\t"
+-
+-                "pushl (%%esp)\n\t"
+-                "call *%2\n\t"
+-
+-                "pusha\n\t"
+-                "pushf\n\t"
+-                "movl 0x24(%%esp), %%eax\n\t"
+-                "pushl %%eax\n\t"
+-                "call %3\n\t"
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "1:\n\t"
+-                "addl $0x4, %%esp\n\t"
+-                "jmp *%4\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameGetCursorPosWhenMove),
+-                "m"(g_gameGetCursorPosWhenMoveReturnValue),
+-                "m"(g_originalGameGetCursorPosWhenMoveEx),
+-                "m"(doSomeThingsAfterCallGameGetCursorPosWhenMove),
+-                "m"(g_gameGetCursorPosWhenMoveReturnAddress)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameGetCursorPosWhenMove(POINT *point)
+-{
+-    PERF_FUNCTION();
+-    if (g_isWindowSizingOrMoving) return 1;
+-
+-    if (!isReadable(point, sizeof(POINT*))) {
+-        WriteAsyncLogTo(g_wlogWar3MovePath, L"❌ [错误] POINT 指针不可读！");
+-        return 1;
+-    }
+-
+-    POINT realPt;
+-    if (!GetCursorPos(&realPt)) return 1;
+-
+-    if (!g_hWnd || !IsWindow(g_hWnd)) return 1;
+-
+-    RECT rcWindow;
+-    GetWindowRect(g_hWnd, &rcWindow);
+-
+-    bool isPhysicallyOutside = (realPt.x < rcWindow.left || realPt.x >= rcWindow.right ||
+-                                realPt.y < rcWindow.top || realPt.y >= rcWindow.bottom);
+-    bool isInactive = (GetForegroundWindow() != g_hWnd);
+-    bool isRButtonDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+-    if (isRButtonDown && !isPhysicallyOutside)
+-    {
+-        g_lastValidPoint = realPt;
+-        g_isAltUnlocked = false;
+-
+-        if (g_isMouseOutside) {
+-            g_isMouseOutside = false;
+-            WriteAsyncLogTo(g_wlogWar3MovePath, L"🖱 [RightClick] 客户区右键点击：强制解除拦截并同步坐标");
+-        }
+-        return 1;
+-    }
+-
+-    bool shouldLock = isPhysicallyOutside || isInactive || g_isAltUnlocked;
+-
+-    if (shouldLock)
+-    {
+-        point->x = g_lastValidPoint.x;
+-        point->y = g_lastValidPoint.y;
+-
+-        if (!g_isMouseOutside) {
+-            g_isMouseOutside = true;
+-#ifdef ENABLED_LOG
+-            const wchar_t *reason = L"未知";
+-            if (isInactive) reason = L"窗口失焦";
+-            else if (g_isAltUnlocked) reason = L"Alt键锁定";
+-            else if (isPhysicallyOutside) reason = L"物理出界";
+-            WriteAsyncLogTo(g_wlogWar3MovePath, L"🚩 [镜头锁定] 开启锁定 (%ls) 坐标固定在: %d, %d", reason, point->x, point->y);
+-#endif
+-        }
+-        return 0;
+-    }
+-    else
+-    {
+-        g_lastValidPoint = realPt;
+-
+-        if (g_isMouseOutside) {
+-            g_isMouseOutside = false;
+-            WriteAsyncLogTo(g_wlogWar3MovePath, L"🏳 [镜头锁定] 解除锁定 (返回窗口)");
+-        }
+-        return 1;
+-    }
+-}
+-
+-void __stdcall doSomeThingsAfterCallGameGetCursorPosWhenMove(POINT *point)
+-{
+-    PERF_FUNCTION();
+-    if (!point) return;
+-
+-    g_lastValidPoint.x = point->x;
+-    g_lastValidPoint.y = point->y;
+-}
+-#ifndef DISABLED_HOOK
+-
+-// ============================================================================
+-// GameExecuteUIElementDraw Hook 实现
+-// ============================================================================
+-bool hookGameExecuteUIElementDraw()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameExecuteUIElementDraw Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameExecuteUIElementDraw[0] == 0) g_offsetForGameExecuteUIElementDraw[0] = findVersionOffset(g_offsetsForGameExecuteUIElementDraw[0], g_detectedWar3Version, g_signForGameExecuteUIElementDraw);
+-    if (g_offsetForGameExecuteUIElementDraw[1] == 0) g_offsetForGameExecuteUIElementDraw[1] = findVersionOffset(g_offsetsForGameExecuteUIElementDraw[1], g_detectedWar3Version, g_signForGameExecuteUIElementDraw, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameExecuteUIElementDraw[0] == 0 || g_offsetForGameExecuteUIElementDraw[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameExecuteUIElementDraw = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameExecuteUIElementDrawAddress0 = g_gameDllBaseAddress + g_offsetForGameExecuteUIElementDraw[0];
+-    DWORD gameExecuteUIElementDrawAddress1 = g_gameDllBaseAddress + g_offsetForGameExecuteUIElementDraw[1];
+-
+-    if (!isReadable((void*)gameExecuteUIElementDrawAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameExecuteUIElementDrawAddress0, g_gameDllBaseAddress, g_offsetForGameExecuteUIElementDraw[0]);
+-        g_originalGameExecuteUIElementDraw = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameExecuteUIElementDrawAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameExecuteUIElementDrawAddress1, g_gameDllBaseAddress, g_offsetForGameExecuteUIElementDraw[1]);
+-        g_originalGameExecuteUIElementDraw = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameExecuteUIElementDraw[0];
+-    DWORD rva1 = g_offsetForGameExecuteUIElementDraw[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameExecuteUIElementDraw",
+-                (void*)jumpWhenCallGameExecuteUIElementDraw,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameExecuteUIElementDraw,
+-                g_currentBytesForCallGameExecuteUIElementDraw,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameExecuteUIElementDraw,
+-                sizeof(g_trampolinesForCallGameExecuteUIElementDraw) / sizeof(g_trampolinesForCallGameExecuteUIElementDraw[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameExecuteUIElementDraw = (GameExecuteUIElementDrawFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameExecuteUIElementDrawReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameExecuteUIElementDraw 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameExecuteUIElementDrawAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameExecuteUIElementDraw 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameExecuteUIElementDraw");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameExecuteUIElementDraw()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook((DWORD)g_gameExecuteUIElementDrawReturnAddress - 5, g_originalBytesForCallGameExecuteUIElementDraw, 5);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameExecuteUIElementDraw() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                push esi
+-                push edi
+-                push edx
+-                push ecx
+-                push ebx
+-                push ebp
+-                push eax
+-
+-                call doSomeThingsBeforeCallGameExecuteUIElementDraw
+-
+-                mov dword ptr [g_gameExecuteUIElementDrawReturnValue], eax
+-
+-                popfd
+-                popad
+-
+-                jmp g_originalGameExecuteUIElementDraw
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameExecuteUIElementDraw() {
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "pushl %%esi\n\t"
+-                "pushl %%edi\n\t"
+-                "pushl %%edx\n\t"
+-                "pushl %%ecx\n\t"
+-                "pushl %%ebx\n\t"
+-                "pushl %%ebp\n\t"
+-                "pushl %%eax\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, %1\n\t"
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameExecuteUIElementDraw),
+-                "m"(g_gameExecuteUIElementDrawReturnValue),
+-                "m"(g_originalGameExecuteUIElementDraw)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameExecuteUIElementDraw(void *eax, void *ebp, void *ebx, void *ecx, void *edx, void *edi, void *esi)
+-{
+-    PERF_FUNCTION();
+-    [[maybe_unused]] void *regArray[] = { eax, ebp, ebx, ecx, edx, edi, esi };
+-
+-    [[maybe_unused]] const char *filterTag = "Cursor";
+-
+-#ifdef GET_GEOSET_LIST
+-    HANDLE hGeoset = (HANDLE)parameterAdapter(regArray, 7, "HGEOSET", nullptr);
+-
+-    if (hGeoset != NULL && isReadable(hGeoset)) {
+-        g_geosetLastStartHandle = hGeoset;
+-
+-        // --- 启动后台扫描线程 (仅启动一次) ---
+-        if (InterlockedCompareExchange(&g_geosetScannerRunning, 1, 0) == 0) {
+-
+-            InterlockedExchange(&g_geosetStopThread, 0);
+-
+-            HANDLE hThread1 = (HANDLE)_beginthreadex(NULL, 0, geosetScannerThread, (void*)filterTag, 0, NULL);
+-
+-            if (hThread1) {
+-                CloseHandle(hThread1);
+-                return 1;
+-            } else {
+-                InterlockedExchange(&g_geosetScannerRunning, 0);
+-            }
+-        }
+-    }
+-#endif
+-#ifdef GET_OPAQUELAYER_LIST
+-    void *opaqueLayer = parameterAdapter(regArray, 7, "COpaqueLayer", nullptr);
+-
+-    if (opaqueLayer != nullptr && isReadable(opaqueLayer)) {
+-        g_opaqueLayerLastObject = opaqueLayer;
+-
+-        // --- 启动后台扫描线程 (仅启动一次) ---
+-        if (InterlockedCompareExchange(&g_opaqueLayerScannerRunning, 1, 0) == 0) {
+-
+-            InterlockedExchange(&g_opaqueLayerStopThread , 0);
+-
+-            HANDLE hThread2 = (HANDLE)_beginthreadex(NULL, 0, opaqueLayerScannerThread, (void*)filterTag, 0, NULL);
+-
+-            if (hThread2) {
+-                CloseHandle(hThread2);
+-                return 1;
+-            } else {
+-                InterlockedExchange(&g_opaqueLayerScannerRunning, 0);
+-            }
+-        }
+-    }
+-#endif
+-#ifdef GET_MATERIAL_LIST
+-    HANDLE hTexture = (HANDLE)parameterAdapter(regArray, 7, "HMATERIAL", nullptr);
+-
+-    if (hTexture != nullptr && isReadable(hTexture)) {
+-        g_materialLastObject = hTexture;
+-
+-        // --- 启动后台扫描线程 (仅启动一次) ---
+-        if (InterlockedCompareExchange(&g_materialScannerRunning, 1, 0) == 0) {
+-
+-            InterlockedExchange(&g_materialStopThread , 0);
+-
+-            HANDLE hThread3 = (HANDLE)_beginthreadex(NULL, 0, materialScannerThread, (void*)filterTag, 0, NULL);
+-
+-            if (hThread3) {
+-                CloseHandle(hThread3);
+-                return 1;
+-            } else {
+-                InterlockedExchange(&g_materialScannerRunning, 0);
+-            }
+-        }
+-    }
+-#ifdef FIND_CURSOR_MATERIAL
+-    if (hTexture != nullptr) {
+-        War3TextureHandle texture;
+-        if (safeReadMemory((uintptr_t)hTexture, texture)) {
+-            auto it = g_cursorTextureList.find((HANDLE)hTexture);
+-
+-            if (it != g_cursorTextureList.end()) {
+-                void *pGxDeviceValue = nullptr;
+-                if (texture.pGxDevice != nullptr) {
+-                    safeReadMemory((uintptr_t)texture.pGxDevice, pGxDeviceValue);
+-                }
+-
+-                if (!g_hasDrawnedCustomInterface) {
+-                    WriteAsyncLogTo(g_wlogWar3TextureFoundPath, L"命中鼠标材质: 0x%p (vTable: 0x%p)", hTexture, texture.vTable);
+-
+-                    if (pGxDeviceValue != nullptr) {
+-                        g_hasDrawnedCustomInterface = true;
+-                    } else {
+-                        WriteAsyncLogTo(g_wlogD3dxHookPath1, L"绘制失败: GxDevice 对象尚未初始化");
+-                    }
+-                }
+-            } else {
+-                // 没有命中鼠标材质的逻辑
+-            }
+-        }
+-    }
+-#endif
+-#endif
+-
+-#ifdef GET_MODEL_LIST
+-    HANDLE hModel = (HANDLE)parameterAdapter(regArray, 7, "HMODEL", nullptr);
+-
+-    if (hModel != nullptr && isReadable(hModel)) {
+-        g_modelLastObject = hModel;
+-
+-        // --- 启动后台扫描线程 (仅启动一次) ---
+-        if (InterlockedCompareExchange(&g_modelScannerRunning, 1, 0) == 0) {
+-
+-            InterlockedExchange(&g_modelStopThread , 0);
+-
+-            HANDLE hThread4 = (HANDLE)_beginthreadex(NULL, 0, modelScannerThread, (void*)filterTag, 0, NULL);
+-
+-            if (hThread4) {
+-                CloseHandle(hThread4);
+-                return 1;
+-            } else {
+-                InterlockedExchange(&g_modelScannerRunning, 0);
+-            }
+-        }
+-    }
+-#endif
+-    return 0;
+-}
+-
+-// ============================================================================
+-// GamePrepareGeosetObjects Hook 实现
+-// ============================================================================
+-bool hookGamePrepareGeosetObjects()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GamePrepareGeosetObjects Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGamePrepareGeosetObjects[0] == 0) g_offsetForGamePrepareGeosetObjects[0] = findVersionOffset(g_offsetsForGamePrepareGeosetObjects[0], g_detectedWar3Version, g_signForGamePrepareGeosetObjects);
+-    if (g_offsetForGamePrepareGeosetObjects[1] == 0) g_offsetForGamePrepareGeosetObjects[1] = findVersionOffset(g_offsetsForGamePrepareGeosetObjects[1], g_detectedWar3Version, g_signForGamePrepareGeosetObjects, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGamePrepareGeosetObjects[0] == 0 || g_offsetForGamePrepareGeosetObjects[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGamePrepareGeosetObjects = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gamePrepareGeosetObjectsAddress0 = g_gameDllBaseAddress + g_offsetForGamePrepareGeosetObjects[0];
+-    DWORD gamePrepareGeosetObjectsAddress1 = g_gameDllBaseAddress + g_offsetForGamePrepareGeosetObjects[1];
+-
+-    if (!isReadable((void*)gamePrepareGeosetObjectsAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gamePrepareGeosetObjectsAddress0, g_gameDllBaseAddress, g_offsetForGamePrepareGeosetObjects[0]);
+-        g_originalGamePrepareGeosetObjects = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gamePrepareGeosetObjectsAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gamePrepareGeosetObjectsAddress1, g_gameDllBaseAddress, g_offsetForGamePrepareGeosetObjects[1]);
+-        g_originalGamePrepareGeosetObjects = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGamePrepareGeosetObjects[0];
+-    DWORD rva1 = g_offsetForGamePrepareGeosetObjects[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGamePrepareGeosetObjects",
+-                (void*)jumpWhenCallGamePrepareGeosetObjects,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGamePrepareGeosetObjects,
+-                g_currentBytesForCallGamePrepareGeosetObjects,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGamePrepareGeosetObjects,
+-                sizeof(g_trampolinesForCallGamePrepareGeosetObjects) / sizeof(g_trampolinesForCallGamePrepareGeosetObjects[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGamePrepareGeosetObjects = (GamePrepareGeosetObjectsFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gamePrepareGeosetObjectsReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GamePrepareGeosetObjects 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gamePrepareGeosetObjectsAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GamePrepareGeosetObjects 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GamePrepareGeosetObjects");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGamePrepareGeosetObjects()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook((DWORD)g_gamePrepareGeosetObjectsReturnAddress - 5, g_originalBytesForCallGamePrepareGeosetObjects, 5);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGamePrepareGeosetObjects() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                push esi
+-                push edi
+-                push edx
+-                push ecx
+-                push ebx
+-                push ebp
+-                push eax
+-
+-                call doSomeThingsBeforeCallGamePrepareGeosetObjects
+-
+-                mov dword ptr [g_gamePrepareGeosetObjectsReturnValue], eax
+-
+-                popfd
+-                popad
+-
+-                jmp g_originalGamePrepareGeosetObjects
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGamePrepareGeosetObjects() {
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "pushl %%esi\n\t"
+-                "pushl %%edi\n\t"
+-                "pushl %%edx\n\t"
+-                "pushl %%ecx\n\t"
+-                "pushl %%ebx\n\t"
+-                "pushl %%ebp\n\t"
+-                "pushl %%eax\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, %1\n\t"
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGamePrepareGeosetObjects),
+-                "m"(g_gamePrepareGeosetObjectsReturnValue),
+-                "m"(g_originalGamePrepareGeosetObjects)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGamePrepareGeosetObjects(void *eax, void *ebp, void *ebx, void *ecx, void *edx, void *edi, void *esi)
+-{
+-    PERF_FUNCTION();
+-#ifdef GET_MATERIAL_LIST
+-    void *registers[] = { eax, ebp, ebx, ecx, edx, edi, esi };
+-
+-    void *pField = parameterAdapter(registers, 7, "hMaterial", nullptr, nullptr);
+-    if (pField == nullptr) return 0;
+-
+-    uintptr_t mainMenu = (uintptr_t)pField - 0x14;
+-
+-    War3MaterialHandle hMateral;
+-    if (!safeReadMemory(mainMenu, hMateral)) return 0;
+-
+-    War3RenderState renderState;
+-    bool hasRenderState = false;
+-    if (hMateral.pRenderState != nullptr) {
+-        hasRenderState = safeReadMemory((uintptr_t)hMateral.pRenderState, renderState);
+-    }
+-
+-    void *pGxDeviceValue = nullptr;
+-    if (hMateral.pGxDevice != nullptr) {
+-        safeReadMemory((uintptr_t)hMateral.pGxDevice, pGxDeviceValue);
+-    }
+-
+-    auto checkAndLog = [&](void *pGxDevicePtr, War3TextureHandle *hTexture, uint32_t stageIndex, int slotNum) -> bool {
+-        if (stageIndex == 0) return false;
+-        if (pGxDeviceValue == nullptr) return false;
+-
+-        auto it = g_cursorGxDeviceList.find(pGxDeviceValue);
+-        if (it != g_cursorGxDeviceList.end()) {
+-            if (!g_hasDrawnedCustomInterface) {
+-                WriteAsyncLogTo(g_wlogWar3TextureFoundPath,
+-                                L"!!! 命中鼠标材质 !!!\n"
+-                                L"  - 材质基址: 0x%p\n"
+-                                L"  - 纹理句柄: 0x%p\n"
+-                                L"  - 纹理槽位: Texture%d (Index -> %u)\n"
+-                                L"  - 设备指针: GxDevice (0x%p -> 0x%p)",
+-                                (void*)mainMenu, hTexture, slotNum, stageIndex, pGxDevicePtr, pGxDeviceValue);
+-
+-                g_hasDrawnedCustomInterface = true;
+-            }
+-            return true;
+-        }
+-        return false;
+-    };
+-
+-    if (hasRenderState) {
+-        bool found = checkAndLog(hMateral.pGxDevice, hMateral.hTexture1, hMateral.texture1Index, 1);
+-        if (!found) {
+-            checkAndLog(hMateral.pGxDevice, hMateral.hTexture2, hMateral.texture2Index, 2);
+-        }
+-    }
+-#endif
+-    return 0;
+-}
+-#endif
+-
+-// ============================================================================
+-// GameGetD3DXTextureHandle Hook 实现
+-// ============================================================================
+-#ifndef DISABLED_DRAW
+-bool hookGameGetD3DXTextureHandle()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameGetD3DXTextureHandle Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameGetD3DXTextureHandle[0] == 0) g_offsetForGameGetD3DXTextureHandle[0] = findVersionOffset(g_offsetsForGameGetD3DXTextureHandle[0], g_detectedWar3Version, g_signForGameGetD3DXTextureHandle, false, true);
+-    if (g_offsetForGameGetD3DXTextureHandle[1] == 0) g_offsetForGameGetD3DXTextureHandle[1] = findVersionOffset(g_offsetsForGameGetD3DXTextureHandle[1], g_detectedWar3Version, g_signForGameGetD3DXTextureHandle, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameGetD3DXTextureHandle[0] == 0 || g_offsetForGameGetD3DXTextureHandle[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameGetD3DXTextureHandle = nullptr; // 确保在失败时置空
+-        g_originalGameGetD3DXTextureHandleEx = nullptr;
+-        return false;
+-    }
+-
+-    DWORD gameGetD3DXTextureHandleAddress0 = g_gameDllBaseAddress + g_offsetForGameGetD3DXTextureHandle[0];
+-    DWORD gameGetD3DXTextureHandleAddress1 = g_gameDllBaseAddress + g_offsetForGameGetD3DXTextureHandle[1];
+-
+-    if (!isReadable((void*)gameGetD3DXTextureHandleAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameGetD3DXTextureHandleAddress0, g_gameDllBaseAddress, g_offsetForGameGetD3DXTextureHandle[0]);
+-        g_originalGameGetD3DXTextureHandle = nullptr;
+-        g_originalGameGetD3DXTextureHandleEx = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameGetD3DXTextureHandleAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameGetD3DXTextureHandleAddress1, g_gameDllBaseAddress, g_offsetForGameGetD3DXTextureHandle[1]);
+-        g_originalGameGetD3DXTextureHandle = nullptr;
+-        g_originalGameGetD3DXTextureHandleEx = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameGetD3DXTextureHandle[0];
+-    DWORD rva1 = g_offsetForGameGetD3DXTextureHandle[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameGetD3DXTextureHandle",
+-                (void*)jumpWhenCallGameGetD3DXTextureHandle,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameGetD3DXTextureHandle,
+-                g_currentBytesForCallGameGetD3DXTextureHandle,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameGetD3DXTextureHandle,
+-                sizeof(g_trampolinesForCallGameGetD3DXTextureHandle) / sizeof(g_trampolinesForCallGameGetD3DXTextureHandle[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameGetD3DXTextureHandle = (GameGetD3DXTextureHandleFunc)(inlineHookResult.trampolineAddress);
+-            g_originalGameGetD3DXTextureHandleEx = (GameGetD3DXTextureHandleFunc)(inlineHookResult.originalCallAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameGetD3DXTextureHandleReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameGetD3DXTextureHandle 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameGetD3DXTextureHandleAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        g_originalGameGetD3DXTextureHandle = nullptr;
+-        g_originalGameGetD3DXTextureHandleEx = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameGetD3DXTextureHandle 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameGetD3DXTextureHandle");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameGetD3DXTextureHandle()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook((DWORD)g_gameGetD3DXTextureHandleReturnAddress - 5, g_originalBytesForCallGameGetD3DXTextureHandle, 5);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameGetD3DXTextureHandle() {
+-    __asm {
+-        push [esp]
+-                call g_originalGameGetD3DXTextureHandleEx
+-
+-                mov dword ptr [g_gameGetD3DXTextureHandleReturnValue], eax
+-
+-                pushad
+-                pushfd
+-
+-                mov eax, dword ptr [g_gameGetD3DXTextureHandleReturnValue]
+-
+-                push eax
+-                mov edx, [esp + 48]
+-                push edx
+-                call doSomeThingsAfterCallGameGetD3DXTextureHandle
+-
+-                popfd
+-                popad
+-
+-                add esp, 4
+-
+-                jmp g_gameGetD3DXTextureHandleReturnAddress
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameGetD3DXTextureHandle() {
+-    __asm__ __volatile__ (
+-                "pushl 0(%%esp)\n\t"
+-                "call *%3\n\t"
+-
+-                "movl %%eax, %2\n\t"
+-
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "movl %2, %%eax\n\t"
+-
+-                "pushl %%eax\n\t"
+-                "movl 48(%%esp), %%edx\n\t"
+-                "pushl %%edx\n\t"
+-                "call %0\n\t"
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "add $4, %%esp\n\t"
+-
+-                "jmp *%1\n\t"
+-                :
+-                : "m"(doSomeThingsAfterCallGameGetD3DXTextureHandle),
+-                "m"(g_gameGetD3DXTextureHandleReturnAddress),
+-                "m"(g_gameGetD3DXTextureHandleReturnValue),
+-                "m"(g_originalGameGetD3DXTextureHandleEx)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-#endif
+-
+-int __stdcall doSomeThingsAfterCallGameGetD3DXTextureHandle(const char *texturePath, void *textureHandle)
+-{
+-    PERF_FUNCTION();
+-    // 1. 基础安全检查
+-    if (!isReadable(textureHandle)) {
+-        return 0;
+-    }
+-
+-    g_blpLastStartHandle = textureHandle;
+-
+-    if (!isReadable(texturePath)) {
+-        return 0;
+-    }
+-
+-#ifdef GET_TEXTURE_LIST
+-    // --- 启动后台扫描线程 (仅启动一次) ---
+-    if (InterlockedCompareExchange(&g_blpScannerRunning, 1, 0) == 0) {
+-
+-        InterlockedExchange(&g_blpStopThread, 0);
+-
+-        std::vector<ScannerConfig> *pConfigs = new std::vector<ScannerConfig>();
+-        pConfigs->push_back({ "Button",  g_wlogWar3ButtonTextureResourcesPath });
+-        pConfigs->push_back({ "Cursor",  g_wlogWar3CursorTextureResourcesPath });
+-        pConfigs->push_back({ "Console", g_wlogWar3ConsoleTextureResourcesPath });
+-        pConfigs->push_back({ "Backdrop",  g_wlogWar3BackdropTextureResourcesPath });
+-        pConfigs->push_back({ "Highlight",  g_wlogWar3HighlightTextureResourcesPath });
+-
+-        HANDLE hThread = (HANDLE)_beginthreadex(NULL, 0, blpScannerThread, (void*)pConfigs, 0, NULL);
+-
+-        if (hThread) {
+-            CloseHandle(hThread);
+-            return 1;
+-        } else {
+-            InterlockedExchange(&g_blpScannerRunning, 0);
+-        }
+-    }
+-
+-    // 2. 识别是否为鼠标相关的资源路径
+-    bool isMousePath = false;
+-    // 查找关键词 Cursor，且排除模型文件 .mdl，只关注贴图 .blp
+-    if (strstr(texturePath, "Cursor") != nullptr || strstr(texturePath, "cursor") != nullptr) {
+-        if (strstr(texturePath, ".blp") != nullptr) {
+-            isMousePath = true;
+-        }
+-    }
+-
+-    // 3. 处理获取失败 (textureHandle 为空) 的情况
+-    if (textureHandle == nullptr) {
+-        if (isMousePath) {
+-            WriteAsyncLogTo(g_wlogD3dxHookPath1, L"!!! [获取失败] 鼠标贴图无法加载: %hs !!!", texturePath);
+-        } else if (strstr(texturePath, "UI\\") != nullptr) {
+-            // 可选: 记录其他重要 UI 资源的加载失败
+-            WriteAsyncLogTo(g_wlogD3dxHookPath1, L"[加载失败] 资源路径: %hs", texturePath);
+-        }
+-        return 0;
+-    }
+-
+-    // 4. 处理获取成功的情况
+-    if (!isReadable(textureHandle)) return 0;
+-
+-    // 在魔兽争霸3 1.24/1.26 中，HTexture 句柄偏移 0xC 存储的是 IDirect3DTextureX* 指针
+-    void *hTexture = *(void**)((DWORD)textureHandle + 0xC);
+-
+-    if (isMousePath) {
+-
+-        // --- 保存鼠标贴图指针 ---
+-        g_mouseTextureHandle = hTexture;
+-
+-        WriteAsyncLogTo(g_wlogD3dxHookPath1, L"--- [识别成功] 检测到鼠标贴图加载: %hs ---", texturePath);
+-        WriteAsyncLogTo(g_wlogD3dxHookPath1, L"                     HTexture 句柄: 0x%p", textureHandle);
+-        WriteAsyncLogTo(g_wlogD3dxHookPath1, L"                     D3D 纹理指针: 0x%p", hTexture);
+-    } else {
+-        // 记录普通的 UI 资源加载
+-        if (strstr(texturePath, "UI\\") != nullptr) {
+-            WriteAsyncLogTo(g_wlogD3dxHookPath1, L"[加载成功] 贴图路径: %hs", texturePath);
+-            WriteAsyncLogTo(g_wlogD3dxHookPath1, L"                     HTexture 句柄: 0x%p", textureHandle);
+-            WriteAsyncLogTo(g_wlogD3dxHookPath1, L"                     D3D 纹理指针: 0x%p", hTexture);
+-        }
+-    }
+-#endif
+-    return 0;
+-}
+-#ifdef ENABLED_D3DX_HOOK
+-// ============================================================================
+-// D3D8__________SetTexture Hook 实现
+-// ============================================================================
+-
+-bool hookD3D8__________SetTexture()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogD3d8HookPath, L"开始安装 game.dll D3D8__________SetTexture Hook...");
+-
+-    if (g_d3d8DllBaseAddress == 0) g_d3d8DllBaseAddress = getModuleBaseAddress("d3d8.dll");
+-    if (g_offsetForD3D8__________SetTexture == 0) g_offsetForD3D8__________SetTexture = getAddressByD3dVTableIndex("d3d8.dll", 62).rva;
+-
+-    if (g_d3d8DllBaseAddress == 0 || g_offsetForD3D8__________SetTexture == 0) {
+-        g_originalD3D8__________SetTexture = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD d3D8__________SetTextureAddress = g_d3d8DllBaseAddress + g_offsetForD3D8__________SetTexture;
+-    if (!isReadable((void*)d3D8__________SetTextureAddress)){
+-        WriteAsyncLogTo(g_wlogD3d8HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", d3D8__________SetTextureAddress, g_d3d8DllBaseAddress, g_offsetForD3D8__________SetTexture);
+-        g_originalD3D8__________SetTexture = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva = g_offsetForD3D8__________SetTexture;
+-    bool success = installInlineHook(
+-                "d3d8.dll",
+-                "d3d8.dll",
+-                "jumpWhenCallD3D8__________SetTexture",
+-                (void*)jumpWhenCallD3D8__________SetTexture,
+-                rva,
+-                0,
+-                rva,
+-                g_originalBytesForCallD3D8__________SetTexture,
+-                g_currentBytesForCallD3D8__________SetTexture,
+-                5,
+-                HookType::Other,
+-                g_trampolinesForCallD3D8__________SetTexture,
+-                sizeof(g_trampolinesForCallD3D8__________SetTexture) / sizeof(g_trampolinesForCallD3D8__________SetTexture[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (inlineHookResult.trampolineAddress) {
+-            g_originalD3D8__________SetTexture = (D3D8__________SetTextureFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        WriteAsyncLogTo(g_wlogD3d8HookPath, L"[d3d8.dll] D3D8__________SetTexture 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogD3d8HookPath, L"  - 修改地址: 0x%08X", d3D8__________SetTextureAddress);
+-        WriteAsyncLogTo(g_wlogD3d8HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogD3d8HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalD3D8__________SetTexture = nullptr;
+-        WriteAsyncLogTo(g_wlogD3d8HookPath, L"[d3d8.dll] D3D8__________SetTexture 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"D3D8__________SetTexture");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookD3D8__________SetTexture()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_originalD3D8__________SetTexture), g_originalBytesForCallD3D8__________SetTexture, 5);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallD3D8__________SetTexture() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                lea eax, [esp + 0x28]
+-                push [eax + 0x8]
+-                push [eax + 0x4]
+-                push [eax + 0x0]
+-
+-                call doSomeThingsBeforeCallD3D8__________SetTexture
+-                mov dword ptr [g_d3D8__________SetTextureReturnValue], eax
+-
+-                popfd
+-                popad
+-
+-                jmp dword ptr [g_originalD3D8__________SetTexture]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallD3D8__________SetTexture(){
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "leal 0x28(%%esp), %%eax\n\t"
+-                "pushl 0x8(%%eax)\n\t"
+-                "pushl 0x4(%%eax)\n\t"
+-                "pushl 0x0(%%eax)\n\t"
+-
+-                "call %0\n\t"
+-                "movl %%eax, %1\n\t"
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallD3D8__________SetTexture),
+-                "m"(g_d3D8__________SetTextureReturnValue),
+-                "m"(g_originalD3D8__________SetTexture)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int WSAAPI doSomeThingsBeforeCallD3D8__________SetTexture(void *pDevice, DWORD Stage, void *pTexture)
+-{
+-    PERF_FUNCTION();
+-    if (!isReadable((void*)pTexture, sizeof(void*))) {
+-        WriteAsyncLogTo(g_wlogD3d8HookPath, L"贴图指针不可读（0x%08X）", pTexture);
+-        return 0;
+-    }
+-    {
+-        std::lock_guard<std::mutex> lock(g_d3dTextureMutex);
+-        g_d3dTextures.insert(pTexture);
+-    }
+-
+-    return 1;
+-}
+-#endif
+diff --git a/hooker/war3hook_gfx_draw.cpp b/hooker/war3hook_gfx_draw.cpp
+new file mode 100644
+index 0000000..9ad1847
+--- /dev/null
++++ b/hooker/war3hook_gfx_draw.cpp
+@@ -0,0 +1,1092 @@
++// war3hook_gfx_draw.cpp —— 光标位置、UI 元素绘制、模型几何与 D3D 纹理 Hook
++// 由 war3hook_gfx.cpp 按钩子拆分；共享声明见 war3hook_internal.h
++#include "war3hook_internal.h"
++
++
++// ============================================================================
++// GameGetCursorPosWhenMove Hook 实现
++// ============================================================================
++
++bool hookGameGetCursorPosWhenMove()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameGetCursorPosWhenMove Hook...");
++#ifdef ENABLED_LOG
++    DWORD baseAddress = 0;
++#endif
++    if (g_detectedWar3VersionFlag == 0) {
++        if (g_war3ExeBaseAddress == 0) g_war3ExeBaseAddress = getModuleBaseAddress("war3.exe");
++    }
++    else  {
++        if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    }
++
++    if (g_offsetForGameGetCursorPosWhenMove[0] == 0) g_offsetForGameGetCursorPosWhenMove[0] = findVersionOffsetEx(g_offsetsForGameGetCursorPosWhenMove[0], g_detectedWar3Version, g_signForGameGetCursorPosWhenMove);
++    if (g_offsetForGameGetCursorPosWhenMove[1] == 0) g_offsetForGameGetCursorPosWhenMove[1] = findVersionOffsetEx(g_offsetsForGameGetCursorPosWhenMove[1], g_detectedWar3Version, g_signForGameGetCursorPosWhenMove, true);
++
++    if (g_detectedWar3VersionFlag == 0) {
++        if (g_war3ExeBaseAddress == 0 || g_offsetForGameGetCursorPosWhenMove[0] == 0 || g_offsetForGameGetCursorPosWhenMove[1] == 0 || !detectAndSetWar3Version()) {
++            g_originalGameGetCursorPosWhenMove = nullptr;
++            return false;
++        }
++    }
++    else {
++        if (g_gameDllBaseAddress == 0 || g_offsetForGameGetCursorPosWhenMove[0] == 0 || g_offsetForGameGetCursorPosWhenMove[1] == 0 || !detectAndSetWar3Version()) {
++            g_originalGameGetCursorPosWhenMove = nullptr;
++            return false;
++        }
++    }
++
++    DWORD gameGetCursorPosWhenMoveAddress0 = 0;
++    DWORD gameGetCursorPosWhenMoveAddress1 = 0;
++    if (g_detectedWar3VersionFlag == 0) {
++#ifdef ENABLED_LOG
++        baseAddress = g_war3ExeBaseAddress;
++#endif
++        gameGetCursorPosWhenMoveAddress0 = g_war3ExeBaseAddress + g_offsetForGameGetCursorPosWhenMove[0];
++        gameGetCursorPosWhenMoveAddress1 = g_war3ExeBaseAddress + g_offsetForGameGetCursorPosWhenMove[1];
++    }
++    else  {
++#ifdef ENABLED_LOG
++        baseAddress = g_gameDllBaseAddress;
++#endif
++        gameGetCursorPosWhenMoveAddress0 = g_gameDllBaseAddress + g_offsetForGameGetCursorPosWhenMove[0];
++        gameGetCursorPosWhenMoveAddress1 = g_gameDllBaseAddress + g_offsetForGameGetCursorPosWhenMove[1];
++    }
++
++    if (!isReadable((void*)gameGetCursorPosWhenMoveAddress0)){
++#ifdef ENABLED_LOG
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameGetCursorPosWhenMoveAddress0, baseAddress, g_offsetForGameGetCursorPosWhenMove[0]);
++#endif
++        g_originalGameGetCursorPosWhenMove = nullptr;
++        return false;
++    }
++
++    if (!isReadable((void*)gameGetCursorPosWhenMoveAddress1)){
++#ifdef ENABLED_LOG
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameGetCursorPosWhenMoveAddress1, baseAddress, g_offsetForGameGetCursorPosWhenMove[1]);
++#endif
++        g_originalGameGetCursorPosWhenMove = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva0 = g_offsetForGameGetCursorPosWhenMove[0];
++    [[maybe_unused]] DWORD rva1 = g_offsetForGameGetCursorPosWhenMove[1];
++    bool success = installInlineHook(
++                "user32.dll",
++                g_detectedWar3VersionFlag == 0 ? "war3.exe" : "game.dll",
++                "jumpWhenCallGameGetCursorPosWhenMove",
++                (void*)jumpWhenCallGameGetCursorPosWhenMove,
++                rva0,
++                rva0 + 6,
++                0, // 可以不使用 rva1，函数内部会自动计算
++                g_originalBytesForCallGameGetCursorPosWhenMove,
++                g_currentBytesForCallGameGetCursorPosWhenMove,
++                6,
++                HookType::IndirectCall,
++                g_trampolinesForCallGameGetCursorPosWhenMove,
++                sizeof(g_trampolinesForCallGameGetCursorPosWhenMove) / sizeof(g_trampolinesForCallGameGetCursorPosWhenMove[0]),
++                inlineHookResult
++                );
++
++
++    if (success) {
++        if (inlineHookResult.trampolineAddress && inlineHookResult.originalCallAddress) {
++            g_originalGameGetCursorPosWhenMove = (GameGetCursorPosWhenMoveFunc)(inlineHookResult.trampolineAddress);
++            g_originalGameGetCursorPosWhenMoveEx = (GameGetCursorPosWhenMoveFunc)(inlineHookResult.originalCallAddress);
++        }
++
++        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            g_gameGetCursorPosWhenMoveReturnAddress = (void*)inlineHookResult.returnAddress;
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameGetCursorPosWhenMove 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameGetCursorPosWhenMoveAddress0);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - IAT地址: 0x%08X", gameGetCursorPosWhenMoveAddress1);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", g_originalGameGetCursorPosWhenMoveEx);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalGameGetCursorPosWhenMove = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameGetCursorPosWhenMove 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameGetCursorPosWhenMove");
++    }
++
++    return success;
++}
++
++bool unhookGameGetCursorPosWhenMove()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_gameGetCursorPosWhenMoveReturnAddress) - 6, g_originalBytesForCallGameGetCursorPosWhenMove, 6);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameGetCursorPosWhenMove() {
++    __asm {
++        pushad
++                pushfd
++                mov eax, [esp + 0x24]
++                push eax
++                call doSomeThingsBeforeCallGameGetCursorPosWhenMove
++                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
++                popfd
++                popad
++
++                test eax, eax
++                jz exit_hook
++
++                push [esp]
++                call dword ptr [g_originalGameGetCursorPosWhenMoveEx]
++
++                pushad
++                pushfd
++                mov eax, [esp + 0x24]
++                push eax
++                call doSomeThingsAfterCallGameGetCursorPosWhenMove
++                popfd
++                popad
++
++                exit_hook:
++            add esp, 0x4
++            jmp dword ptr [g_gameGetCursorPosWhenMoveReturnAddress]
++    }
++    }
++  #elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameGetCursorPosWhenMove() {
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++                "movl 0x24(%%esp), %%eax\n\t"
++                "pushl %%eax\n\t"
++                "call %0\n\t"
++                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
++                "popf\n\t"
++                "popa\n\t"
++
++                "testl %%eax, %%eax\n\t"
++                "jz 1f\n\t"
++
++                "pushl (%%esp)\n\t"
++                "call *%2\n\t"
++
++                "pusha\n\t"
++                "pushf\n\t"
++                "movl 0x24(%%esp), %%eax\n\t"
++                "pushl %%eax\n\t"
++                "call %3\n\t"
++                "popf\n\t"
++                "popa\n\t"
++
++                "1:\n\t"
++                "addl $0x4, %%esp\n\t"
++                "jmp *%4\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameGetCursorPosWhenMove),
++                "m"(g_gameGetCursorPosWhenMoveReturnValue),
++                "m"(g_originalGameGetCursorPosWhenMoveEx),
++                "m"(doSomeThingsAfterCallGameGetCursorPosWhenMove),
++                "m"(g_gameGetCursorPosWhenMoveReturnAddress)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameGetCursorPosWhenMove(POINT *point)
++{
++    PERF_FUNCTION();
++    if (g_isWindowSizingOrMoving) return 1;
++
++    if (!isReadable(point, sizeof(POINT*))) {
++        WriteAsyncLogTo(g_wlogWar3MovePath, L"❌ [错误] POINT 指针不可读！");
++        return 1;
++    }
++
++    POINT realPt;
++    if (!GetCursorPos(&realPt)) return 1;
++
++    if (!g_hWnd || !IsWindow(g_hWnd)) return 1;
++
++    RECT rcWindow;
++    GetWindowRect(g_hWnd, &rcWindow);
++
++    bool isPhysicallyOutside = (realPt.x < rcWindow.left || realPt.x >= rcWindow.right ||
++                                realPt.y < rcWindow.top || realPt.y >= rcWindow.bottom);
++    bool isInactive = (GetForegroundWindow() != g_hWnd);
++    bool isRButtonDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
++    if (isRButtonDown && !isPhysicallyOutside)
++    {
++        g_lastValidPoint = realPt;
++        g_isAltUnlocked = false;
++
++        if (g_isMouseOutside) {
++            g_isMouseOutside = false;
++            WriteAsyncLogTo(g_wlogWar3MovePath, L"🖱 [RightClick] 客户区右键点击：强制解除拦截并同步坐标");
++        }
++        return 1;
++    }
++
++    bool shouldLock = isPhysicallyOutside || isInactive || g_isAltUnlocked;
++
++    if (shouldLock)
++    {
++        point->x = g_lastValidPoint.x;
++        point->y = g_lastValidPoint.y;
++
++        if (!g_isMouseOutside) {
++            g_isMouseOutside = true;
++#ifdef ENABLED_LOG
++            const wchar_t *reason = L"未知";
++            if (isInactive) reason = L"窗口失焦";
++            else if (g_isAltUnlocked) reason = L"Alt键锁定";
++            else if (isPhysicallyOutside) reason = L"物理出界";
++            WriteAsyncLogTo(g_wlogWar3MovePath, L"🚩 [镜头锁定] 开启锁定 (%ls) 坐标固定在: %d, %d", reason, point->x, point->y);
++#endif
++        }
++        return 0;
++    }
++    else
++    {
++        g_lastValidPoint = realPt;
++
++        if (g_isMouseOutside) {
++            g_isMouseOutside = false;
++            WriteAsyncLogTo(g_wlogWar3MovePath, L"🏳 [镜头锁定] 解除锁定 (返回窗口)");
++        }
++        return 1;
++    }
++}
++
++void __stdcall doSomeThingsAfterCallGameGetCursorPosWhenMove(POINT *point)
++{
++    PERF_FUNCTION();
++    if (!point) return;
++
++    g_lastValidPoint.x = point->x;
++    g_lastValidPoint.y = point->y;
++}
++#ifndef DISABLED_HOOK
++
++// ============================================================================
++// GameExecuteUIElementDraw Hook 实现
++// ============================================================================
++bool hookGameExecuteUIElementDraw()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameExecuteUIElementDraw Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_offsetForGameExecuteUIElementDraw[0] == 0) g_offsetForGameExecuteUIElementDraw[0] = findVersionOffset(g_offsetsForGameExecuteUIElementDraw[0], g_detectedWar3Version, g_signForGameExecuteUIElementDraw);
++    if (g_offsetForGameExecuteUIElementDraw[1] == 0) g_offsetForGameExecuteUIElementDraw[1] = findVersionOffset(g_offsetsForGameExecuteUIElementDraw[1], g_detectedWar3Version, g_signForGameExecuteUIElementDraw, true);
++
++    if (g_gameDllBaseAddress == 0 || g_offsetForGameExecuteUIElementDraw[0] == 0 || g_offsetForGameExecuteUIElementDraw[1] == 0 || !detectAndSetWar3Version()) {
++        g_originalGameExecuteUIElementDraw = nullptr; // 确保在失败时置空
++        return false;
++    }
++
++    DWORD gameExecuteUIElementDrawAddress0 = g_gameDllBaseAddress + g_offsetForGameExecuteUIElementDraw[0];
++    DWORD gameExecuteUIElementDrawAddress1 = g_gameDllBaseAddress + g_offsetForGameExecuteUIElementDraw[1];
++
++    if (!isReadable((void*)gameExecuteUIElementDrawAddress0)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameExecuteUIElementDrawAddress0, g_gameDllBaseAddress, g_offsetForGameExecuteUIElementDraw[0]);
++        g_originalGameExecuteUIElementDraw = nullptr;
++        return false;
++    }
++
++    if (!isReadable((void*)gameExecuteUIElementDrawAddress1)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameExecuteUIElementDrawAddress1, g_gameDllBaseAddress, g_offsetForGameExecuteUIElementDraw[1]);
++        g_originalGameExecuteUIElementDraw = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva0 = g_offsetForGameExecuteUIElementDraw[0];
++    DWORD rva1 = g_offsetForGameExecuteUIElementDraw[1];
++    bool success = installInlineHook(
++                "game.dll",
++                "game.dll",
++                "jumpWhenCallGameExecuteUIElementDraw",
++                (void*)jumpWhenCallGameExecuteUIElementDraw,
++                rva0,
++                rva0 + 5,
++                rva1,
++                g_originalBytesForCallGameExecuteUIElementDraw,
++                g_currentBytesForCallGameExecuteUIElementDraw,
++                5,
++                HookType::DirectCall,
++                g_trampolinesForCallGameExecuteUIElementDraw,
++                sizeof(g_trampolinesForCallGameExecuteUIElementDraw) / sizeof(g_trampolinesForCallGameExecuteUIElementDraw[0]),
++                inlineHookResult
++                );
++
++
++    if (success) {
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalGameExecuteUIElementDraw = (GameExecuteUIElementDrawFunc)(inlineHookResult.trampolineAddress);
++        }
++
++        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            g_gameExecuteUIElementDrawReturnAddress = (void*)inlineHookResult.returnAddress;
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameExecuteUIElementDraw 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameExecuteUIElementDrawAddress0);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameExecuteUIElementDraw 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameExecuteUIElementDraw");
++    }
++
++    return success;
++}
++
++bool unhookGameExecuteUIElementDraw()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook((DWORD)g_gameExecuteUIElementDrawReturnAddress - 5, g_originalBytesForCallGameExecuteUIElementDraw, 5);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameExecuteUIElementDraw() {
++    __asm {
++        pushad
++                pushfd
++
++                push esi
++                push edi
++                push edx
++                push ecx
++                push ebx
++                push ebp
++                push eax
++
++                call doSomeThingsBeforeCallGameExecuteUIElementDraw
++
++                mov dword ptr [g_gameExecuteUIElementDrawReturnValue], eax
++
++                popfd
++                popad
++
++                jmp g_originalGameExecuteUIElementDraw
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameExecuteUIElementDraw() {
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "pushl %%esi\n\t"
++                "pushl %%edi\n\t"
++                "pushl %%edx\n\t"
++                "pushl %%ecx\n\t"
++                "pushl %%ebx\n\t"
++                "pushl %%ebp\n\t"
++                "pushl %%eax\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, %1\n\t"
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameExecuteUIElementDraw),
++                "m"(g_gameExecuteUIElementDrawReturnValue),
++                "m"(g_originalGameExecuteUIElementDraw)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameExecuteUIElementDraw(void *eax, void *ebp, void *ebx, void *ecx, void *edx, void *edi, void *esi)
++{
++    PERF_FUNCTION();
++    [[maybe_unused]] void *regArray[] = { eax, ebp, ebx, ecx, edx, edi, esi };
++
++    [[maybe_unused]] const char *filterTag = "Cursor";
++
++#ifdef GET_GEOSET_LIST
++    HANDLE hGeoset = (HANDLE)parameterAdapter(regArray, 7, "HGEOSET", nullptr);
++
++    if (hGeoset != NULL && isReadable(hGeoset)) {
++        g_geosetLastStartHandle = hGeoset;
++
++        // --- 启动后台扫描线程 (仅启动一次) ---
++        if (InterlockedCompareExchange(&g_geosetScannerRunning, 1, 0) == 0) {
++
++            InterlockedExchange(&g_geosetStopThread, 0);
++
++            HANDLE hThread1 = (HANDLE)_beginthreadex(NULL, 0, geosetScannerThread, (void*)filterTag, 0, NULL);
++
++            if (hThread1) {
++                CloseHandle(hThread1);
++                return 1;
++            } else {
++                InterlockedExchange(&g_geosetScannerRunning, 0);
++            }
++        }
++    }
++#endif
++#ifdef GET_OPAQUELAYER_LIST
++    void *opaqueLayer = parameterAdapter(regArray, 7, "COpaqueLayer", nullptr);
++
++    if (opaqueLayer != nullptr && isReadable(opaqueLayer)) {
++        g_opaqueLayerLastObject = opaqueLayer;
++
++        // --- 启动后台扫描线程 (仅启动一次) ---
++        if (InterlockedCompareExchange(&g_opaqueLayerScannerRunning, 1, 0) == 0) {
++
++            InterlockedExchange(&g_opaqueLayerStopThread , 0);
++
++            HANDLE hThread2 = (HANDLE)_beginthreadex(NULL, 0, opaqueLayerScannerThread, (void*)filterTag, 0, NULL);
++
++            if (hThread2) {
++                CloseHandle(hThread2);
++                return 1;
++            } else {
++                InterlockedExchange(&g_opaqueLayerScannerRunning, 0);
++            }
++        }
++    }
++#endif
++#ifdef GET_MATERIAL_LIST
++    HANDLE hTexture = (HANDLE)parameterAdapter(regArray, 7, "HMATERIAL", nullptr);
++
++    if (hTexture != nullptr && isReadable(hTexture)) {
++        g_materialLastObject = hTexture;
++
++        // --- 启动后台扫描线程 (仅启动一次) ---
++        if (InterlockedCompareExchange(&g_materialScannerRunning, 1, 0) == 0) {
++
++            InterlockedExchange(&g_materialStopThread , 0);
++
++            HANDLE hThread3 = (HANDLE)_beginthreadex(NULL, 0, materialScannerThread, (void*)filterTag, 0, NULL);
++
++            if (hThread3) {
++                CloseHandle(hThread3);
++                return 1;
++            } else {
++                InterlockedExchange(&g_materialScannerRunning, 0);
++            }
++        }
++    }
++#ifdef FIND_CURSOR_MATERIAL
++    if (hTexture != nullptr) {
++        War3TextureHandle texture;
++        if (safeReadMemory((uintptr_t)hTexture, texture)) {
++            auto it = g_cursorTextureList.find((HANDLE)hTexture);
++
++            if (it != g_cursorTextureList.end()) {
++                void *pGxDeviceValue = nullptr;
++                if (texture.pGxDevice != nullptr) {
++                    safeReadMemory((uintptr_t)texture.pGxDevice, pGxDeviceValue);
++                }
++
++                if (!g_hasDrawnedCustomInterface) {
++                    WriteAsyncLogTo(g_wlogWar3TextureFoundPath, L"命中鼠标材质: 0x%p (vTable: 0x%p)", hTexture, texture.vTable);
++
++                    if (pGxDeviceValue != nullptr) {
++                        g_hasDrawnedCustomInterface = true;
++                    } else {
++                        WriteAsyncLogTo(g_wlogD3dxHookPath1, L"绘制失败: GxDevice 对象尚未初始化");
++                    }
++                }
++            } else {
++                // 没有命中鼠标材质的逻辑
++            }
++        }
++    }
++#endif
++#endif
++
++#ifdef GET_MODEL_LIST
++    HANDLE hModel = (HANDLE)parameterAdapter(regArray, 7, "HMODEL", nullptr);
++
++    if (hModel != nullptr && isReadable(hModel)) {
++        g_modelLastObject = hModel;
++
++        // --- 启动后台扫描线程 (仅启动一次) ---
++        if (InterlockedCompareExchange(&g_modelScannerRunning, 1, 0) == 0) {
++
++            InterlockedExchange(&g_modelStopThread , 0);
++
++            HANDLE hThread4 = (HANDLE)_beginthreadex(NULL, 0, modelScannerThread, (void*)filterTag, 0, NULL);
++
++            if (hThread4) {
++                CloseHandle(hThread4);
++                return 1;
++            } else {
++                InterlockedExchange(&g_modelScannerRunning, 0);
++            }
++        }
++    }
++#endif
++    return 0;
++}
++
++// ============================================================================
++// GamePrepareGeosetObjects Hook 实现
++// ============================================================================
++bool hookGamePrepareGeosetObjects()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GamePrepareGeosetObjects Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_offsetForGamePrepareGeosetObjects[0] == 0) g_offsetForGamePrepareGeosetObjects[0] = findVersionOffset(g_offsetsForGamePrepareGeosetObjects[0], g_detectedWar3Version, g_signForGamePrepareGeosetObjects);
++    if (g_offsetForGamePrepareGeosetObjects[1] == 0) g_offsetForGamePrepareGeosetObjects[1] = findVersionOffset(g_offsetsForGamePrepareGeosetObjects[1], g_detectedWar3Version, g_signForGamePrepareGeosetObjects, true);
++
++    if (g_gameDllBaseAddress == 0 || g_offsetForGamePrepareGeosetObjects[0] == 0 || g_offsetForGamePrepareGeosetObjects[1] == 0 || !detectAndSetWar3Version()) {
++        g_originalGamePrepareGeosetObjects = nullptr; // 确保在失败时置空
++        return false;
++    }
++
++    DWORD gamePrepareGeosetObjectsAddress0 = g_gameDllBaseAddress + g_offsetForGamePrepareGeosetObjects[0];
++    DWORD gamePrepareGeosetObjectsAddress1 = g_gameDllBaseAddress + g_offsetForGamePrepareGeosetObjects[1];
++
++    if (!isReadable((void*)gamePrepareGeosetObjectsAddress0)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gamePrepareGeosetObjectsAddress0, g_gameDllBaseAddress, g_offsetForGamePrepareGeosetObjects[0]);
++        g_originalGamePrepareGeosetObjects = nullptr;
++        return false;
++    }
++
++    if (!isReadable((void*)gamePrepareGeosetObjectsAddress1)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gamePrepareGeosetObjectsAddress1, g_gameDllBaseAddress, g_offsetForGamePrepareGeosetObjects[1]);
++        g_originalGamePrepareGeosetObjects = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva0 = g_offsetForGamePrepareGeosetObjects[0];
++    DWORD rva1 = g_offsetForGamePrepareGeosetObjects[1];
++    bool success = installInlineHook(
++                "game.dll",
++                "game.dll",
++                "jumpWhenCallGamePrepareGeosetObjects",
++                (void*)jumpWhenCallGamePrepareGeosetObjects,
++                rva0,
++                rva0 + 5,
++                rva1,
++                g_originalBytesForCallGamePrepareGeosetObjects,
++                g_currentBytesForCallGamePrepareGeosetObjects,
++                5,
++                HookType::DirectCall,
++                g_trampolinesForCallGamePrepareGeosetObjects,
++                sizeof(g_trampolinesForCallGamePrepareGeosetObjects) / sizeof(g_trampolinesForCallGamePrepareGeosetObjects[0]),
++                inlineHookResult
++                );
++
++
++    if (success) {
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalGamePrepareGeosetObjects = (GamePrepareGeosetObjectsFunc)(inlineHookResult.trampolineAddress);
++        }
++
++        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            g_gamePrepareGeosetObjectsReturnAddress = (void*)inlineHookResult.returnAddress;
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GamePrepareGeosetObjects 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gamePrepareGeosetObjectsAddress0);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GamePrepareGeosetObjects 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GamePrepareGeosetObjects");
++    }
++
++    return success;
++}
++
++bool unhookGamePrepareGeosetObjects()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook((DWORD)g_gamePrepareGeosetObjectsReturnAddress - 5, g_originalBytesForCallGamePrepareGeosetObjects, 5);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGamePrepareGeosetObjects() {
++    __asm {
++        pushad
++                pushfd
++
++                push esi
++                push edi
++                push edx
++                push ecx
++                push ebx
++                push ebp
++                push eax
++
++                call doSomeThingsBeforeCallGamePrepareGeosetObjects
++
++                mov dword ptr [g_gamePrepareGeosetObjectsReturnValue], eax
++
++                popfd
++                popad
++
++                jmp g_originalGamePrepareGeosetObjects
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGamePrepareGeosetObjects() {
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "pushl %%esi\n\t"
++                "pushl %%edi\n\t"
++                "pushl %%edx\n\t"
++                "pushl %%ecx\n\t"
++                "pushl %%ebx\n\t"
++                "pushl %%ebp\n\t"
++                "pushl %%eax\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, %1\n\t"
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGamePrepareGeosetObjects),
++                "m"(g_gamePrepareGeosetObjectsReturnValue),
++                "m"(g_originalGamePrepareGeosetObjects)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGamePrepareGeosetObjects(void *eax, void *ebp, void *ebx, void *ecx, void *edx, void *edi, void *esi)
++{
++    PERF_FUNCTION();
++#ifdef GET_MATERIAL_LIST
++    void *registers[] = { eax, ebp, ebx, ecx, edx, edi, esi };
++
++    void *pField = parameterAdapter(registers, 7, "hMaterial", nullptr, nullptr);
++    if (pField == nullptr) return 0;
++
++    uintptr_t mainMenu = (uintptr_t)pField - 0x14;
++
++    War3MaterialHandle hMateral;
++    if (!safeReadMemory(mainMenu, hMateral)) return 0;
++
++    War3RenderState renderState;
++    bool hasRenderState = false;
++    if (hMateral.pRenderState != nullptr) {
++        hasRenderState = safeReadMemory((uintptr_t)hMateral.pRenderState, renderState);
++    }
++
++    void *pGxDeviceValue = nullptr;
++    if (hMateral.pGxDevice != nullptr) {
++        safeReadMemory((uintptr_t)hMateral.pGxDevice, pGxDeviceValue);
++    }
++
++    auto checkAndLog = [&](void *pGxDevicePtr, War3TextureHandle *hTexture, uint32_t stageIndex, int slotNum) -> bool {
++        if (stageIndex == 0) return false;
++        if (pGxDeviceValue == nullptr) return false;
++
++        auto it = g_cursorGxDeviceList.find(pGxDeviceValue);
++        if (it != g_cursorGxDeviceList.end()) {
++            if (!g_hasDrawnedCustomInterface) {
++                WriteAsyncLogTo(g_wlogWar3TextureFoundPath,
++                                L"!!! 命中鼠标材质 !!!\n"
++                                L"  - 材质基址: 0x%p\n"
++                                L"  - 纹理句柄: 0x%p\n"
++                                L"  - 纹理槽位: Texture%d (Index -> %u)\n"
++                                L"  - 设备指针: GxDevice (0x%p -> 0x%p)",
++                                (void*)mainMenu, hTexture, slotNum, stageIndex, pGxDevicePtr, pGxDeviceValue);
++
++                g_hasDrawnedCustomInterface = true;
++            }
++            return true;
++        }
++        return false;
++    };
++
++    if (hasRenderState) {
++        bool found = checkAndLog(hMateral.pGxDevice, hMateral.hTexture1, hMateral.texture1Index, 1);
++        if (!found) {
++            checkAndLog(hMateral.pGxDevice, hMateral.hTexture2, hMateral.texture2Index, 2);
++        }
++    }
++#endif
++    return 0;
++}
++#endif
++
++// ============================================================================
++// GameGetD3DXTextureHandle Hook 实现
++// ============================================================================
++#ifndef DISABLED_DRAW
++bool hookGameGetD3DXTextureHandle()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameGetD3DXTextureHandle Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_offsetForGameGetD3DXTextureHandle[0] == 0) g_offsetForGameGetD3DXTextureHandle[0] = findVersionOffset(g_offsetsForGameGetD3DXTextureHandle[0], g_detectedWar3Version, g_signForGameGetD3DXTextureHandle, false, true);
++    if (g_offsetForGameGetD3DXTextureHandle[1] == 0) g_offsetForGameGetD3DXTextureHandle[1] = findVersionOffset(g_offsetsForGameGetD3DXTextureHandle[1], g_detectedWar3Version, g_signForGameGetD3DXTextureHandle, true);
++
++    if (g_gameDllBaseAddress == 0 || g_offsetForGameGetD3DXTextureHandle[0] == 0 || g_offsetForGameGetD3DXTextureHandle[1] == 0 || !detectAndSetWar3Version()) {
++        g_originalGameGetD3DXTextureHandle = nullptr; // 确保在失败时置空
++        g_originalGameGetD3DXTextureHandleEx = nullptr;
++        return false;
++    }
++
++    DWORD gameGetD3DXTextureHandleAddress0 = g_gameDllBaseAddress + g_offsetForGameGetD3DXTextureHandle[0];
++    DWORD gameGetD3DXTextureHandleAddress1 = g_gameDllBaseAddress + g_offsetForGameGetD3DXTextureHandle[1];
++
++    if (!isReadable((void*)gameGetD3DXTextureHandleAddress0)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameGetD3DXTextureHandleAddress0, g_gameDllBaseAddress, g_offsetForGameGetD3DXTextureHandle[0]);
++        g_originalGameGetD3DXTextureHandle = nullptr;
++        g_originalGameGetD3DXTextureHandleEx = nullptr;
++        return false;
++    }
++
++    if (!isReadable((void*)gameGetD3DXTextureHandleAddress1)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameGetD3DXTextureHandleAddress1, g_gameDllBaseAddress, g_offsetForGameGetD3DXTextureHandle[1]);
++        g_originalGameGetD3DXTextureHandle = nullptr;
++        g_originalGameGetD3DXTextureHandleEx = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva0 = g_offsetForGameGetD3DXTextureHandle[0];
++    DWORD rva1 = g_offsetForGameGetD3DXTextureHandle[1];
++    bool success = installInlineHook(
++                "game.dll",
++                "game.dll",
++                "jumpWhenCallGameGetD3DXTextureHandle",
++                (void*)jumpWhenCallGameGetD3DXTextureHandle,
++                rva0,
++                rva0 + 5,
++                rva1,
++                g_originalBytesForCallGameGetD3DXTextureHandle,
++                g_currentBytesForCallGameGetD3DXTextureHandle,
++                5,
++                HookType::DirectCall,
++                g_trampolinesForCallGameGetD3DXTextureHandle,
++                sizeof(g_trampolinesForCallGameGetD3DXTextureHandle) / sizeof(g_trampolinesForCallGameGetD3DXTextureHandle[0]),
++                inlineHookResult
++                );
++
++
++    if (success) {
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalGameGetD3DXTextureHandle = (GameGetD3DXTextureHandleFunc)(inlineHookResult.trampolineAddress);
++            g_originalGameGetD3DXTextureHandleEx = (GameGetD3DXTextureHandleFunc)(inlineHookResult.originalCallAddress);
++        }
++
++        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            g_gameGetD3DXTextureHandleReturnAddress = (void*)inlineHookResult.returnAddress;
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameGetD3DXTextureHandle 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameGetD3DXTextureHandleAddress0);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        g_originalGameGetD3DXTextureHandle = nullptr;
++        g_originalGameGetD3DXTextureHandleEx = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameGetD3DXTextureHandle 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameGetD3DXTextureHandle");
++    }
++
++    return success;
++}
++
++bool unhookGameGetD3DXTextureHandle()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook((DWORD)g_gameGetD3DXTextureHandleReturnAddress - 5, g_originalBytesForCallGameGetD3DXTextureHandle, 5);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameGetD3DXTextureHandle() {
++    __asm {
++        push [esp]
++                call g_originalGameGetD3DXTextureHandleEx
++
++                mov dword ptr [g_gameGetD3DXTextureHandleReturnValue], eax
++
++                pushad
++                pushfd
++
++                mov eax, dword ptr [g_gameGetD3DXTextureHandleReturnValue]
++
++                push eax
++                mov edx, [esp + 48]
++                push edx
++                call doSomeThingsAfterCallGameGetD3DXTextureHandle
++
++                popfd
++                popad
++
++                add esp, 4
++
++                jmp g_gameGetD3DXTextureHandleReturnAddress
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameGetD3DXTextureHandle() {
++    __asm__ __volatile__ (
++                "pushl 0(%%esp)\n\t"
++                "call *%3\n\t"
++
++                "movl %%eax, %2\n\t"
++
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "movl %2, %%eax\n\t"
++
++                "pushl %%eax\n\t"
++                "movl 48(%%esp), %%edx\n\t"
++                "pushl %%edx\n\t"
++                "call %0\n\t"
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "add $4, %%esp\n\t"
++
++                "jmp *%1\n\t"
++                :
++                : "m"(doSomeThingsAfterCallGameGetD3DXTextureHandle),
++                "m"(g_gameGetD3DXTextureHandleReturnAddress),
++                "m"(g_gameGetD3DXTextureHandleReturnValue),
++                "m"(g_originalGameGetD3DXTextureHandleEx)
++                : "eax", "memory"
++                );
++}
++#endif
++#endif
++
++int __stdcall doSomeThingsAfterCallGameGetD3DXTextureHandle(const char *texturePath, void *textureHandle)
++{
++    PERF_FUNCTION();
++    // 1. 基础安全检查
++    if (!isReadable(textureHandle)) {
++        return 0;
++    }
++
++    g_blpLastStartHandle = textureHandle;
++
++    if (!isReadable(texturePath)) {
++        return 0;
++    }
++
++#ifdef GET_TEXTURE_LIST
++    // --- 启动后台扫描线程 (仅启动一次) ---
++    if (InterlockedCompareExchange(&g_blpScannerRunning, 1, 0) == 0) {
++
++        InterlockedExchange(&g_blpStopThread, 0);
++
++        std::vector<ScannerConfig> *pConfigs = new std::vector<ScannerConfig>();
++        pConfigs->push_back({ "Button",  g_wlogWar3ButtonTextureResourcesPath });
++        pConfigs->push_back({ "Cursor",  g_wlogWar3CursorTextureResourcesPath });
++        pConfigs->push_back({ "Console", g_wlogWar3ConsoleTextureResourcesPath });
++        pConfigs->push_back({ "Backdrop",  g_wlogWar3BackdropTextureResourcesPath });
++        pConfigs->push_back({ "Highlight",  g_wlogWar3HighlightTextureResourcesPath });
++
++        HANDLE hThread = (HANDLE)_beginthreadex(NULL, 0, blpScannerThread, (void*)pConfigs, 0, NULL);
++
++        if (hThread) {
++            CloseHandle(hThread);
++            return 1;
++        } else {
++            InterlockedExchange(&g_blpScannerRunning, 0);
++        }
++    }
++
++    // 2. 识别是否为鼠标相关的资源路径
++    bool isMousePath = false;
++    // 查找关键词 Cursor，且排除模型文件 .mdl，只关注贴图 .blp
++    if (strstr(texturePath, "Cursor") != nullptr || strstr(texturePath, "cursor") != nullptr) {
++        if (strstr(texturePath, ".blp") != nullptr) {
++            isMousePath = true;
++        }
++    }
++
++    // 3. 处理获取失败 (textureHandle 为空) 的情况
++    if (textureHandle == nullptr) {
++        if (isMousePath) {
++            WriteAsyncLogTo(g_wlogD3dxHookPath1, L"!!! [获取失败] 鼠标贴图无法加载: %hs !!!", texturePath);
++        } else if (strstr(texturePath, "UI\\") != nullptr) {
++            // 可选: 记录其他重要 UI 资源的加载失败
++            WriteAsyncLogTo(g_wlogD3dxHookPath1, L"[加载失败] 资源路径: %hs", texturePath);
++        }
++        return 0;
++    }
++
++    // 4. 处理获取成功的情况
++    if (!isReadable(textureHandle)) return 0;
++
++    // 在魔兽争霸3 1.24/1.26 中，HTexture 句柄偏移 0xC 存储的是 IDirect3DTextureX* 指针
++    void *hTexture = *(void**)((DWORD)textureHandle + 0xC);
++
++    if (isMousePath) {
++
++        // --- 保存鼠标贴图指针 ---
++        g_mouseTextureHandle = hTexture;
++
++        WriteAsyncLogTo(g_wlogD3dxHookPath1, L"--- [识别成功] 检测到鼠标贴图加载: %hs ---", texturePath);
++        WriteAsyncLogTo(g_wlogD3dxHookPath1, L"                     HTexture 句柄: 0x%p", textureHandle);
++        WriteAsyncLogTo(g_wlogD3dxHookPath1, L"                     D3D 纹理指针: 0x%p", hTexture);
++    } else {
++        // 记录普通的 UI 资源加载
++        if (strstr(texturePath, "UI\\") != nullptr) {
++            WriteAsyncLogTo(g_wlogD3dxHookPath1, L"[加载成功] 贴图路径: %hs", texturePath);
++            WriteAsyncLogTo(g_wlogD3dxHookPath1, L"                     HTexture 句柄: 0x%p", textureHandle);
++            WriteAsyncLogTo(g_wlogD3dxHookPath1, L"                     D3D 纹理指针: 0x%p", hTexture);
++        }
++    }
++#endif
++    return 0;
++}
++#ifdef ENABLED_D3DX_HOOK
++// ============================================================================
++// D3D8__________SetTexture Hook 实现
++// ============================================================================
++
++bool hookD3D8__________SetTexture()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogD3d8HookPath, L"开始安装 game.dll D3D8__________SetTexture Hook...");
++
++    if (g_d3d8DllBaseAddress == 0) g_d3d8DllBaseAddress = getModuleBaseAddress("d3d8.dll");
++    if (g_offsetForD3D8__________SetTexture == 0) g_offsetForD3D8__________SetTexture = getAddressByD3dVTableIndex("d3d8.dll", 62).rva;
++
++    if (g_d3d8DllBaseAddress == 0 || g_offsetForD3D8__________SetTexture == 0) {
++        g_originalD3D8__________SetTexture = nullptr; // 确保在失败时置空
++        return false;
++    }
++
++    DWORD d3D8__________SetTextureAddress = g_d3d8DllBaseAddress + g_offsetForD3D8__________SetTexture;
++    if (!isReadable((void*)d3D8__________SetTextureAddress)){
++        WriteAsyncLogTo(g_wlogD3d8HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", d3D8__________SetTextureAddress, g_d3d8DllBaseAddress, g_offsetForD3D8__________SetTexture);
++        g_originalD3D8__________SetTexture = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva = g_offsetForD3D8__________SetTexture;
++    bool success = installInlineHook(
++                "d3d8.dll",
++                "d3d8.dll",
++                "jumpWhenCallD3D8__________SetTexture",
++                (void*)jumpWhenCallD3D8__________SetTexture,
++                rva,
++                0,
++                rva,
++                g_originalBytesForCallD3D8__________SetTexture,
++                g_currentBytesForCallD3D8__________SetTexture,
++                5,
++                HookType::Other,
++                g_trampolinesForCallD3D8__________SetTexture,
++                sizeof(g_trampolinesForCallD3D8__________SetTexture) / sizeof(g_trampolinesForCallD3D8__________SetTexture[0]),
++                inlineHookResult
++                );
++
++
++    if (success) {
++        if (inlineHookResult.trampolineAddress) {
++            g_originalD3D8__________SetTexture = (D3D8__________SetTextureFunc)(inlineHookResult.trampolineAddress);
++        }
++
++        WriteAsyncLogTo(g_wlogD3d8HookPath, L"[d3d8.dll] D3D8__________SetTexture 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogD3d8HookPath, L"  - 修改地址: 0x%08X", d3D8__________SetTextureAddress);
++        WriteAsyncLogTo(g_wlogD3d8HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogD3d8HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalD3D8__________SetTexture = nullptr;
++        WriteAsyncLogTo(g_wlogD3d8HookPath, L"[d3d8.dll] D3D8__________SetTexture 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"D3D8__________SetTexture");
++    }
++
++    return success;
++}
++
++bool unhookD3D8__________SetTexture()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_originalD3D8__________SetTexture), g_originalBytesForCallD3D8__________SetTexture, 5);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallD3D8__________SetTexture() {
++    __asm {
++        pushad
++                pushfd
++
++                lea eax, [esp + 0x28]
++                push [eax + 0x8]
++                push [eax + 0x4]
++                push [eax + 0x0]
++
++                call doSomeThingsBeforeCallD3D8__________SetTexture
++                mov dword ptr [g_d3D8__________SetTextureReturnValue], eax
++
++                popfd
++                popad
++
++                jmp dword ptr [g_originalD3D8__________SetTexture]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallD3D8__________SetTexture(){
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "leal 0x28(%%esp), %%eax\n\t"
++                "pushl 0x8(%%eax)\n\t"
++                "pushl 0x4(%%eax)\n\t"
++                "pushl 0x0(%%eax)\n\t"
++
++                "call %0\n\t"
++                "movl %%eax, %1\n\t"
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallD3D8__________SetTexture),
++                "m"(g_d3D8__________SetTextureReturnValue),
++                "m"(g_originalD3D8__________SetTexture)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int WSAAPI doSomeThingsBeforeCallD3D8__________SetTexture(void *pDevice, DWORD Stage, void *pTexture)
++{
++    PERF_FUNCTION();
++    if (!isReadable((void*)pTexture, sizeof(void*))) {
++        WriteAsyncLogTo(g_wlogD3d8HookPath, L"贴图指针不可读（0x%08X）", pTexture);
++        return 0;
++    }
++    {
++        std::lock_guard<std::mutex> lock(g_d3dTextureMutex);
++        g_d3dTextures.insert(pTexture);
++    }
++
++    return 1;
++}
++#endif
+diff --git a/hooker/war3hook_gfx_limits.cpp b/hooker/war3hook_gfx_limits.cpp
+new file mode 100644
+index 0000000..070588f
+--- /dev/null
++++ b/hooker/war3hook_gfx_limits.cpp
+@@ -0,0 +1,699 @@
++// war3hook_gfx_limits.cpp —— 地图文件大小、帧率上限与录像 8x 播放倍速限制解除 Hook
++// 由 war3hook_gfx.cpp 按钩子拆分；共享声明见 war3hook_internal.h
++#include "war3hook_internal.h"
++
++
++// ============================================================================
++// 地图文件大小限制解除
++// 三处都是普通 CMP EAX, imm / JA，不是函数调用，所以使用 HookType::Other。
++// 1.22 以下、1.22、1.23 到 1.26、1.27 以上的特征码分组处理，1.21 单独覆盖。
++// 跳板用 NOP 覆盖比较和跳转，EAX 中的文件大小保持不变。
++// 大小检查在各版本都会跳过。低版本仍然可能无法创建游戏，原因是地图脚本，不是大小限制还在。
++// 有的地图脚本需要游戏版本大于等于 1.24 才能创建。用 DotA 6.88f AI.w3x 实测时，1.24B 及以上可以创建，更低版本不能。
++// ============================================================================
++
++DWORD mapFileSizeUnLimitHookSize(DWORD address)
++{
++    PERF_FUNCTION();
++    if (!isReadable(reinterpret_cast<void*>(address), 7)) return 0;
++    const BYTE *code = reinterpret_cast<const BYTE*>(address);
++    if (code[0] != OPCODE_CMP_EAX_IMM) return 0;
++    if (code[5] == 0x77) return 7;
++    if (isReadable(reinterpret_cast<void*>(address), 11) && code[5] == 0x0F && code[6] == 0x87) return 11;
++    return 0;
++}
++
++DWORD savedMapFileSizeUnLimitHookSize(const BYTE *originalBytes)
++{
++    PERF_FUNCTION();
++    if (originalBytes[5] == 0x77) return 7;
++    if (originalBytes[5] == 0x0F && originalBytes[6] == 0x87) return 11;
++    return 0;
++}
++
++bool hookGameMapFileSizeUnLimit(const wchar_t *siteName,
++                                      const char *jumpName,
++                                      void *jumpFunc,
++                                      DWORD &offset,
++                                      const VersionOffsetTable &offsets,
++                                      const std::vector<std::string> &signs,
++                                      BYTE *originalBytes,
++                                      BYTE *currentBytes,
++                                      Trampoline *trampolines,
++                                      void *&reviseAddress,
++                                      void **originalFunc)
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll %s Hook...", siteName);
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (offset == 0) offset = findVersionOffset(offsets, g_detectedWar3Version, signs);
++
++    if (g_gameDllBaseAddress == 0 || offset == 0 || !detectAndSetWar3Version()) {
++        *originalFunc = nullptr;
++        return false;
++    }
++
++    DWORD siteAddress = g_gameDllBaseAddress + offset;
++    DWORD hookSize = mapFileSizeUnLimitHookSize(siteAddress);
++    if (hookSize == 0 || !isReadable(reinterpret_cast<void*>(siteAddress), hookSize)) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不是地图大小比较 基地址: 0x%08X 偏移: 0x%08X", siteAddress, g_gameDllBaseAddress, offset);
++        *originalFunc = nullptr;
++        return false;
++    }
++
++    trampolines[0].offset = 0;
++    trampolines[0].code = g_nopBytesForGameMapFileSizeUnLimit;
++    trampolines[0].codeSize = hookSize;
++
++    InlineHookResult inlineHookResult;
++    bool success = installInlineHook(
++                "game.dll",
++                "game.dll",
++                jumpName,
++                jumpFunc,
++                offset,
++                offset + hookSize,
++                0,
++                originalBytes,
++                currentBytes,
++                hookSize,
++                HookType::Other,
++                trampolines,
++                1,
++                inlineHookResult
++                );
++
++    if (success) {
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            *originalFunc = inlineHookResult.trampolineAddress;
++        }
++        if (isReadable(reinterpret_cast<void*>(inlineHookResult.reviseAddress), sizeof(void*))) {
++            reviseAddress = reinterpret_cast<void*>(inlineHookResult.reviseAddress);
++        }
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] %s 钩子安装成功。", siteName);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", siteAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 覆盖长度: %u", hookSize);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        *originalFunc = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] %s 钩子安装失败！", siteName);
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, siteName);
++    }
++
++    return success;
++}
++
++bool unhookGameMapFileSizeUnLimit(void *reviseAddress, BYTE *originalBytes)
++{
++    PERF_FUNCTION();
++    if (!reviseAddress) return true;
++    DWORD hookSize = savedMapFileSizeUnLimitHookSize(originalBytes);
++    if (hookSize == 0) return false;
++    return uninstallInlineHook(DWORD(reviseAddress), originalBytes, hookSize);
++}
++
++bool hookGameMapFileSizeUnLimit_1()
++{
++    PERF_FUNCTION();
++    return hookGameMapFileSizeUnLimit(
++                L"MapFileSizeUnLimit_1",
++                "jumpWhenCallGameMapFileSizeUnLimit_1",
++                (void*)jumpWhenCallGameMapFileSizeUnLimit_1,
++                g_offsetForGameMapFileSizeUnLimit_1,
++                g_offsetsForGameMapFileSizeUnLimit_1,
++                g_signForGameMapFileSizeUnLimit_1,
++                g_originalBytesForCallGameMapFileSizeUnLimit_1,
++                g_currentBytesForCallGameMapFileSizeUnLimit_1,
++                g_trampolinesForCallGameMapFileSizeUnLimit_1,
++                g_gameMapFileSizeUnLimit_1ReviseAddress,
++                reinterpret_cast<void**>(&g_originalGameMapFileSizeUnLimit_1)
++                );
++}
++
++bool unhookGameMapFileSizeUnLimit_1()
++{
++    PERF_FUNCTION();
++    return unhookGameMapFileSizeUnLimit(g_gameMapFileSizeUnLimit_1ReviseAddress, g_originalBytesForCallGameMapFileSizeUnLimit_1);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameMapFileSizeUnLimit_1() {
++    __asm {
++        pushad
++        pushfd
++        push eax
++        call doSomeThingsBeforeCallGameMapFileSizeUnLimit_1
++        mov dword ptr [g_gameMapFileSizeUnLimit_1ReturnValue], eax
++        popfd
++        popad
++        jmp dword ptr [g_originalGameMapFileSizeUnLimit_1]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameMapFileSizeUnLimit_1()
++{
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++                "pushl %%eax\n\t"
++                "call %0\n\t"
++                "movl %%eax, %1\n\t"
++                "popf\n\t"
++                "popa\n\t"
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameMapFileSizeUnLimit_1),
++                "m"(g_gameMapFileSizeUnLimit_1ReturnValue),
++                "m"(g_originalGameMapFileSizeUnLimit_1)
++                : "eax", "memory", "cc"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameMapFileSizeUnLimit_1(uint32_t fileSize)
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"MapFileSizeUnLimit_1 跳过大小检查, 文件大小: %u", fileSize);
++    return 1;
++}
++
++bool hookGameMapFileSizeUnLimit_2()
++{
++    PERF_FUNCTION();
++    return hookGameMapFileSizeUnLimit(
++                L"MapFileSizeUnLimit_2",
++                "jumpWhenCallGameMapFileSizeUnLimit_2",
++                (void*)jumpWhenCallGameMapFileSizeUnLimit_2,
++                g_offsetForGameMapFileSizeUnLimit_2,
++                g_offsetsForGameMapFileSizeUnLimit_2,
++                g_signForGameMapFileSizeUnLimit_2,
++                g_originalBytesForCallGameMapFileSizeUnLimit_2,
++                g_currentBytesForCallGameMapFileSizeUnLimit_2,
++                g_trampolinesForCallGameMapFileSizeUnLimit_2,
++                g_gameMapFileSizeUnLimit_2ReviseAddress,
++                reinterpret_cast<void**>(&g_originalGameMapFileSizeUnLimit_2)
++                );
++}
++
++bool unhookGameMapFileSizeUnLimit_2()
++{
++    PERF_FUNCTION();
++    return unhookGameMapFileSizeUnLimit(g_gameMapFileSizeUnLimit_2ReviseAddress, g_originalBytesForCallGameMapFileSizeUnLimit_2);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameMapFileSizeUnLimit_2() {
++    __asm {
++        pushad
++        pushfd
++        push eax
++        call doSomeThingsBeforeCallGameMapFileSizeUnLimit_2
++        mov dword ptr [g_gameMapFileSizeUnLimit_2ReturnValue], eax
++        popfd
++        popad
++        jmp dword ptr [g_originalGameMapFileSizeUnLimit_2]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameMapFileSizeUnLimit_2()
++{
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++                "pushl %%eax\n\t"
++                "call %0\n\t"
++                "movl %%eax, %1\n\t"
++                "popf\n\t"
++                "popa\n\t"
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameMapFileSizeUnLimit_2),
++                "m"(g_gameMapFileSizeUnLimit_2ReturnValue),
++                "m"(g_originalGameMapFileSizeUnLimit_2)
++                : "eax", "memory", "cc"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameMapFileSizeUnLimit_2(uint32_t fileSize)
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"MapFileSizeUnLimit_2 跳过大小检查, 文件大小: %u", fileSize);
++    return 1;
++}
++
++bool hookGameMapFileSizeUnLimit_3()
++{
++    PERF_FUNCTION();
++    return hookGameMapFileSizeUnLimit(
++                L"MapFileSizeUnLimit_3",
++                "jumpWhenCallGameMapFileSizeUnLimit_3",
++                (void*)jumpWhenCallGameMapFileSizeUnLimit_3,
++                g_offsetForGameMapFileSizeUnLimit_3,
++                g_offsetsForGameMapFileSizeUnLimit_3,
++                g_signForGameMapFileSizeUnLimit_3,
++                g_originalBytesForCallGameMapFileSizeUnLimit_3,
++                g_currentBytesForCallGameMapFileSizeUnLimit_3,
++                g_trampolinesForCallGameMapFileSizeUnLimit_3,
++                g_gameMapFileSizeUnLimit_3ReviseAddress,
++                reinterpret_cast<void**>(&g_originalGameMapFileSizeUnLimit_3)
++                );
++}
++
++bool unhookGameMapFileSizeUnLimit_3()
++{
++    PERF_FUNCTION();
++    return unhookGameMapFileSizeUnLimit(g_gameMapFileSizeUnLimit_3ReviseAddress, g_originalBytesForCallGameMapFileSizeUnLimit_3);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameMapFileSizeUnLimit_3() {
++    __asm {
++        pushad
++        pushfd
++        push eax
++        call doSomeThingsBeforeCallGameMapFileSizeUnLimit_3
++        mov dword ptr [g_gameMapFileSizeUnLimit_3ReturnValue], eax
++        popfd
++        popad
++        jmp dword ptr [g_originalGameMapFileSizeUnLimit_3]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameMapFileSizeUnLimit_3()
++{
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++                "pushl %%eax\n\t"
++                "call %0\n\t"
++                "movl %%eax, %1\n\t"
++                "popf\n\t"
++                "popa\n\t"
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameMapFileSizeUnLimit_3),
++                "m"(g_gameMapFileSizeUnLimit_3ReturnValue),
++                "m"(g_originalGameMapFileSizeUnLimit_3)
++                : "eax", "memory", "cc"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameMapFileSizeUnLimit_3(uint32_t fileSize)
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"MapFileSizeUnLimit_3 跳过大小检查, 文件大小: %u", fileSize);
++    return 1;
++}
++
++// ============================================================================
++// GameFramePerSecUnLimit_1 Hook 实现
++// ============================================================================
++
++bool hookGameFramePerSecUnLimit_1()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameFramePerSecUnLimit_1 Hook...");
++#ifdef ENABLED_LOG
++    DWORD baseAddress = 0;
++#endif
++    if (g_detectedWar3VersionFlag == 0) {
++        if (g_war3ExeBaseAddress == 0) g_war3ExeBaseAddress = getModuleBaseAddress("war3.exe");
++    }
++    else  {
++        if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    }
++
++    if (g_offsetForGameFramePerSecUnLimit_1[0] == 0) g_offsetForGameFramePerSecUnLimit_1[0] = findVersionOffsetEx(g_offsetsForGameFramePerSecUnLimit_1[0], g_detectedWar3Version, g_signForGameFramePerSecUnLimit_1);
++    if (g_offsetForGameFramePerSecUnLimit_1[1] == 0) g_offsetForGameFramePerSecUnLimit_1[1] = findVersionOffsetEx(g_offsetsForGameFramePerSecUnLimit_1[1], g_detectedWar3Version, g_signForGameFramePerSecUnLimit_1, true);
++
++    if (g_detectedWar3VersionFlag == 0) {
++        if (g_war3ExeBaseAddress == 0 || g_offsetForGameFramePerSecUnLimit_1[0] == 0 || g_offsetForGameFramePerSecUnLimit_1[1] == 0 || !detectAndSetWar3Version()) {
++            g_originalGameFramePerSecUnLimit_1 = nullptr;
++            return false;
++        }
++    }
++    else {
++        if (g_gameDllBaseAddress == 0 || g_offsetForGameFramePerSecUnLimit_1[0] == 0 || g_offsetForGameFramePerSecUnLimit_1[1] == 0 || !detectAndSetWar3Version()) {
++            g_originalGameFramePerSecUnLimit_1 = nullptr;
++            return false;
++        }
++    }
++
++    DWORD gameFramePerSecUnLimit_1Address0 = 0;
++    DWORD gameFramePerSecUnLimit_1Address1 = 0;
++    if (g_detectedWar3VersionFlag == 0) {
++#ifdef ENABLED_LOG
++        baseAddress = g_war3ExeBaseAddress;
++#endif
++        gameFramePerSecUnLimit_1Address0 = g_war3ExeBaseAddress + g_offsetForGameFramePerSecUnLimit_1[0];
++        gameFramePerSecUnLimit_1Address1 = g_war3ExeBaseAddress + g_offsetForGameFramePerSecUnLimit_1[1];
++    }
++    else  {
++#ifdef ENABLED_LOG
++        baseAddress = g_gameDllBaseAddress;
++#endif
++        gameFramePerSecUnLimit_1Address0 = g_gameDllBaseAddress + g_offsetForGameFramePerSecUnLimit_1[0];
++        gameFramePerSecUnLimit_1Address1 = g_gameDllBaseAddress + g_offsetForGameFramePerSecUnLimit_1[1];
++    }
++
++    if (!isReadable((void*)gameFramePerSecUnLimit_1Address0)){
++#ifdef ENABLED_LOG
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameFramePerSecUnLimit_1Address0, baseAddress, g_offsetForGameFramePerSecUnLimit_1[0]);
++#endif
++        g_originalGameFramePerSecUnLimit_1 = nullptr;
++        return false;
++    }
++
++    if (!isReadable((void*)gameFramePerSecUnLimit_1Address1)){
++#ifdef ENABLED_LOG
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameFramePerSecUnLimit_1Address1, baseAddress, g_offsetForGameFramePerSecUnLimit_1[1]);
++#endif
++        g_originalGameFramePerSecUnLimit_1 = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva0 = g_offsetForGameFramePerSecUnLimit_1[0];
++    [[maybe_unused]] DWORD rva1 = g_offsetForGameFramePerSecUnLimit_1[1];
++    bool success = installInlineHook(
++                g_detectedWar3VersionFlag == 0 ? "war3.exe" : "game.dll",
++                g_detectedWar3VersionFlag == 0 ? "war3.exe" : "game.dll",
++                "jumpWhenCallGameFramePerSecUnLimit_1",
++                (void*)jumpWhenCallGameFramePerSecUnLimit_1,
++                rva0,
++                rva0 + 5,
++                0, // 可以不使用 rva1，函数内部会自动计算
++                g_originalBytesForCallGameFramePerSecUnLimit_1,
++                g_currentBytesForCallGameFramePerSecUnLimit_1,
++                5,
++                HookType::DirectCall,
++                g_trampolinesForCallGameFramePerSecUnLimit_1,
++                sizeof(g_trampolinesForCallGameFramePerSecUnLimit_1) / sizeof(g_trampolinesForCallGameFramePerSecUnLimit_1[0]),
++                inlineHookResult
++                );
++
++
++    if (success) {
++        if (inlineHookResult.trampolineAddress) {
++            g_originalGameFramePerSecUnLimit_1 = (GameFramePerSecUnLimit_1Func)(inlineHookResult.trampolineAddress);
++        }
++
++        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            g_gameFramePerSecUnLimit_1ReturnAddress = (void*)inlineHookResult.returnAddress;
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameFramePerSecUnLimit_1 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameFramePerSecUnLimit_1Address0);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameFramePerSecUnLimit_1Address1);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalGameFramePerSecUnLimit_1 = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameFramePerSecUnLimit_1 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameFramePerSecUnLimit_1");
++    }
++
++    return success;
++}
++
++bool unhookGameFramePerSecUnLimit_1()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_gameFramePerSecUnLimit_1ReturnAddress) - 5, g_originalBytesForCallGameFramePerSecUnLimit_1, 5);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameFramePerSecUnLimit_1() {
++    __asm {
++        pushad
++        pushfd
++        call doSomeThingsBeforeCallGameFramePerSecUnLimit_1
++        mov dword ptr [g_gameFramePerSecUnLimit_1ReturnValue], eax
++        popfd
++        popad
++
++        cmp dword ptr [g_gameFramePerSecUnLimit_1ReturnValue], 1
++        je __tag_unlock
++
++        and eax, 0xFFFFFFFB
++        jmp __tag_apply
++
++    __tag_unlock:
++        or eax, 0x4
++
++    __tag_apply:
++        cmp dword ptr [g_detectedWar3VersionFlag], 2
++        jl __tag_use_esi
++
++        mov dword ptr [edi + 0x44], eax
++        jmp __tag_done
++
++    __tag_use_esi:
++        mov dword ptr [esi + 0x44], eax
++
++    __tag_done:
++        cmp dword ptr [g_originalGameFramePerSecUnLimit_1], 0
++        je __tag_safety_exit
++        jmp dword ptr [g_originalGameFramePerSecUnLimit_1]
++
++    __tag_safety_exit:
++        ret
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameFramePerSecUnLimit_1() {
++    __asm__ __volatile__ (
++        "pusha\n\t"
++        "pushf\n\t"
++        "call %0\n\t"
++        "movl %%eax, %1\n\t"
++        "popf\n\t"
++        "popa\n\t"
++
++        "cmpl $1, %1\n\t"
++        "je 1f\n\t"
++
++        "andl $0xFFFFFFFB, %%eax\n\t"
++        "jmp 2f\n\t"
++
++        "1:\n\t"
++        "orl $0x4, %%eax\n\t"
++
++        "2:\n\t"
++        "cmpl $2, %3\n\t"
++        "jl 3f\n\t"
++
++        "movl %%eax, 0x44(%%edi)\n\t"
++        "jmp 4f\n\t"
++
++        "3:\n\t"
++        "movl %%eax, 0x44(%%esi)\n\t"
++
++        "4:\n\t"
++        "cmpl $0, %2\n\t"
++        "je 5f\n\t"
++        "jmp *%2\n\t"
++
++        "5:\n\t"
++        "ret\n\t"
++        :
++        : "m"(doSomeThingsBeforeCallGameFramePerSecUnLimit_1),
++          "m"(g_gameFramePerSecUnLimit_1ReturnValue),
++          "m"(g_originalGameFramePerSecUnLimit_1),
++          "m"(g_detectedWar3VersionFlag)
++        : "eax", "memory", "cc"
++    );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameFramePerSecUnLimit_1()
++{
++    PERF_FUNCTION();
++    // 返回 1 表示解锁帧率
++    // 返回 0 表示维持游戏原生锁频
++    return 1;
++}
++
++// ============================================================================
++// GameReplayPlaySpeedLimit Hook 实现（解除录像播放速率 8x 上限）
++// ============================================================================
++
++bool hookGameReplayPlaySpeedLimit()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameReplayPlaySpeedLimit Hook...");
++#ifdef ENABLED_LOG
++    DWORD baseAddress = 0;
++#endif
++    if (g_detectedWar3VersionFlag == 0) {
++        if (g_war3ExeBaseAddress == 0) g_war3ExeBaseAddress = getModuleBaseAddress("war3.exe");
++    }
++    else {
++        if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    }
++
++    if (g_offsetForGameReplayPlaySpeedLimit[0] == 0) g_offsetForGameReplayPlaySpeedLimit[0] = findVersionOffsetEx(g_offsetsForGameReplayPlaySpeedLimit[0], g_detectedWar3Version, g_signForGameReplayPlaySpeedLimit);
++    if (g_offsetForGameReplayPlaySpeedLimit[1] == 0) g_offsetForGameReplayPlaySpeedLimit[1] = findVersionOffsetEx(g_offsetsForGameReplayPlaySpeedLimit[1], g_detectedWar3Version, g_signForGameReplayPlaySpeedLimit, true);
++
++    if (g_detectedWar3VersionFlag == 0) {
++        if (g_war3ExeBaseAddress == 0 || g_offsetForGameReplayPlaySpeedLimit[0] == 0 || g_offsetForGameReplayPlaySpeedLimit[1] == 0 || !detectAndSetWar3Version()) {
++            g_originalGameReplayPlaySpeedLimit = nullptr;
++            return false;
++        }
++    }
++    else {
++        if (g_gameDllBaseAddress == 0 || g_offsetForGameReplayPlaySpeedLimit[0] == 0 || g_offsetForGameReplayPlaySpeedLimit[1] == 0 || !detectAndSetWar3Version()) {
++            g_originalGameReplayPlaySpeedLimit = nullptr;
++            return false;
++        }
++    }
++
++    DWORD gameReplayPlaySpeedLimitAddress0 = 0;
++    DWORD gameReplayPlaySpeedLimitAddress1 = 0;
++    if (g_detectedWar3VersionFlag == 0) {
++#ifdef ENABLED_LOG
++        baseAddress = g_war3ExeBaseAddress;
++#endif
++        gameReplayPlaySpeedLimitAddress0 = g_war3ExeBaseAddress + g_offsetForGameReplayPlaySpeedLimit[0];
++        gameReplayPlaySpeedLimitAddress1 = g_war3ExeBaseAddress + g_offsetForGameReplayPlaySpeedLimit[1];
++    }
++    else {
++#ifdef ENABLED_LOG
++        baseAddress = g_gameDllBaseAddress;
++#endif
++        gameReplayPlaySpeedLimitAddress0 = g_gameDllBaseAddress + g_offsetForGameReplayPlaySpeedLimit[0];
++        gameReplayPlaySpeedLimitAddress1 = g_gameDllBaseAddress + g_offsetForGameReplayPlaySpeedLimit[1];
++    }
++
++    if (!isReadable((void*)gameReplayPlaySpeedLimitAddress0)){
++#ifdef ENABLED_LOG
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameReplayPlaySpeedLimitAddress0, baseAddress, g_offsetForGameReplayPlaySpeedLimit[0]);
++#endif
++        g_originalGameReplayPlaySpeedLimit = nullptr;
++        return false;
++    }
++
++    if (!isReadable((void*)gameReplayPlaySpeedLimitAddress1)){
++#ifdef ENABLED_LOG
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameReplayPlaySpeedLimitAddress1, baseAddress, g_offsetForGameReplayPlaySpeedLimit[1]);
++#endif
++        g_originalGameReplayPlaySpeedLimit = nullptr;
++        return false;
++    }
++
++    InlineHookResult inlineHookResult;
++    DWORD rva0 = g_offsetForGameReplayPlaySpeedLimit[0];
++    [[maybe_unused]] DWORD rva1 = g_offsetForGameReplayPlaySpeedLimit[1];
++    bool success = installInlineHook(
++                g_detectedWar3VersionFlag == 0 ? "war3.exe" : "game.dll",
++                g_detectedWar3VersionFlag == 0 ? "war3.exe" : "game.dll",
++                "jumpWhenCallGameReplayPlaySpeedLimit",
++                (void*)jumpWhenCallGameReplayPlaySpeedLimit,
++                rva0,
++                rva0 + 5,
++                0,
++                g_originalBytesForCallGameReplayPlaySpeedLimit,
++                g_currentBytesForCallGameReplayPlaySpeedLimit,
++                5,
++                HookType::DirectCall,
++                g_trampolinesForCallGameReplayPlaySpeedLimit,
++                sizeof(g_trampolinesForCallGameReplayPlaySpeedLimit) / sizeof(g_trampolinesForCallGameReplayPlaySpeedLimit[0]),
++                inlineHookResult
++                );
++
++    if (success) {
++        if (inlineHookResult.trampolineAddress) {
++            g_originalGameReplayPlaySpeedLimit = (GameReplayPlaySpeedLimitFunc)(inlineHookResult.trampolineAddress);
++        }
++
++        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            g_gameReplayPlaySpeedLimitReturnAddress = (void*)inlineHookResult.returnAddress;
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameReplayPlaySpeedLimit 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameReplayPlaySpeedLimitAddress0);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameReplayPlaySpeedLimitAddress1);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        g_originalGameReplayPlaySpeedLimit = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameReplayPlaySpeedLimit 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameReplayPlaySpeedLimit");
++    }
++
++    return success;
++}
++
++bool unhookGameReplayPlaySpeedLimit()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_gameReplayPlaySpeedLimitReturnAddress) - 5, g_originalBytesForCallGameReplayPlaySpeedLimit, 5);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameReplayPlaySpeedLimit() {
++    __asm {
++        pushad
++        pushfd
++        push ecx
++        call doSomeThingsBeforeCallGameReplayPlaySpeedLimit
++        popfd
++        popad
++
++        cmp dword ptr [g_originalGameReplayPlaySpeedLimit], 0
++        je __tag_safety_exit_speed
++        jmp dword ptr [g_originalGameReplayPlaySpeedLimit]
++
++    __tag_safety_exit_speed:
++        ret
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameReplayPlaySpeedLimit() {
++    __asm__ __volatile__ (
++        "pusha\n\t"
++        "pushf\n\t"
++        "push %%ecx\n\t"
++        "call *%0\n\t"
++        "popf\n\t"
++        "popa\n\t"
++        "cmpl $0, %1\n\t"
++        "je 1f\n\t"
++        "jmp *%1\n\t"
++        "1:\n\t"
++        "ret\n\t"
++        :
++        : "m"(doSomeThingsBeforeCallGameReplayPlaySpeedLimit),
++          "m"(g_originalGameReplayPlaySpeedLimit)
++        : "eax", "memory", "cc"
++    );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameReplayPlaySpeedLimit(void *pPanel)
++{
++    PERF_FUNCTION();
++    // 当用户点击 SpeedUp 按钮时，原生逻辑在 8x 档位时会将 SpeedUp 按钮置灰禁用
++    // 此处检查面板对象中的 SpeedUp 按钮子对象，若达到上限则重置状态或提升倍率限制
++    if (pPanel != nullptr && isReadable(pPanel, 0x180)) {
++        // [pPanel + 0x148] 为 SpeedUp 按钮指针，[pPanel + 0x14C] 为 SpeedDown 按钮指针
++        void **ppSpeedUpBtn = (void**)((uintptr_t)pPanel + 0x148);
++        if (isReadable(ppSpeedUpBtn, sizeof(void*)) && *ppSpeedUpBtn != nullptr) {
++            void *pSpeedUpBtn = *ppSpeedUpBtn;
++            if (isReadable(pSpeedUpBtn, 0x170)) {
++                // 确保 SpeedUp 按钮启用标志保持有效（不被置灰禁用）
++                int *pState = (int*)((uintptr_t)pSpeedUpBtn + 0x168);
++                if (isReadable(pState, sizeof(int)) && *pState == 0) {
++                    *pState = 1;
++                }
++            }
++        }
++    }
++    return 1;
++}
++

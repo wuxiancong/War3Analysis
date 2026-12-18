@@ -1,0 +1,5154 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8024676..b2954f5 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -576,6 +576,10 @@ set(PROJECT_SOURCES
+     managers/ThreadManager.cpp
+     managers/ReplayManager.h
+     managers/ReplayManager.cpp
++    managers/ReplayManager_Actions.cpp
++    managers/ReplayManager_Tree.cpp
++    managers/ReplayManager_AutoSave.cpp
++    managers/ReplayManager_W3g.cpp
+     managers/ClientManager.h
+     managers/ClientManager.cpp
+     managers/CaptchaManager.h
+diff --git a/managers/ReplayManager.cpp b/managers/ReplayManager.cpp
+index f490995..f556d36 100644
+--- a/managers/ReplayManager.cpp
++++ b/managers/ReplayManager.cpp
+@@ -30,381 +30,6 @@
+ #include <cstring>
+ #include <zlib.h>
+ 
+-namespace {
+-
+-constexpr char kMagic[] = "Warcraft III recorded game\x1A";
+-
+-quint32 readU32(const QByteArray &data, int offset)
+-{
+-    if (offset + 4 > data.size())
+-        return 0;
+-    const auto *p = reinterpret_cast<const uchar *>(data.constData() + offset);
+-    return quint32(p[0]) | (quint32(p[1]) << 8) | (quint32(p[2]) << 16) | (quint32(p[3]) << 24);
+-}
+-
+-quint16 readU16(const QByteArray &data, int offset)
+-{
+-    if (offset + 2 > data.size())
+-        return 0;
+-    const auto *p = reinterpret_cast<const uchar *>(data.constData() + offset);
+-    return quint16(p[0]) | (quint16(p[1]) << 8);
+-}
+-
+-void writeU32(QByteArray *data, int offset, quint32 value)
+-{
+-    if (!data || offset + 4 > data->size())
+-        return;
+-    uchar *p = reinterpret_cast<uchar *>(data->data() + offset);
+-    p[0] = static_cast<uchar>(value & 0xFF);
+-    p[1] = static_cast<uchar>((value >> 8) & 0xFF);
+-    p[2] = static_cast<uchar>((value >> 16) & 0xFF);
+-    p[3] = static_cast<uchar>((value >> 24) & 0xFF);
+-}
+-
+-quint32 computeW3gCrc32(const uchar *data, int size)
+-{
+-    static quint32 table[256];
+-    static bool initialized = false;
+-    if (!initialized) {
+-        for (quint32 i = 0; i < 256; ++i) {
+-            quint32 val = i;
+-            for (int j = 0; j < 8; ++j) {
+-                if (val & 1)
+-                    val = 0xEDB88320U ^ (val >> 1);
+-                else
+-                    val >>= 1;
+-            }
+-            table[i] = val;
+-        }
+-        initialized = true;
+-    }
+-
+-    quint32 crc = 0xFFFFFFFFU;
+-    for (int i = 0; i < size; ++i) {
+-        crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+-    }
+-    return crc ^ 0xFFFFFFFFU;
+-}
+-
+-QByteArray inflateBlock(const QByteArray &compressed, int expectedDecompressedSize = 8192)
+-{
+-    if (compressed.isEmpty())
+-        return {};
+-
+-    z_stream stream;
+-    memset(&stream, 0, sizeof(stream));
+-    if (inflateInit(&stream) != Z_OK)
+-        return {};
+-
+-    const int targetSize = expectedDecompressedSize > 0 ? expectedDecompressedSize : 8192;
+-    QByteArray out;
+-    out.resize(targetSize);
+-    stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(compressed.constData()));
+-    stream.avail_in = static_cast<uInt>(compressed.size());
+-    stream.next_out = reinterpret_cast<Bytef *>(out.data());
+-    stream.avail_out = static_cast<uInt>(out.size());
+-
+-    int ret = inflate(&stream, Z_NO_FLUSH);
+-    while (ret == Z_OK && stream.avail_out == 0 && stream.avail_in > 0) {
+-        const int oldSize = out.size();
+-        out.resize(oldSize * 2);
+-        stream.next_out = reinterpret_cast<Bytef *>(out.data() + oldSize);
+-        stream.avail_out = static_cast<uInt>(oldSize);
+-        ret = inflate(&stream, Z_NO_FLUSH);
+-    }
+-
+-    const int produced = static_cast<int>(stream.total_out);
+-    inflateEnd(&stream);
+-    out.resize(qMax(0, produced));
+-    return out;
+-}
+-
+-QString decodeW3String(const QByteArray &bytes)
+-{
+-    if (bytes.isEmpty())
+-        return {};
+-
+-    QTextCodec *utf8 = QTextCodec::codecForName("UTF-8");
+-    if (utf8) {
+-        QTextCodec::ConverterState state;
+-        const QString utf8Str = utf8->toUnicode(bytes.constData(), bytes.size(), &state);
+-        if (state.invalidChars == 0)
+-            return utf8Str;
+-    }
+-
+-    QTextCodec *gbk = QTextCodec::codecForName("GBK");
+-    if (!gbk)
+-        gbk = QTextCodec::codecForName("GB18030");
+-    if (!gbk)
+-        gbk = QTextCodec::codecForName("GB2312");
+-    if (gbk) {
+-        return gbk->toUnicode(bytes);
+-    }
+-
+-    return QString::fromLocal8Bit(bytes);
+-}
+-
+-QString readCString(const QByteArray &data, int *offset)
+-{
+-    if (!offset || *offset < 0 || *offset >= data.size())
+-        return {};
+-    const int start = *offset;
+-    int end = start;
+-    while (end < data.size() && data.at(end) != '\0')
+-        ++end;
+-    *offset = end < data.size() ? end + 1 : end;
+-    return decodeW3String(data.mid(start, end - start));
+-}
+-
+-QByteArray decodeEncodedString(const QByteArray &encoded)
+-{
+-    // W3G encoded string: every 8th byte is a bit-mask for the following 7.
+-    // Bit N (1..7) of the mask corresponds to data byte at i%8 == N.
+-    // Using (i%8 - 1) mis-decodes map path (e.g. "Maps\\DOTA\\..." -> garbage ".w3y").
+-    QByteArray decoded;
+-    decoded.reserve(encoded.size());
+-    char mask = 0;
+-    for (int i = 0; i < encoded.size(); ++i) {
+-        if ((i % 8) == 0) {
+-            mask = encoded.at(i);
+-            continue;
+-        }
+-        char value = encoded.at(i);
+-        if ((mask & (1 << (i % 8))) == 0)
+-            value -= 1;
+-        decoded.append(value);
+-    }
+-    return decoded;
+-}
+-
+-QString extractMapName(const QByteArray &decodedSettings)
+-{
+-    if (decodedSettings.size() <= 13)
+-        return {};
+-
+-    const int mapStart = 13;
+-    int idx = mapStart;
+-    while (idx < decodedSettings.size() && decodedSettings.at(idx) != '\0')
+-        ++idx;
+-
+-    QString mapPath = decodeW3String(decodedSettings.mid(mapStart, idx - mapStart));
+-    mapPath.replace(QLatin1Char('\\'), QLatin1Char('/'));
+-    const int slash = mapPath.lastIndexOf(QLatin1Char('/'));
+-    if (slash >= 0)
+-        mapPath = mapPath.mid(slash + 1);
+-    // 自动保存/展示用地图名，去掉 .w3x/.w3m/.w3n，避免出现 *.w3x.w3g
+-    static const QStringList kMapExts = {
+-        QStringLiteral(".w3x"), QStringLiteral(".w3m"), QStringLiteral(".w3n")
+-    };
+-    for (const QString &ext : kMapExts) {
+-        if (mapPath.endsWith(ext, Qt::CaseInsensitive)) {
+-            mapPath.chop(ext.size());
+-            break;
+-        }
+-    }
+-    return mapPath;
+-}
+-
+-QString playerColorToHex(int colorIndex)
+-{
+-    static const QString s_colors[] = {
+-        QStringLiteral("#FF0303"), // 0: 红
+-        QStringLiteral("#0042FF"), // 1: 蓝
+-        QStringLiteral("#1CE6B9"), // 2: 青
+-        QStringLiteral("#540081"), // 3: 紫
+-        QStringLiteral("#FFFC01"), // 4: 黄
+-        QStringLiteral("#FE8A0E"), // 5: 橙
+-        QStringLiteral("#20C000"), // 6: 绿
+-        QStringLiteral("#E55BB0"), // 7: 粉
+-        QStringLiteral("#959697"), // 8: 灰
+-        QStringLiteral("#7EBFF1"), // 9: 浅蓝
+-        QStringLiteral("#106246"), // 10: 深绿
+-        QStringLiteral("#4E2A04")  // 11: 棕
+-    };
+-    if (colorIndex >= 0 && colorIndex < 12)
+-        return s_colors[colorIndex];
+-    return QStringLiteral("#A0A0A0");
+-}
+-
+-QString raceFlagToText(int raceFlag)
+-{
+-    if (raceFlag & 0x01) return QStringLiteral("人族");
+-    if (raceFlag & 0x02) return QStringLiteral("兽族");
+-    if (raceFlag & 0x04) return QStringLiteral("暗夜");
+-    if (raceFlag & 0x08) return QStringLiteral("不死");
+-    if (raceFlag & 0x20) return QStringLiteral("随机");
+-    return QStringLiteral("其它");
+-}
+-
+-// war3hook 0x10: ItemID at offset+3 as LE bytes -> FourCC string (high byte first)
+-QString unitIdFromAbilityItemId(const QByteArray &raw, int base)
+-{
+-    if (base + 7 >= raw.size())
+-        return {};
+-    char code[5] = {
+-        char(raw.at(base + 6)),
+-        char(raw.at(base + 5)),
+-        char(raw.at(base + 4)),
+-        char(raw.at(base + 3)),
+-        0
+-    };
+-    return QString::fromLatin1(code);
+-}
+-
+-QString unitIdFromBytesForward(const QByteArray &raw, int at)
+-{
+-    if (at + 4 > raw.size())
+-        return {};
+-    char code[5] = {
+-        char(raw.at(at)),
+-        char(raw.at(at + 1)),
+-        char(raw.at(at + 2)),
+-        char(raw.at(at + 3)),
+-        0
+-    };
+-    return QString::fromLatin1(code);
+-}
+-
+-QString lookupHeroName(const QString &unitId)
+-{
+-    return DotaHeroHelper::instance().nameForUnitId(unitId);
+-}
+-
+-// DotA Allstars 英雄解析：对齐 war3hook + 地图 SyncStoredInteger数据
+-// 1) 解析包0x6B "kdr.x"/"Data"/"DRI_*" 后的 1A 19 + 英雄 FourCC（锁定）
+-// 2) 0x10 / 0x0F：AP 购买确认（跳过 RD 勾号 h06N）
+-// 3) 0x1B / 0x48 + kdr.x：系统锁定
+-// 4) 0x1B / 0x24|0x3A：底座预选
+-// 5) 回退扫描 0x19 SelectSubgroup 投票统计常见单位码
+-void scanDotaHeroActions(const QByteArray &actionData,
+-                         QString *outConfirmed,
+-                         QString *outPreview,
+-                         QHash<QString, int> *outUnitVotes)
+-{
+-    if (!outConfirmed || !outPreview || actionData.isEmpty())
+-        return;
+-
+-    auto tryConfirm = [&](const QString &unitId) {
+-        if (unitId.compare(QStringLiteral("h06N"), Qt::CaseInsensitive) == 0)
+-            return;
+-        const QString name = lookupHeroName(unitId);
+-        if (!name.isEmpty())
+-            *outConfirmed = name;
+-    };
+-    auto tryPreview = [&](const QString &unitId) {
+-        const QString name = lookupHeroName(unitId);
+-        if (!name.isEmpty())
+-            *outPreview = name;
+-    };
+-    auto voteUnit = [&](const QString &unitId) {
+-        if (!outUnitVotes)
+-            return;
+-        if (unitId.compare(QStringLiteral("h06N"), Qt::CaseInsensitive) == 0)
+-            return;
+-        if (lookupHeroName(unitId).isEmpty())
+-            return;
+-        (*outUnitVotes)[unitId.toUpper()] += 1;
+-    };
+-
+-    const int len = actionData.size();
+-    const uchar *raw = reinterpret_cast<const uchar *>(actionData.constData());
+-
+-    // --- DotA DRI：kdr.x Data DRI_* .... 1A 19 <unitFourCC LE> ---
+-    {
+-        int searchFrom = 0;
+-        while (searchFrom < len) {
+-            const int dri = actionData.indexOf("DRI_", searchFrom);
+-            if (dri < 0)
+-                break;
+-            const int sub = actionData.indexOf(QByteArray("\x1A\x19", 2), dri);
+-            if (sub >= 0 && sub + 6 <= len && sub - dri < 64) {
+-                char code[5] = {
+-                    char(raw[sub + 5]), char(raw[sub + 4]),
+-                    char(raw[sub + 3]), char(raw[sub + 2]), 0
+-                };
+-                const QString uid = QString::fromLatin1(code);
+-                tryConfirm(uid);
+-                voteUnit(uid);
+-            }
+-            searchFrom = dri + 4;
+-        }
+-    }
+-
+-    // --- 整块匹配 ---
+-    if (len == 0x0F && raw[0] == 0x10) {
+-        const QString uid = unitIdFromAbilityItemId(actionData, 0);
+-        tryConfirm(uid);
+-        voteUnit(uid);
+-    } else if (raw[0] == 0x1B && len == 0x48) {
+-        const QByteArray tail = actionData.mid(0x34);
+-        if (tail.contains("kdr.x")) {
+-            QString id = unitIdFromBytesForward(actionData, len - 4);
+-            if (lookupHeroName(id).isEmpty()) {
+-                char rev[5] = {
+-                    char(actionData.at(len - 1)),
+-                    char(actionData.at(len - 2)),
+-                    char(actionData.at(len - 3)),
+-                    char(actionData.at(len - 4)),
+-                    0
+-                };
+-                id = QString::fromLatin1(rev);
+-            }
+-            tryConfirm(id);
+-            voteUnit(id);
+-        }
+-    } else if (raw[0] == 0x1B && (len == 0x24 || len == 0x3A)) {
+-        const int cmdOffset = (len == 0x3A) ? 0x2C : 0x16;
+-        if (len >= cmdOffset + 6
+-            && raw[cmdOffset] == 0x1A && raw[cmdOffset + 1] == 0x19) {
+-            char pedestal[5] = {
+-                char(raw[cmdOffset + 5]),
+-                char(raw[cmdOffset + 4]),
+-                char(raw[cmdOffset + 3]),
+-                char(raw[cmdOffset + 2]),
+-                0
+-            };
+-            tryPreview(QString::fromLatin1(pedestal));
+-        }
+-    }
+-
+-    // --- 滑动扫描：0x10 / 0x19 / 内嵌 DRI ---
+-    for (int i = 0; i + 1 < len; ++i) {
+-        if (raw[i] == 0x10 && i + 0x0F <= len) {
+-            const QString uid = unitIdFromAbilityItemId(actionData, i);
+-            tryConfirm(uid);
+-            voteUnit(uid);
+-            i += 0x0E;
+-            continue;
+-        }
+-        if (raw[i] == 0x19 && i + 13 <= len) {
+-            char code[5] = {
+-                char(raw[i + 4]), char(raw[i + 3]),
+-                char(raw[i + 2]), char(raw[i + 1]), 0
+-            };
+-            const QString uid = QString::fromLatin1(code);
+-            voteUnit(uid);
+-            if (outConfirmed->isEmpty())
+-                tryPreview(uid);
+-            i += 12;
+-            continue;
+-        }
+-        if (raw[i] == 0x1A && raw[i + 1] == 0x19 && i + 6 <= len) {
+-            char code[5] = {
+-                char(raw[i + 5]), char(raw[i + 4]),
+-                char(raw[i + 3]), char(raw[i + 2]), 0
+-            };
+-            const QString uid = QString::fromLatin1(code);
+-            voteUnit(uid);
+-            if (outConfirmed->isEmpty())
+-                tryPreview(uid);
+-            i += 5;
+-            continue;
+-        }
+-    }
+-}
+-
+-} // 匿名命名空间
+-
+ ReplayManager &ReplayManager::instance()
+ {
+     static ReplayManager instance;
+@@ -723,2118 +348,3 @@ QVariantMap ReplayManager::selectedDetail() const
+     return detail;
+ }
+ 
+-void ReplayManager::refresh()
+-{
+-    const QString folder = folderPath();
+-    emit folderPathChanged();
+-
+-    if (folder.isEmpty()) {
+-        beginResetModel();
+-        m_all.clear();
+-        m_filtered.clear();
+-        endResetModel();
+-        m_selectedIndex = -1;
+-        if (!m_checkedPaths.isEmpty()) {
+-            m_checkedPaths.clear();
+-            emit checkedCountChanged();
+-        }
+-        emit countChanged();
+-        emit filteredCountChanged();
+-        emit selectedIndexChanged();
+-        emit selectedDetailChanged();
+-        setStatusMessage(tr("请先配置游戏路径，以定位默认录像目录"));
+-        return;
+-    }
+-
+-    QDir dir(folder);
+-    if (!dir.exists()) {
+-        dir.mkpath(QStringLiteral("."));
+-    }
+-
+-    setScanning(true);
+-    setStatusMessage(tr("正在扫描录像目录..."));
+-
+-    QVector<ReplayEntry> entries;
+-    QStringList parseQueue;
+-    collectTree(QDir::toNativeSeparators(dir.absolutePath()), 0, -1, &entries, &parseQueue);
+-
+-    beginResetModel();
+-    m_all = entries;
+-    m_filtered.clear();
+-    endResetModel();
+-
+-    m_selectedIndex = -1;
+-    emit countChanged();
+-    emit filteredCountChanged();
+-    emit selectedIndexChanged();
+-    emit selectedDetailChanged();
+-
+-    rebuildFiltered();
+-    pruneCheckedPaths();
+-    setScanning(false);
+-    setStatusMessage(tr("共 %1 个录像").arg(fileNodeCount()));
+-
+-    if (!m_highlightPath.isEmpty()) {
+-        selectByPath(m_highlightPath);
+-        m_highlightPath.clear();
+-    }
+-
+-    parseEntriesAsync(parseQueue);
+-}
+-
+-void ReplayManager::openFolder() const
+-{
+-    const QString folder = folderPath();
+-    if (folder.isEmpty())
+-        return;
+-    QDir().mkpath(folder);
+-    QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+-}
+-
+-void ReplayManager::revealInExplorer(const QString &filePath) const
+-{
+-    const QFileInfo info(filePath);
+-    if (!info.exists()) {
+-        openFolder();
+-        return;
+-    }
+-    // 目录直接打开；文件则在资源管理器中选中
+-    if (info.isDir()) {
+-        QDesktopServices::openUrl(QUrl::fromLocalFile(info.absoluteFilePath()));
+-        return;
+-    }
+-#ifdef Q_OS_WIN
+-    const QString native = QDir::toNativeSeparators(info.absoluteFilePath());
+-    QProcess::startDetached(QStringLiteral("explorer.exe"),
+-                            QStringList() << QStringLiteral("/select,") + native);
+-#else
+-    QDesktopServices::openUrl(QUrl::fromLocalFile(info.absolutePath()));
+-#endif
+-}
+-
+-QString ReplayManager::normalizeCheckedPath(const QString &filePath)
+-{
+-    return QDir::toNativeSeparators(QFileInfo(filePath).absoluteFilePath());
+-}
+-
+-bool ReplayManager::allVisibleChecked() const
+-{
+-    int visibleFiles = 0;
+-    for (int filteredIndex : m_filtered) {
+-        if (filteredIndex < 0 || filteredIndex >= m_all.size())
+-            continue;
+-        const ReplayEntry &entry = m_all.at(filteredIndex);
+-        if (entry.isFolder)
+-            continue;
+-        ++visibleFiles;
+-        if (!m_checkedPaths.contains(normalizeCheckedPath(entry.filePath)))
+-            return false;
+-    }
+-    return visibleFiles > 0;
+-}
+-
+-void ReplayManager::pruneCheckedPaths()
+-{
+-    if (m_checkedPaths.isEmpty())
+-        return;
+-
+-    QSet<QString> existing;
+-    existing.reserve(m_all.size());
+-    for (const ReplayEntry &entry : m_all) {
+-        if (!entry.isFolder)
+-            existing.insert(normalizeCheckedPath(entry.filePath));
+-    }
+-
+-    QSet<QString> next;
+-    next.reserve(m_checkedPaths.size());
+-    for (const QString &path : m_checkedPaths) {
+-        if (existing.contains(path))
+-            next.insert(path);
+-    }
+-
+-    if (next.size() != m_checkedPaths.size()) {
+-        m_checkedPaths = next;
+-        emit checkedCountChanged();
+-    }
+-}
+-
+-void ReplayManager::emitCheckedRoleChanged()
+-{
+-    if (m_filtered.isEmpty()) {
+-        emit checkedCountChanged();
+-        return;
+-    }
+-    const QModelIndex top = index(0);
+-    const QModelIndex bottom = index(m_filtered.size() - 1);
+-    emit dataChanged(top, bottom, {CheckedRole});
+-    emit checkedCountChanged();
+-}
+-
+-void ReplayManager::setChecked(int filteredIndex, bool checked)
+-{
+-    if (filteredIndex < 0 || filteredIndex >= m_filtered.size())
+-        return;
+-
+-    const ReplayEntry &entry = m_all.at(m_filtered.at(filteredIndex));
+-    if (entry.isFolder)
+-        return;
+-
+-    const QString key = normalizeCheckedPath(entry.filePath);
+-    const bool wasChecked = m_checkedPaths.contains(key);
+-    if (checked == wasChecked)
+-        return;
+-
+-    if (checked)
+-        m_checkedPaths.insert(key);
+-    else
+-        m_checkedPaths.remove(key);
+-
+-    const QModelIndex modelIndex = index(filteredIndex);
+-    emit dataChanged(modelIndex, modelIndex, {CheckedRole});
+-    emit checkedCountChanged();
+-}
+-
+-void ReplayManager::toggleChecked(int filteredIndex)
+-{
+-    if (filteredIndex < 0 || filteredIndex >= m_filtered.size())
+-        return;
+-    const ReplayEntry &entry = m_all.at(m_filtered.at(filteredIndex));
+-    if (entry.isFolder)
+-        return;
+-    setChecked(filteredIndex, !m_checkedPaths.contains(normalizeCheckedPath(entry.filePath)));
+-}
+-
+-void ReplayManager::setAllVisibleChecked(bool checked)
+-{
+-    bool changed = false;
+-    for (int row = 0; row < m_filtered.size(); ++row) {
+-        const ReplayEntry &entry = m_all.at(m_filtered.at(row));
+-        if (entry.isFolder)
+-            continue;
+-        const QString key = normalizeCheckedPath(entry.filePath);
+-        if (checked) {
+-            if (!m_checkedPaths.contains(key)) {
+-                m_checkedPaths.insert(key);
+-                changed = true;
+-            }
+-        } else if (m_checkedPaths.remove(key)) {
+-            changed = true;
+-        }
+-    }
+-    if (changed)
+-        emitCheckedRoleChanged();
+-}
+-
+-void ReplayManager::clearChecked()
+-{
+-    if (m_checkedPaths.isEmpty())
+-        return;
+-    m_checkedPaths.clear();
+-    emitCheckedRoleChanged();
+-}
+-
+-bool ReplayManager::deleteReplay(const QString &filePath)
+-{
+-    QFile file(filePath);
+-    if (!file.exists()) {
+-        emit errorOccurred(tr("文件不存在"));
+-        return false;
+-    }
+-    if (!file.remove()) {
+-        emit errorOccurred(tr("删除失败：%1").arg(file.errorString()));
+-        return false;
+-    }
+-    m_checkedPaths.remove(normalizeCheckedPath(filePath));
+-    emit checkedCountChanged();
+-    refresh();
+-    setStatusMessage(tr("已删除：%1").arg(QFileInfo(filePath).fileName()));
+-    return true;
+-}
+-
+-int ReplayManager::deleteCheckedReplays()
+-{
+-    if (m_checkedPaths.isEmpty())
+-        return 0;
+-
+-    const QStringList paths = m_checkedPaths.values();
+-    int deleted = 0;
+-    QStringList failed;
+-
+-    for (const QString &path : paths) {
+-        QFile file(path);
+-        if (!file.exists()) {
+-            m_checkedPaths.remove(path);
+-            continue;
+-        }
+-        if (file.remove()) {
+-            m_checkedPaths.remove(path);
+-            ++deleted;
+-        } else {
+-            failed.append(QFileInfo(path).fileName());
+-        }
+-    }
+-
+-    emit checkedCountChanged();
+-
+-    if (deleted > 0)
+-        refresh();
+-
+-    if (!failed.isEmpty()) {
+-        emit errorOccurred(tr("部分删除失败：%1").arg(failed.join(QStringLiteral(", "))));
+-    }
+-
+-    if (deleted > 0) {
+-        setStatusMessage(tr("已删除 %1 个录像").arg(deleted));
+-    } else if (!failed.isEmpty()) {
+-        setStatusMessage(tr("删除失败"));
+-    }
+-
+-    return deleted;
+-}
+-
+-bool ReplayManager::importReplay(const QString &sourcePath)
+-{
+-    const QFileInfo src(sourcePath);
+-    if (!src.exists() || src.suffix().compare(QStringLiteral("w3g"), Qt::CaseInsensitive) != 0) {
+-        emit errorOccurred(tr("请选择有效的 .w3g 录像文件"));
+-        return false;
+-    }
+-
+-    QString folder = folderPath();
+-    if (folder.isEmpty()) {
+-        emit errorOccurred(tr("录像目录无效"));
+-        return false;
+-    }
+-    QDir().mkpath(folder);
+-
+-    QString target = QDir(folder).filePath(src.fileName());
+-    if (QFileInfo(target).exists()) {
+-        const QString base = src.completeBaseName();
+-        const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
+-        target = QDir(folder).filePath(QStringLiteral("%1_%2.w3g").arg(base, stamp));
+-    }
+-
+-    if (QFile::exists(target))
+-        QFile::remove(target);
+-
+-    if (!QFile::copy(src.absoluteFilePath(), target)) {
+-        emit errorOccurred(tr("导入失败"));
+-        return false;
+-    }
+-
+-    m_highlightPath = QDir::toNativeSeparators(target);
+-    refresh();
+-    setStatusMessage(tr("已导入：%1").arg(QFileInfo(target).fileName()));
+-    return true;
+-}
+-
+-void ReplayManager::playReplay(const QString &filePath)
+-{
+-    if (filePath.trimmed().isEmpty()) {
+-        emit errorOccurred(tr("未选择录像文件"));
+-        return;
+-    }
+-
+-    const int allIdx = findAllIndexByPath(filePath);
+-    QString replayVer;
+-    if (allIdx >= 0)
+-        replayVer = m_all.at(allIdx).versionText.trimmed();
+-
+-    const QString gameVer = currentGameVersion();
+-    if (!versionsCompatible(replayVer, gameVer)) {
+-        DebugHelper::recordTreeLog("game_launch",
+-                                   QString("├─ ❌ 录像版本不匹配，拒绝播放: 录像=%1 游戏=%2")
+-                                       .arg(replayVer, gameVer),
+-                                   1, true);
+-        emit versionMismatch(replayVer, gameVer);
+-        return;
+-    }
+-
+-    MainUIFunction::instance().launchReplay(filePath);
+-}
+-
+-QString ReplayManager::currentGameVersion() const
+-{
+-    return SettingsManager::instance().gameVersion().trimmed();
+-}
+-
+-bool ReplayManager::isVersionCompatible(const QString &replayVersion) const
+-{
+-    return versionsCompatible(replayVersion, currentGameVersion());
+-}
+-
+-bool ReplayManager::canPlayReplay(const QString &filePath) const
+-{
+-    const int allIdx = findAllIndexByPath(filePath);
+-    if (allIdx < 0)
+-        return true;
+-    return entryVersionMatches(m_all.at(allIdx));
+-}
+-
+-bool ReplayManager::entryVersionMatches(const ReplayEntry &entry) const
+-{
+-    if (entry.isFolder)
+-        return true;
+-    return versionsCompatible(entry.versionText, currentGameVersion());
+-}
+-
+-bool ReplayManager::versionsCompatible(const QString &replayVersion, const QString &gameVersion)
+-{
+-    const QString replayVer = replayVersion.trimmed();
+-    const QString gameVer = gameVersion.trimmed();
+-    // 任一方未知时不拦截（解析完成前不误杀）
+-    if (replayVer.isEmpty() || gameVer.isEmpty())
+-        return true;
+-
+-    const QStringList replayParts = replayVer.split(QLatin1Char('.'), Qt::SkipEmptyParts);
+-    const QStringList gameParts = gameVer.split(QLatin1Char('.'), Qt::SkipEmptyParts);
+-    if (replayParts.size() < 2 || gameParts.size() < 2)
+-        return true;
+-
+-    // 模糊匹配：只比前两段（如 1.27），忽略构建号差异
+-    // 录像头常见 1.27.52240，游戏配置常见 1.27.0.52240，格式不同但同属 1.27
+-    const int replayMajor = replayParts.at(0).toInt();
+-    const int replayMinor = replayParts.at(1).toInt();
+-    const int gameMajor = gameParts.at(0).toInt();
+-    const int gameMinor = gameParts.at(1).toInt();
+-    return replayMajor == gameMajor && replayMinor == gameMinor;
+-}
+-
+-bool ReplayManager::copyPath(const QString &filePath)
+-{
+-    const QString path = filePath.trimmed();
+-    if (path.isEmpty()) {
+-        emit errorOccurred(tr("路径为空，无法复制"));
+-        return false;
+-    }
+-    QClipboard *clipboard = QGuiApplication::clipboard();
+-    if (!clipboard) {
+-        emit errorOccurred(tr("无法访问剪贴板"));
+-        return false;
+-    }
+-    clipboard->setText(QDir::toNativeSeparators(path));
+-    setStatusMessage(tr("已复制路径"));
+-    return true;
+-}
+-
+-bool ReplayManager::copyFile(const QString &filePath)
+-{
+-    const QFileInfo info(filePath);
+-    if (!info.exists()) {
+-        emit errorOccurred(tr("文件不存在，无法复制"));
+-        return false;
+-    }
+-
+-    QClipboard *clipboard = QGuiApplication::clipboard();
+-    if (!clipboard) {
+-        emit errorOccurred(tr("无法访问剪贴板"));
+-        return false;
+-    }
+-
+-    auto *mimeData = new QMimeData();
+-    QList<QUrl> urls;
+-    urls.append(QUrl::fromLocalFile(info.absoluteFilePath()));
+-    mimeData->setUrls(urls);
+-    clipboard->setMimeData(mimeData);
+-    setStatusMessage(tr("已复制文件：%1").arg(info.fileName()));
+-    return true;
+-}
+-
+-QString ReplayManager::formatDuration(int durationMs) const
+-{
+-    if (durationMs <= 0)
+-        return QStringLiteral("00:00");
+-    const int totalSec = durationMs / 1000;
+-    const int h = totalSec / 3600;
+-    const int m = (totalSec % 3600) / 60;
+-    const int s = totalSec % 60;
+-    if (h > 0)
+-        return QStringLiteral("%1:%2:%3")
+-            .arg(h, 2, 10, QLatin1Char('0'))
+-            .arg(m, 2, 10, QLatin1Char('0'))
+-            .arg(s, 2, 10, QLatin1Char('0'));
+-    return QStringLiteral("%1:%2")
+-        .arg(m, 2, 10, QLatin1Char('0'))
+-        .arg(s, 2, 10, QLatin1Char('0'));
+-}
+-
+-QString ReplayManager::formatFileSize(qint64 bytes) const
+-{
+-    if (bytes < 1024)
+-        return tr("%1 B").arg(bytes);
+-    if (bytes < 1024 * 1024)
+-        return tr("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
+-    return tr("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 2);
+-}
+-
+-void ReplayManager::setSearchText(const QString &text)
+-{
+-    if (m_searchText == text)
+-        return;
+-    m_searchText = text;
+-    emit searchTextChanged();
+-    rebuildFiltered();
+-}
+-
+-void ReplayManager::setSortMode(int mode)
+-{
+-    if (mode < SortByTime || mode > SortByName)
+-        mode = SortByTime;
+-    if (m_sortMode == mode)
+-        return;
+-    m_sortMode = mode;
+-    emit sortModeChanged();
+-
+-    QString selectedPath;
+-    if (m_selectedIndex >= 0 && m_selectedIndex < m_filtered.size()) {
+-        const ReplayEntry &sel = m_all.at(m_filtered.at(m_selectedIndex));
+-        if (!sel.isFolder)
+-            selectedPath = sel.filePath;
+-    }
+-
+-    // 排序影响各目录内文件顺序，重新扫描树
+-    refresh();
+-
+-    if (!selectedPath.isEmpty())
+-        selectByPath(selectedPath);
+-}
+-
+-void ReplayManager::setSelectedIndex(int index)
+-{
+-    if (index < -1 || index >= m_filtered.size())
+-        index = -1;
+-    // 文件夹不可作为详情选中项
+-    if (index >= 0 && m_all.at(m_filtered.at(index)).isFolder)
+-        index = -1;
+-    if (m_selectedIndex == index) {
+-        emit selectedDetailChanged();
+-        return;
+-    }
+-    m_selectedIndex = index;
+-    emit selectedIndexChanged();
+-    emit selectedDetailChanged();
+-}
+-
+-void ReplayManager::toggleExpanded(int filteredIndex)
+-{
+-    if (filteredIndex < 0 || filteredIndex >= m_filtered.size())
+-        return;
+-
+-    const int nodeIndex = m_filtered.at(filteredIndex);
+-    ReplayEntry &node = m_all[nodeIndex];
+-    if (!node.isFolder || !node.hasChildren)
+-        return;
+-
+-    node.expanded = !node.expanded;
+-    const bool nowExpanded = node.expanded;
+-    m_folderExpanded.insert(QDir::toNativeSeparators(node.filePath), nowExpanded);
+-
+-    QString selectedPath;
+-    if (m_selectedIndex >= 0 && m_selectedIndex < m_filtered.size()) {
+-        const ReplayEntry &sel = m_all.at(m_filtered.at(m_selectedIndex));
+-        if (!sel.isFolder)
+-            selectedPath = sel.filePath;
+-    }
+-
+-    rebuildFiltered();
+-
+-    if (selectedPath.isEmpty())
+-        return;
+-
+-    // 收起文件夹时：若当前选中项在该目录下，清除选中，避免 selectByPath 再次展开祖先
+-    if (!nowExpanded) {
+-        const int selAll = findAllIndexByPath(selectedPath);
+-        bool underCollapsed = false;
+-        if (selAll >= 0) {
+-            int parent = m_all.at(selAll).parentIndex;
+-            while (parent >= 0) {
+-                if (parent == nodeIndex) {
+-                    underCollapsed = true;
+-                    break;
+-                }
+-                parent = m_all.at(parent).parentIndex;
+-            }
+-        }
+-        if (underCollapsed) {
+-            setSelectedIndex(-1);
+-            return;
+-        }
+-    }
+-
+-    selectByPath(selectedPath);
+-}
+-
+-void ReplayManager::onGamePathChanged(const QString &)
+-{
+-    if (SettingsManager::instance().replayPath().trimmed().isEmpty())
+-        refresh();
+-}
+-
+-void ReplayManager::onReplayPathChanged(const QString &)
+-{
+-    refresh();
+-}
+-
+-void ReplayManager::onGameStateChanged(bool isRunning, int)
+-{
+-    if (isRunning) {
+-        m_wasGameRunning = true;
+-        // 进程启动时先记下墙钟，SceneState=GamePlaying 到达后再覆盖为真正开局时间
+-        if (!m_matchStartTime.isValid())
+-            m_matchStartTime = QDateTime::currentDateTime();
+-        return;
+-    }
+-    if (!m_wasGameRunning)
+-        return;
+-    m_wasGameRunning = false;
+-    // 进程退出兜底：closesocket 路径可能已保存；内部按 sourceIdentity 去重
+-    handleGameExit();
+-}
+-
+-void ReplayManager::beginMatchRecordingSession(const QString &reason)
+-{
+-    m_matchStartTime = QDateTime::currentDateTime();
+-    m_matchPlayedThisSession = true;
+-    m_sessionLocalHeroName.clear();
+-    m_lastSavedSourceIdentity.clear();
+-    m_lastIntervalSourceIdentity.clear();
+-    m_intervalSaveCount = 0;
+-    m_lastIntervalSaveTime = QDateTime();
+-    m_autoSaveAttempt = 0;
+-    DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                               QStringLiteral("🎬 [Replay] %1，记录对局开始时间: %2")
+-                                   .arg(reason, m_matchStartTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))),
+-                               1, true);
+-    startIntervalSaveTimer(true);
+-}
+-
+-void ReplayManager::onSceneStateChanged(SceneState newState)
+-{
+-    // 录像从加载阶段就开始写 TempReplay：与 DLL CountdownEnd→GameLoading 对齐启动间隔计时
+-    // （旧逻辑等 GamePlaying，倒计时在整段加载/选人期间都不显示）
+-    if (newState == SceneState::GameLoading) {
+-        beginMatchRecordingSession(QStringLiteral("进入加载(GameLoading)"));
+-        return;
+-    }
+-    if (!m_matchPlayedThisSession
+-        && (newState == SceneState::GameLoaded || newState == SceneState::GamePlaying)) {
+-        beginMatchRecordingSession(
+-            QStringLiteral("补记开局(scene=%1)").arg(static_cast<int>(newState)));
+-        return;
+-    }
+-    if (newState == SceneState::GameLoaded || newState == SceneState::GamePlaying) {
+-        // 选人期/开局后 DC0 码表可能已就绪，供间隔保存解析 {hero}
+-        DotaHeroHelper::instance().syncFromSharedData();
+-        return;
+-    }
+-
+-    // 从对局场景离开也尝试保存（IPC SOCKET_CLOSED 可能因通道拥堵丢失）
+-    if (m_matchPlayedThisSession
+-        && (newState == SceneState::MainMenu
+-            || newState == SceneState::GameFinished
+-            || newState == SceneState::BnetLobby_Chat
+-            || newState == SceneState::BnetLobby_NoChat
+-            || newState == SceneState::GameList
+-            || newState == SceneState::GameRoom)) {
+-        requestAutoSaveAfterMatch(QStringLiteral("SceneLeave/%1").arg(static_cast<int>(newState)));
+-    }
+-}
+-
+-void ReplayManager::requestAutoSaveAfterMatch(const QString &reason)
+-{
+-    // 局末/关 Socket：间隔计时只在此时停止（中途改「游戏结束」不杀表）
+-    stopIntervalSaveTimer();
+-    if (!SettingsManager::instance().autoSaveReplay())
+-        return;
+-    // 局末始终复制 LastReplay；间隔保存由 QTimer 独立触发，不读 saveIntervalMinutes。
+-    // 即使未收到 GameLoading（跨线程 SceneState 曾丢信号），进程退出仍应尝试保存新鲜 LastReplay。
+-    scheduleAutoSaveRetries(reason.isEmpty() ? QStringLiteral("MatchEnd") : reason);
+-}
+-
+-void ReplayManager::rebuildFiltered()
+-{
+-    const QString needle = m_searchText.trimmed();
+-    QVector<bool> keep(m_all.size(), false);
+-
+-    if (needle.isEmpty()) {
+-        for (int i = 0; i < m_all.size(); ++i)
+-            keep[i] = isAncestorExpanded(i);
+-    } else {
+-        QVector<bool> selfMatch(m_all.size(), false);
+-        for (int i = 0; i < m_all.size(); ++i)
+-            selfMatch[i] = nodeMatchesSearch(m_all.at(i), needle);
+-
+-        // 命中节点及其祖先进入结果；搜索时强制展开祖先
+-        for (int i = 0; i < m_all.size(); ++i) {
+-            if (!selfMatch[i])
+-                continue;
+-            keep[i] = true;
+-            int parent = m_all.at(i).parentIndex;
+-            while (parent >= 0) {
+-                keep[parent] = true;
+-                m_all[parent].expanded = true;
+-                m_folderExpanded.insert(QDir::toNativeSeparators(m_all.at(parent).filePath), true);
+-                parent = m_all.at(parent).parentIndex;
+-            }
+-        }
+-
+-        // 文件夹名命中时，展示其已展开的子孙
+-        for (int i = 0; i < m_all.size(); ++i) {
+-            if (keep[i])
+-                continue;
+-            if (!isAncestorExpanded(i))
+-                continue;
+-            int parent = m_all.at(i).parentIndex;
+-            while (parent >= 0) {
+-                if (selfMatch[parent]) {
+-                    keep[i] = true;
+-                    break;
+-                }
+-                parent = m_all.at(parent).parentIndex;
+-            }
+-        }
+-    }
+-
+-    QVector<int> next;
+-    next.reserve(m_all.size());
+-    for (int i = 0; i < m_all.size(); ++i) {
+-        if (keep[i])
+-            next.push_back(i);
+-    }
+-
+-    beginResetModel();
+-    m_filtered = next;
+-    endResetModel();
+-    emit filteredCountChanged();
+-
+-    if (m_selectedIndex >= m_filtered.size()) {
+-        m_selectedIndex = -1;
+-        emit selectedIndexChanged();
+-    } else if (m_selectedIndex >= 0 && m_all.at(m_filtered.at(m_selectedIndex)).isFolder) {
+-        m_selectedIndex = -1;
+-        emit selectedIndexChanged();
+-    }
+-    emit selectedDetailChanged();
+-}
+-
+-void ReplayManager::sortFileEntries(QVector<ReplayEntry> &entries) const
+-{
+-    std::sort(entries.begin(), entries.end(), [this](const ReplayEntry &a, const ReplayEntry &b) {
+-        switch (m_sortMode) {
+-        case SortBySize:
+-            if (a.fileSize != b.fileSize)
+-                return a.fileSize > b.fileSize;
+-            break;
+-        case SortByName:
+-            return QString::localeAwareCompare(a.fileName, b.fileName) < 0;
+-        case SortByTime:
+-        default:
+-            if (a.modified != b.modified)
+-                return a.modified > b.modified;
+-            break;
+-        }
+-        return QString::localeAwareCompare(a.fileName, b.fileName) < 0;
+-    });
+-}
+-
+-bool ReplayManager::directoryContainsReplay(const QString &dirPath)
+-{
+-    QDirIterator it(dirPath,
+-                    QStringList() << QStringLiteral("*.w3g") << QStringLiteral("*.W3G"),
+-                    QDir::Files | QDir::Readable,
+-                    QDirIterator::Subdirectories);
+-    return it.hasNext();
+-}
+-
+-bool ReplayManager::isAncestorExpanded(int nodeIndex) const
+-{
+-    if (nodeIndex < 0 || nodeIndex >= m_all.size())
+-        return false;
+-    int parent = m_all.at(nodeIndex).parentIndex;
+-    while (parent >= 0) {
+-        if (!m_all.at(parent).expanded)
+-            return false;
+-        parent = m_all.at(parent).parentIndex;
+-    }
+-    return true;
+-}
+-
+-bool ReplayManager::nodeMatchesSearch(const ReplayEntry &entry, const QString &needle) const
+-{
+-    if (entry.fileName.contains(needle, Qt::CaseInsensitive))
+-        return true;
+-    if (entry.isFolder)
+-        return false;
+-    return entry.mapName.contains(needle, Qt::CaseInsensitive)
+-            || entry.gameName.contains(needle, Qt::CaseInsensitive)
+-            || entry.players.join(QLatin1Char(' ')).contains(needle, Qt::CaseInsensitive);
+-}
+-
+-int ReplayManager::fileNodeCount() const
+-{
+-    int n = 0;
+-    for (const ReplayEntry &entry : m_all) {
+-        if (!entry.isFolder)
+-            ++n;
+-    }
+-    return n;
+-}
+-
+-void ReplayManager::collectTree(const QString &dirPath, int depth, int parentIndex,
+-                                QVector<ReplayEntry> *outNodes, QStringList *parseQueue) const
+-{
+-    if (!outNodes || !parseQueue)
+-        return;
+-
+-    QDir dir(dirPath);
+-    if (!dir.exists())
+-        return;
+-
+-    // 先文件夹（仅包含录像的），再文件
+-    const QFileInfoList subDirs = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable,
+-                                                    QDir::Name | QDir::IgnoreCase);
+-    for (const QFileInfo &sub : subDirs) {
+-        const QString subPath = QDir::toNativeSeparators(sub.absoluteFilePath());
+-        if (!directoryContainsReplay(subPath))
+-            continue;
+-
+-        ReplayEntry folder;
+-        folder.isFolder = true;
+-        folder.depth = depth;
+-        folder.parentIndex = parentIndex;
+-        folder.filePath = subPath;
+-        folder.fileName = sub.fileName();
+-        folder.hasChildren = true;
+-        folder.expanded = m_folderExpanded.value(subPath, true);
+-
+-        const int folderIndex = outNodes->size();
+-        outNodes->push_back(folder);
+-
+-        const int before = outNodes->size();
+-        collectTree(subPath, depth + 1, folderIndex, outNodes, parseQueue);
+-        (*outNodes)[folderIndex].hasChildren = outNodes->size() > before;
+-    }
+-
+-    QFileInfoList files = dir.entryInfoList(QStringList() << QStringLiteral("*.w3g") << QStringLiteral("*.W3G"),
+-                                            QDir::Files | QDir::Readable,
+-                                            QDir::Name);
+-    QVector<ReplayEntry> fileEntries;
+-    fileEntries.reserve(files.size());
+-    for (const QFileInfo &info : files) {
+-        ReplayEntry entry;
+-        entry.isFolder = false;
+-        entry.depth = depth;
+-        entry.parentIndex = parentIndex;
+-        entry.filePath = QDir::toNativeSeparators(info.absoluteFilePath());
+-        entry.fileName = info.fileName();
+-        entry.fileSize = info.size();
+-        entry.modified = info.lastModified();
+-        fileEntries.push_back(entry);
+-    }
+-    sortFileEntries(fileEntries);
+-    for (const ReplayEntry &entry : fileEntries) {
+-        outNodes->push_back(entry);
+-        parseQueue->push_back(entry.filePath);
+-    }
+-}
+-
+-void ReplayManager::setScanning(bool value)
+-{
+-    if (m_scanning == value)
+-        return;
+-    m_scanning = value;
+-    emit scanningChanged();
+-}
+-
+-void ReplayManager::setStatusMessage(const QString &message)
+-{
+-    if (m_statusMessage == message)
+-        return;
+-    m_statusMessage = message;
+-    emit statusMessageChanged();
+-}
+-
+-void ReplayManager::setLastReplayPath(const QString &path)
+-{
+-    const QString native = QDir::toNativeSeparators(path);
+-    if (m_lastReplayPath == native)
+-        return;
+-    m_lastReplayPath = native;
+-    emit lastReplayPathChanged();
+-    if (!m_filtered.isEmpty()) {
+-        emit dataChanged(index(0), index(m_filtered.size() - 1), {IsLastReplayRole});
+-    }
+-    emit selectedDetailChanged();
+-}
+-
+-int ReplayManager::findFilteredIndexByPath(const QString &filePath) const
+-{
+-    const QFileInfo target(filePath);
+-    for (int i = 0; i < m_filtered.size(); ++i) {
+-        const ReplayEntry &entry = m_all.at(m_filtered.at(i));
+-        if (entry.isFolder)
+-            continue;
+-        if (QFileInfo(entry.filePath) == target)
+-            return i;
+-    }
+-    return -1;
+-}
+-
+-int ReplayManager::findAllIndexByPath(const QString &filePath) const
+-{
+-    const QFileInfo target(filePath);
+-    for (int i = 0; i < m_all.size(); ++i) {
+-        const ReplayEntry &entry = m_all.at(i);
+-        if (entry.isFolder)
+-            continue;
+-        if (QFileInfo(entry.filePath) == target)
+-            return i;
+-    }
+-    return -1;
+-}
+-
+-void ReplayManager::selectByPath(const QString &filePath)
+-{
+-    // 选中前展开祖先文件夹
+-    const int allIdx = findAllIndexByPath(filePath);
+-    if (allIdx >= 0) {
+-        int parent = m_all.at(allIdx).parentIndex;
+-        bool changed = false;
+-        while (parent >= 0) {
+-            if (!m_all[parent].expanded) {
+-                m_all[parent].expanded = true;
+-                m_folderExpanded.insert(QDir::toNativeSeparators(m_all.at(parent).filePath), true);
+-                changed = true;
+-            }
+-            parent = m_all.at(parent).parentIndex;
+-        }
+-        if (changed)
+-            rebuildFiltered();
+-    }
+-
+-    const int idx = findFilteredIndexByPath(filePath);
+-    setSelectedIndex(idx);
+-}
+-
+-void ReplayManager::parseEntriesAsync(const QStringList &paths)
+-{
+-    const int generation = ++m_parseGeneration;
+-    // 清掉已结束的任务，只保留在跑的，供析构时等待
+-    for (int i = m_parseFutures.size() - 1; i >= 0; --i) {
+-        if (m_parseFutures.at(i).isFinished())
+-            m_parseFutures.removeAt(i);
+-    }
+-    if (paths.isEmpty())
+-        return;
+-
+-    m_parseFutures.append(QtConcurrent::run([this, paths, generation]() {
+-        for (const QString &path : paths) {
+-            if (generation != m_parseGeneration)
+-                return;
+-
+-            ReplayEntry parsed;
+-            QString error;
+-            const bool ok = parseW3gHeader(path, &parsed, &error);
+-            parsed.filePath = path;
+-            parsed.parsed = ok;
+-            parsed.parseFailed = !ok;
+-            parsed.parseError = error;
+-
+-            QMetaObject::invokeMethod(this, [this, path, parsed, generation]() {
+-                if (generation != m_parseGeneration)
+-                    return;
+-                applyParsedResult(path, parsed);
+-            }, Qt::QueuedConnection);
+-        }
+-    }));
+-}
+-
+-void ReplayManager::applyParsedResult(const QString &filePath, const ReplayEntry &parsed)
+-{
+-    const int allIdx = findAllIndexByPath(filePath);
+-    if (allIdx < 0)
+-        return;
+-
+-    ReplayEntry &entry = m_all[allIdx];
+-    if (entry.isFolder)
+-        return;
+-
+-    entry.parsed = parsed.parsed;
+-    entry.parseFailed = parsed.parseFailed;
+-    entry.parseError = parsed.parseError;
+-    entry.mapName = parsed.mapName;
+-    entry.gameName = parsed.gameName;
+-    entry.versionText = parsed.versionText;
+-    entry.durationMs = parsed.durationMs;
+-    entry.playerCount = parsed.playerCount;
+-    entry.players = parsed.players;
+-    entry.playerDetails = parsed.playerDetails;
+-    entry.chatMessages = parsed.chatMessages;
+-
+-    const int filteredIdx = findFilteredIndexByPath(filePath);
+-    if (filteredIdx >= 0) {
+-        const QModelIndex modelIndex = index(filteredIdx);
+-        emit dataChanged(modelIndex, modelIndex);
+-        if (filteredIdx == m_selectedIndex)
+-            emit selectedDetailChanged();
+-    }
+-}
+-
+-QString ReplayManager::findLastReplayCandidate() const
+-{
+-    const QString gamePath = SettingsManager::instance().getGamePath().trimmed();
+-    if (gamePath.isEmpty())
+-        return {};
+-
+-    const QDir gameDir(QFileInfo(gamePath).absolutePath());
+-    const QStringList candidates = {
+-        gameDir.filePath(QStringLiteral("LastReplay.w3g")),
+-        QDir(folderPath()).filePath(QStringLiteral("LastReplay.w3g")),
+-        gameDir.filePath(QStringLiteral("Replay/LastReplay.w3g")),
+-        gameDir.filePath(QStringLiteral("Replays/LastReplay.w3g"))
+-    };
+-
+-    QFileInfo newest;
+-    for (const QString &path : candidates) {
+-        QFileInfo info(path);
+-        if (!info.exists() || !info.isFile())
+-            continue;
+-        if (!newest.exists() || info.lastModified() > newest.lastModified())
+-            newest = info;
+-    }
+-    return newest.exists() ? QDir::toNativeSeparators(newest.absoluteFilePath()) : QString();
+-}
+-
+-QString ReplayManager::findTempReplayCandidate() const
+-{
+-    const QString gamePath = SettingsManager::instance().getGamePath().trimmed();
+-    if (gamePath.isEmpty())
+-        return {};
+-
+-    const QDir gameDir(QFileInfo(gamePath).absolutePath());
+-    const QStringList candidates = {
+-        gameDir.filePath(QStringLiteral("TempReplay.w3g")),
+-        gameDir.filePath(QStringLiteral("Replay/TempReplay.w3g")),
+-        gameDir.filePath(QStringLiteral("Replays/TempReplay.w3g")),
+-        QDir(folderPath()).filePath(QStringLiteral("TempReplay.w3g"))
+-    };
+-
+-    QFileInfo newest;
+-    for (const QString &path : candidates) {
+-        QFileInfo info(path);
+-        if (!info.exists() || !info.isFile())
+-            continue;
+-        if (!newest.exists() || info.lastModified() > newest.lastModified())
+-            newest = info;
+-    }
+-    return newest.exists() ? QDir::toNativeSeparators(newest.absoluteFilePath()) : QString();
+-}
+-
+-void ReplayManager::handleGameExit()
+-{
+-    stopIntervalSaveTimer();
+-    // 进程退出一律尝试自动保存；tryAutoSave 会校验 LastReplay 新鲜度并去重
+-    requestAutoSaveAfterMatch(QStringLiteral("ProcessExit"));
+-}
+-
+-bool ReplayManager::intervalSaveActive() const
+-{
+-    return m_intervalSaveTimer && m_intervalSaveTimer->isActive() && m_nextIntervalSaveTime.isValid();
+-}
+-
+-int ReplayManager::intervalCountdownSeconds() const
+-{
+-    return m_intervalCountdownSeconds;
+-}
+-
+-QString ReplayManager::intervalCountdownText() const
+-{
+-    if (!intervalSaveActive() || m_intervalCountdownSeconds < 0)
+-        return {};
+-    const int total = m_intervalCountdownSeconds;
+-    const int mm = total / 60;
+-    const int ss = total % 60;
+-    return QStringLiteral("%1:%2")
+-        .arg(mm, 2, 10, QLatin1Char('0'))
+-        .arg(ss, 2, 10, QLatin1Char('0'));
+-}
+-
+-void ReplayManager::refreshIntervalCountdown()
+-{
+-    int seconds = 0;
+-    if (m_nextIntervalSaveTime.isValid()) {
+-        seconds = static_cast<int>(QDateTime::currentDateTime().secsTo(m_nextIntervalSaveTime));
+-        if (seconds < 0)
+-            seconds = 0;
+-    }
+-    const bool wasActive = m_intervalCountdownSeconds > 0 || m_nextIntervalSaveTime.isValid();
+-    if (m_intervalCountdownSeconds == seconds && wasActive == intervalSaveActive())
+-        return;
+-    m_intervalCountdownSeconds = seconds;
+-    emit intervalCountdownChanged();
+-}
+-
+-void ReplayManager::applyIntervalSettingsChanged()
+-{
+-    // 关闭「自动保存」：立即停表
+-    if (!SettingsManager::instance().autoSaveReplay()) {
+-        stopIntervalSaveTimer();
+-        return;
+-    }
+-
+-    const int minutes = SettingsManager::instance().replaySaveIntervalMinutes();
+-
+-    // 「游戏结束」：停调度，UI 显示灰 00:00；局末仍由 closesocket 收尾 LastReplay
+-    if (minutes <= 0) {
+-        if (m_intervalSaveTimer && m_intervalSaveTimer->isActive()) {
+-            DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                       QStringLiteral("⏱ [Replay] 已改为「游戏结束」，停止间隔倒计时显示 00:00"),
+-                                       1, true);
+-        }
+-        stopIntervalSaveTimer();
+-        return;
+-    }
+-
+-    // 未开局：只更新 UI 预览（QML 显示 MM:00），不开真表
+-    if (!m_matchPlayedThisSession)
+-        return;
+-
+-    refreshIntervalCountdown();
+-    const int remaining = m_intervalCountdownSeconds;
+-    const int newSeconds = minutes * 60;
+-
+-    if (m_intervalSaveTimer && m_intervalSaveTimer->isActive()) {
+-        // 新间隔大于当前剩余 → 按新间隔重算并重启；否则保留剩余
+-        if (newSeconds > remaining) {
+-            DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                       QStringLiteral("⏱ [Replay] 新间隔 %1 分钟 > 剩余 %2s，按新间隔重算")
+-                                           .arg(minutes)
+-                                           .arg(remaining),
+-                                       1, true);
+-            startIntervalSaveTimer(true);
+-        } else {
+-            DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                       QStringLiteral("⏱ [Replay] 新间隔 %1 分钟 ≤ 剩余 %2s，保持当前倒计时")
+-                                           .arg(minutes)
+-                                           .arg(remaining),
+-                                       1, true);
+-        }
+-        return;
+-    }
+-
+-    // 表已停（例如刚从「游戏结束」改回 N 分钟）：按新间隔开表
+-    startIntervalSaveTimer(true);
+-}
+-
+-void ReplayManager::onIntervalSaveTimeout()
+-{
+-    const int minutes = SettingsManager::instance().replaySaveIntervalMinutes();
+-    if (minutes > 0)
+-        tryAutoSaveIntervalReplay(QStringLiteral("Interval/%1m").arg(minutes));
+-
+-    // 本轮结束后按「当前」配置排下一轮；游戏结束(0)或关自动保存则不续期（表停，但不等于局末）
+-    if (m_matchPlayedThisSession
+-        && SettingsManager::instance().autoSaveReplay()
+-        && minutes > 0) {
+-        startIntervalSaveTimer(true);
+-    } else {
+-        // 仅结束本轮调度；真正的「局末停表」仍由 closesocket / SceneLeave 负责
+-        if (m_intervalSaveTimer)
+-            m_intervalSaveTimer->stop();
+-        if (m_countdownTickTimer)
+-            m_countdownTickTimer->stop();
+-        m_nextIntervalSaveTime = QDateTime();
+-        m_intervalCountdownSeconds = 0;
+-        emit intervalCountdownChanged();
+-        DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                   QStringLiteral("⏱ [Replay] 本轮间隔结束且当前为「游戏结束」/未开自动保存，不续期（等 closesocket 收尾）"),
+-                                   1, true);
+-    }
+-}
+-
+-void ReplayManager::startIntervalSaveTimer(bool forceRestart)
+-{
+-    if (!m_intervalSaveTimer)
+-        return;
+-
+-    if (!SettingsManager::instance().autoSaveReplay()) {
+-        stopIntervalSaveTimer();
+-        return;
+-    }
+-
+-    const int minutes = SettingsManager::instance().replaySaveIntervalMinutes();
+-    if (minutes <= 0) {
+-        stopIntervalSaveTimer();
+-        return;
+-    }
+-
+-    // 周期进行中且非强制重启：不打断倒计时
+-    if (!forceRestart && m_intervalSaveTimer->isActive())
+-        return;
+-
+-    const int intervalMs = minutes * 60 * 1000;
+-    m_nextIntervalSaveTime = QDateTime::currentDateTime().addMSecs(intervalMs);
+-    m_intervalSaveTimer->start(intervalMs);
+-    if (m_countdownTickTimer && !m_countdownTickTimer->isActive())
+-        m_countdownTickTimer->start();
+-    refreshIntervalCountdown();
+-    DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                               QStringLiteral("⏱ [Replay] 间隔保存已启动: 每 %1 分钟（下次 %2）")
+-                                   .arg(minutes)
+-                                   .arg(m_nextIntervalSaveTime.toString(QStringLiteral("HH:mm:ss"))),
+-                               1, true);
+-}
+-
+-void ReplayManager::stopIntervalSaveTimer()
+-{
+-    const bool wasRunning = (m_intervalSaveTimer && m_intervalSaveTimer->isActive())
+-                            || m_nextIntervalSaveTime.isValid();
+-    if (m_intervalSaveTimer)
+-        m_intervalSaveTimer->stop();
+-    if (m_countdownTickTimer)
+-        m_countdownTickTimer->stop();
+-    m_nextIntervalSaveTime = QDateTime();
+-    if (m_intervalCountdownSeconds != 0 || wasRunning) {
+-        m_intervalCountdownSeconds = 0;
+-        emit intervalCountdownChanged();
+-    }
+-    if (wasRunning) {
+-        DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                   QStringLiteral("⏱ [Replay] 间隔保存已停止"),
+-                                   1, true);
+-    }
+-}
+-
+-bool ReplayManager::copyReplayFileShared(const QString &sourcePath, const QString &targetPath)
+-{
+-    if (QFile::exists(targetPath))
+-        QFile::remove(targetPath);
+-
+-    // 优先系统拷贝；TempReplay 被占用时退回共享读
+-    if (QFile::copy(sourcePath, targetPath))
+-        return true;
+-
+-    QFile in(sourcePath);
+-    if (!in.open(QIODevice::ReadOnly))
+-        return false;
+-    QFile out(targetPath);
+-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+-        return false;
+-
+-    constexpr qint64 kChunk = 256 * 1024;
+-    while (!in.atEnd()) {
+-        const QByteArray chunk = in.read(kChunk);
+-        if (chunk.isEmpty())
+-            break;
+-        if (out.write(chunk) != chunk.size())
+-            return false;
+-    }
+-    return out.size() > 0;
+-}
+-
+-bool ReplayManager::finalizeAndRepairW3gFile(const QString &sourcePath, const QString &targetPath, int fallbackDurationMs)
+-{
+-    if (!copyReplayFileShared(sourcePath, targetPath))
+-        return false;
+-
+-    QFile file(targetPath);
+-    if (!file.open(QIODevice::ReadWrite))
+-        return false;
+-
+-    QByteArray data = file.readAll();
+-    if (data.size() < 68) {
+-        file.close();
+-        return false;
+-    }
+-
+-    // 扫描并修剪残缺数据块
+-    int offset = 68;
+-    quint32 validBlocks = 0;
+-    quint32 totalCompressed = 0;
+-    quint32 totalDecompressed = 0;
+-    int calculatedDurationMs = 0;
+-
+-    while (offset + 8 <= data.size()) {
+-        const quint16 compSize = readU16(data, offset);
+-        const quint16 decompSize = readU16(data, offset + 2);
+-        if (compSize == 0 || decompSize == 0)
+-            break;
+-        if (offset + 8 + compSize > data.size()) {
+-            // 最后一个数据块未写完整（魔兽仍在写入），丢弃残缺尾块
+-            break;
+-        }
+-
+-        // 解析有效数据块累加游戏时长 (TimeSlot 0x1E / 0x1F)
+-        const QByteArray compBlock = data.mid(offset + 8, compSize);
+-        const QByteArray decompBlock = inflateBlock(compBlock, decompSize);
+-        if (!decompBlock.isEmpty()) {
+-            int bOff = 0;
+-            while (bOff < decompBlock.size()) {
+-                const uchar type = static_cast<uchar>(decompBlock.at(bOff));
+-                if (type == 0x1E || type == 0x1F) {
+-                    if (bOff + 5 <= decompBlock.size()) {
+-                        const quint16 n = readU16(decompBlock, bOff + 1);
+-                        const quint16 timeInc = readU16(decompBlock, bOff + 3);
+-                        calculatedDurationMs += timeInc;
+-                        bOff += 3 + n;
+-                        continue;
+-                    }
+-                }
+-                break;
+-            }
+-        }
+-
+-        totalCompressed += (8 + compSize);
+-        totalDecompressed += decompSize;
+-        validBlocks++;
+-        offset += (8 + compSize);
+-    }
+-
+-    if (validBlocks == 0) {
+-        file.close();
+-        return false;
+-    }
+-
+-    // 截断残缺尾块
+-    if (offset < data.size()) {
+-        data.resize(offset);
+-        file.resize(offset);
+-    }
+-
+-    int durationMs = calculatedDurationMs;
+-    if (durationMs <= 0)
+-        durationMs = fallbackDurationMs;
+-    if (durationMs < 0)
+-        durationMs = 0;
+-
+-    // 回填头部字段
+-    const quint32 compDataSize = static_cast<quint32>(data.size() - 68);
+-    writeU32(&data, 0x20, compDataSize);
+-    writeU32(&data, 0x24, 1); // header version
+-    writeU32(&data, 0x28, totalDecompressed);
+-    writeU32(&data, 0x2C, validBlocks);
+-
+-    // 子头部位于 0x30
+-    if (data.size() >= 68) {
+-        writeU32(&data, 0x3C, static_cast<quint32>(durationMs));
+-        const quint32 headerCrc = computeW3gCrc32(reinterpret_cast<const uchar *>(data.constData()), 64);
+-        writeU32(&data, 0x40, headerCrc);
+-    }
+-
+-    file.seek(0);
+-    file.write(data);
+-    file.flush();
+-    file.close();
+-    return true;
+-}
+-
+-void ReplayManager::scheduleAutoSaveRetries(const QString &reason)
+-{
+-    if (tryAutoSaveLastReplay(reason))
+-        return;
+-
+-    // 已有重试链在跑时，只再即时尝试一次，避免 CloseSocket+GameClosed+ProcessExit 叠三串定时器
+-    if (m_autoSaveAttempt > 0)
+-        return;
+-    m_autoSaveAttempt = 1;
+-
+-    // LastReplay 可能在 closesocket 之后才落盘，短重试几次
+-    static const int kDelaysMs[] = {800, 2000, 4000, 7000};
+-    for (int delay : kDelaysMs) {
+-        QTimer::singleShot(delay, this, [this, reason, delay]() {
+-            tryAutoSaveLastReplay(QStringLiteral("%1/retry%2ms").arg(reason).arg(delay));
+-        });
+-    }
+-}
+-
+-void ReplayManager::rememberSessionLocalHero(const QString &heroName)
+-{
+-    // networkThread（选人消息）调进来：m_sessionLocalHeroName 主线程也在读写，回主线程执行
+-    if (QThread::currentThread() != this->thread()) {
+-        QMetaObject::invokeMethod(this, [this, heroName]() {
+-            rememberSessionLocalHero(heroName);
+-        }, Qt::QueuedConnection);
+-        return;
+-    }
+-    const QString trimmed = heroName.trimmed();
+-    if (trimmed.isEmpty() || trimmed == QObject::tr("未知英雄"))
+-        return;
+-    m_sessionLocalHeroName = trimmed;
+-    DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                               QStringLiteral("🦸 [Replay] 记录本机英雄: %1").arg(trimmed),
+-                               1, true);
+-}
+-
+-QString ReplayManager::buildAutoSaveFileName(const QString &sourcePath, const QDateTime &stampTime) const
+-{
+-    DotaHeroHelper::instance().syncFromSharedData();
+-    const QFileInfo lastInfo(sourcePath);
+-    ReplayEntry parsedTmp;
+-    parseW3gHeader(sourcePath, &parsedTmp, nullptr);
+-
+-    QString mapHint = parsedTmp.mapName.trimmed();
+-    if (mapHint.isEmpty())
+-        mapHint = lastInfo.completeBaseName();
+-
+-    // 优先本机玩家（SharedData.my_pid），否则回退房主/首位
+-    QString preferredPlayer;
+-    if (auto *sd = IpcManager::instance().m_pSharedData) {
+-        const int pid = static_cast<int>(sd->my_pid);
+-        if (pid > 0 && pid < MAX_SLOT && sd->pid_to_name[pid][0] != '\0')
+-            preferredPlayer = QString::fromLocal8Bit(sd->pid_to_name[pid]).trimmed();
+-    }
+-    const ReplayPlayerDetail *chosen = nullptr;
+-    for (const ReplayPlayerDetail &pd : parsedTmp.playerDetails) {
+-        if (!preferredPlayer.isEmpty()
+-            && QString::compare(pd.name, preferredPlayer, Qt::CaseInsensitive) == 0) {
+-            chosen = &pd;
+-            break;
+-        }
+-    }
+-    if (!chosen && !parsedTmp.playerDetails.isEmpty())
+-        chosen = &parsedTmp.playerDetails.first();
+-
+-    QString playerHint = chosen ? chosen->name : QStringLiteral("player");
+-    QString heroHint = (chosen && !chosen->heroText.isEmpty() && chosen->heroText != QStringLiteral("NoHero"))
+-                           ? chosen->heroText
+-                           : QString();
+-    if (heroHint.isEmpty() && !m_sessionLocalHeroName.isEmpty() && m_sessionLocalHeroName != QStringLiteral("NoHero"))
+-        heroHint = m_sessionLocalHeroName;
+-    if (heroHint.isEmpty()) {
+-        if (auto *sd = IpcManager::instance().m_pSharedData) {
+-            const int mySlot = static_cast<int>(sd->my_pid);
+-            if (mySlot >= 0 && mySlot < MAX_SLOT) {
+-                if (sd->xlLocalHeroIndex > 0 && sd->xlLocalHeroIndex < MAX_HERO) {
+-                    QString hName = GameManager::instance().getHeroName(sd->xlLocalHeroIndex);
+-                    if (!hName.isEmpty() && hName != QObject::tr("未知单位"))
+-                        heroHint = hName;
+-                }
+-                if (heroHint.isEmpty()) {
+-                    for (int hIdx = 1; hIdx < MAX_HERO; ++hIdx) {
+-                        const uint32_t owner = sd->arHeroOwnerSlot[hIdx];
+-                        // 0 代表无玩家拥有，不能当作 slot 0 匹配；必须是有效玩家槽位
+-                        if (owner > 0 && owner < MAX_SLOT && owner == static_cast<uint32_t>(mySlot)) {
+-                            QString hName = GameManager::instance().getHeroName(hIdx);
+-                            if (!hName.isEmpty() && hName != QObject::tr("未知单位")) {
+-                                heroHint = hName;
+-                                break;
+-                            }
+-                        }
+-                    }
+-                }
+-                if (heroHint.isEmpty()) {
+-                    int lastPicked = GameManager::instance().getLastPickedHeroIndex();
+-                    if (lastPicked > 0 && lastPicked < MAX_HERO) {
+-                        QString hName = GameManager::instance().getHeroName(lastPicked);
+-                        if (!hName.isEmpty() && hName != QObject::tr("未知单位"))
+-                            heroHint = hName;
+-                    }
+-                }
+-            }
+-        }
+-    }
+-    if (heroHint.isEmpty())
+-        heroHint = QStringLiteral("NoHero");
+-
+-    const QDateTime stamp = stampTime.isValid() ? stampTime : QDateTime::currentDateTime();
+-    const QString stampText = stamp.toString(QStringLiteral("yyyyMMdd_HHmmss"));
+-
+-    QString targetName = SettingsManager::instance().replayNameTemplate();
+-    targetName.replace(QStringLiteral("{date}"), stampText);
+-    targetName.replace(QStringLiteral("{map}"), mapHint);
+-    targetName.replace(QStringLiteral("{player}"), playerHint);
+-    targetName.replace(QStringLiteral("{hero}"), heroHint);
+-    targetName.replace(QStringLiteral("{name}"), mapHint);
+-    if (!targetName.endsWith(QStringLiteral(".w3g"), Qt::CaseInsensitive))
+-        targetName.append(QStringLiteral(".w3g"));
+-    targetName.replace(QRegExp(QStringLiteral("[\\\\/:*?\"<>|]")), QStringLiteral("_"));
+-    return targetName;
+-}
+-
+-bool ReplayManager::tryAutoSaveLastReplay(const QString &reason)
+-{
+-    if (!SettingsManager::instance().autoSaveReplay())
+-        return false;
+-
+-    const QString last = findLastReplayCandidate();
+-    if (last.isEmpty()) {
+-        DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                   QStringLiteral("⏳ [Replay] 尚未找到 LastReplay，等待重试 (%1)").arg(reason),
+-                                   1, true);
+-        return false;
+-    }
+-
+-    const QFileInfo lastInfo(last);
+-    // 过旧文件：有开局时间则要求 LastReplay 不早于开局前 30s；否则要求 10 分钟内写过
+-    if (lastInfo.lastModified().isValid()) {
+-        if (m_matchStartTime.isValid()) {
+-            const QDateTime earliestAccept = m_matchStartTime.addSecs(-30);
+-            if (lastInfo.lastModified() < earliestAccept) {
+-                DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                           QStringLiteral("⏳ [Replay] LastReplay 修改时间早于本局开始，继续等待 (%1)")
+-                                               .arg(reason),
+-                                           1, true);
+-                return false;
+-            }
+-        } else if (lastInfo.lastModified().secsTo(QDateTime::currentDateTime()) > 10 * 60) {
+-            DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                       QStringLiteral("⏭ [Replay] LastReplay 过旧（>10分钟），跳过 (%1)").arg(reason),
+-                                       1, true);
+-            return true; // 停止重试
+-        }
+-    }
+-
+-    const QString identity = sourceIdentity(lastInfo);
+-    if (!m_lastSavedSourceIdentity.isEmpty() && m_lastSavedSourceIdentity == identity) {
+-        DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                   QStringLiteral("⏭ [Replay] 已保存过同一 LastReplay，跳过 (%1)").arg(reason),
+-                                   1, true);
+-        return true;
+-    }
+-
+-    setLastReplayPath(last);
+-    emit lastReplayDetected(last);
+-    DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                               QStringLiteral("🎬 [Replay] 检测到 LastReplay: %1 (%2)")
+-                                   .arg(last, reason),
+-                               0, true);
+-
+-    // 文件名时间戳：优先对局开始时间；无开始时间时退回保存时刻
+-    const QDateTime stampTime = m_matchStartTime.isValid()
+-                                    ? m_matchStartTime
+-                                    : (lastInfo.lastModified().isValid()
+-                                           ? lastInfo.lastModified()
+-                                           : QDateTime::currentDateTime());
+-    const QString folder = autoSaveFolderPath(stampTime);
+-    if (folder.isEmpty()) {
+-        m_highlightPath = last;
+-        return true;
+-    }
+-
+-    // 源已在目标目录则不再拷贝
+-    if (QFileInfo(lastInfo.absolutePath()) == QFileInfo(folder)) {
+-        m_highlightPath = last;
+-        m_lastSavedSourceIdentity = identity;
+-        return true;
+-    }
+-
+-    QDir().mkpath(folder);    const QString targetName = buildAutoSaveFileName(last, stampTime);
+-    const QString target = QDir(folder).filePath(targetName);
+-
+-    if (QFile::exists(target))
+-        QFile::remove(target);
+-    if (!QFile::copy(last, target)) {
+-        DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                   QStringLiteral("❌ [Replay] 复制失败: %1 → %2").arg(last, target),
+-                                   0, true);
+-        emit errorOccurred(tr("自动保存录像失败"));
+-        return false;
+-    }
+-
+-    m_highlightPath = QDir::toNativeSeparators(target);
+-    setLastReplayPath(m_highlightPath);
+-    m_lastSavedSourceIdentity = identity;
+-    m_autoSaveAttempt = 0;
+-    DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                               QStringLiteral("✅ [Replay] 已自动保存: %1（时间戳=%2，来源=%3）")
+-                                   .arg(m_highlightPath,
+-                                        stampTime.toString(QStringLiteral("yyyyMMdd_HHmmss")),
+-                                        reason),
+-                               0, true);
+-    refresh();
+-
+-    if (SettingsManager::instance().openReplayFolderAfterGame()) {
+-        QDir().mkpath(folder);
+-        QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+-    }
+-    return true;
+-}
+-
+-bool ReplayManager::tryAutoSaveIntervalReplay(const QString &reason)
+-{
+-    if (!SettingsManager::instance().autoSaveReplay())
+-        return false;
+-    if (SettingsManager::instance().replaySaveIntervalMinutes() <= 0)
+-        return false;
+-
+-    const QString temp = findTempReplayCandidate();
+-    if (temp.isEmpty()) {
+-        DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                   QStringLiteral("⏳ [Replay] 尚未找到 TempReplay，跳过本轮间隔保存 (%1)").arg(reason),
+-                                   1, true);
+-        return false;
+-    }
+-
+-    const QFileInfo tempInfo(temp);
+-    // 过小文件多半是未成形头，下轮再试
+-    if (tempInfo.size() < 128) {
+-        DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                   QStringLiteral("⏳ [Replay] TempReplay 过小 (%1 B)，跳过 (%2)")
+-                                       .arg(tempInfo.size())
+-                                       .arg(reason),
+-                                   1, true);
+-        return false;
+-    }
+-
+-    if (tempInfo.lastModified().isValid() && m_matchStartTime.isValid()) {
+-        const QDateTime earliestAccept = m_matchStartTime.addSecs(-30);
+-        if (tempInfo.lastModified() < earliestAccept) {
+-            DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                       QStringLiteral("⏭ [Replay] TempReplay 修改时间早于本局，跳过 (%1)").arg(reason),
+-                                       1, true);
+-            return false;
+-        }
+-    }
+-
+-    const QString identity = sourceIdentity(tempInfo);
+-    if (!m_lastIntervalSourceIdentity.isEmpty() && m_lastIntervalSourceIdentity == identity) {
+-        DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                   QStringLiteral("⏭ [Replay] TempReplay 未增长，跳过间隔保存 (%1)").arg(reason),
+-                                   1, true);
+-        return true;
+-    }
+-
+-    // 间隔保存用墙钟作 {date}，避免与局末开局戳撞车
+-    const QDateTime stampTime = QDateTime::currentDateTime();
+-    const QString folder = autoSaveFolderPath(stampTime);
+-    if (folder.isEmpty()) {
+-        DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                   QStringLiteral("⚠️ [Replay] 自动保存目录无效，跳过间隔保存 (%1)").arg(reason),
+-                                   1, true);
+-        return false;
+-    }
+-
+-    QDir().mkpath(folder);    const QString targetName = buildAutoSaveFileName(temp, stampTime);
+-    const QString target = QDir(folder).filePath(targetName);
+-    const int fallbackDurationMs = (m_matchStartTime.isValid() ? static_cast<int>(m_matchStartTime.msecsTo(stampTime)) : 0);
+-    if (!finalizeAndRepairW3gFile(temp, target, fallbackDurationMs)) {
+-        DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                                   QStringLiteral("❌ [Replay] 间隔修复保存失败: %1 -> %2 (%3)")
+-                                       .arg(temp, target, reason),
+-                                   0, true);
+-        return false;
+-    }
+-
+-    ++m_intervalSaveCount;
+-    m_lastIntervalSaveTime = stampTime;
+-    m_lastIntervalSourceIdentity = identity;
+-    m_highlightPath = QDir::toNativeSeparators(target);
+-    setStatusMessage(tr("已间隔保存：%1").arg(QFileInfo(target).fileName()));
+-    DebugHelper::recordTreeLog(QStringLiteral("replay"),
+-                               QStringLiteral("✅ [Replay] 间隔保存 #%1: %2（来源=%3）")
+-                                   .arg(m_intervalSaveCount)
+-                                   .arg(m_highlightPath, reason),
+-                               0, true);
+-    refresh();
+-    return true;
+-}
+-
+-bool ReplayManager::parseW3gHeader(const QString &filePath, ReplayEntry *outEntry, QString *error)
+-{
+-    if (!outEntry)
+-        return false;
+-
+-    QFile file(filePath);
+-    if (!file.open(QIODevice::ReadOnly)) {
+-        if (error)
+-            *error = QObject::tr("无法打开文件");
+-        return false;
+-    }
+-
+-    const QByteArray header = file.read(0x40);
+-    if (header.size() < 0x30 || !header.startsWith(kMagic)) {
+-        if (error)
+-            *error = QObject::tr("不是有效的 .w3g 文件");
+-        return false;
+-    }
+-
+-    const quint32 firstBlockOffset = readU32(header, 0x1C);
+-    const quint32 headerVersion = readU32(header, 0x24);
+-
+-    int durationMs = 0;
+-    int versionNum = 0;
+-    int buildNum = 0;
+-    if (headerVersion == 0) {
+-        // 子头从 0x30 起：未知(2) 版本(2) 构建号(2) 标志(2) 时长(4)
+-        if (header.size() >= 0x40) {
+-            versionNum = readU16(header, 0x32);
+-            buildNum = readU16(header, 0x34);
+-            durationMs = static_cast<int>(readU32(header, 0x38));
+-        }
+-    } else {
+-        // 版本 1 子头：产品标识后为版本/构建号
+-        // >=1.07 常见布局，0x30 起：产品 'WAR3'/'W3XP'(4)、版本(4)、构建号(2)、标志(2)、时长(4)
+-        if (header.size() >= 0x44 || firstBlockOffset >= 0x44) {
+-            const QByteArray sub = file.size() >= static_cast<qint64>(firstBlockOffset)
+-                                       ? (file.seek(0), file.read(firstBlockOffset))
+-                                       : header;
+-            if (sub.size() >= 0x40) {
+-                versionNum = static_cast<int>(readU32(sub, 0x34));
+-                buildNum = readU16(sub, 0x38);
+-                durationMs = static_cast<int>(readU32(sub, 0x3C));
+-            }
+-        }
+-    }
+-
+-    outEntry->durationMs = durationMs;
+-    if (versionNum > 0 || buildNum > 0) {
+-        outEntry->versionText = QStringLiteral("1.%1.%2").arg(versionNum).arg(buildNum);
+-    }
+-
+-    if (!file.seek(firstBlockOffset)) {
+-        if (error)
+-            *error = QObject::tr("无法定位数据块");
+-        // 仅有文件头时仍可用（时长/版本等）
+-        outEntry->parsed = true;
+-        return true;
+-    }
+-
+-    QByteArray stream;
+-    while (!file.atEnd()) {
+-        const QByteArray blockHeader = file.read(8);
+-        if (blockHeader.size() < 8)
+-            break;
+-        const quint16 compressedSize = readU16(blockHeader, 0);
+-        const quint16 decompressedSize = readU16(blockHeader, 2);
+-        if (compressedSize == 0)
+-            break;
+-        const QByteArray compressed = file.read(compressedSize);
+-        if (compressed.size() != compressedSize)
+-            break;
+-        stream.append(inflateBlock(compressed, decompressedSize));
+-        if (stream.size() >= 16 * 1024 * 1024) // 保护上限 16MB
+-            break;
+-    }
+-    
+-    if (stream.size() < 8) {
+-        outEntry->parsed = true;
+-        return true;
+-    }
+-
+-    struct PlayerTemp {
+-        int id = 0;
+-        QString name;
+-    };
+-    QVector<PlayerTemp> playerList;
+-
+-    int offset = 4; // 跳过未知 dword
+-    if (offset >= stream.size()) {
+-        outEntry->parsed = true;
+-        return true;
+-    }
+-    const uchar hostRecordId = static_cast<uchar>(stream.at(offset));
+-    Q_UNUSED(hostRecordId);
+-    ++offset; // 记录 id
+-    if (offset >= stream.size()) {
+-        outEntry->parsed = true;
+-        return true;
+-    }
+-    const int hostId = static_cast<uchar>(stream.at(offset));
+-    ++offset; // 玩家 id
+-    const QString hostName = readCString(stream, &offset);
+-    if (!hostName.isEmpty()) {
+-        playerList.append({hostId, hostName});
+-        outEntry->players.push_back(hostName);
+-    }
+-    if (offset < stream.size()) {
+-        const uchar extra = static_cast<uchar>(stream.at(offset));
+-        offset += 1 + extra;
+-    }
+-
+-    outEntry->gameName = readCString(stream, &offset);
+-    if (offset < stream.size() && stream.at(offset) == '\0')
+-        ++offset;
+-
+-    // 编码字符串（以 '\0' 结尾，内含地图等信息）
+-    const int encStart = offset;
+-    while (offset < stream.size() && stream.at(offset) != '\0')
+-        ++offset;
+-    const QByteArray encoded = stream.mid(encStart, offset - encStart);
+-    if (offset < stream.size())
+-        ++offset;
+-    const QByteArray decoded = decodeEncodedString(encoded);
+-    outEntry->mapName = extractMapName(decoded);
+-
+-    // 玩家数(4)、游戏类型(4)、语言 ID(4)，随后是玩家列表
+-    if (offset + 12 <= stream.size()) {
+-        offset += 12;
+-    }
+-
+-    // 玩家列表：重复玩家记录，直到开局记录 (0x19)
+-    while (offset + 2 <= stream.size()) {
+-        const uchar id = static_cast<uchar>(stream.at(offset));
+-        if (id == 0x19)
+-            break;
+-        if (id != 0x16) {
+-            break;
+-        }
+-        ++offset;
+-        if (offset >= stream.size())
+-            break;
+-        const int pId = static_cast<uchar>(stream.at(offset));
+-        ++offset; // 槽位/玩家 id
+-        const QString name = readCString(stream, &offset);
+-        if (!name.isEmpty() && !outEntry->players.contains(name)) {
+-            playerList.append({pId, name});
+-            outEntry->players.push_back(name);
+-        }
+-        if (offset < stream.size()) {
+-            const uchar extra = static_cast<uchar>(stream.at(offset));
+-            offset += 1 + extra;
+-        }
+-        if (offset + 4 <= stream.size()) {
+-            offset += 4;
+-        }
+-    }
+-
+-    outEntry->playerCount = outEntry->players.size();
+-
+-    // 注意：不可命名为 slots/slot，会与 Qt 宏 slots 冲突
+-    struct SlotInfo {
+-        int playerId = 0;
+-        int team = 0;
+-        int color = 0;
+-        int race = 0;
+-        bool isComputer = false;
+-    };
+-    QHash<int, SlotInfo> slotByPlayerId;
+-
+-    if (offset < stream.size() && static_cast<uchar>(stream.at(offset)) == 0x19) {
+-        const int recordStart = offset;
+-        ++offset;
+-        if (offset + 3 <= stream.size()) {
+-            const quint16 dataBytes = readU16(stream, offset);
+-            offset += 2;
+-            const int slotCount = static_cast<uchar>(stream.at(offset));
+-            ++offset;
+-            const int slotBytes = 9;
+-            for (int s = 0; s < slotCount && offset + slotBytes <= stream.size(); ++s) {
+-                SlotInfo info;
+-                info.playerId = static_cast<uchar>(stream.at(offset));
+-                const uchar slotStatus = static_cast<uchar>(stream.at(offset + 2)); // 0:空, 1:关闭, 2:占用
+-                info.isComputer = (static_cast<uchar>(stream.at(offset + 3)) != 0);
+-                info.team = static_cast<uchar>(stream.at(offset + 4));
+-                info.color = static_cast<uchar>(stream.at(offset + 5));
+-                info.race = static_cast<uchar>(stream.at(offset + 6));
+-                if (slotStatus == 2) {
+-                    slotByPlayerId.insert(info.playerId, info);
+-                }
+-                offset += slotBytes;
+-            }
+-            offset = recordStart + 3 + dataBytes;
+-        }
+-    }
+-
+-    int currentReplayTimeMs = 0;
+-    QHash<int, int> playerActions;
+-    QHash<int, QString> heroConfirmed; // DRI / 0x10 / 0x1B lock
+-    QHash<int, QString> heroPreview;   // pedestal / subgroup weak
+-    struct DotaPlayerStats {
+-        int kills = -1;
+-        int deaths = -1;
+-        int assists = -1;
+-        int lastHits = -1;
+-        int denies = -1;
+-        int towers = -1;
+-        int damage = -1;
+-        int gold = -1;
+-    };
+-    QHash<uchar, DotaPlayerStats> dotaStatsByPid;
+-
+-    auto scanDotaStatsActions = [](const QByteArray &act, uchar senderPid,
+-                                   QHash<uchar, DotaPlayerStats> *pStats,
+-                                   QHash<int, QString> *pHeroConfirmed) {
+-        if (!pStats || act.size() < 6)
+-            return;
+-        int pos = 0;
+-        while (pos < act.size()) {
+-            const uchar actId = static_cast<uchar>(act.at(pos));
+-            if (actId == 0x6B) { // SyncStoredInteger
+-                int fEnd = act.indexOf('\0', pos + 1);
+-                if (fEnd < 0) break;
+-                const QByteArray filename = act.mid(pos + 1, fEnd - (pos + 1));
+-                int mEnd = act.indexOf('\0', fEnd + 1);
+-                if (mEnd < 0) break;
+-                const QByteArray missionKey = act.mid(fEnd + 1, mEnd - (fEnd + 1));
+-                int kEnd = act.indexOf('\0', mEnd + 1);
+-                if (kEnd < 0) break;
+-                const QByteArray key = act.mid(mEnd + 1, kEnd - (mEnd + 1));
+-                if (kEnd + 1 + 4 > act.size()) break;
+-                const quint32 rawVal = readU32(act, kEnd + 1);
+-                const qint32 val = static_cast<qint32>(rawVal);
+-                pos = kEnd + 1 + 4;
+-
+-                const QString fn = QString::fromLatin1(filename).toLower();
+-                if (fn.contains(QStringLiteral("dr.x")) || fn.contains(QStringLiteral("mmd"))) {
+-                    DotaPlayerStats &st = (*pStats)[senderPid];
+-                    const QString k = QString::fromLatin1(key);
+-                    if (k == QStringLiteral("1")) st.kills = val;
+-                    else if (k == QStringLiteral("2")) st.deaths = val;
+-                    else if (k == QStringLiteral("3")) st.lastHits = val;
+-                    else if (k == QStringLiteral("4")) st.denies = val;
+-                    else if (k == QStringLiteral("5")) st.assists = val;
+-                    else if (k == QStringLiteral("6")) st.gold = val;
+-                    else if (k == QStringLiteral("8")) st.towers = val;
+-                    else if (k == QStringLiteral("9")) st.damage = val;
+-                    else if (k.compare(QStringLiteral("Hero"), Qt::CaseInsensitive) == 0) {
+-                        QString hName = DotaHeroHelper::instance().nameForUnitId(rawVal);
+-                        if (hName.isEmpty()) {
+-                            const QString fourCc = DotaHeroHelper::fourCcFromLeDword(rawVal);
+-                            hName = DotaHeroHelper::instance().nameForUnitId(fourCc);
+-                        }
+-                        if (!hName.isEmpty() && pHeroConfirmed) {
+-                            pHeroConfirmed->insert(static_cast<int>(senderPid), hName);
+-                        }
+-                    }
+-                }
+-            } else {
+-                ++pos;
+-            }
+-        }
+-    };
+-
+-    QHash<int, QHash<QString, int>> heroUnitVotes; // SelectSubgroup tallies
+-    QVector<ReplayChatMessage> chatMessages;
+-
+-    QHash<int, QString> playerNames;
+-    for (const PlayerTemp &pt : playerList) {
+-        playerNames.insert(pt.id, pt.name);
+-    }
+-
+-    // 对局中 SharedData 可能刚填完 DC0；解析前再刷一次码表
+-    DotaHeroHelper::instance().syncFromSharedData();
+-
+-    while (offset < stream.size()) {
+-        const uchar type = static_cast<uchar>(stream.at(offset));
+-        if (type == 0x17) {
+-            // LeaveGame 事件 (14 字节)
+-            offset += 14;
+-        } else if (type == 0x1E || type == 0x1F) {
+-            // TimeSlot 事件
+-            if (offset + 5 > stream.size())
+-                break;
+-            const quint16 n = readU16(stream, offset + 1);
+-            const quint16 timeInc = readU16(stream, offset + 3);
+-            currentReplayTimeMs += timeInc;
+-            const int slotEnd = offset + 3 + n;
+-            int cmdOffset = offset + 5;
+-            while (cmdOffset + 3 <= slotEnd && cmdOffset + 3 <= stream.size()) {
+-                const uchar pId = static_cast<uchar>(stream.at(cmdOffset));
+-                const quint16 actLen = readU16(stream, cmdOffset + 1);
+-                if (actLen > 0) {
+-                    playerActions[pId]++;
+-                    if (cmdOffset + 3 + actLen <= stream.size()) {
+-                        const QByteArray act = stream.mid(cmdOffset + 3, actLen);
+-                        QString confirmed;
+-                        QString preview;
+-                        QHash<QString, int> &votes = heroUnitVotes[pId];
+-                        scanDotaHeroActions(act, &confirmed, &preview, &votes);
+-                        scanDotaStatsActions(act, pId, &dotaStatsByPid, &heroConfirmed);
+-                        // later writes win: DRI lock usually after 0x10 buy
+-                        if (!confirmed.isEmpty())
+-                            heroConfirmed.insert(pId, confirmed);
+-                        if (!preview.isEmpty())
+-                            heroPreview.insert(pId, preview);
+-                    }
+-                }
+-                cmdOffset += 3 + actLen;
+-            }
+-            offset = slotEnd;
+-        } else if (type == 0x20) {
+-            // 局内聊天记录
+-            if (offset + 5 > stream.size())
+-                break;
+-            const uchar pId = static_cast<uchar>(stream.at(offset + 1));
+-            const quint16 n = readU16(stream, offset + 2);
+-            const uchar flag = static_cast<uchar>(stream.at(offset + 4));
+-            int msgOffset = offset + 5;
+-            int scope = 0;
+-            if (flag == 0x20) {
+-                if (msgOffset + 4 <= stream.size()) {
+-                    scope = static_cast<int>(readU32(stream, msgOffset));
+-                    msgOffset += 4;
+-                }
+-            }
+-            const int textLen = n - (msgOffset - (offset + 4));
+-            if (textLen > 0 && msgOffset + textLen <= stream.size()) {
+-                QByteArray rawText = stream.mid(msgOffset, textLen);
+-                if (rawText.endsWith('\0'))
+-                    rawText.chop(1);
+-                const QString text = decodeW3String(rawText).trimmed();
+-                if (!text.isEmpty()) {
+-                    ReplayChatMessage msg;
+-                    msg.timeMs = currentReplayTimeMs;
+-                    // parseW3gHeader 为静态函数，不可调用实例方法 formatDuration
+-                    {
+-                        const int totalSec = qMax(0, currentReplayTimeMs) / 1000;
+-                        const int h = totalSec / 3600;
+-                        const int m = (totalSec % 3600) / 60;
+-                        const int s = totalSec % 60;
+-                        if (h > 0) {
+-                            msg.timeText = QStringLiteral("%1:%2:%3")
+-                                               .arg(h, 2, 10, QLatin1Char('0'))
+-                                               .arg(m, 2, 10, QLatin1Char('0'))
+-                                               .arg(s, 2, 10, QLatin1Char('0'));
+-                        } else {
+-                            msg.timeText = QStringLiteral("%1:%2")
+-                                               .arg(m, 2, 10, QLatin1Char('0'))
+-                                               .arg(s, 2, 10, QLatin1Char('0'));
+-                        }
+-                    }
+-                    msg.sender = playerNames.value(pId, QStringLiteral("玩家 %1").arg(pId));
+-                    msg.scope = scope;
+-                    if (scope == 0)
+-                        msg.scopeText = QStringLiteral("所有人");
+-                    else if (scope == 1)
+-                        msg.scopeText = QStringLiteral("盟友");
+-                    else if (scope == 2)
+-                        msg.scopeText = QStringLiteral("裁判");
+-                    else
+-                        msg.scopeText = QStringLiteral("私聊");
+-                    msg.message = text;
+-                    chatMessages.append(msg);
+-                }
+-            }
+-            offset = offset + 3 + n;
+-        } else if (type == 0x22) {
+-            offset += 5;
+-        } else if (type == 0x23) {
+-            offset += 11;
+-        } else if (type == 0x2F) {
+-            offset += 9;
+-        } else {
+-            // 未知包单字节滑动防护
+-            ++offset;
+-        }
+-    }
+-
+-    const int effectiveDurationMs = outEntry->durationMs > 0 ? outEntry->durationMs : currentReplayTimeMs;
+-    const double minutes = effectiveDurationMs > 0 ? (effectiveDurationMs / 60000.0) : 0.0;
+-
+-    for (const PlayerTemp &pt : playerList) {
+-        ReplayPlayerDetail pd;
+-        pd.playerId = pt.id;
+-        pd.name = pt.name;
+-        if (slotByPlayerId.contains(pt.id)) {
+-            const SlotInfo &info = slotByPlayerId.value(pt.id);
+-            pd.team = info.team;
+-            pd.teamText = (info.team == 12) ? QStringLiteral("裁判/观战") : QStringLiteral("队伍 %1").arg(info.team + 1);
+-            pd.color = info.color;
+-            pd.colorHex = playerColorToHex(info.color);
+-            pd.race = info.race;
+-            pd.raceText = raceFlagToText(info.race);
+-            pd.isComputer = info.isComputer;
+-        } else {
+-            pd.teamText = QStringLiteral("-");
+-            pd.colorHex = QStringLiteral("#A0A0A0");
+-            pd.raceText = QStringLiteral("未知");
+-            pd.isComputer = false;
+-        }
+-        pd.actionCount = playerActions.value(pt.id, 0);
+-        pd.apm = (minutes > 0.05) ? static_cast<int>(pd.actionCount / minutes) : 0;
+-        const DotaPlayerStats st = dotaStatsByPid.value(pt.id);
+-        pd.kills = st.kills;
+-        pd.deaths = st.deaths;
+-        pd.assists = st.assists;
+-        pd.lastHits = st.lastHits;
+-        pd.denies = st.denies;
+-        pd.towers = st.towers;
+-        pd.damage = st.damage;
+-        pd.gold = st.gold;
+-
+-        // 当前会话对局实时回退：若中途保存尚未结算导致字段为空，从共享内存补充权威实时统计
+-        if (auto *sd = IpcManager::instance().m_pSharedData) {
+-            for (int slot = 0; slot < MAX_SLOT; ++slot) {
+-                if (sd->pid_to_name[slot][0] != '\0' &&
+-                    pd.name.compare(QString::fromLocal8Bit(sd->pid_to_name[slot]).trimmed(), Qt::CaseInsensitive) == 0) {
+-                    const auto &gs = sd->gameStats[slot];
+-                    if (pd.kills < 0) pd.kills = static_cast<int>(gs.kills);
+-                    if (pd.deaths < 0) pd.deaths = static_cast<int>(gs.deaths);
+-                    if (pd.assists < 0) pd.assists = static_cast<int>(gs.assists);
+-                    if (pd.lastHits < 0) pd.lastHits = static_cast<int>(gs.lastHits);
+-                    if (pd.denies < 0) pd.denies = static_cast<int>(gs.denies);
+-                    if (pd.towers < 0) pd.towers = static_cast<int>(gs.towers);
+-                    if (pd.gold < 0) pd.gold = static_cast<int>(gs.currentGold);
+-                    break;
+-                }
+-            }
+-        }
+-
+-        pd.heroText = heroConfirmed.value(pt.id);
+-        if (pd.heroText.isEmpty()) {
+-            // Fallback: most frequent cache-matched SelectSubgroup unit
+-            const QHash<QString, int> votes = heroUnitVotes.value(pt.id);
+-            QString bestUnit;
+-            int bestCount = 0;
+-            for (auto it = votes.constBegin(); it != votes.constEnd(); ++it) {
+-                if (it.value() > bestCount) {
+-                    bestCount = it.value();
+-                    bestUnit = it.key();
+-                }
+-            }
+-            if (!bestUnit.isEmpty())
+-                pd.heroText = lookupHeroName(bestUnit);
+-        }
+-        if (pd.heroText.isEmpty())
+-            pd.heroText = heroPreview.value(pt.id);
+-        if (pd.heroText.isEmpty()) {
+-            if (auto *sd = IpcManager::instance().m_pSharedData) {
+-                for (int slot = 0; slot < MAX_SLOT; ++slot) {
+-                    if (sd->pid_to_name[slot][0] != '\0' &&
+-                        pd.name.compare(QString::fromLocal8Bit(sd->pid_to_name[slot]).trimmed(), Qt::CaseInsensitive) == 0) {
+-                        if (slot == static_cast<int>(sd->my_pid) && !ReplayManager::instance().sessionLocalHeroName().isEmpty()) {
+-                            pd.heroText = ReplayManager::instance().sessionLocalHeroName();
+-                            break;
+-                        }
+-                        for (int hIdx = 1; hIdx < MAX_HERO; ++hIdx) {
+-                            const uint32_t owner = sd->arHeroOwnerSlot[hIdx];
+-                            if (owner > 0 && owner < MAX_SLOT && owner == static_cast<uint32_t>(slot)) {
+-                                QString hName = GameManager::instance().getHeroName(hIdx);
+-                                if (!hName.isEmpty() && hName != QObject::tr("未知单位")) {
+-                                    pd.heroText = hName;
+-                                    break;
+-                                }
+-                            }
+-                        }
+-                        if (pd.heroText.isEmpty() && slot == static_cast<int>(sd->my_pid)) {
+-                            if (sd->xlLocalHeroIndex > 0 && sd->xlLocalHeroIndex < MAX_HERO) {
+-                                QString hName = GameManager::instance().getHeroName(sd->xlLocalHeroIndex);
+-                                if (!hName.isEmpty() && hName != QObject::tr("未知单位"))
+-                                    pd.heroText = hName;
+-                            }
+-                            if (pd.heroText.isEmpty()) {
+-                                int lastPicked = GameManager::instance().getLastPickedHeroIndex();
+-                                if (lastPicked > 0 && lastPicked < MAX_HERO) {
+-                                    QString hName = GameManager::instance().getHeroName(lastPicked);
+-                                    if (!hName.isEmpty() && hName != QObject::tr("未知单位"))
+-                                        pd.heroText = hName;
+-                                }
+-                            }
+-                        }
+-                        break;
+-                    }
+-                }
+-            }
+-        }
+-        if (pd.heroText.isEmpty()) pd.heroText = QStringLiteral("NoHero");
+-    outEntry->playerDetails.append(pd);
+-    }
+-    outEntry->chatMessages = chatMessages;
+-
+-    {
+-        QStringList heroSummary;
+-        for (const ReplayPlayerDetail &pd : outEntry->playerDetails) {
+-            if (!pd.heroText.isEmpty())
+-                heroSummary.append(QStringLiteral("%1=%2").arg(pd.name, pd.heroText));
+-        }
+-        if (!heroSummary.isEmpty()) {
+-            DebugHelper::recordTreeLog(
+-                QStringLiteral("replay"),
+-                QStringLiteral("🦸 [Replay] 英雄解析: %1").arg(heroSummary.join(QStringLiteral(", "))),
+-                1, true);
+-        }
+-    }
+-
+-    outEntry->parsed = true;
+-    return true;
+-}
+diff --git a/managers/ReplayManager_Actions.cpp b/managers/ReplayManager_Actions.cpp
+new file mode 100644
+index 0000000..c1fefba
+--- /dev/null
++++ b/managers/ReplayManager_Actions.cpp
+@@ -0,0 +1,474 @@
++#include "../functions/MainUIFunction.h"
++#include "../managers/SettingsManager.h"
++#include "../managers/ReplayManager.h"
++#include "../managers/ThreadManager.h"
++#include "../helpers/DotaHeroHelper.h"
++#include "../managers/GameManager.h"
++#include "../monitors/DataMonitor.h"
++#include "../monitors/GameMonitor.h"
++#include "../helpers/DebugHelper.h"
++#include "../managers/IpcManager.h"
++#include "../GlobalConfig.h"
++#include <QtConcurrent/QtConcurrent>
++#include <QGuiApplication>
++#include <QDesktopServices>
++#include <QMetaObject>
++#include <QClipboard>
++#include <QTextCodec>
++#include <QFileInfo>
++#include <QMimeData>
++#include <QProcess>
++#include <QRegExp>
++#include <QTimer>
++#include <QFile>
++#include <QUrl>
++#include <QDir>
++#include <QDirIterator>
++#include <algorithm>
++#include <cstring>
++#include <zlib.h>
++// 由 ReplayManager.cpp 按方法切分。函数体保持原样。
++void ReplayManager::refresh()
++{
++    const QString folder = folderPath();
++    emit folderPathChanged();
++
++    if (folder.isEmpty()) {
++        beginResetModel();
++        m_all.clear();
++        m_filtered.clear();
++        endResetModel();
++        m_selectedIndex = -1;
++        if (!m_checkedPaths.isEmpty()) {
++            m_checkedPaths.clear();
++            emit checkedCountChanged();
++        }
++        emit countChanged();
++        emit filteredCountChanged();
++        emit selectedIndexChanged();
++        emit selectedDetailChanged();
++        setStatusMessage(tr("请先配置游戏路径，以定位默认录像目录"));
++        return;
++    }
++
++    QDir dir(folder);
++    if (!dir.exists()) {
++        dir.mkpath(QStringLiteral("."));
++    }
++
++    setScanning(true);
++    setStatusMessage(tr("正在扫描录像目录..."));
++
++    QVector<ReplayEntry> entries;
++    QStringList parseQueue;
++    collectTree(QDir::toNativeSeparators(dir.absolutePath()), 0, -1, &entries, &parseQueue);
++
++    beginResetModel();
++    m_all = entries;
++    m_filtered.clear();
++    endResetModel();
++
++    m_selectedIndex = -1;
++    emit countChanged();
++    emit filteredCountChanged();
++    emit selectedIndexChanged();
++    emit selectedDetailChanged();
++
++    rebuildFiltered();
++    pruneCheckedPaths();
++    setScanning(false);
++    setStatusMessage(tr("共 %1 个录像").arg(fileNodeCount()));
++
++    if (!m_highlightPath.isEmpty()) {
++        selectByPath(m_highlightPath);
++        m_highlightPath.clear();
++    }
++
++    parseEntriesAsync(parseQueue);
++}
++
++void ReplayManager::openFolder() const
++{
++    const QString folder = folderPath();
++    if (folder.isEmpty())
++        return;
++    QDir().mkpath(folder);
++    QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
++}
++
++void ReplayManager::revealInExplorer(const QString &filePath) const
++{
++    const QFileInfo info(filePath);
++    if (!info.exists()) {
++        openFolder();
++        return;
++    }
++    // 目录直接打开；文件则在资源管理器中选中
++    if (info.isDir()) {
++        QDesktopServices::openUrl(QUrl::fromLocalFile(info.absoluteFilePath()));
++        return;
++    }
++#ifdef Q_OS_WIN
++    const QString native = QDir::toNativeSeparators(info.absoluteFilePath());
++    QProcess::startDetached(QStringLiteral("explorer.exe"),
++                            QStringList() << QStringLiteral("/select,") + native);
++#else
++    QDesktopServices::openUrl(QUrl::fromLocalFile(info.absolutePath()));
++#endif
++}
++
++QString ReplayManager::normalizeCheckedPath(const QString &filePath)
++{
++    return QDir::toNativeSeparators(QFileInfo(filePath).absoluteFilePath());
++}
++
++bool ReplayManager::allVisibleChecked() const
++{
++    int visibleFiles = 0;
++    for (int filteredIndex : m_filtered) {
++        if (filteredIndex < 0 || filteredIndex >= m_all.size())
++            continue;
++        const ReplayEntry &entry = m_all.at(filteredIndex);
++        if (entry.isFolder)
++            continue;
++        ++visibleFiles;
++        if (!m_checkedPaths.contains(normalizeCheckedPath(entry.filePath)))
++            return false;
++    }
++    return visibleFiles > 0;
++}
++
++void ReplayManager::pruneCheckedPaths()
++{
++    if (m_checkedPaths.isEmpty())
++        return;
++
++    QSet<QString> existing;
++    existing.reserve(m_all.size());
++    for (const ReplayEntry &entry : m_all) {
++        if (!entry.isFolder)
++            existing.insert(normalizeCheckedPath(entry.filePath));
++    }
++
++    QSet<QString> next;
++    next.reserve(m_checkedPaths.size());
++    for (const QString &path : m_checkedPaths) {
++        if (existing.contains(path))
++            next.insert(path);
++    }
++
++    if (next.size() != m_checkedPaths.size()) {
++        m_checkedPaths = next;
++        emit checkedCountChanged();
++    }
++}
++
++void ReplayManager::emitCheckedRoleChanged()
++{
++    if (m_filtered.isEmpty()) {
++        emit checkedCountChanged();
++        return;
++    }
++    const QModelIndex top = index(0);
++    const QModelIndex bottom = index(m_filtered.size() - 1);
++    emit dataChanged(top, bottom, {CheckedRole});
++    emit checkedCountChanged();
++}
++
++void ReplayManager::setChecked(int filteredIndex, bool checked)
++{
++    if (filteredIndex < 0 || filteredIndex >= m_filtered.size())
++        return;
++
++    const ReplayEntry &entry = m_all.at(m_filtered.at(filteredIndex));
++    if (entry.isFolder)
++        return;
++
++    const QString key = normalizeCheckedPath(entry.filePath);
++    const bool wasChecked = m_checkedPaths.contains(key);
++    if (checked == wasChecked)
++        return;
++
++    if (checked)
++        m_checkedPaths.insert(key);
++    else
++        m_checkedPaths.remove(key);
++
++    const QModelIndex modelIndex = index(filteredIndex);
++    emit dataChanged(modelIndex, modelIndex, {CheckedRole});
++    emit checkedCountChanged();
++}
++
++void ReplayManager::toggleChecked(int filteredIndex)
++{
++    if (filteredIndex < 0 || filteredIndex >= m_filtered.size())
++        return;
++    const ReplayEntry &entry = m_all.at(m_filtered.at(filteredIndex));
++    if (entry.isFolder)
++        return;
++    setChecked(filteredIndex, !m_checkedPaths.contains(normalizeCheckedPath(entry.filePath)));
++}
++
++void ReplayManager::setAllVisibleChecked(bool checked)
++{
++    bool changed = false;
++    for (int row = 0; row < m_filtered.size(); ++row) {
++        const ReplayEntry &entry = m_all.at(m_filtered.at(row));
++        if (entry.isFolder)
++            continue;
++        const QString key = normalizeCheckedPath(entry.filePath);
++        if (checked) {
++            if (!m_checkedPaths.contains(key)) {
++                m_checkedPaths.insert(key);
++                changed = true;
++            }
++        } else if (m_checkedPaths.remove(key)) {
++            changed = true;
++        }
++    }
++    if (changed)
++        emitCheckedRoleChanged();
++}
++
++void ReplayManager::clearChecked()
++{
++    if (m_checkedPaths.isEmpty())
++        return;
++    m_checkedPaths.clear();
++    emitCheckedRoleChanged();
++}
++
++bool ReplayManager::deleteReplay(const QString &filePath)
++{
++    QFile file(filePath);
++    if (!file.exists()) {
++        emit errorOccurred(tr("文件不存在"));
++        return false;
++    }
++    if (!file.remove()) {
++        emit errorOccurred(tr("删除失败：%1").arg(file.errorString()));
++        return false;
++    }
++    m_checkedPaths.remove(normalizeCheckedPath(filePath));
++    emit checkedCountChanged();
++    refresh();
++    setStatusMessage(tr("已删除：%1").arg(QFileInfo(filePath).fileName()));
++    return true;
++}
++
++int ReplayManager::deleteCheckedReplays()
++{
++    if (m_checkedPaths.isEmpty())
++        return 0;
++
++    const QStringList paths = m_checkedPaths.values();
++    int deleted = 0;
++    QStringList failed;
++
++    for (const QString &path : paths) {
++        QFile file(path);
++        if (!file.exists()) {
++            m_checkedPaths.remove(path);
++            continue;
++        }
++        if (file.remove()) {
++            m_checkedPaths.remove(path);
++            ++deleted;
++        } else {
++            failed.append(QFileInfo(path).fileName());
++        }
++    }
++
++    emit checkedCountChanged();
++
++    if (deleted > 0)
++        refresh();
++
++    if (!failed.isEmpty()) {
++        emit errorOccurred(tr("部分删除失败：%1").arg(failed.join(QStringLiteral(", "))));
++    }
++
++    if (deleted > 0) {
++        setStatusMessage(tr("已删除 %1 个录像").arg(deleted));
++    } else if (!failed.isEmpty()) {
++        setStatusMessage(tr("删除失败"));
++    }
++
++    return deleted;
++}
++
++bool ReplayManager::importReplay(const QString &sourcePath)
++{
++    const QFileInfo src(sourcePath);
++    if (!src.exists() || src.suffix().compare(QStringLiteral("w3g"), Qt::CaseInsensitive) != 0) {
++        emit errorOccurred(tr("请选择有效的 .w3g 录像文件"));
++        return false;
++    }
++
++    QString folder = folderPath();
++    if (folder.isEmpty()) {
++        emit errorOccurred(tr("录像目录无效"));
++        return false;
++    }
++    QDir().mkpath(folder);
++
++    QString target = QDir(folder).filePath(src.fileName());
++    if (QFileInfo(target).exists()) {
++        const QString base = src.completeBaseName();
++        const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
++        target = QDir(folder).filePath(QStringLiteral("%1_%2.w3g").arg(base, stamp));
++    }
++
++    if (QFile::exists(target))
++        QFile::remove(target);
++
++    if (!QFile::copy(src.absoluteFilePath(), target)) {
++        emit errorOccurred(tr("导入失败"));
++        return false;
++    }
++
++    m_highlightPath = QDir::toNativeSeparators(target);
++    refresh();
++    setStatusMessage(tr("已导入：%1").arg(QFileInfo(target).fileName()));
++    return true;
++}
++
++void ReplayManager::playReplay(const QString &filePath)
++{
++    if (filePath.trimmed().isEmpty()) {
++        emit errorOccurred(tr("未选择录像文件"));
++        return;
++    }
++
++    const int allIdx = findAllIndexByPath(filePath);
++    QString replayVer;
++    if (allIdx >= 0)
++        replayVer = m_all.at(allIdx).versionText.trimmed();
++
++    const QString gameVer = currentGameVersion();
++    if (!versionsCompatible(replayVer, gameVer)) {
++        DebugHelper::recordTreeLog("game_launch",
++                                   QString("├─ ❌ 录像版本不匹配，拒绝播放: 录像=%1 游戏=%2")
++                                       .arg(replayVer, gameVer),
++                                   1, true);
++        emit versionMismatch(replayVer, gameVer);
++        return;
++    }
++
++    MainUIFunction::instance().launchReplay(filePath);
++}
++
++QString ReplayManager::currentGameVersion() const
++{
++    return SettingsManager::instance().gameVersion().trimmed();
++}
++
++bool ReplayManager::isVersionCompatible(const QString &replayVersion) const
++{
++    return versionsCompatible(replayVersion, currentGameVersion());
++}
++
++bool ReplayManager::canPlayReplay(const QString &filePath) const
++{
++    const int allIdx = findAllIndexByPath(filePath);
++    if (allIdx < 0)
++        return true;
++    return entryVersionMatches(m_all.at(allIdx));
++}
++
++bool ReplayManager::entryVersionMatches(const ReplayEntry &entry) const
++{
++    if (entry.isFolder)
++        return true;
++    return versionsCompatible(entry.versionText, currentGameVersion());
++}
++
++bool ReplayManager::versionsCompatible(const QString &replayVersion, const QString &gameVersion)
++{
++    const QString replayVer = replayVersion.trimmed();
++    const QString gameVer = gameVersion.trimmed();
++    // 任一方未知时不拦截（解析完成前不误杀）
++    if (replayVer.isEmpty() || gameVer.isEmpty())
++        return true;
++
++    const QStringList replayParts = replayVer.split(QLatin1Char('.'), Qt::SkipEmptyParts);
++    const QStringList gameParts = gameVer.split(QLatin1Char('.'), Qt::SkipEmptyParts);
++    if (replayParts.size() < 2 || gameParts.size() < 2)
++        return true;
++
++    // 模糊匹配：只比前两段（如 1.27），忽略构建号差异
++    // 录像头常见 1.27.52240，游戏配置常见 1.27.0.52240，格式不同但同属 1.27
++    const int replayMajor = replayParts.at(0).toInt();
++    const int replayMinor = replayParts.at(1).toInt();
++    const int gameMajor = gameParts.at(0).toInt();
++    const int gameMinor = gameParts.at(1).toInt();
++    return replayMajor == gameMajor && replayMinor == gameMinor;
++}
++
++bool ReplayManager::copyPath(const QString &filePath)
++{
++    const QString path = filePath.trimmed();
++    if (path.isEmpty()) {
++        emit errorOccurred(tr("路径为空，无法复制"));
++        return false;
++    }
++    QClipboard *clipboard = QGuiApplication::clipboard();
++    if (!clipboard) {
++        emit errorOccurred(tr("无法访问剪贴板"));
++        return false;
++    }
++    clipboard->setText(QDir::toNativeSeparators(path));
++    setStatusMessage(tr("已复制路径"));
++    return true;
++}
++
++bool ReplayManager::copyFile(const QString &filePath)
++{
++    const QFileInfo info(filePath);
++    if (!info.exists()) {
++        emit errorOccurred(tr("文件不存在，无法复制"));
++        return false;
++    }
++
++    QClipboard *clipboard = QGuiApplication::clipboard();
++    if (!clipboard) {
++        emit errorOccurred(tr("无法访问剪贴板"));
++        return false;
++    }
++
++    auto *mimeData = new QMimeData();
++    QList<QUrl> urls;
++    urls.append(QUrl::fromLocalFile(info.absoluteFilePath()));
++    mimeData->setUrls(urls);
++    clipboard->setMimeData(mimeData);
++    setStatusMessage(tr("已复制文件：%1").arg(info.fileName()));
++    return true;
++}
++
++QString ReplayManager::formatDuration(int durationMs) const
++{
++    if (durationMs <= 0)
++        return QStringLiteral("00:00");
++    const int totalSec = durationMs / 1000;
++    const int h = totalSec / 3600;
++    const int m = (totalSec % 3600) / 60;
++    const int s = totalSec % 60;
++    if (h > 0)
++        return QStringLiteral("%1:%2:%3")
++            .arg(h, 2, 10, QLatin1Char('0'))
++            .arg(m, 2, 10, QLatin1Char('0'))
++            .arg(s, 2, 10, QLatin1Char('0'));
++    return QStringLiteral("%1:%2")
++        .arg(m, 2, 10, QLatin1Char('0'))
++        .arg(s, 2, 10, QLatin1Char('0'));
++}
++
++QString ReplayManager::formatFileSize(qint64 bytes) const
++{
++    if (bytes < 1024)
++        return tr("%1 B").arg(bytes);
++    if (bytes < 1024 * 1024)
++        return tr("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
++    return tr("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 2);
++}
++
+diff --git a/managers/ReplayManager_AutoSave.cpp b/managers/ReplayManager_AutoSave.cpp
+new file mode 100644
+index 0000000..7ba63e0
+--- /dev/null
++++ b/managers/ReplayManager_AutoSave.cpp
+@@ -0,0 +1,643 @@
++#include "../functions/MainUIFunction.h"
++#include "../managers/SettingsManager.h"
++#include "../managers/ReplayManager.h"
++#include "../managers/ThreadManager.h"
++#include "../helpers/DotaHeroHelper.h"
++#include "../managers/GameManager.h"
++#include "../monitors/DataMonitor.h"
++#include "../monitors/GameMonitor.h"
++#include "../helpers/DebugHelper.h"
++#include "../managers/IpcManager.h"
++#include "../GlobalConfig.h"
++#include <QtConcurrent/QtConcurrent>
++#include <QGuiApplication>
++#include <QDesktopServices>
++#include <QMetaObject>
++#include <QClipboard>
++#include <QTextCodec>
++#include <QFileInfo>
++#include <QMimeData>
++#include <QProcess>
++#include <QRegExp>
++#include <QTimer>
++#include <QFile>
++#include <QUrl>
++#include <QDir>
++#include <QDirIterator>
++#include <algorithm>
++#include <cstring>
++#include <zlib.h>
++// 由 ReplayManager.cpp 按方法切分。函数体保持原样。
++void ReplayManager::onGamePathChanged(const QString &)
++{
++    if (SettingsManager::instance().replayPath().trimmed().isEmpty())
++        refresh();
++}
++
++void ReplayManager::onReplayPathChanged(const QString &)
++{
++    refresh();
++}
++
++void ReplayManager::onGameStateChanged(bool isRunning, int)
++{
++    if (isRunning) {
++        m_wasGameRunning = true;
++        // 进程启动时先记下墙钟，SceneState=GamePlaying 到达后再覆盖为真正开局时间
++        if (!m_matchStartTime.isValid())
++            m_matchStartTime = QDateTime::currentDateTime();
++        return;
++    }
++    if (!m_wasGameRunning)
++        return;
++    m_wasGameRunning = false;
++    // 进程退出兜底：closesocket 路径可能已保存；内部按 sourceIdentity 去重
++    handleGameExit();
++}
++
++void ReplayManager::beginMatchRecordingSession(const QString &reason)
++{
++    m_matchStartTime = QDateTime::currentDateTime();
++    m_matchPlayedThisSession = true;
++    m_sessionLocalHeroName.clear();
++    m_lastSavedSourceIdentity.clear();
++    m_lastIntervalSourceIdentity.clear();
++    m_intervalSaveCount = 0;
++    m_lastIntervalSaveTime = QDateTime();
++    m_autoSaveAttempt = 0;
++    DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                               QStringLiteral("🎬 [Replay] %1，记录对局开始时间: %2")
++                                   .arg(reason, m_matchStartTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))),
++                               1, true);
++    startIntervalSaveTimer(true);
++}
++
++void ReplayManager::onSceneStateChanged(SceneState newState)
++{
++    // 录像从加载阶段就开始写 TempReplay：与 DLL CountdownEnd→GameLoading 对齐启动间隔计时
++    // （旧逻辑等 GamePlaying，倒计时在整段加载/选人期间都不显示）
++    if (newState == SceneState::GameLoading) {
++        beginMatchRecordingSession(QStringLiteral("进入加载(GameLoading)"));
++        return;
++    }
++    if (!m_matchPlayedThisSession
++        && (newState == SceneState::GameLoaded || newState == SceneState::GamePlaying)) {
++        beginMatchRecordingSession(
++            QStringLiteral("补记开局(scene=%1)").arg(static_cast<int>(newState)));
++        return;
++    }
++    if (newState == SceneState::GameLoaded || newState == SceneState::GamePlaying) {
++        // 选人期/开局后 DC0 码表可能已就绪，供间隔保存解析 {hero}
++        DotaHeroHelper::instance().syncFromSharedData();
++        return;
++    }
++
++    // 从对局场景离开也尝试保存（IPC SOCKET_CLOSED 可能因通道拥堵丢失）
++    if (m_matchPlayedThisSession
++        && (newState == SceneState::MainMenu
++            || newState == SceneState::GameFinished
++            || newState == SceneState::BnetLobby_Chat
++            || newState == SceneState::BnetLobby_NoChat
++            || newState == SceneState::GameList
++            || newState == SceneState::GameRoom)) {
++        requestAutoSaveAfterMatch(QStringLiteral("SceneLeave/%1").arg(static_cast<int>(newState)));
++    }
++}
++
++void ReplayManager::requestAutoSaveAfterMatch(const QString &reason)
++{
++    // 局末/关 Socket：间隔计时只在此时停止（中途改「游戏结束」不杀表）
++    stopIntervalSaveTimer();
++    if (!SettingsManager::instance().autoSaveReplay())
++        return;
++    // 局末始终复制 LastReplay；间隔保存由 QTimer 独立触发，不读 saveIntervalMinutes。
++    // 即使未收到 GameLoading（跨线程 SceneState 曾丢信号），进程退出仍应尝试保存新鲜 LastReplay。
++    scheduleAutoSaveRetries(reason.isEmpty() ? QStringLiteral("MatchEnd") : reason);
++}
++
++QString ReplayManager::findLastReplayCandidate() const
++{
++    const QString gamePath = SettingsManager::instance().getGamePath().trimmed();
++    if (gamePath.isEmpty())
++        return {};
++
++    const QDir gameDir(QFileInfo(gamePath).absolutePath());
++    const QStringList candidates = {
++        gameDir.filePath(QStringLiteral("LastReplay.w3g")),
++        QDir(folderPath()).filePath(QStringLiteral("LastReplay.w3g")),
++        gameDir.filePath(QStringLiteral("Replay/LastReplay.w3g")),
++        gameDir.filePath(QStringLiteral("Replays/LastReplay.w3g"))
++    };
++
++    QFileInfo newest;
++    for (const QString &path : candidates) {
++        QFileInfo info(path);
++        if (!info.exists() || !info.isFile())
++            continue;
++        if (!newest.exists() || info.lastModified() > newest.lastModified())
++            newest = info;
++    }
++    return newest.exists() ? QDir::toNativeSeparators(newest.absoluteFilePath()) : QString();
++}
++
++QString ReplayManager::findTempReplayCandidate() const
++{
++    const QString gamePath = SettingsManager::instance().getGamePath().trimmed();
++    if (gamePath.isEmpty())
++        return {};
++
++    const QDir gameDir(QFileInfo(gamePath).absolutePath());
++    const QStringList candidates = {
++        gameDir.filePath(QStringLiteral("TempReplay.w3g")),
++        gameDir.filePath(QStringLiteral("Replay/TempReplay.w3g")),
++        gameDir.filePath(QStringLiteral("Replays/TempReplay.w3g")),
++        QDir(folderPath()).filePath(QStringLiteral("TempReplay.w3g"))
++    };
++
++    QFileInfo newest;
++    for (const QString &path : candidates) {
++        QFileInfo info(path);
++        if (!info.exists() || !info.isFile())
++            continue;
++        if (!newest.exists() || info.lastModified() > newest.lastModified())
++            newest = info;
++    }
++    return newest.exists() ? QDir::toNativeSeparators(newest.absoluteFilePath()) : QString();
++}
++
++void ReplayManager::handleGameExit()
++{
++    stopIntervalSaveTimer();
++    // 进程退出一律尝试自动保存；tryAutoSave 会校验 LastReplay 新鲜度并去重
++    requestAutoSaveAfterMatch(QStringLiteral("ProcessExit"));
++}
++
++bool ReplayManager::intervalSaveActive() const
++{
++    return m_intervalSaveTimer && m_intervalSaveTimer->isActive() && m_nextIntervalSaveTime.isValid();
++}
++
++int ReplayManager::intervalCountdownSeconds() const
++{
++    return m_intervalCountdownSeconds;
++}
++
++QString ReplayManager::intervalCountdownText() const
++{
++    if (!intervalSaveActive() || m_intervalCountdownSeconds < 0)
++        return {};
++    const int total = m_intervalCountdownSeconds;
++    const int mm = total / 60;
++    const int ss = total % 60;
++    return QStringLiteral("%1:%2")
++        .arg(mm, 2, 10, QLatin1Char('0'))
++        .arg(ss, 2, 10, QLatin1Char('0'));
++}
++
++void ReplayManager::refreshIntervalCountdown()
++{
++    int seconds = 0;
++    if (m_nextIntervalSaveTime.isValid()) {
++        seconds = static_cast<int>(QDateTime::currentDateTime().secsTo(m_nextIntervalSaveTime));
++        if (seconds < 0)
++            seconds = 0;
++    }
++    const bool wasActive = m_intervalCountdownSeconds > 0 || m_nextIntervalSaveTime.isValid();
++    if (m_intervalCountdownSeconds == seconds && wasActive == intervalSaveActive())
++        return;
++    m_intervalCountdownSeconds = seconds;
++    emit intervalCountdownChanged();
++}
++
++void ReplayManager::applyIntervalSettingsChanged()
++{
++    // 关闭「自动保存」：立即停表
++    if (!SettingsManager::instance().autoSaveReplay()) {
++        stopIntervalSaveTimer();
++        return;
++    }
++
++    const int minutes = SettingsManager::instance().replaySaveIntervalMinutes();
++
++    // 「游戏结束」：停调度，UI 显示灰 00:00；局末仍由 closesocket 收尾 LastReplay
++    if (minutes <= 0) {
++        if (m_intervalSaveTimer && m_intervalSaveTimer->isActive()) {
++            DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                       QStringLiteral("⏱ [Replay] 已改为「游戏结束」，停止间隔倒计时显示 00:00"),
++                                       1, true);
++        }
++        stopIntervalSaveTimer();
++        return;
++    }
++
++    // 未开局：只更新 UI 预览（QML 显示 MM:00），不开真表
++    if (!m_matchPlayedThisSession)
++        return;
++
++    refreshIntervalCountdown();
++    const int remaining = m_intervalCountdownSeconds;
++    const int newSeconds = minutes * 60;
++
++    if (m_intervalSaveTimer && m_intervalSaveTimer->isActive()) {
++        // 新间隔大于当前剩余 → 按新间隔重算并重启；否则保留剩余
++        if (newSeconds > remaining) {
++            DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                       QStringLiteral("⏱ [Replay] 新间隔 %1 分钟 > 剩余 %2s，按新间隔重算")
++                                           .arg(minutes)
++                                           .arg(remaining),
++                                       1, true);
++            startIntervalSaveTimer(true);
++        } else {
++            DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                       QStringLiteral("⏱ [Replay] 新间隔 %1 分钟 ≤ 剩余 %2s，保持当前倒计时")
++                                           .arg(minutes)
++                                           .arg(remaining),
++                                       1, true);
++        }
++        return;
++    }
++
++    // 表已停（例如刚从「游戏结束」改回 N 分钟）：按新间隔开表
++    startIntervalSaveTimer(true);
++}
++
++void ReplayManager::onIntervalSaveTimeout()
++{
++    const int minutes = SettingsManager::instance().replaySaveIntervalMinutes();
++    if (minutes > 0)
++        tryAutoSaveIntervalReplay(QStringLiteral("Interval/%1m").arg(minutes));
++
++    // 本轮结束后按「当前」配置排下一轮；游戏结束(0)或关自动保存则不续期（表停，但不等于局末）
++    if (m_matchPlayedThisSession
++        && SettingsManager::instance().autoSaveReplay()
++        && minutes > 0) {
++        startIntervalSaveTimer(true);
++    } else {
++        // 仅结束本轮调度；真正的「局末停表」仍由 closesocket / SceneLeave 负责
++        if (m_intervalSaveTimer)
++            m_intervalSaveTimer->stop();
++        if (m_countdownTickTimer)
++            m_countdownTickTimer->stop();
++        m_nextIntervalSaveTime = QDateTime();
++        m_intervalCountdownSeconds = 0;
++        emit intervalCountdownChanged();
++        DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                   QStringLiteral("⏱ [Replay] 本轮间隔结束且当前为「游戏结束」/未开自动保存，不续期（等 closesocket 收尾）"),
++                                   1, true);
++    }
++}
++
++void ReplayManager::startIntervalSaveTimer(bool forceRestart)
++{
++    if (!m_intervalSaveTimer)
++        return;
++
++    if (!SettingsManager::instance().autoSaveReplay()) {
++        stopIntervalSaveTimer();
++        return;
++    }
++
++    const int minutes = SettingsManager::instance().replaySaveIntervalMinutes();
++    if (minutes <= 0) {
++        stopIntervalSaveTimer();
++        return;
++    }
++
++    // 周期进行中且非强制重启：不打断倒计时
++    if (!forceRestart && m_intervalSaveTimer->isActive())
++        return;
++
++    const int intervalMs = minutes * 60 * 1000;
++    m_nextIntervalSaveTime = QDateTime::currentDateTime().addMSecs(intervalMs);
++    m_intervalSaveTimer->start(intervalMs);
++    if (m_countdownTickTimer && !m_countdownTickTimer->isActive())
++        m_countdownTickTimer->start();
++    refreshIntervalCountdown();
++    DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                               QStringLiteral("⏱ [Replay] 间隔保存已启动: 每 %1 分钟（下次 %2）")
++                                   .arg(minutes)
++                                   .arg(m_nextIntervalSaveTime.toString(QStringLiteral("HH:mm:ss"))),
++                               1, true);
++}
++
++void ReplayManager::stopIntervalSaveTimer()
++{
++    const bool wasRunning = (m_intervalSaveTimer && m_intervalSaveTimer->isActive())
++                            || m_nextIntervalSaveTime.isValid();
++    if (m_intervalSaveTimer)
++        m_intervalSaveTimer->stop();
++    if (m_countdownTickTimer)
++        m_countdownTickTimer->stop();
++    m_nextIntervalSaveTime = QDateTime();
++    if (m_intervalCountdownSeconds != 0 || wasRunning) {
++        m_intervalCountdownSeconds = 0;
++        emit intervalCountdownChanged();
++    }
++    if (wasRunning) {
++        DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                   QStringLiteral("⏱ [Replay] 间隔保存已停止"),
++                                   1, true);
++    }
++}
++
++void ReplayManager::scheduleAutoSaveRetries(const QString &reason)
++{
++    if (tryAutoSaveLastReplay(reason))
++        return;
++
++    // 已有重试链在跑时，只再即时尝试一次，避免 CloseSocket+GameClosed+ProcessExit 叠三串定时器
++    if (m_autoSaveAttempt > 0)
++        return;
++    m_autoSaveAttempt = 1;
++
++    // LastReplay 可能在 closesocket 之后才落盘，短重试几次
++    static const int kDelaysMs[] = {800, 2000, 4000, 7000};
++    for (int delay : kDelaysMs) {
++        QTimer::singleShot(delay, this, [this, reason, delay]() {
++            tryAutoSaveLastReplay(QStringLiteral("%1/retry%2ms").arg(reason).arg(delay));
++        });
++    }
++}
++
++void ReplayManager::rememberSessionLocalHero(const QString &heroName)
++{
++    // networkThread（选人消息）调进来：m_sessionLocalHeroName 主线程也在读写，回主线程执行
++    if (QThread::currentThread() != this->thread()) {
++        QMetaObject::invokeMethod(this, [this, heroName]() {
++            rememberSessionLocalHero(heroName);
++        }, Qt::QueuedConnection);
++        return;
++    }
++    const QString trimmed = heroName.trimmed();
++    if (trimmed.isEmpty() || trimmed == QObject::tr("未知英雄"))
++        return;
++    m_sessionLocalHeroName = trimmed;
++    DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                               QStringLiteral("🦸 [Replay] 记录本机英雄: %1").arg(trimmed),
++                               1, true);
++}
++
++QString ReplayManager::buildAutoSaveFileName(const QString &sourcePath, const QDateTime &stampTime) const
++{
++    DotaHeroHelper::instance().syncFromSharedData();
++    const QFileInfo lastInfo(sourcePath);
++    ReplayEntry parsedTmp;
++    parseW3gHeader(sourcePath, &parsedTmp, nullptr);
++
++    QString mapHint = parsedTmp.mapName.trimmed();
++    if (mapHint.isEmpty())
++        mapHint = lastInfo.completeBaseName();
++
++    // 优先本机玩家（SharedData.my_pid），否则回退房主/首位
++    QString preferredPlayer;
++    if (auto *sd = IpcManager::instance().m_pSharedData) {
++        const int pid = static_cast<int>(sd->my_pid);
++        if (pid > 0 && pid < MAX_SLOT && sd->pid_to_name[pid][0] != '\0')
++            preferredPlayer = QString::fromLocal8Bit(sd->pid_to_name[pid]).trimmed();
++    }
++    const ReplayPlayerDetail *chosen = nullptr;
++    for (const ReplayPlayerDetail &pd : parsedTmp.playerDetails) {
++        if (!preferredPlayer.isEmpty()
++            && QString::compare(pd.name, preferredPlayer, Qt::CaseInsensitive) == 0) {
++            chosen = &pd;
++            break;
++        }
++    }
++    if (!chosen && !parsedTmp.playerDetails.isEmpty())
++        chosen = &parsedTmp.playerDetails.first();
++
++    QString playerHint = chosen ? chosen->name : QStringLiteral("player");
++    QString heroHint = (chosen && !chosen->heroText.isEmpty() && chosen->heroText != QStringLiteral("NoHero"))
++                           ? chosen->heroText
++                           : QString();
++    if (heroHint.isEmpty() && !m_sessionLocalHeroName.isEmpty() && m_sessionLocalHeroName != QStringLiteral("NoHero"))
++        heroHint = m_sessionLocalHeroName;
++    if (heroHint.isEmpty()) {
++        if (auto *sd = IpcManager::instance().m_pSharedData) {
++            const int mySlot = static_cast<int>(sd->my_pid);
++            if (mySlot >= 0 && mySlot < MAX_SLOT) {
++                if (sd->xlLocalHeroIndex > 0 && sd->xlLocalHeroIndex < MAX_HERO) {
++                    QString hName = GameManager::instance().getHeroName(sd->xlLocalHeroIndex);
++                    if (!hName.isEmpty() && hName != QObject::tr("未知单位"))
++                        heroHint = hName;
++                }
++                if (heroHint.isEmpty()) {
++                    for (int hIdx = 1; hIdx < MAX_HERO; ++hIdx) {
++                        const uint32_t owner = sd->arHeroOwnerSlot[hIdx];
++                        // 0 代表无玩家拥有，不能当作 slot 0 匹配；必须是有效玩家槽位
++                        if (owner > 0 && owner < MAX_SLOT && owner == static_cast<uint32_t>(mySlot)) {
++                            QString hName = GameManager::instance().getHeroName(hIdx);
++                            if (!hName.isEmpty() && hName != QObject::tr("未知单位")) {
++                                heroHint = hName;
++                                break;
++                            }
++                        }
++                    }
++                }
++                if (heroHint.isEmpty()) {
++                    int lastPicked = GameManager::instance().getLastPickedHeroIndex();
++                    if (lastPicked > 0 && lastPicked < MAX_HERO) {
++                        QString hName = GameManager::instance().getHeroName(lastPicked);
++                        if (!hName.isEmpty() && hName != QObject::tr("未知单位"))
++                            heroHint = hName;
++                    }
++                }
++            }
++        }
++    }
++    if (heroHint.isEmpty())
++        heroHint = QStringLiteral("NoHero");
++
++    const QDateTime stamp = stampTime.isValid() ? stampTime : QDateTime::currentDateTime();
++    const QString stampText = stamp.toString(QStringLiteral("yyyyMMdd_HHmmss"));
++
++    QString targetName = SettingsManager::instance().replayNameTemplate();
++    targetName.replace(QStringLiteral("{date}"), stampText);
++    targetName.replace(QStringLiteral("{map}"), mapHint);
++    targetName.replace(QStringLiteral("{player}"), playerHint);
++    targetName.replace(QStringLiteral("{hero}"), heroHint);
++    targetName.replace(QStringLiteral("{name}"), mapHint);
++    if (!targetName.endsWith(QStringLiteral(".w3g"), Qt::CaseInsensitive))
++        targetName.append(QStringLiteral(".w3g"));
++    targetName.replace(QRegExp(QStringLiteral("[\\\\/:*?\"<>|]")), QStringLiteral("_"));
++    return targetName;
++}
++
++bool ReplayManager::tryAutoSaveLastReplay(const QString &reason)
++{
++    if (!SettingsManager::instance().autoSaveReplay())
++        return false;
++
++    const QString last = findLastReplayCandidate();
++    if (last.isEmpty()) {
++        DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                   QStringLiteral("⏳ [Replay] 尚未找到 LastReplay，等待重试 (%1)").arg(reason),
++                                   1, true);
++        return false;
++    }
++
++    const QFileInfo lastInfo(last);
++    // 过旧文件：有开局时间则要求 LastReplay 不早于开局前 30s；否则要求 10 分钟内写过
++    if (lastInfo.lastModified().isValid()) {
++        if (m_matchStartTime.isValid()) {
++            const QDateTime earliestAccept = m_matchStartTime.addSecs(-30);
++            if (lastInfo.lastModified() < earliestAccept) {
++                DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                           QStringLiteral("⏳ [Replay] LastReplay 修改时间早于本局开始，继续等待 (%1)")
++                                               .arg(reason),
++                                           1, true);
++                return false;
++            }
++        } else if (lastInfo.lastModified().secsTo(QDateTime::currentDateTime()) > 10 * 60) {
++            DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                       QStringLiteral("⏭ [Replay] LastReplay 过旧（>10分钟），跳过 (%1)").arg(reason),
++                                       1, true);
++            return true; // 停止重试
++        }
++    }
++
++    const QString identity = sourceIdentity(lastInfo);
++    if (!m_lastSavedSourceIdentity.isEmpty() && m_lastSavedSourceIdentity == identity) {
++        DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                   QStringLiteral("⏭ [Replay] 已保存过同一 LastReplay，跳过 (%1)").arg(reason),
++                                   1, true);
++        return true;
++    }
++
++    setLastReplayPath(last);
++    emit lastReplayDetected(last);
++    DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                               QStringLiteral("🎬 [Replay] 检测到 LastReplay: %1 (%2)")
++                                   .arg(last, reason),
++                               0, true);
++
++    // 文件名时间戳：优先对局开始时间；无开始时间时退回保存时刻
++    const QDateTime stampTime = m_matchStartTime.isValid()
++                                    ? m_matchStartTime
++                                    : (lastInfo.lastModified().isValid()
++                                           ? lastInfo.lastModified()
++                                           : QDateTime::currentDateTime());
++    const QString folder = autoSaveFolderPath(stampTime);
++    if (folder.isEmpty()) {
++        m_highlightPath = last;
++        return true;
++    }
++
++    // 源已在目标目录则不再拷贝
++    if (QFileInfo(lastInfo.absolutePath()) == QFileInfo(folder)) {
++        m_highlightPath = last;
++        m_lastSavedSourceIdentity = identity;
++        return true;
++    }
++
++    QDir().mkpath(folder);    const QString targetName = buildAutoSaveFileName(last, stampTime);
++    const QString target = QDir(folder).filePath(targetName);
++
++    if (QFile::exists(target))
++        QFile::remove(target);
++    if (!QFile::copy(last, target)) {
++        DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                   QStringLiteral("❌ [Replay] 复制失败: %1 → %2").arg(last, target),
++                                   0, true);
++        emit errorOccurred(tr("自动保存录像失败"));
++        return false;
++    }
++
++    m_highlightPath = QDir::toNativeSeparators(target);
++    setLastReplayPath(m_highlightPath);
++    m_lastSavedSourceIdentity = identity;
++    m_autoSaveAttempt = 0;
++    DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                               QStringLiteral("✅ [Replay] 已自动保存: %1（时间戳=%2，来源=%3）")
++                                   .arg(m_highlightPath,
++                                        stampTime.toString(QStringLiteral("yyyyMMdd_HHmmss")),
++                                        reason),
++                               0, true);
++    refresh();
++
++    if (SettingsManager::instance().openReplayFolderAfterGame()) {
++        QDir().mkpath(folder);
++        QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
++    }
++    return true;
++}
++
++bool ReplayManager::tryAutoSaveIntervalReplay(const QString &reason)
++{
++    if (!SettingsManager::instance().autoSaveReplay())
++        return false;
++    if (SettingsManager::instance().replaySaveIntervalMinutes() <= 0)
++        return false;
++
++    const QString temp = findTempReplayCandidate();
++    if (temp.isEmpty()) {
++        DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                   QStringLiteral("⏳ [Replay] 尚未找到 TempReplay，跳过本轮间隔保存 (%1)").arg(reason),
++                                   1, true);
++        return false;
++    }
++
++    const QFileInfo tempInfo(temp);
++    // 过小文件多半是未成形头，下轮再试
++    if (tempInfo.size() < 128) {
++        DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                   QStringLiteral("⏳ [Replay] TempReplay 过小 (%1 B)，跳过 (%2)")
++                                       .arg(tempInfo.size())
++                                       .arg(reason),
++                                   1, true);
++        return false;
++    }
++
++    if (tempInfo.lastModified().isValid() && m_matchStartTime.isValid()) {
++        const QDateTime earliestAccept = m_matchStartTime.addSecs(-30);
++        if (tempInfo.lastModified() < earliestAccept) {
++            DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                       QStringLiteral("⏭ [Replay] TempReplay 修改时间早于本局，跳过 (%1)").arg(reason),
++                                       1, true);
++            return false;
++        }
++    }
++
++    const QString identity = sourceIdentity(tempInfo);
++    if (!m_lastIntervalSourceIdentity.isEmpty() && m_lastIntervalSourceIdentity == identity) {
++        DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                   QStringLiteral("⏭ [Replay] TempReplay 未增长，跳过间隔保存 (%1)").arg(reason),
++                                   1, true);
++        return true;
++    }
++
++    // 间隔保存用墙钟作 {date}，避免与局末开局戳撞车
++    const QDateTime stampTime = QDateTime::currentDateTime();
++    const QString folder = autoSaveFolderPath(stampTime);
++    if (folder.isEmpty()) {
++        DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                   QStringLiteral("⚠️ [Replay] 自动保存目录无效，跳过间隔保存 (%1)").arg(reason),
++                                   1, true);
++        return false;
++    }
++
++    QDir().mkpath(folder);    const QString targetName = buildAutoSaveFileName(temp, stampTime);
++    const QString target = QDir(folder).filePath(targetName);
++    const int fallbackDurationMs = (m_matchStartTime.isValid() ? static_cast<int>(m_matchStartTime.msecsTo(stampTime)) : 0);
++    if (!finalizeAndRepairW3gFile(temp, target, fallbackDurationMs)) {
++        DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                                   QStringLiteral("❌ [Replay] 间隔修复保存失败: %1 -> %2 (%3)")
++                                       .arg(temp, target, reason),
++                                   0, true);
++        return false;
++    }
++
++    ++m_intervalSaveCount;
++    m_lastIntervalSaveTime = stampTime;
++    m_lastIntervalSourceIdentity = identity;
++    m_highlightPath = QDir::toNativeSeparators(target);
++    setStatusMessage(tr("已间隔保存：%1").arg(QFileInfo(target).fileName()));
++    DebugHelper::recordTreeLog(QStringLiteral("replay"),
++                               QStringLiteral("✅ [Replay] 间隔保存 #%1: %2（来源=%3）")
++                                   .arg(m_intervalSaveCount)
++                                   .arg(m_highlightPath, reason),
++                               0, true);
++    refresh();
++    return true;
++}
++
+diff --git a/managers/ReplayManager_Tree.cpp b/managers/ReplayManager_Tree.cpp
+new file mode 100644
+index 0000000..ff2b505
+--- /dev/null
++++ b/managers/ReplayManager_Tree.cpp
+@@ -0,0 +1,456 @@
++#include "../functions/MainUIFunction.h"
++#include "../managers/SettingsManager.h"
++#include "../managers/ReplayManager.h"
++#include "../managers/ThreadManager.h"
++#include "../helpers/DotaHeroHelper.h"
++#include "../managers/GameManager.h"
++#include "../monitors/DataMonitor.h"
++#include "../monitors/GameMonitor.h"
++#include "../helpers/DebugHelper.h"
++#include "../managers/IpcManager.h"
++#include "../GlobalConfig.h"
++#include <QtConcurrent/QtConcurrent>
++#include <QGuiApplication>
++#include <QDesktopServices>
++#include <QMetaObject>
++#include <QClipboard>
++#include <QTextCodec>
++#include <QFileInfo>
++#include <QMimeData>
++#include <QProcess>
++#include <QRegExp>
++#include <QTimer>
++#include <QFile>
++#include <QUrl>
++#include <QDir>
++#include <QDirIterator>
++#include <algorithm>
++#include <cstring>
++#include <zlib.h>
++// 由 ReplayManager.cpp 按方法切分。函数体保持原样。
++void ReplayManager::setSearchText(const QString &text)
++{
++    if (m_searchText == text)
++        return;
++    m_searchText = text;
++    emit searchTextChanged();
++    rebuildFiltered();
++}
++
++void ReplayManager::setSortMode(int mode)
++{
++    if (mode < SortByTime || mode > SortByName)
++        mode = SortByTime;
++    if (m_sortMode == mode)
++        return;
++    m_sortMode = mode;
++    emit sortModeChanged();
++
++    QString selectedPath;
++    if (m_selectedIndex >= 0 && m_selectedIndex < m_filtered.size()) {
++        const ReplayEntry &sel = m_all.at(m_filtered.at(m_selectedIndex));
++        if (!sel.isFolder)
++            selectedPath = sel.filePath;
++    }
++
++    // 排序影响各目录内文件顺序，重新扫描树
++    refresh();
++
++    if (!selectedPath.isEmpty())
++        selectByPath(selectedPath);
++}
++
++void ReplayManager::setSelectedIndex(int index)
++{
++    if (index < -1 || index >= m_filtered.size())
++        index = -1;
++    // 文件夹不可作为详情选中项
++    if (index >= 0 && m_all.at(m_filtered.at(index)).isFolder)
++        index = -1;
++    if (m_selectedIndex == index) {
++        emit selectedDetailChanged();
++        return;
++    }
++    m_selectedIndex = index;
++    emit selectedIndexChanged();
++    emit selectedDetailChanged();
++}
++
++void ReplayManager::toggleExpanded(int filteredIndex)
++{
++    if (filteredIndex < 0 || filteredIndex >= m_filtered.size())
++        return;
++
++    const int nodeIndex = m_filtered.at(filteredIndex);
++    ReplayEntry &node = m_all[nodeIndex];
++    if (!node.isFolder || !node.hasChildren)
++        return;
++
++    node.expanded = !node.expanded;
++    const bool nowExpanded = node.expanded;
++    m_folderExpanded.insert(QDir::toNativeSeparators(node.filePath), nowExpanded);
++
++    QString selectedPath;
++    if (m_selectedIndex >= 0 && m_selectedIndex < m_filtered.size()) {
++        const ReplayEntry &sel = m_all.at(m_filtered.at(m_selectedIndex));
++        if (!sel.isFolder)
++            selectedPath = sel.filePath;
++    }
++
++    rebuildFiltered();
++
++    if (selectedPath.isEmpty())
++        return;
++
++    // 收起文件夹时：若当前选中项在该目录下，清除选中，避免 selectByPath 再次展开祖先
++    if (!nowExpanded) {
++        const int selAll = findAllIndexByPath(selectedPath);
++        bool underCollapsed = false;
++        if (selAll >= 0) {
++            int parent = m_all.at(selAll).parentIndex;
++            while (parent >= 0) {
++                if (parent == nodeIndex) {
++                    underCollapsed = true;
++                    break;
++                }
++                parent = m_all.at(parent).parentIndex;
++            }
++        }
++        if (underCollapsed) {
++            setSelectedIndex(-1);
++            return;
++        }
++    }
++
++    selectByPath(selectedPath);
++}
++
++void ReplayManager::rebuildFiltered()
++{
++    const QString needle = m_searchText.trimmed();
++    QVector<bool> keep(m_all.size(), false);
++
++    if (needle.isEmpty()) {
++        for (int i = 0; i < m_all.size(); ++i)
++            keep[i] = isAncestorExpanded(i);
++    } else {
++        QVector<bool> selfMatch(m_all.size(), false);
++        for (int i = 0; i < m_all.size(); ++i)
++            selfMatch[i] = nodeMatchesSearch(m_all.at(i), needle);
++
++        // 命中节点及其祖先进入结果；搜索时强制展开祖先
++        for (int i = 0; i < m_all.size(); ++i) {
++            if (!selfMatch[i])
++                continue;
++            keep[i] = true;
++            int parent = m_all.at(i).parentIndex;
++            while (parent >= 0) {
++                keep[parent] = true;
++                m_all[parent].expanded = true;
++                m_folderExpanded.insert(QDir::toNativeSeparators(m_all.at(parent).filePath), true);
++                parent = m_all.at(parent).parentIndex;
++            }
++        }
++
++        // 文件夹名命中时，展示其已展开的子孙
++        for (int i = 0; i < m_all.size(); ++i) {
++            if (keep[i])
++                continue;
++            if (!isAncestorExpanded(i))
++                continue;
++            int parent = m_all.at(i).parentIndex;
++            while (parent >= 0) {
++                if (selfMatch[parent]) {
++                    keep[i] = true;
++                    break;
++                }
++                parent = m_all.at(parent).parentIndex;
++            }
++        }
++    }
++
++    QVector<int> next;
++    next.reserve(m_all.size());
++    for (int i = 0; i < m_all.size(); ++i) {
++        if (keep[i])
++            next.push_back(i);
++    }
++
++    beginResetModel();
++    m_filtered = next;
++    endResetModel();
++    emit filteredCountChanged();
++
++    if (m_selectedIndex >= m_filtered.size()) {
++        m_selectedIndex = -1;
++        emit selectedIndexChanged();
++    } else if (m_selectedIndex >= 0 && m_all.at(m_filtered.at(m_selectedIndex)).isFolder) {
++        m_selectedIndex = -1;
++        emit selectedIndexChanged();
++    }
++    emit selectedDetailChanged();
++}
++
++void ReplayManager::sortFileEntries(QVector<ReplayEntry> &entries) const
++{
++    std::sort(entries.begin(), entries.end(), [this](const ReplayEntry &a, const ReplayEntry &b) {
++        switch (m_sortMode) {
++        case SortBySize:
++            if (a.fileSize != b.fileSize)
++                return a.fileSize > b.fileSize;
++            break;
++        case SortByName:
++            return QString::localeAwareCompare(a.fileName, b.fileName) < 0;
++        case SortByTime:
++        default:
++            if (a.modified != b.modified)
++                return a.modified > b.modified;
++            break;
++        }
++        return QString::localeAwareCompare(a.fileName, b.fileName) < 0;
++    });
++}
++
++bool ReplayManager::directoryContainsReplay(const QString &dirPath)
++{
++    QDirIterator it(dirPath,
++                    QStringList() << QStringLiteral("*.w3g") << QStringLiteral("*.W3G"),
++                    QDir::Files | QDir::Readable,
++                    QDirIterator::Subdirectories);
++    return it.hasNext();
++}
++
++bool ReplayManager::isAncestorExpanded(int nodeIndex) const
++{
++    if (nodeIndex < 0 || nodeIndex >= m_all.size())
++        return false;
++    int parent = m_all.at(nodeIndex).parentIndex;
++    while (parent >= 0) {
++        if (!m_all.at(parent).expanded)
++            return false;
++        parent = m_all.at(parent).parentIndex;
++    }
++    return true;
++}
++
++bool ReplayManager::nodeMatchesSearch(const ReplayEntry &entry, const QString &needle) const
++{
++    if (entry.fileName.contains(needle, Qt::CaseInsensitive))
++        return true;
++    if (entry.isFolder)
++        return false;
++    return entry.mapName.contains(needle, Qt::CaseInsensitive)
++            || entry.gameName.contains(needle, Qt::CaseInsensitive)
++            || entry.players.join(QLatin1Char(' ')).contains(needle, Qt::CaseInsensitive);
++}
++
++int ReplayManager::fileNodeCount() const
++{
++    int n = 0;
++    for (const ReplayEntry &entry : m_all) {
++        if (!entry.isFolder)
++            ++n;
++    }
++    return n;
++}
++
++void ReplayManager::collectTree(const QString &dirPath, int depth, int parentIndex,
++                                QVector<ReplayEntry> *outNodes, QStringList *parseQueue) const
++{
++    if (!outNodes || !parseQueue)
++        return;
++
++    QDir dir(dirPath);
++    if (!dir.exists())
++        return;
++
++    // 先文件夹（仅包含录像的），再文件
++    const QFileInfoList subDirs = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable,
++                                                    QDir::Name | QDir::IgnoreCase);
++    for (const QFileInfo &sub : subDirs) {
++        const QString subPath = QDir::toNativeSeparators(sub.absoluteFilePath());
++        if (!directoryContainsReplay(subPath))
++            continue;
++
++        ReplayEntry folder;
++        folder.isFolder = true;
++        folder.depth = depth;
++        folder.parentIndex = parentIndex;
++        folder.filePath = subPath;
++        folder.fileName = sub.fileName();
++        folder.hasChildren = true;
++        folder.expanded = m_folderExpanded.value(subPath, true);
++
++        const int folderIndex = outNodes->size();
++        outNodes->push_back(folder);
++
++        const int before = outNodes->size();
++        collectTree(subPath, depth + 1, folderIndex, outNodes, parseQueue);
++        (*outNodes)[folderIndex].hasChildren = outNodes->size() > before;
++    }
++
++    QFileInfoList files = dir.entryInfoList(QStringList() << QStringLiteral("*.w3g") << QStringLiteral("*.W3G"),
++                                            QDir::Files | QDir::Readable,
++                                            QDir::Name);
++    QVector<ReplayEntry> fileEntries;
++    fileEntries.reserve(files.size());
++    for (const QFileInfo &info : files) {
++        ReplayEntry entry;
++        entry.isFolder = false;
++        entry.depth = depth;
++        entry.parentIndex = parentIndex;
++        entry.filePath = QDir::toNativeSeparators(info.absoluteFilePath());
++        entry.fileName = info.fileName();
++        entry.fileSize = info.size();
++        entry.modified = info.lastModified();
++        fileEntries.push_back(entry);
++    }
++    sortFileEntries(fileEntries);
++    for (const ReplayEntry &entry : fileEntries) {
++        outNodes->push_back(entry);
++        parseQueue->push_back(entry.filePath);
++    }
++}
++
++void ReplayManager::setScanning(bool value)
++{
++    if (m_scanning == value)
++        return;
++    m_scanning = value;
++    emit scanningChanged();
++}
++
++void ReplayManager::setStatusMessage(const QString &message)
++{
++    if (m_statusMessage == message)
++        return;
++    m_statusMessage = message;
++    emit statusMessageChanged();
++}
++
++void ReplayManager::setLastReplayPath(const QString &path)
++{
++    const QString native = QDir::toNativeSeparators(path);
++    if (m_lastReplayPath == native)
++        return;
++    m_lastReplayPath = native;
++    emit lastReplayPathChanged();
++    if (!m_filtered.isEmpty()) {
++        emit dataChanged(index(0), index(m_filtered.size() - 1), {IsLastReplayRole});
++    }
++    emit selectedDetailChanged();
++}
++
++int ReplayManager::findFilteredIndexByPath(const QString &filePath) const
++{
++    const QFileInfo target(filePath);
++    for (int i = 0; i < m_filtered.size(); ++i) {
++        const ReplayEntry &entry = m_all.at(m_filtered.at(i));
++        if (entry.isFolder)
++            continue;
++        if (QFileInfo(entry.filePath) == target)
++            return i;
++    }
++    return -1;
++}
++
++int ReplayManager::findAllIndexByPath(const QString &filePath) const
++{
++    const QFileInfo target(filePath);
++    for (int i = 0; i < m_all.size(); ++i) {
++        const ReplayEntry &entry = m_all.at(i);
++        if (entry.isFolder)
++            continue;
++        if (QFileInfo(entry.filePath) == target)
++            return i;
++    }
++    return -1;
++}
++
++void ReplayManager::selectByPath(const QString &filePath)
++{
++    // 选中前展开祖先文件夹
++    const int allIdx = findAllIndexByPath(filePath);
++    if (allIdx >= 0) {
++        int parent = m_all.at(allIdx).parentIndex;
++        bool changed = false;
++        while (parent >= 0) {
++            if (!m_all[parent].expanded) {
++                m_all[parent].expanded = true;
++                m_folderExpanded.insert(QDir::toNativeSeparators(m_all.at(parent).filePath), true);
++                changed = true;
++            }
++            parent = m_all.at(parent).parentIndex;
++        }
++        if (changed)
++            rebuildFiltered();
++    }
++
++    const int idx = findFilteredIndexByPath(filePath);
++    setSelectedIndex(idx);
++}
++
++void ReplayManager::parseEntriesAsync(const QStringList &paths)
++{
++    const int generation = ++m_parseGeneration;
++    // 清掉已结束的任务，只保留在跑的，供析构时等待
++    for (int i = m_parseFutures.size() - 1; i >= 0; --i) {
++        if (m_parseFutures.at(i).isFinished())
++            m_parseFutures.removeAt(i);
++    }
++    if (paths.isEmpty())
++        return;
++
++    m_parseFutures.append(QtConcurrent::run([this, paths, generation]() {
++        for (const QString &path : paths) {
++            if (generation != m_parseGeneration)
++                return;
++
++            ReplayEntry parsed;
++            QString error;
++            const bool ok = parseW3gHeader(path, &parsed, &error);
++            parsed.filePath = path;
++            parsed.parsed = ok;
++            parsed.parseFailed = !ok;
++            parsed.parseError = error;
++
++            QMetaObject::invokeMethod(this, [this, path, parsed, generation]() {
++                if (generation != m_parseGeneration)
++                    return;
++                applyParsedResult(path, parsed);
++            }, Qt::QueuedConnection);
++        }
++    }));
++}
++
++void ReplayManager::applyParsedResult(const QString &filePath, const ReplayEntry &parsed)
++{
++    const int allIdx = findAllIndexByPath(filePath);
++    if (allIdx < 0)
++        return;
++
++    ReplayEntry &entry = m_all[allIdx];
++    if (entry.isFolder)
++        return;
++
++    entry.parsed = parsed.parsed;
++    entry.parseFailed = parsed.parseFailed;
++    entry.parseError = parsed.parseError;
++    entry.mapName = parsed.mapName;
++    entry.gameName = parsed.gameName;
++    entry.versionText = parsed.versionText;
++    entry.durationMs = parsed.durationMs;
++    entry.playerCount = parsed.playerCount;
++    entry.players = parsed.players;
++    entry.playerDetails = parsed.playerDetails;
++    entry.chatMessages = parsed.chatMessages;
++
++    const int filteredIdx = findFilteredIndexByPath(filePath);
++    if (filteredIdx >= 0) {
++        const QModelIndex modelIndex = index(filteredIdx);
++        emit dataChanged(modelIndex, modelIndex);
++        if (filteredIdx == m_selectedIndex)
++            emit selectedDetailChanged();
++    }
++}
++
+diff --git a/managers/ReplayManager_W3g.cpp b/managers/ReplayManager_W3g.cpp
+new file mode 100644
+index 0000000..524df59
+--- /dev/null
++++ b/managers/ReplayManager_W3g.cpp
+@@ -0,0 +1,1037 @@
++#include "../functions/MainUIFunction.h"
++#include "../managers/SettingsManager.h"
++#include "../managers/ReplayManager.h"
++#include "../managers/ThreadManager.h"
++#include "../helpers/DotaHeroHelper.h"
++#include "../managers/GameManager.h"
++#include "../monitors/DataMonitor.h"
++#include "../monitors/GameMonitor.h"
++#include "../helpers/DebugHelper.h"
++#include "../managers/IpcManager.h"
++#include "../GlobalConfig.h"
++#include <QtConcurrent/QtConcurrent>
++#include <QGuiApplication>
++#include <QDesktopServices>
++#include <QMetaObject>
++#include <QClipboard>
++#include <QTextCodec>
++#include <QFileInfo>
++#include <QMimeData>
++#include <QProcess>
++#include <QRegExp>
++#include <QTimer>
++#include <QFile>
++#include <QUrl>
++#include <QDir>
++#include <QDirIterator>
++#include <algorithm>
++#include <cstring>
++#include <zlib.h>
++// 由 ReplayManager.cpp 按方法切分。函数体保持原样。
++namespace {
++
++constexpr char kMagic[] = "Warcraft III recorded game\x1A";
++
++quint32 readU32(const QByteArray &data, int offset)
++{
++    if (offset + 4 > data.size())
++        return 0;
++    const auto *p = reinterpret_cast<const uchar *>(data.constData() + offset);
++    return quint32(p[0]) | (quint32(p[1]) << 8) | (quint32(p[2]) << 16) | (quint32(p[3]) << 24);
++}
++
++quint16 readU16(const QByteArray &data, int offset)
++{
++    if (offset + 2 > data.size())
++        return 0;
++    const auto *p = reinterpret_cast<const uchar *>(data.constData() + offset);
++    return quint16(p[0]) | (quint16(p[1]) << 8);
++}
++
++void writeU32(QByteArray *data, int offset, quint32 value)
++{
++    if (!data || offset + 4 > data->size())
++        return;
++    uchar *p = reinterpret_cast<uchar *>(data->data() + offset);
++    p[0] = static_cast<uchar>(value & 0xFF);
++    p[1] = static_cast<uchar>((value >> 8) & 0xFF);
++    p[2] = static_cast<uchar>((value >> 16) & 0xFF);
++    p[3] = static_cast<uchar>((value >> 24) & 0xFF);
++}
++
++quint32 computeW3gCrc32(const uchar *data, int size)
++{
++    static quint32 table[256];
++    static bool initialized = false;
++    if (!initialized) {
++        for (quint32 i = 0; i < 256; ++i) {
++            quint32 val = i;
++            for (int j = 0; j < 8; ++j) {
++                if (val & 1)
++                    val = 0xEDB88320U ^ (val >> 1);
++                else
++                    val >>= 1;
++            }
++            table[i] = val;
++        }
++        initialized = true;
++    }
++
++    quint32 crc = 0xFFFFFFFFU;
++    for (int i = 0; i < size; ++i) {
++        crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
++    }
++    return crc ^ 0xFFFFFFFFU;
++}
++
++QByteArray inflateBlock(const QByteArray &compressed, int expectedDecompressedSize = 8192)
++{
++    if (compressed.isEmpty())
++        return {};
++
++    z_stream stream;
++    memset(&stream, 0, sizeof(stream));
++    if (inflateInit(&stream) != Z_OK)
++        return {};
++
++    const int targetSize = expectedDecompressedSize > 0 ? expectedDecompressedSize : 8192;
++    QByteArray out;
++    out.resize(targetSize);
++    stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(compressed.constData()));
++    stream.avail_in = static_cast<uInt>(compressed.size());
++    stream.next_out = reinterpret_cast<Bytef *>(out.data());
++    stream.avail_out = static_cast<uInt>(out.size());
++
++    int ret = inflate(&stream, Z_NO_FLUSH);
++    while (ret == Z_OK && stream.avail_out == 0 && stream.avail_in > 0) {
++        const int oldSize = out.size();
++        out.resize(oldSize * 2);
++        stream.next_out = reinterpret_cast<Bytef *>(out.data() + oldSize);
++        stream.avail_out = static_cast<uInt>(oldSize);
++        ret = inflate(&stream, Z_NO_FLUSH);
++    }
++
++    const int produced = static_cast<int>(stream.total_out);
++    inflateEnd(&stream);
++    out.resize(qMax(0, produced));
++    return out;
++}
++
++QString decodeW3String(const QByteArray &bytes)
++{
++    if (bytes.isEmpty())
++        return {};
++
++    QTextCodec *utf8 = QTextCodec::codecForName("UTF-8");
++    if (utf8) {
++        QTextCodec::ConverterState state;
++        const QString utf8Str = utf8->toUnicode(bytes.constData(), bytes.size(), &state);
++        if (state.invalidChars == 0)
++            return utf8Str;
++    }
++
++    QTextCodec *gbk = QTextCodec::codecForName("GBK");
++    if (!gbk)
++        gbk = QTextCodec::codecForName("GB18030");
++    if (!gbk)
++        gbk = QTextCodec::codecForName("GB2312");
++    if (gbk) {
++        return gbk->toUnicode(bytes);
++    }
++
++    return QString::fromLocal8Bit(bytes);
++}
++
++QString readCString(const QByteArray &data, int *offset)
++{
++    if (!offset || *offset < 0 || *offset >= data.size())
++        return {};
++    const int start = *offset;
++    int end = start;
++    while (end < data.size() && data.at(end) != '\0')
++        ++end;
++    *offset = end < data.size() ? end + 1 : end;
++    return decodeW3String(data.mid(start, end - start));
++}
++
++QByteArray decodeEncodedString(const QByteArray &encoded)
++{
++    // W3G encoded string: every 8th byte is a bit-mask for the following 7.
++    // Bit N (1..7) of the mask corresponds to data byte at i%8 == N.
++    // Using (i%8 - 1) mis-decodes map path (e.g. "Maps\\DOTA\\..." -> garbage ".w3y").
++    QByteArray decoded;
++    decoded.reserve(encoded.size());
++    char mask = 0;
++    for (int i = 0; i < encoded.size(); ++i) {
++        if ((i % 8) == 0) {
++            mask = encoded.at(i);
++            continue;
++        }
++        char value = encoded.at(i);
++        if ((mask & (1 << (i % 8))) == 0)
++            value -= 1;
++        decoded.append(value);
++    }
++    return decoded;
++}
++
++QString extractMapName(const QByteArray &decodedSettings)
++{
++    if (decodedSettings.size() <= 13)
++        return {};
++
++    const int mapStart = 13;
++    int idx = mapStart;
++    while (idx < decodedSettings.size() && decodedSettings.at(idx) != '\0')
++        ++idx;
++
++    QString mapPath = decodeW3String(decodedSettings.mid(mapStart, idx - mapStart));
++    mapPath.replace(QLatin1Char('\\'), QLatin1Char('/'));
++    const int slash = mapPath.lastIndexOf(QLatin1Char('/'));
++    if (slash >= 0)
++        mapPath = mapPath.mid(slash + 1);
++    // 自动保存/展示用地图名，去掉 .w3x/.w3m/.w3n，避免出现 *.w3x.w3g
++    static const QStringList kMapExts = {
++        QStringLiteral(".w3x"), QStringLiteral(".w3m"), QStringLiteral(".w3n")
++    };
++    for (const QString &ext : kMapExts) {
++        if (mapPath.endsWith(ext, Qt::CaseInsensitive)) {
++            mapPath.chop(ext.size());
++            break;
++        }
++    }
++    return mapPath;
++}
++
++QString playerColorToHex(int colorIndex)
++{
++    static const QString s_colors[] = {
++        QStringLiteral("#FF0303"), // 0: 红
++        QStringLiteral("#0042FF"), // 1: 蓝
++        QStringLiteral("#1CE6B9"), // 2: 青
++        QStringLiteral("#540081"), // 3: 紫
++        QStringLiteral("#FFFC01"), // 4: 黄
++        QStringLiteral("#FE8A0E"), // 5: 橙
++        QStringLiteral("#20C000"), // 6: 绿
++        QStringLiteral("#E55BB0"), // 7: 粉
++        QStringLiteral("#959697"), // 8: 灰
++        QStringLiteral("#7EBFF1"), // 9: 浅蓝
++        QStringLiteral("#106246"), // 10: 深绿
++        QStringLiteral("#4E2A04")  // 11: 棕
++    };
++    if (colorIndex >= 0 && colorIndex < 12)
++        return s_colors[colorIndex];
++    return QStringLiteral("#A0A0A0");
++}
++
++QString raceFlagToText(int raceFlag)
++{
++    if (raceFlag & 0x01) return QStringLiteral("人族");
++    if (raceFlag & 0x02) return QStringLiteral("兽族");
++    if (raceFlag & 0x04) return QStringLiteral("暗夜");
++    if (raceFlag & 0x08) return QStringLiteral("不死");
++    if (raceFlag & 0x20) return QStringLiteral("随机");
++    return QStringLiteral("其它");
++}
++
++// war3hook 0x10: ItemID at offset+3 as LE bytes -> FourCC string (high byte first)
++QString unitIdFromAbilityItemId(const QByteArray &raw, int base)
++{
++    if (base + 7 >= raw.size())
++        return {};
++    char code[5] = {
++        char(raw.at(base + 6)),
++        char(raw.at(base + 5)),
++        char(raw.at(base + 4)),
++        char(raw.at(base + 3)),
++        0
++    };
++    return QString::fromLatin1(code);
++}
++
++QString unitIdFromBytesForward(const QByteArray &raw, int at)
++{
++    if (at + 4 > raw.size())
++        return {};
++    char code[5] = {
++        char(raw.at(at)),
++        char(raw.at(at + 1)),
++        char(raw.at(at + 2)),
++        char(raw.at(at + 3)),
++        0
++    };
++    return QString::fromLatin1(code);
++}
++
++QString lookupHeroName(const QString &unitId)
++{
++    return DotaHeroHelper::instance().nameForUnitId(unitId);
++}
++
++// DotA Allstars 英雄解析：对齐 war3hook + 地图 SyncStoredInteger数据
++// 1) 解析包0x6B "kdr.x"/"Data"/"DRI_*" 后的 1A 19 + 英雄 FourCC（锁定）
++// 2) 0x10 / 0x0F：AP 购买确认（跳过 RD 勾号 h06N）
++// 3) 0x1B / 0x48 + kdr.x：系统锁定
++// 4) 0x1B / 0x24|0x3A：底座预选
++// 5) 回退扫描 0x19 SelectSubgroup 投票统计常见单位码
++void scanDotaHeroActions(const QByteArray &actionData,
++                         QString *outConfirmed,
++                         QString *outPreview,
++                         QHash<QString, int> *outUnitVotes)
++{
++    if (!outConfirmed || !outPreview || actionData.isEmpty())
++        return;
++
++    auto tryConfirm = [&](const QString &unitId) {
++        if (unitId.compare(QStringLiteral("h06N"), Qt::CaseInsensitive) == 0)
++            return;
++        const QString name = lookupHeroName(unitId);
++        if (!name.isEmpty())
++            *outConfirmed = name;
++    };
++    auto tryPreview = [&](const QString &unitId) {
++        const QString name = lookupHeroName(unitId);
++        if (!name.isEmpty())
++            *outPreview = name;
++    };
++    auto voteUnit = [&](const QString &unitId) {
++        if (!outUnitVotes)
++            return;
++        if (unitId.compare(QStringLiteral("h06N"), Qt::CaseInsensitive) == 0)
++            return;
++        if (lookupHeroName(unitId).isEmpty())
++            return;
++        (*outUnitVotes)[unitId.toUpper()] += 1;
++    };
++
++    const int len = actionData.size();
++    const uchar *raw = reinterpret_cast<const uchar *>(actionData.constData());
++
++    // --- DotA DRI：kdr.x Data DRI_* .... 1A 19 <unitFourCC LE> ---
++    {
++        int searchFrom = 0;
++        while (searchFrom < len) {
++            const int dri = actionData.indexOf("DRI_", searchFrom);
++            if (dri < 0)
++                break;
++            const int sub = actionData.indexOf(QByteArray("\x1A\x19", 2), dri);
++            if (sub >= 0 && sub + 6 <= len && sub - dri < 64) {
++                char code[5] = {
++                    char(raw[sub + 5]), char(raw[sub + 4]),
++                    char(raw[sub + 3]), char(raw[sub + 2]), 0
++                };
++                const QString uid = QString::fromLatin1(code);
++                tryConfirm(uid);
++                voteUnit(uid);
++            }
++            searchFrom = dri + 4;
++        }
++    }
++
++    // --- 整块匹配 ---
++    if (len == 0x0F && raw[0] == 0x10) {
++        const QString uid = unitIdFromAbilityItemId(actionData, 0);
++        tryConfirm(uid);
++        voteUnit(uid);
++    } else if (raw[0] == 0x1B && len == 0x48) {
++        const QByteArray tail = actionData.mid(0x34);
++        if (tail.contains("kdr.x")) {
++            QString id = unitIdFromBytesForward(actionData, len - 4);
++            if (lookupHeroName(id).isEmpty()) {
++                char rev[5] = {
++                    char(actionData.at(len - 1)),
++                    char(actionData.at(len - 2)),
++                    char(actionData.at(len - 3)),
++                    char(actionData.at(len - 4)),
++                    0
++                };
++                id = QString::fromLatin1(rev);
++            }
++            tryConfirm(id);
++            voteUnit(id);
++        }
++    } else if (raw[0] == 0x1B && (len == 0x24 || len == 0x3A)) {
++        const int cmdOffset = (len == 0x3A) ? 0x2C : 0x16;
++        if (len >= cmdOffset + 6
++            && raw[cmdOffset] == 0x1A && raw[cmdOffset + 1] == 0x19) {
++            char pedestal[5] = {
++                char(raw[cmdOffset + 5]),
++                char(raw[cmdOffset + 4]),
++                char(raw[cmdOffset + 3]),
++                char(raw[cmdOffset + 2]),
++                0
++            };
++            tryPreview(QString::fromLatin1(pedestal));
++        }
++    }
++
++    // --- 滑动扫描：0x10 / 0x19 / 内嵌 DRI ---
++    for (int i = 0; i + 1 < len; ++i) {
++        if (raw[i] == 0x10 && i + 0x0F <= len) {
++            const QString uid = unitIdFromAbilityItemId(actionData, i);
++            tryConfirm(uid);
++            voteUnit(uid);
++            i += 0x0E;
++            continue;
++        }
++        if (raw[i] == 0x19 && i + 13 <= len) {
++            char code[5] = {
++                char(raw[i + 4]), char(raw[i + 3]),
++                char(raw[i + 2]), char(raw[i + 1]), 0
++            };
++            const QString uid = QString::fromLatin1(code);
++            voteUnit(uid);
++            if (outConfirmed->isEmpty())
++                tryPreview(uid);
++            i += 12;
++            continue;
++        }
++        if (raw[i] == 0x1A && raw[i + 1] == 0x19 && i + 6 <= len) {
++            char code[5] = {
++                char(raw[i + 5]), char(raw[i + 4]),
++                char(raw[i + 3]), char(raw[i + 2]), 0
++            };
++            const QString uid = QString::fromLatin1(code);
++            voteUnit(uid);
++            if (outConfirmed->isEmpty())
++                tryPreview(uid);
++            i += 5;
++            continue;
++        }
++    }
++}
++
++} // 匿名命名空间
++
++bool ReplayManager::copyReplayFileShared(const QString &sourcePath, const QString &targetPath)
++{
++    if (QFile::exists(targetPath))
++        QFile::remove(targetPath);
++
++    // 优先系统拷贝；TempReplay 被占用时退回共享读
++    if (QFile::copy(sourcePath, targetPath))
++        return true;
++
++    QFile in(sourcePath);
++    if (!in.open(QIODevice::ReadOnly))
++        return false;
++    QFile out(targetPath);
++    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
++        return false;
++
++    constexpr qint64 kChunk = 256 * 1024;
++    while (!in.atEnd()) {
++        const QByteArray chunk = in.read(kChunk);
++        if (chunk.isEmpty())
++            break;
++        if (out.write(chunk) != chunk.size())
++            return false;
++    }
++    return out.size() > 0;
++}
++
++bool ReplayManager::finalizeAndRepairW3gFile(const QString &sourcePath, const QString &targetPath, int fallbackDurationMs)
++{
++    if (!copyReplayFileShared(sourcePath, targetPath))
++        return false;
++
++    QFile file(targetPath);
++    if (!file.open(QIODevice::ReadWrite))
++        return false;
++
++    QByteArray data = file.readAll();
++    if (data.size() < 68) {
++        file.close();
++        return false;
++    }
++
++    // 扫描并修剪残缺数据块
++    int offset = 68;
++    quint32 validBlocks = 0;
++    quint32 totalCompressed = 0;
++    quint32 totalDecompressed = 0;
++    int calculatedDurationMs = 0;
++
++    while (offset + 8 <= data.size()) {
++        const quint16 compSize = readU16(data, offset);
++        const quint16 decompSize = readU16(data, offset + 2);
++        if (compSize == 0 || decompSize == 0)
++            break;
++        if (offset + 8 + compSize > data.size()) {
++            // 最后一个数据块未写完整（魔兽仍在写入），丢弃残缺尾块
++            break;
++        }
++
++        // 解析有效数据块累加游戏时长 (TimeSlot 0x1E / 0x1F)
++        const QByteArray compBlock = data.mid(offset + 8, compSize);
++        const QByteArray decompBlock = inflateBlock(compBlock, decompSize);
++        if (!decompBlock.isEmpty()) {
++            int bOff = 0;
++            while (bOff < decompBlock.size()) {
++                const uchar type = static_cast<uchar>(decompBlock.at(bOff));
++                if (type == 0x1E || type == 0x1F) {
++                    if (bOff + 5 <= decompBlock.size()) {
++                        const quint16 n = readU16(decompBlock, bOff + 1);
++                        const quint16 timeInc = readU16(decompBlock, bOff + 3);
++                        calculatedDurationMs += timeInc;
++                        bOff += 3 + n;
++                        continue;
++                    }
++                }
++                break;
++            }
++        }
++
++        totalCompressed += (8 + compSize);
++        totalDecompressed += decompSize;
++        validBlocks++;
++        offset += (8 + compSize);
++    }
++
++    if (validBlocks == 0) {
++        file.close();
++        return false;
++    }
++
++    // 截断残缺尾块
++    if (offset < data.size()) {
++        data.resize(offset);
++        file.resize(offset);
++    }
++
++    int durationMs = calculatedDurationMs;
++    if (durationMs <= 0)
++        durationMs = fallbackDurationMs;
++    if (durationMs < 0)
++        durationMs = 0;
++
++    // 回填头部字段
++    const quint32 compDataSize = static_cast<quint32>(data.size() - 68);
++    writeU32(&data, 0x20, compDataSize);
++    writeU32(&data, 0x24, 1); // header version
++    writeU32(&data, 0x28, totalDecompressed);
++    writeU32(&data, 0x2C, validBlocks);
++
++    // 子头部位于 0x30
++    if (data.size() >= 68) {
++        writeU32(&data, 0x3C, static_cast<quint32>(durationMs));
++        const quint32 headerCrc = computeW3gCrc32(reinterpret_cast<const uchar *>(data.constData()), 64);
++        writeU32(&data, 0x40, headerCrc);
++    }
++
++    file.seek(0);
++    file.write(data);
++    file.flush();
++    file.close();
++    return true;
++}
++
++bool ReplayManager::parseW3gHeader(const QString &filePath, ReplayEntry *outEntry, QString *error)
++{
++    if (!outEntry)
++        return false;
++
++    QFile file(filePath);
++    if (!file.open(QIODevice::ReadOnly)) {
++        if (error)
++            *error = QObject::tr("无法打开文件");
++        return false;
++    }
++
++    const QByteArray header = file.read(0x40);
++    if (header.size() < 0x30 || !header.startsWith(kMagic)) {
++        if (error)
++            *error = QObject::tr("不是有效的 .w3g 文件");
++        return false;
++    }
++
++    const quint32 firstBlockOffset = readU32(header, 0x1C);
++    const quint32 headerVersion = readU32(header, 0x24);
++
++    int durationMs = 0;
++    int versionNum = 0;
++    int buildNum = 0;
++    if (headerVersion == 0) {
++        // 子头从 0x30 起：未知(2) 版本(2) 构建号(2) 标志(2) 时长(4)
++        if (header.size() >= 0x40) {
++            versionNum = readU16(header, 0x32);
++            buildNum = readU16(header, 0x34);
++            durationMs = static_cast<int>(readU32(header, 0x38));
++        }
++    } else {
++        // 版本 1 子头：产品标识后为版本/构建号
++        // >=1.07 常见布局，0x30 起：产品 'WAR3'/'W3XP'(4)、版本(4)、构建号(2)、标志(2)、时长(4)
++        if (header.size() >= 0x44 || firstBlockOffset >= 0x44) {
++            const QByteArray sub = file.size() >= static_cast<qint64>(firstBlockOffset)
++                                       ? (file.seek(0), file.read(firstBlockOffset))
++                                       : header;
++            if (sub.size() >= 0x40) {
++                versionNum = static_cast<int>(readU32(sub, 0x34));
++                buildNum = readU16(sub, 0x38);
++                durationMs = static_cast<int>(readU32(sub, 0x3C));
++            }
++        }
++    }
++
++    outEntry->durationMs = durationMs;
++    if (versionNum > 0 || buildNum > 0) {
++        outEntry->versionText = QStringLiteral("1.%1.%2").arg(versionNum).arg(buildNum);
++    }
++
++    if (!file.seek(firstBlockOffset)) {
++        if (error)
++            *error = QObject::tr("无法定位数据块");
++        // 仅有文件头时仍可用（时长/版本等）
++        outEntry->parsed = true;
++        return true;
++    }
++
++    QByteArray stream;
++    while (!file.atEnd()) {
++        const QByteArray blockHeader = file.read(8);
++        if (blockHeader.size() < 8)
++            break;
++        const quint16 compressedSize = readU16(blockHeader, 0);
++        const quint16 decompressedSize = readU16(blockHeader, 2);
++        if (compressedSize == 0)
++            break;
++        const QByteArray compressed = file.read(compressedSize);
++        if (compressed.size() != compressedSize)
++            break;
++        stream.append(inflateBlock(compressed, decompressedSize));
++        if (stream.size() >= 16 * 1024 * 1024) // 保护上限 16MB
++            break;
++    }
++    
++    if (stream.size() < 8) {
++        outEntry->parsed = true;
++        return true;
++    }
++
++    struct PlayerTemp {
++        int id = 0;
++        QString name;
++    };
++    QVector<PlayerTemp> playerList;
++
++    int offset = 4; // 跳过未知 dword
++    if (offset >= stream.size()) {
++        outEntry->parsed = true;
++        return true;
++    }
++    const uchar hostRecordId = static_cast<uchar>(stream.at(offset));
++    Q_UNUSED(hostRecordId);
++    ++offset; // 记录 id
++    if (offset >= stream.size()) {
++        outEntry->parsed = true;
++        return true;
++    }
++    const int hostId = static_cast<uchar>(stream.at(offset));
++    ++offset; // 玩家 id
++    const QString hostName = readCString(stream, &offset);
++    if (!hostName.isEmpty()) {
++        playerList.append({hostId, hostName});
++        outEntry->players.push_back(hostName);
++    }
++    if (offset < stream.size()) {
++        const uchar extra = static_cast<uchar>(stream.at(offset));
++        offset += 1 + extra;
++    }
++
++    outEntry->gameName = readCString(stream, &offset);
++    if (offset < stream.size() && stream.at(offset) == '\0')
++        ++offset;
++
++    // 编码字符串（以 '\0' 结尾，内含地图等信息）
++    const int encStart = offset;
++    while (offset < stream.size() && stream.at(offset) != '\0')
++        ++offset;
++    const QByteArray encoded = stream.mid(encStart, offset - encStart);
++    if (offset < stream.size())
++        ++offset;
++    const QByteArray decoded = decodeEncodedString(encoded);
++    outEntry->mapName = extractMapName(decoded);
++
++    // 玩家数(4)、游戏类型(4)、语言 ID(4)，随后是玩家列表
++    if (offset + 12 <= stream.size()) {
++        offset += 12;
++    }
++
++    // 玩家列表：重复玩家记录，直到开局记录 (0x19)
++    while (offset + 2 <= stream.size()) {
++        const uchar id = static_cast<uchar>(stream.at(offset));
++        if (id == 0x19)
++            break;
++        if (id != 0x16) {
++            break;
++        }
++        ++offset;
++        if (offset >= stream.size())
++            break;
++        const int pId = static_cast<uchar>(stream.at(offset));
++        ++offset; // 槽位/玩家 id
++        const QString name = readCString(stream, &offset);
++        if (!name.isEmpty() && !outEntry->players.contains(name)) {
++            playerList.append({pId, name});
++            outEntry->players.push_back(name);
++        }
++        if (offset < stream.size()) {
++            const uchar extra = static_cast<uchar>(stream.at(offset));
++            offset += 1 + extra;
++        }
++        if (offset + 4 <= stream.size()) {
++            offset += 4;
++        }
++    }
++
++    outEntry->playerCount = outEntry->players.size();
++
++    // 注意：不可命名为 slots/slot，会与 Qt 宏 slots 冲突
++    struct SlotInfo {
++        int playerId = 0;
++        int team = 0;
++        int color = 0;
++        int race = 0;
++        bool isComputer = false;
++    };
++    QHash<int, SlotInfo> slotByPlayerId;
++
++    if (offset < stream.size() && static_cast<uchar>(stream.at(offset)) == 0x19) {
++        const int recordStart = offset;
++        ++offset;
++        if (offset + 3 <= stream.size()) {
++            const quint16 dataBytes = readU16(stream, offset);
++            offset += 2;
++            const int slotCount = static_cast<uchar>(stream.at(offset));
++            ++offset;
++            const int slotBytes = 9;
++            for (int s = 0; s < slotCount && offset + slotBytes <= stream.size(); ++s) {
++                SlotInfo info;
++                info.playerId = static_cast<uchar>(stream.at(offset));
++                const uchar slotStatus = static_cast<uchar>(stream.at(offset + 2)); // 0:空, 1:关闭, 2:占用
++                info.isComputer = (static_cast<uchar>(stream.at(offset + 3)) != 0);
++                info.team = static_cast<uchar>(stream.at(offset + 4));
++                info.color = static_cast<uchar>(stream.at(offset + 5));
++                info.race = static_cast<uchar>(stream.at(offset + 6));
++                if (slotStatus == 2) {
++                    slotByPlayerId.insert(info.playerId, info);
++                }
++                offset += slotBytes;
++            }
++            offset = recordStart + 3 + dataBytes;
++        }
++    }
++
++    int currentReplayTimeMs = 0;
++    QHash<int, int> playerActions;
++    QHash<int, QString> heroConfirmed; // DRI / 0x10 / 0x1B lock
++    QHash<int, QString> heroPreview;   // pedestal / subgroup weak
++    struct DotaPlayerStats {
++        int kills = -1;
++        int deaths = -1;
++        int assists = -1;
++        int lastHits = -1;
++        int denies = -1;
++        int towers = -1;
++        int damage = -1;
++        int gold = -1;
++    };
++    QHash<uchar, DotaPlayerStats> dotaStatsByPid;
++
++    auto scanDotaStatsActions = [](const QByteArray &act, uchar senderPid,
++                                   QHash<uchar, DotaPlayerStats> *pStats,
++                                   QHash<int, QString> *pHeroConfirmed) {
++        if (!pStats || act.size() < 6)
++            return;
++        int pos = 0;
++        while (pos < act.size()) {
++            const uchar actId = static_cast<uchar>(act.at(pos));
++            if (actId == 0x6B) { // SyncStoredInteger
++                int fEnd = act.indexOf('\0', pos + 1);
++                if (fEnd < 0) break;
++                const QByteArray filename = act.mid(pos + 1, fEnd - (pos + 1));
++                int mEnd = act.indexOf('\0', fEnd + 1);
++                if (mEnd < 0) break;
++                const QByteArray missionKey = act.mid(fEnd + 1, mEnd - (fEnd + 1));
++                int kEnd = act.indexOf('\0', mEnd + 1);
++                if (kEnd < 0) break;
++                const QByteArray key = act.mid(mEnd + 1, kEnd - (mEnd + 1));
++                if (kEnd + 1 + 4 > act.size()) break;
++                const quint32 rawVal = readU32(act, kEnd + 1);
++                const qint32 val = static_cast<qint32>(rawVal);
++                pos = kEnd + 1 + 4;
++
++                const QString fn = QString::fromLatin1(filename).toLower();
++                if (fn.contains(QStringLiteral("dr.x")) || fn.contains(QStringLiteral("mmd"))) {
++                    DotaPlayerStats &st = (*pStats)[senderPid];
++                    const QString k = QString::fromLatin1(key);
++                    if (k == QStringLiteral("1")) st.kills = val;
++                    else if (k == QStringLiteral("2")) st.deaths = val;
++                    else if (k == QStringLiteral("3")) st.lastHits = val;
++                    else if (k == QStringLiteral("4")) st.denies = val;
++                    else if (k == QStringLiteral("5")) st.assists = val;
++                    else if (k == QStringLiteral("6")) st.gold = val;
++                    else if (k == QStringLiteral("8")) st.towers = val;
++                    else if (k == QStringLiteral("9")) st.damage = val;
++                    else if (k.compare(QStringLiteral("Hero"), Qt::CaseInsensitive) == 0) {
++                        QString hName = DotaHeroHelper::instance().nameForUnitId(rawVal);
++                        if (hName.isEmpty()) {
++                            const QString fourCc = DotaHeroHelper::fourCcFromLeDword(rawVal);
++                            hName = DotaHeroHelper::instance().nameForUnitId(fourCc);
++                        }
++                        if (!hName.isEmpty() && pHeroConfirmed) {
++                            pHeroConfirmed->insert(static_cast<int>(senderPid), hName);
++                        }
++                    }
++                }
++            } else {
++                ++pos;
++            }
++        }
++    };
++
++    QHash<int, QHash<QString, int>> heroUnitVotes; // SelectSubgroup tallies
++    QVector<ReplayChatMessage> chatMessages;
++
++    QHash<int, QString> playerNames;
++    for (const PlayerTemp &pt : playerList) {
++        playerNames.insert(pt.id, pt.name);
++    }
++
++    // 对局中 SharedData 可能刚填完 DC0；解析前再刷一次码表
++    DotaHeroHelper::instance().syncFromSharedData();
++
++    while (offset < stream.size()) {
++        const uchar type = static_cast<uchar>(stream.at(offset));
++        if (type == 0x17) {
++            // LeaveGame 事件 (14 字节)
++            offset += 14;
++        } else if (type == 0x1E || type == 0x1F) {
++            // TimeSlot 事件
++            if (offset + 5 > stream.size())
++                break;
++            const quint16 n = readU16(stream, offset + 1);
++            const quint16 timeInc = readU16(stream, offset + 3);
++            currentReplayTimeMs += timeInc;
++            const int slotEnd = offset + 3 + n;
++            int cmdOffset = offset + 5;
++            while (cmdOffset + 3 <= slotEnd && cmdOffset + 3 <= stream.size()) {
++                const uchar pId = static_cast<uchar>(stream.at(cmdOffset));
++                const quint16 actLen = readU16(stream, cmdOffset + 1);
++                if (actLen > 0) {
++                    playerActions[pId]++;
++                    if (cmdOffset + 3 + actLen <= stream.size()) {
++                        const QByteArray act = stream.mid(cmdOffset + 3, actLen);
++                        QString confirmed;
++                        QString preview;
++                        QHash<QString, int> &votes = heroUnitVotes[pId];
++                        scanDotaHeroActions(act, &confirmed, &preview, &votes);
++                        scanDotaStatsActions(act, pId, &dotaStatsByPid, &heroConfirmed);
++                        // later writes win: DRI lock usually after 0x10 buy
++                        if (!confirmed.isEmpty())
++                            heroConfirmed.insert(pId, confirmed);
++                        if (!preview.isEmpty())
++                            heroPreview.insert(pId, preview);
++                    }
++                }
++                cmdOffset += 3 + actLen;
++            }
++            offset = slotEnd;
++        } else if (type == 0x20) {
++            // 局内聊天记录
++            if (offset + 5 > stream.size())
++                break;
++            const uchar pId = static_cast<uchar>(stream.at(offset + 1));
++            const quint16 n = readU16(stream, offset + 2);
++            const uchar flag = static_cast<uchar>(stream.at(offset + 4));
++            int msgOffset = offset + 5;
++            int scope = 0;
++            if (flag == 0x20) {
++                if (msgOffset + 4 <= stream.size()) {
++                    scope = static_cast<int>(readU32(stream, msgOffset));
++                    msgOffset += 4;
++                }
++            }
++            const int textLen = n - (msgOffset - (offset + 4));
++            if (textLen > 0 && msgOffset + textLen <= stream.size()) {
++                QByteArray rawText = stream.mid(msgOffset, textLen);
++                if (rawText.endsWith('\0'))
++                    rawText.chop(1);
++                const QString text = decodeW3String(rawText).trimmed();
++                if (!text.isEmpty()) {
++                    ReplayChatMessage msg;
++                    msg.timeMs = currentReplayTimeMs;
++                    // parseW3gHeader 为静态函数，不可调用实例方法 formatDuration
++                    {
++                        const int totalSec = qMax(0, currentReplayTimeMs) / 1000;
++                        const int h = totalSec / 3600;
++                        const int m = (totalSec % 3600) / 60;
++                        const int s = totalSec % 60;
++                        if (h > 0) {
++                            msg.timeText = QStringLiteral("%1:%2:%3")
++                                               .arg(h, 2, 10, QLatin1Char('0'))
++                                               .arg(m, 2, 10, QLatin1Char('0'))
++                                               .arg(s, 2, 10, QLatin1Char('0'));
++                        } else {
++                            msg.timeText = QStringLiteral("%1:%2")
++                                               .arg(m, 2, 10, QLatin1Char('0'))
++                                               .arg(s, 2, 10, QLatin1Char('0'));
++                        }
++                    }
++                    msg.sender = playerNames.value(pId, QStringLiteral("玩家 %1").arg(pId));
++                    msg.scope = scope;
++                    if (scope == 0)
++                        msg.scopeText = QStringLiteral("所有人");
++                    else if (scope == 1)
++                        msg.scopeText = QStringLiteral("盟友");
++                    else if (scope == 2)
++                        msg.scopeText = QStringLiteral("裁判");
++                    else
++                        msg.scopeText = QStringLiteral("私聊");
++                    msg.message = text;
++                    chatMessages.append(msg);
++                }
++            }
++            offset = offset + 3 + n;
++        } else if (type == 0x22) {
++            offset += 5;
++        } else if (type == 0x23) {
++            offset += 11;
++        } else if (type == 0x2F) {
++            offset += 9;
++        } else {
++            // 未知包单字节滑动防护
++            ++offset;
++        }
++    }
++
++    const int effectiveDurationMs = outEntry->durationMs > 0 ? outEntry->durationMs : currentReplayTimeMs;
++    const double minutes = effectiveDurationMs > 0 ? (effectiveDurationMs / 60000.0) : 0.0;
++
++    for (const PlayerTemp &pt : playerList) {
++        ReplayPlayerDetail pd;
++        pd.playerId = pt.id;
++        pd.name = pt.name;
++        if (slotByPlayerId.contains(pt.id)) {
++            const SlotInfo &info = slotByPlayerId.value(pt.id);
++            pd.team = info.team;
++            pd.teamText = (info.team == 12) ? QStringLiteral("裁判/观战") : QStringLiteral("队伍 %1").arg(info.team + 1);
++            pd.color = info.color;
++            pd.colorHex = playerColorToHex(info.color);
++            pd.race = info.race;
++            pd.raceText = raceFlagToText(info.race);
++            pd.isComputer = info.isComputer;
++        } else {
++            pd.teamText = QStringLiteral("-");
++            pd.colorHex = QStringLiteral("#A0A0A0");
++            pd.raceText = QStringLiteral("未知");
++            pd.isComputer = false;
++        }
++        pd.actionCount = playerActions.value(pt.id, 0);
++        pd.apm = (minutes > 0.05) ? static_cast<int>(pd.actionCount / minutes) : 0;
++        const DotaPlayerStats st = dotaStatsByPid.value(pt.id);
++        pd.kills = st.kills;
++        pd.deaths = st.deaths;
++        pd.assists = st.assists;
++        pd.lastHits = st.lastHits;
++        pd.denies = st.denies;
++        pd.towers = st.towers;
++        pd.damage = st.damage;
++        pd.gold = st.gold;
++
++        // 当前会话对局实时回退：若中途保存尚未结算导致字段为空，从共享内存补充权威实时统计
++        if (auto *sd = IpcManager::instance().m_pSharedData) {
++            for (int slot = 0; slot < MAX_SLOT; ++slot) {
++                if (sd->pid_to_name[slot][0] != '\0' &&
++                    pd.name.compare(QString::fromLocal8Bit(sd->pid_to_name[slot]).trimmed(), Qt::CaseInsensitive) == 0) {
++                    const auto &gs = sd->gameStats[slot];
++                    if (pd.kills < 0) pd.kills = static_cast<int>(gs.kills);
++                    if (pd.deaths < 0) pd.deaths = static_cast<int>(gs.deaths);
++                    if (pd.assists < 0) pd.assists = static_cast<int>(gs.assists);
++                    if (pd.lastHits < 0) pd.lastHits = static_cast<int>(gs.lastHits);
++                    if (pd.denies < 0) pd.denies = static_cast<int>(gs.denies);
++                    if (pd.towers < 0) pd.towers = static_cast<int>(gs.towers);
++                    if (pd.gold < 0) pd.gold = static_cast<int>(gs.currentGold);
++                    break;
++                }
++            }
++        }
++
++        pd.heroText = heroConfirmed.value(pt.id);
++        if (pd.heroText.isEmpty()) {
++            // Fallback: most frequent cache-matched SelectSubgroup unit
++            const QHash<QString, int> votes = heroUnitVotes.value(pt.id);
++            QString bestUnit;
++            int bestCount = 0;
++            for (auto it = votes.constBegin(); it != votes.constEnd(); ++it) {
++                if (it.value() > bestCount) {
++                    bestCount = it.value();
++                    bestUnit = it.key();
++                }
++            }
++            if (!bestUnit.isEmpty())
++                pd.heroText = lookupHeroName(bestUnit);
++        }
++        if (pd.heroText.isEmpty())
++            pd.heroText = heroPreview.value(pt.id);
++        if (pd.heroText.isEmpty()) {
++            if (auto *sd = IpcManager::instance().m_pSharedData) {
++                for (int slot = 0; slot < MAX_SLOT; ++slot) {
++                    if (sd->pid_to_name[slot][0] != '\0' &&
++                        pd.name.compare(QString::fromLocal8Bit(sd->pid_to_name[slot]).trimmed(), Qt::CaseInsensitive) == 0) {
++                        if (slot == static_cast<int>(sd->my_pid) && !ReplayManager::instance().sessionLocalHeroName().isEmpty()) {
++                            pd.heroText = ReplayManager::instance().sessionLocalHeroName();
++                            break;
++                        }
++                        for (int hIdx = 1; hIdx < MAX_HERO; ++hIdx) {
++                            const uint32_t owner = sd->arHeroOwnerSlot[hIdx];
++                            if (owner > 0 && owner < MAX_SLOT && owner == static_cast<uint32_t>(slot)) {
++                                QString hName = GameManager::instance().getHeroName(hIdx);
++                                if (!hName.isEmpty() && hName != QObject::tr("未知单位")) {
++                                    pd.heroText = hName;
++                                    break;
++                                }
++                            }
++                        }
++                        if (pd.heroText.isEmpty() && slot == static_cast<int>(sd->my_pid)) {
++                            if (sd->xlLocalHeroIndex > 0 && sd->xlLocalHeroIndex < MAX_HERO) {
++                                QString hName = GameManager::instance().getHeroName(sd->xlLocalHeroIndex);
++                                if (!hName.isEmpty() && hName != QObject::tr("未知单位"))
++                                    pd.heroText = hName;
++                            }
++                            if (pd.heroText.isEmpty()) {
++                                int lastPicked = GameManager::instance().getLastPickedHeroIndex();
++                                if (lastPicked > 0 && lastPicked < MAX_HERO) {
++                                    QString hName = GameManager::instance().getHeroName(lastPicked);
++                                    if (!hName.isEmpty() && hName != QObject::tr("未知单位"))
++                                        pd.heroText = hName;
++                                }
++                            }
++                        }
++                        break;
++                    }
++                }
++            }
++        }
++        if (pd.heroText.isEmpty()) pd.heroText = QStringLiteral("NoHero");
++    outEntry->playerDetails.append(pd);
++    }
++    outEntry->chatMessages = chatMessages;
++
++    {
++        QStringList heroSummary;
++        for (const ReplayPlayerDetail &pd : outEntry->playerDetails) {
++            if (!pd.heroText.isEmpty())
++                heroSummary.append(QStringLiteral("%1=%2").arg(pd.name, pd.heroText));
++        }
++        if (!heroSummary.isEmpty()) {
++            DebugHelper::recordTreeLog(
++                QStringLiteral("replay"),
++                QStringLiteral("🦸 [Replay] 英雄解析: %1").arg(heroSummary.join(QStringLiteral(", "))),
++                1, true);
++        }
++    }
++
++    outEntry->parsed = true;
++    return true;
++}
