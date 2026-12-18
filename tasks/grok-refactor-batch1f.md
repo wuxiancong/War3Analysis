@@ -111,4 +111,24 @@ War3Launcher 的 `managers/NetworkManager.cpp`（5,412 行，约 150 个方法�
 
 ## 完成说明
 
-（待 Grok 填写）
+已完成。基线 War3Launcher `main@04c2b28`。主仓库未改、未提交、未推送。用户原有的 `hooker/`、`tester/` 未提交改动没有带进补丁。
+
+交付目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1f\`：
+
+- `F1-launcher-networkmanager-split.diff` 306581
+- `tools/split_batch1f.py` 8053
+- `tools/verify_batch1f.py` 12226
+- `MOVE-CHECK.md` 2974
+- `DESIGN.md` 3759
+- `README.md` 92052
+
+分析文档：`analyses/refactor-batch1f-launcher-networkmanager-split.md` 1293，`analyses/refactor-batch1f-launcher-networkmanager-split-mindmap.md` 956。
+
+校验摘要：原文件 135 个定义拆分后仍是 135 个，函数体差异 0，字符串字面量 949 条不变。`NetworkManager.h` 未改。MSVC 32-bit Release 编出 `War3Launcher.exe`，新增警告 0。五个动过的 `.cpp` 用 MinGW 单独编成 `.obj`，退出码 0。干净基线上 `git apply --check` 和 `git apply` 都成功，重跑 `split_batch1f.py` 得到同一份 diff。实机清单在 `DESIGN.md`，留给审核人。
+
+## Claude 复核与合入（2026-12-18）
+
+- 复核：F1 在 `04c2b28` 上与 Gemini 的 G1 依次干净应用。自写脚本核对：原文件行 0 丢失，多出的只有每个新文件的 `#include` 块与一行说明注释；135 个顶层块各在一个文件里逐字节出现，`#if` 守卫栈一致；字符串 950/950；`NetworkManager.h` 未改。5 个文件用真实 MSVC 参数编译 0 警告。`split_batch1f.py` 重放生成的 diff 与交付逐字节相同。
+- 合入 War3Launcher：MSVC 全量编译 0 警告；MinGW 5 个文件单独编译通过。
+- 实机：Launcher 两次启动后 TCP / UDP 心跳都正常；RoomFlow 0 失败、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7、ChatTranslate 8/8、ChatTranslateSend 10/10；无新崩溃转储。
+- 未验到：`-bots` 状态查询（在房间里 `say -bots` 日志无记录，应只在局内处理）。

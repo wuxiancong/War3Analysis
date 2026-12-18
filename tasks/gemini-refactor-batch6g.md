@@ -99,4 +99,30 @@
 
 ## 完成说明
 
-（待 Gemini 填写）
+已完成（Gemini 4 Neon）。基线 `War3Launcher main@04c2b28`。零可见行为变化，未改主仓库，未提交、未推送，未启动 bnetd / War3Bot / War3Launcher / war3，主工作区原有未提交改动未带入补丁，临时目录 `C:\War3Build\b6g*` 已全部清理。
+
+交付清单（字节大小）：
+
+- `patches/refactor-batch6g/G1-hook-process-split.diff` — 338142
+- `patches/refactor-batch6g/tools/split_batch6g.py` — 8097
+- `patches/refactor-batch6g/tools/verify_batch6g.py` — 15041
+- `patches/refactor-batch6g/MOVE-CHECK.md` — 4572
+- `patches/refactor-batch6g/DESIGN.md` — 6150
+- `patches/refactor-batch6g/README.md` — 4699
+- `analyses/refactor-batch6g-hook-process-split.md` — 2679
+- `analyses/refactor-batch6g-hook-process-split-mindmap.md` — 1458
+
+校验结果摘要：
+- `war3hook_process.cpp`（5,112 行）拆为 6 个主题文件（`war3hook_process.cpp` 799 行、`commands` 1,206 行、`hero` 1,239 行、`room` 974 行、`util` 491 行、`version` 428 行）；全部 25 个 `static` 均落在 `war3hook_process_commands.cpp`，无需新建 `war3hook_internal_process.h`，无 `static` 改外部链接。
+- `verify_batch6g.py` 全门禁 PASS：行多重集 PASS（仅更新保留文件第 1 行标题注释 + 新文件头 2 行注释与 `#include`）、156/156 函数块逐字节匹配、156/156 预处理守卫栈一致、真实 COFF `dumpbin /symbols` 外部符号 `175 -> 175`（`missing=0, extra=0`）、字符串字面量 `1,012/1,012`、全部 6 个文件 UTF-8 无 BOM + CRLF。
+- 干净基线 `04c2b28` 上 `git apply --check` / `git apply` 均 exit 0，应用后 7 个文件与生成树逐字节一致；`split_batch6g.py` 重放产出的 diff 与交付文件（338,142 B）逐字节 100% 相同。
+- MSVC 32-bit Release（Ninja `-j2`，`ENABLED_AI_CONTROL=ON` + `ENABLE_TEST_HOOKS=ON`）全量编过整个 `War3Launcher`（含 `War3Hook` / `War3Load` / `War3Tester`），0 error、0 新增 `warning C`。
+- MinGW 32-bit Release（Ninja `-j2`）单独编译全部 6 个改动 `.cpp.obj`，0 error、0 warning 通过。
+- 实机回归清单已写入 `DESIGN.md`，留待 Claude 合入后执行。
+
+## Claude 复核与合入（2026-12-18）
+
+- 复核：G1 在 `04c2b28` 上与 Grok 的 F1 依次干净应用（`CMakeLists.txt` 改不同块）。自写脚本核对：原文件行只少了被改写的第 1 行标题注释，多出的只有文件头注释、`#include` 和空行；157 个顶层块各在一个文件里逐字节出现，`#if` 守卫栈一致；字符串 1023/1023。6 个文件用真实 MSVC 参数编译 0 警告。`split_batch6g.py` 重放生成的文件与补丁结果逐字节相同（diff 文本只差 git blob 哈希）。
+- 合入 War3Launcher：MSVC 全量编译 0 警告；MinGW 6 个文件编译通过（整体 MinGW 构建被 `war3hook_ai_jungle_common.inl` 的 `fscanf_s` 卡住，与本批无关）。
+- 实机：1.27、1.24.4、1.26 各起一次均 98 个钩子安装成功、0 失败；`Start-AiGame -Hero cm` 正常；`move` 正常，`buy` 在商店范围内购买成功（125 金，栏位 1 艾西菲的远古祭祀 ×4）；RoomFlow 0 失败、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7。
+- 未验到：卸载段（只在 war3 正常退出时写，本次都是 killgame / Launcher 退出带走 war3）。卸载代码在 `war3hook.cpp`，本批未动。
