@@ -94,3 +94,32 @@
 - 战绩 getter 里重复的越界检查 / 共享内存读取抽成辅助函数：本批只搬不改，可在 `DESIGN.md` 写建议。
 - `NetworkManager_Ipc.cpp`（2,540 行，其中 `dispatchIpcBufferMessage` 一个函数就有约 1,570 行，要先拆函数内部，不是搬文件）：以后再排。
 - `AiControlManager.cpp`、`AiRemoteCommands.cpp`：用户正在改 AI，不排。
+
+## 完成说明
+
+已完成。基线 War3Launcher `main@d904e68`。主仓库没有改，没有提交，没有推送。
+
+交付：
+
+- `L1-launcher-gamemanager-split.diff` 121390
+- `tools/split_batch1l.py` 11821
+- `tools/verify_batch1l.py` 14979
+- `MOVE-CHECK.md` 3142
+- `DESIGN.md` 3199
+- `README.md` 3797
+
+分析文档：`analyses/refactor-batch1l-launcher-gamemanager-split.md` 1238，`analyses/refactor-batch1l-launcher-gamemanager-split-mindmap.md` 995。
+
+校验摘要：基线 121 个 `GameManager::` 定义和 1 个 `ZH_HERO_NAMES`，拆分后数量不变，函数体差异 0，字符串字面量 352 条不变。`GameManager.h` 未改。MSVC 32-bit Release 编出 `War3Launcher.exe`，本批文件新增警告 0。五个动过的 `.cpp` 用 MinGW 编成 `.obj`，退出码 0。干净基线上 `git apply --check`、`git apply --cached --check` 和 `git apply` 都成功，重跑 `split_batch1l.py` 得到同一份 diff。实机清单在 `DESIGN.md`，留给审核人。
+
+
+## Claude 复核（2026-12-18）
+
+- 基线 `d904e68`，与 Gemini 6m 补丁叠加后 `git apply --cached --check` 与 `git apply` 都通过。
+- 搬移核对：122 个顶层块（121 个函数加 `ZH_HERO_NAMES`）各只出现一次，没有丢行；多出来的只有 4 个新文件的说明注释、空行和 `#include`。字符串 352 → 352，5 个文件都是无 BOM + CRLF。
+- 放置与任务一致：保留单例 / 生命周期 / 计时器；`_Notify` 23 个（`notifyHeroIconConverted` … `notifyAiHeroPickRequested`）；`_Pick` 45 个（`getLastPickedHeroIndex` … `getFirstPickTeam`）；`_Stats` 27 个（`getKills` … `getApm`）；`_Heroes` 12 个（`getHeroTeam` … `getMatchup`）。没有新头文件，`GameManager.h` 未改。
+- MSVC 用 compile_commands 里的真实参数单编原文件和 5 个新文件，0 警告；原文件 obj 定义的外部符号 172 个 = 5 个新 obj 的并集。
+- `split_batch1l.py` 在干净基线上重跑，diff 与交付的逐字节相同。
+- 交付物与分析文档里没有密码、密钥。
+- 待做：合入、MinGW 编译、统计页显示、选英雄与局内战绩（`Start-AiGame` 目前因用户未提交的日志文字改动跑不通，见 1k 复核）、RoomFlow、退出无 dump。
+- 合入与实机（13:45–14:01）：两份补丁一起应用，MSVC 全量 0 警告，MinGW 5 个 `.obj` 0 警告。统计页能打开（顶部「战绩请求失败 (Connection refused)」是本地没有战绩服务，今天每次启动都有，包括旧版那次）。`Start-AiGame -Hero cm`（用户已把脚本改成两种日志文字都认）进局：选英雄流程走完（`hero_pick_completed.log` 记到英雄确选）、局内金钱与英雄图标更新（`game_stats.log`）。RoomFlow 6/6、RoomCommands 25/25。退出无 dump。

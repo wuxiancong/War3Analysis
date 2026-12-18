@@ -98,3 +98,43 @@
 - 1–1677 的状态变量按子系统再拆：以后再看。
 - `war3hook.cpp`、`war3hook_overlay.cpp`、`war3hook_game.cpp`、`war3hook_threads.cpp`：以后再排。
 - `war3hook_ai*`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`：用户正在改，不排。
+
+## 完成说明
+
+- **状态**：已完成（2026-12-18，Gemini 4 Neon），主仓库 `D:\Qt\workspace\War3Launcher` 零改动、零提交、零推送，临时构建目录 `C:\War3Build\b6m*` 已全部清理。
+- **基线**：`War3Launcher main@d904e68`（在 `core.autocrlf=true` 下生成 LF 补丁，`git apply` 与 `git apply --cached` 均直接通过）。
+- **交付文件与精确字节数**：
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6m\M1-hook-offsets-split.diff`（445,088 字节，SHA-256 `255C75AE6B4030ED133D76025380384FDD96A8116B97DB5AA31C7D56825179C2`）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6m\tools\split_batch6m.py`（8,583 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6m\tools\verify_batch6m.py`（16,508 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6m\MOVE-CHECK.md`（3,666 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6m\DESIGN.md`（5,122 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6m\README.md`（8,079 字节）
+  - `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6m-hook-offsets-split.md`（3,826 字节）
+  - `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6m-hook-offsets-split-mindmap.md`（1,533 字节）
+- **校验结果摘要**：
+  - `verify_batch6m.py` 全部 7 项门禁 **PASS**：
+    1. 行多重集 + 编码换行：`6,037 → 6,053`（-1 旧标题行，+17 新头注释/`#include`/开头空行）；5 个 `.cpp` 全部 UTF-8 无 BOM + CRLF；
+    2. 段完整度：5/5 连续段逐字节一致；
+    3. 命名空间作用域 `g_*` 定义：1,438 定义（1,433 唯一名：`core=1,173`、`ui=117`、`game=93`、`net=55`、`dump=0`）一一对应；
+    4. `dumpbin /symbols`（开 `ENABLE_TEST_HOOKS`，`/GL-`）：非 COMDAT 外部定义符号基线 `1,243` == 5 个 obj 并集 `1,243`，`dup=0`、`missing=0`、`extra=0`；
+    5. 预处理守卫栈：6,037/6,037 行完全一致；
+    6. 字符串字面量多重集：1,600（1,053 unique）零差异；
+    7. 初始化顺序 (a)(b)：被搬 263 唯一全局 `cross_g_refs=0`，其他 `hooker/*.cpp` 命名空间作用域 `other_hooker_ns_refs=0`。
+  - 编译校验全部 **PASS**：
+    - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`，`-j2`）全量编过 `War3Launcher` / `War3Hook` / `War3Load` / `War3Tester`，0 error、0 新增警告；
+    - 不定义 `ENABLE_TEST_HOOKS` 单编 5 个 `.cpp` 通过，0 error、0 warning；
+    - MinGW 32-bit Release（`-j2`）全量编过 `War3Hook`（`hook.dll`），0 error、0 新增警告。
+  - 补丁与重放校验 **PASS**：干净 `d904e68` 基线（`core.autocrlf=true`）上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0；`split_batch6m.py` 重放 diff 与全部 6 个文件逐字节完全一致。
+
+
+## Claude 复核（2026-12-18）
+
+- 基线 `d904e68`，与 Grok 1l 补丁叠加：两份补丁的 `CMakeLists.txt` 改动不重叠，`git apply --cached --check` 与 `git apply` 都通过。`git apply` 报 3 处「new blank line at EOF」：`_ui`、`_game`、`_net` 末尾多一个空行，是任务里「切口处空行归前一段」造成的，不影响编译和行为。
+- 搬移核对：695 个顶层块各只出现一次，丢行只有改写过的第一行标题，字符串 1602 → 1602，5 个文件都是无 BOM + CRLF。
+- 切口与任务一致：保留 1–1677，`_ui` 1678–3021，`_game` 3022–4428，`_net` 4429–5250，`_dump` 5251–末尾。
+- MSVC 用 compile_commands 里的真实参数（`/GL-`）单编原文件和 5 个新文件，0 警告。`dumpbin /symbols`：原文件 obj 定义的外部符号 2161 个 = 5 个新 obj 的并集，不缺不多。5 个 obj 都有的只有头文件里的内联静态成员 `TrampolineAllocator::g_pools`（每个包含该头的文件都有一份可合并副本，原文件也有），不是重复定义。
+- `split_batch6m.py` 在干净基线上重跑，diff 与交付的逐字节相同。
+- 交付物与分析文档里没有密码、密钥。
+- 待做：合入、MinGW 编 hook、三个版本装钩子、三个版本 `dumpAllOffsetsForTest()` 导出与拆分前比对、RoomFlow / RoomCommands、退出无 dump。
+- 合入与实机（13:45–14:01）：先用旧版（`d904e68`）在 1.27 / 1.26 / 1.24.4 各起一局，保存 `offsets_dump.log`；再应用两份补丁，MSVC 全量 0 警告，MinGW 编 `hook.dll` 时 5 个 offsets 文件 0 警告，同步后同样三个版本各起一局。三个版本的 `offsets_dump.log` 拆分前后**逐字节相同**。钩子个数前后一致：1.27 旧 98（1 次 `IX86ver1.dll` 超时）/ 新 99（无超时），1.26 前后都是 97（各 1 次超时），1.24.4 前后都是 98，0 失败。RoomFlow 6/6、RoomCommands 25/25，`Start-AiGame -Hero cm` 进局、英雄出生。退出顺序 MON → DATA → NET → IPC，没有 dump。

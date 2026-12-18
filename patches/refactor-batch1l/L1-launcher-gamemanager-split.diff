@@ -1,0 +1,3106 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 457014c..445b7da 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -578,6 +578,10 @@ set(PROJECT_SOURCES
+     managers/RoomManager_Properties.cpp
+     managers/GameManager.h
+     managers/GameManager.cpp
++    managers/GameManager_Heroes.cpp
++    managers/GameManager_Notify.cpp
++    managers/GameManager_Pick.cpp
++    managers/GameManager_Stats.cpp
+     managers/HookManager.h
+     managers/HookManager.cpp
+     managers/ImageManager.h
+diff --git a/managers/GameManager.cpp b/managers/GameManager.cpp
+index 4e218dd..523a80e 100644
+--- a/managers/GameManager.cpp
++++ b/managers/GameManager.cpp
+@@ -226,438 +226,6 @@ int GameManager::heroPickChangedTrigger() const
+     return m_heroPickChangedTrigger.loadAcquire();
+ }
+ 
+-void GameManager::notifyHeroIconConverted(int heroIndex, const QString &heroPath)
+-{
+-    PERF_FUNCTION();
+-    PERF_PARAMETER("heroIndex", QString::number(heroIndex));
+-    PERF_PARAMETER("imageExtension", QFileInfo(heroPath).suffix().toLower());
+-    QString logTag = "hero_icon_converted";
+-    m_heroIconUpdatedTrigger.ref();
+-    m_lastHeroIconUpdatedIndex = heroIndex;
+-
+-    DebugHelper::recordTreeLog(logTag, QString("🎨 [资源更新] 图标就绪 - 索引: #%1").arg(heroIndex), 1, false);
+-    DebugHelper::recordTreeLog(logTag, QString("└─ 📂 转换路径: %1").arg(heroPath), 0, true);
+-
+-    emit heroIconUpdatedTriggerChanged();
+-}
+-
+-void GameManager::notifyHeroPoolRandomUpdated(int slotIndex, int heroIndex)
+-{
+-    PERF_FUNCTION();
+-    PERF_PARAMETER("slotIndex", QString::number(slotIndex));
+-    PERF_PARAMETER("heroIndex", QString::number(heroIndex));
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (sharedData) {
+-        for (int i = 1; i <= 24; ++i) {
+-            int hId = static_cast<int>(sharedData->rdHeroSlots[i]);
+-            if (hId > 0) {
+-                m_randomHeroSet.insert(hId);
+-            }
+-        }
+-    } else if (heroIndex > 0) {
+-        m_randomHeroSet.insert(heroIndex);
+-    }
+-
+-    m_heroPoolRandomTrigger.ref();
+-
+-    DebugHelper::recordTreeLog("hero_pool_random",
+-                               QString("✅ 槽位 %1 已分配英雄序号 %2").arg(slotIndex).arg(heroIndex), 2, true);
+-
+-    emit heroPoolRandomChanged();
+-}
+-
+-int GameManager::nmTeamHeroPoolTrigger() const
+-{
+-    return m_nmTeamHeroPoolTrigger.loadAcquire();
+-}
+-
+-void GameManager::notifyNmTeamHeroPoolUpdated(int team, int heroIndex)
+-{
+-    PERF_FUNCTION();
+-    PERF_PARAMETER("team", QString::number(team));
+-    PERF_PARAMETER("heroIndex", QString::number(heroIndex));
+-
+-    if ((team != 1 && team != 2) || heroIndex <= 0 || heroIndex > MAX_DOTA83_HERO)
+-        return;
+-
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (sharedData && heroIndex < MAX_HERO)
+-        sharedData->allHeroIconSource[heroIndex].team = static_cast<uint8_t>(team);
+-
+-    if (team == 1)
+-        m_nmSentinelHeroSet.insert(heroIndex);
+-    else
+-        m_nmScourgeHeroSet.insert(heroIndex);
+-
+-    m_nmTeamHeroPoolTrigger.ref();
+-    DebugHelper::recordTreeLog(
+-                "nm_team_hero_pool",
+-                QString("✅ [NM英雄池] 阵营%1 加入英雄序号 %2 | 近卫=%3 天灾=%4")
+-                    .arg(team == 1 ? QStringLiteral("近卫") : QStringLiteral("天灾"))
+-                    .arg(heroIndex)
+-                    .arg(m_nmSentinelHeroSet.size())
+-                    .arg(m_nmScourgeHeroSet.size()),
+-                2, true);
+-    emit nmTeamHeroPoolChanged();
+-}
+-
+-void GameManager::notifyRandomHeroStateChanged()
+-{
+-    m_randomHeroStateTrigger.ref();
+-    emit randomHeroStateChanged();
+-}
+-
+-void GameManager::notifyXlDraftChanged()
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (sharedData) {
+-        DebugHelper::recordTreeLog("hero_wait_sync",
+-                                   QString("⏱ [XL] 阶段:%1 | 禁用剩余:%2 | 选人剩余:%3")
+-                                   .arg(sharedData->xlPhase)
+-                                   .arg(sharedData->xlBanRemaining)
+-                                   .arg(sharedData->xlPickRemaining),
+-                                   0, true);
+-    }
+-    if (sharedData && (sharedData->xlPhase == 1 || sharedData->xlPhase == 2)
+-            && m_waitingHeroTimer && !m_waitingHeroTimer->isActive()) {
+-        m_waitingHeroTimer->start(LauncherTimeouts::WAITING_HERO_TICK_INTERVAL_MS);
+-    }
+-    m_cmDraftUiTrigger.ref();
+-    emit cmDraftUiTriggerChanged();
+-    m_heroPickChangedTrigger.ref();
+-    emit heroPickChangedTriggerChanged();
+-}
+-
+-void GameManager::notifyFirstPickTeamChanged(int firstPickTeam)
+-{
+-    QString teamName = (firstPickTeam == 1 ? "近卫 (Sentinel)" : (firstPickTeam == 2 ? "天灾 (Scourge)" : "未确定"));
+-
+-    DebugHelper::recordTreeLog("hero_pick_first_team",
+-                               QString("🛡 先手阵营同步 | ID:%1 | 阵营:%2")
+-                                   .arg(firstPickTeam).arg(teamName),
+-                               1, true);
+-
+-    emit firstPickTeamChanged();
+-}
+-
+-void GameManager::notifTurnRoundChanged(int round)
+-{
+-    DebugHelper::recordTreeLog("hero_pick_round",
+-                               QString("🔄 选人轮次同步 | 当前: 第 %1 轮").arg(round),
+-                               1, true);
+-
+-    emit turnRoundChanged();
+-}
+-
+-void GameManager::notifyNotYourTurnToPick()
+-{
+-    QString logTag = "not_your_turn";
+-    // m_pendingPickedHeroIndices.clear();
+-    // m_heroPickChangedTrigger.ref();
+-    // emit heroPickChangedTriggerChanged();
+-    m_isHeroPickCompleted = false;
+-    m_heroPickCompletedTrigger.ref();
+-
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (sharedData) {
+-        sharedData->isHeroPickCompleted = false;
+-    }
+-
+-    DebugHelper::recordTreeLog(logTag, "🚫 [GameManager] 确认选人被底层拒绝：重置锁定状态并派发警告信号", 0, true);
+-
+-    emit notYourTurnPickReceived();
+-    emit isHeroPickCompletedChanged();
+-    emit heroPickCompletedTriggerChanged();
+-}
+-
+-void GameManager::notifyPickHeroRemaining1Changed(int seconds)
+-{
+-    emit pickHeroRemaining1Changed();
+-}
+-
+-void GameManager::notifyPickHeroRemaining2Changed(int seconds)
+-{
+-    emit pickHeroRemaining2Changed();
+-}
+-
+-void GameManager::notifyCmDraftTimerChanged(int timerKind, int teamIndex, int remainingSeconds)
+-{
+-    DebugHelper::recordTreeLog("cm_draft_timer",
+-                               QString("⏱ CM计时同步 | 类型: %1 | 队伍: %2 | 剩余: %3秒")
+-                                   .arg(timerKind).arg(teamIndex).arg(remainingSeconds),
+-                               1, true);
+-    if (remainingSeconds < 0) {
+-        DebugHelper::recordTreeLog("cm_draft_timer",
+-                                   QString("❌ CM计时值无效: %1").arg(remainingSeconds),
+-                                   0, true);
+-        return;
+-    }
+-    if (timerKind == CM_DRAFT_TIMER_PY0 && teamIndex == 0) {
+-        m_cmDraftSingleTurnRemaining = static_cast<uint32_t>(remainingSeconds);
+-    } else if (timerKind == CM_DRAFT_TIMER_PX0 && teamIndex > 0 && teamIndex < MAX_TEAM) {
+-        m_cmDraftExtraTimeRemaining[teamIndex] = static_cast<uint32_t>(remainingSeconds);
+-    } else {
+-        DebugHelper::recordTreeLog("cm_draft_timer",
+-                                   QString("❌ CM计时类型或队伍索引无效: kind=%1, team=%2")
+-                                       .arg(timerKind).arg(teamIndex),
+-                                   0, true);
+-        return;
+-    }
+-    m_cmDraftUiTrigger.ref();
+-    emit cmDraftUiTriggerChanged();
+-    emit cmDraftTimerChanged(timerKind, teamIndex, remainingSeconds);
+-}
+-
+-void GameManager::notifyCmDraftPhaseChanged(int round, int phase)
+-{
+-    DebugHelper::recordTreeLog("cm_draft_phase",
+-                               QString("🔄 CM阶段同步 | 轮次: %1 | 阶段: %2")
+-                                   .arg(round).arg(phase),
+-                               1, true);
+-    emit cmDraftPhaseChanged(round, phase);
+-    emit isHeroPickingChanged();
+-    m_cmDraftUiTrigger.ref();
+-    emit cmDraftUiTriggerChanged();
+-}
+-
+-void GameManager::notifyCmDraftTurnStateChanged()
+-{
+-    m_cmDraftUiTrigger.ref();
+-    emit cmDraftUiTriggerChanged();
+-}
+-
+-void GameManager::notifyCmDraftHeroListsChanged()
+-{
+-    emit cmDraftHeroListsChanged();
+-    emit isHeroPickingChanged();
+-    m_cmDraftUiTrigger.ref();
+-    emit cmDraftUiTriggerChanged();
+-}
+-
+-void GameManager::notifyHeroPicked(int index)
+-{
+-    PERF_FUNCTION();
+-    PERF_PARAMETER("heroIndex", QString::number(index));
+-    if (index >= 0 && index < MAX_HERO) {
+-        m_confirmedPickedHeroIndices.insert(index);
+-    }
+-    QString logTag = "hero_picked";
+-    m_lastPickedHeroIndex = index;
+-    m_heroPickChangedTrigger.ref();
+-
+-    QString heroName = getHeroName(index);
+-    DebugHelper::recordTreeLog(logTag, QString("📢 [GameManager] 处理选人信号"), 1, false);
+-    DebugHelper::recordTreeLog(logTag, QString("├─ 🏷 英雄名称: %1").arg(heroName), 2, true);
+-    DebugHelper::recordTreeLog(logTag, QString("├─ 🔢 内部序号: %1").arg(index), 2, true);
+-    DebugHelper::recordTreeLog(logTag, QString("└─ ⚡ 信号发射: heroPickChangedTrigger (Value: %1)").arg(m_heroPickChangedTrigger.loadRelaxed()), 0, true);
+-
+-    emit heroPickChangedTriggerChanged();
+-}
+-
+-void GameManager::notifyHeroWaitTimerStart()
+-{
+-    const QString logFile = "hero_wait_sync";
+-
+-    setPreviewHeroIndex(-1);
+-
+-    if (m_waitingHeroTimer) {
+-        m_waitingHeroTimer->stop();
+-        m_waitingHeroTimer->start(LauncherTimeouts::WAITING_HERO_TICK_INTERVAL_MS);
+-    }
+-
+-    DebugHelper::recordTreeLog(logFile, "▶️ [GameManager] 选人准备倒计时启动: 激活 1s 周期递减定时器并派发 UI 信号", 0, true);
+-
+-    emit heroWaitTimerStart();
+-    emit isHeroWaitingChanged();
+-    emit isHeroWaitingTimerChanged();
+-}
+-
+-void GameManager::notifySdHeroPickStarted()
+-{
+-    const QString logFile = "hero_wait_sync";
+-
+-    if (m_waitingHeroTimer && m_waitingHeroTimer->isActive()) {
+-        m_waitingHeroTimer->stop();
+-    }
+-
+-    DebugHelper::recordTreeLog(logFile, "⚡ [GameManager] SD 模式跳过 15 秒准备等待，立即进入选人", 0, true);
+-
+-    emit heroWaitTimerEnd();
+-    emit isHeroWaitingChanged();
+-    emit isHeroWaitingTimerChanged();
+-    emit isHeroPickingChanged();
+-    emit refreshDataTriggerChanged();
+-}
+-
+-void GameManager::notifyArHeroDisplayStarted()
+-{
+-    const QString logFile = "hero_wait_sync";
+-
+-    if (m_waitingHeroTimer && m_waitingHeroTimer->isActive()) {
+-        m_waitingHeroTimer->stop();
+-    }
+-
+-    DebugHelper::recordTreeLog(logFile, "⚡ [GameManager] AR 模式跳过 15 秒准备等待，改为展示随机结果", 0, true);
+-
+-    emit heroWaitTimerEnd();
+-    emit isHeroWaitingChanged();
+-    emit isHeroWaitingTimerChanged();
+-    emit isHeroPickingChanged();
+-    emit refreshDataTriggerChanged();
+-}
+-
+-void GameManager::notifyHeroWaitTimerEnd()
+-{
+-    const QString logFile = "hero_wait_sync";
+-
+-    if (m_waitingHeroTimer && m_waitingHeroTimer->isActive()) {
+-        m_waitingHeroTimer->stop();
+-    }
+-
+-    DebugHelper::recordTreeLog(logFile, "🏁 [GameManager] 收到倒计时结束信号: 准备定时器已停用并清零状态", 0, true);
+-
+-    emit heroWaitTimerEnd();
+-    emit isHeroWaitingChanged();
+-    emit isHeroWaitingTimerChanged();
+-}
+-
+-void GameManager::notifyHeroPickCompleted()
+-{
+-    PERF_FUNCTION();
+-    QString logTag = "hero_pick_completed";
+-    m_isHeroPickCompleted = true;
+-    m_heroPickCompletedTrigger.ref();
+-
+-    DebugHelper::recordTreeLog(logTag, QString("🔒 [GameManager] 选人流程强制锁定"), 0, false);
+-    DebugHelper::recordTreeLog(logTag, QString("└─ 🏁 状态: m_isHeroPickCompleted = true, 发射完成信号"), 0, true);
+-
+-    emit isHeroPickCompletedChanged();
+-    emit heroPickCompletedTriggerChanged();
+-}
+-
+-void GameManager::notifyPlayerPickCompleted(int index, int slotIndex, bool isCompleted)
+-{
+-    const QString logFile = "hero_pick_sync";
+-
+-    m_playerPickCompletedTrigger.ref();
+-
+-    DebugHelper::recordTreeLog(logFile, QString("📢 [GameManager] 收到玩家选人完成同步 | 序号: %1 | 槽位: %2 | 状态: %3")
+-                                            .arg(index)
+-                                            .arg(slotIndex)
+-                                            .arg(isCompleted ? "✅ 已完成" : "⏳ 未完成"), 0, true);
+-
+-    emit playerPickCompletedTriggerChanged();
+-}
+-
+-void GameManager::notifyAiHeroPickRequested(int heroIndex)
+-{
+-    if (heroIndex < 0)
+-        return;
+-    setPreviewHeroIndex(heroIndex);
+-    emit aiHeroPickRequested(heroIndex);
+-}
+-
+-int GameManager::getLastPickedHeroIndex() const
+-{
+-    return m_lastPickedHeroIndex.loadAcquire();
+-}
+-
+-int GameManager::heroPickCompletedTrigger() const
+-{
+-    return m_heroPickCompletedTrigger.loadAcquire();
+-}
+-
+-int GameManager::playerPickCompletedTrigger() const
+-{
+-    return m_playerPickCompletedTrigger.loadRelaxed();
+-}
+-
+-int GameManager::previewHeroIndex() const
+-{
+-    return m_previewHeroIndex;
+-}
+-
+-int GameManager::cmDraftUiTrigger() const
+-{
+-    return m_cmDraftUiTrigger.loadRelaxed();
+-}
+-
+-int GameManager::getCmDraftPhase() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    return sharedData ? static_cast<int>(sharedData->cmDraftPhase) : CM_DRAFT_PHASE_UNKNOWN;
+-}
+-
+-int GameManager::getCmDraftRound() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    return sharedData ? static_cast<int>(sharedData->cmDraftRound) : 0;
+-}
+-
+-int GameManager::getCmDraftTurnState() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    return sharedData ? static_cast<int>(sharedData->cmDraftTurnState) : 0;
+-}
+-
+-int GameManager::getCmDraftSingleTurnRemaining() const
+-{
+-    return static_cast<int>(m_cmDraftSingleTurnRemaining);
+-}
+-
+-int GameManager::getCmDraftExtraTimeRemaining(int teamIndex) const
+-{
+-    if (teamIndex <= 0 || teamIndex >= MAX_TEAM) return 0;
+-    return static_cast<int>(m_cmDraftExtraTimeRemaining[teamIndex]);
+-}
+-
+-int GameManager::getCmBanHeroCount(int teamIndex) const
+-{
+-    if (teamIndex <= 0 || teamIndex >= MAX_TEAM) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-    const uint32_t count = sharedData->cmBanHeroCounts[teamIndex];
+-    return static_cast<int>(count > MAX_SIDE ? MAX_SIDE : count);
+-}
+-
+-int GameManager::getCmBanHeroIndex(int teamIndex, int slotIndex) const
+-{
+-    if (teamIndex <= 0 || teamIndex >= MAX_TEAM || slotIndex < 0 || slotIndex >= MAX_SIDE) return -1;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData || slotIndex >= static_cast<int>(sharedData->cmBanHeroCounts[teamIndex])) return -1;
+-    const uint32_t heroIndex = sharedData->cmBanHeroIndices[teamIndex][slotIndex];
+-    return heroIndex < static_cast<uint32_t>(MAX_HERO) ? static_cast<int>(heroIndex) : -1;
+-}
+-
+-int GameManager::getCmPickHeroCount(int teamIndex) const
+-{
+-    if (teamIndex <= 0 || teamIndex >= MAX_TEAM) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-    const uint32_t count = sharedData->cmPickHeroCounts[teamIndex];
+-    return static_cast<int>(count > MAX_SIDE ? MAX_SIDE : count);
+-}
+-
+-int GameManager::getCmPickHeroIndex(int teamIndex, int slotIndex) const
+-{
+-    if (teamIndex <= 0 || teamIndex >= MAX_TEAM || slotIndex < 0 || slotIndex >= MAX_SIDE) return -1;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData || slotIndex >= static_cast<int>(sharedData->cmPickHeroCounts[teamIndex])) return -1;
+-    const uint32_t heroIndex = sharedData->cmPickHeroIndices[teamIndex][slotIndex];
+-    return heroIndex < static_cast<uint32_t>(MAX_HERO) ? static_cast<int>(heroIndex) : -1;
+-}
+-
+-void GameManager::setPreviewHeroIndex(int heroIndex)
+-{
+-    if (heroIndex < -1 || heroIndex >= MAX_HERO
+-            || m_previewHeroIndex == heroIndex) {
+-        return;
+-    }
+-
+-    m_previewHeroIndex = heroIndex;
+-    emit previewHeroIndexChanged();
+-}
+-
+ bool GameManager::refreshDataTrigger() const
+ {
+     QMutexLocker locker(&m_refreshDataMutex);
+@@ -765,1065 +333,3 @@ void GameManager::onWaitingHeroTimerTimeout()
+         }
+     }
+ }
+-
+-bool GameManager::isHeroWaiting() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    bool waiting = sharedData ? sharedData->isHeroWaiting : false;
+-
+-    DebugHelper::recordTreeLog("hero_waiting", QString("⏳ [Manager] 查询等待英雄状态 | 结果: %1")
+-                                                   .arg(waiting ? "在等待 (TRUE)" : "未等待 (FALSE)"), 0, true);
+-
+-    return waiting;
+-}
+-
+-bool GameManager::isHeroPicking() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    bool picking = sharedData ? sharedData->isHeroPicking : false;
+-
+-    DebugHelper::recordTreeLog("hero_picking", QString("⏳ [Manager] 查询选人阶段状态 | 结果: %1")
+-                                                   .arg(picking ? "进行中 (TRUE)" : "未开始 (FALSE)"), 0, true);
+-
+-    return picking;
+-}
+-
+-bool GameManager::isHeroPicked(int heroIndex) const
+-{
+-    if (heroIndex < 0 || heroIndex >= MAX_HERO) return false;
+-
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-
+-    bool picked = (sharedData && sharedData->allHeroIconSource[heroIndex].isPicked)
+-            || m_confirmedPickedHeroIndices.contains(heroIndex);
+-
+-    if (picked) {
+-        DebugHelper::recordTreeLog("hero_picked", QString("👤 [Manager] 查询英雄锁定状态 | 索引: %1 | 状态: 已选 (TRUE)")
+-                                                      .arg(heroIndex), 0, true);
+-    }
+-
+-    return picked;
+-}
+-
+-bool GameManager::hasConfirmedHeroPicks() const
+-{
+-    return !m_confirmedPickedHeroIndices.isEmpty();
+-}
+-
+-bool GameManager::isHeroInRandomPool(int heroIndex) const
+-{
+-    return m_randomHeroSet.contains(heroIndex);
+-}
+-
+-bool GameManager::hasNmTeamHeroPool() const
+-{
+-    return hasNmTeamHeroPoolForTeam(1) || hasNmTeamHeroPoolForTeam(2);
+-}
+-
+-bool GameManager::hasNmTeamHeroPoolForTeam(int team) const
+-{
+-    if (team == 1) {
+-        if (!m_nmSentinelHeroSet.isEmpty())
+-            return true;
+-    } else if (team == 2) {
+-        if (!m_nmScourgeHeroSet.isEmpty())
+-            return true;
+-    } else {
+-        return false;
+-    }
+-    // IPC 消息可能丢包，共享内存中的池由 DLL 直接写入，作为兜底
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData)
+-        return false;
+-    return team == 1 ? sharedData->nmSentinelHeroCount > 0
+-                     : sharedData->nmScourgeHeroCount > 0;
+-}
+-
+-void GameManager::clearNmTeamHeroPool()
+-{
+-    if (m_nmSentinelHeroSet.isEmpty() && m_nmScourgeHeroSet.isEmpty())
+-        return;
+-    m_nmSentinelHeroSet.clear();
+-    m_nmScourgeHeroSet.clear();
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (sharedData) {
+-        memset(sharedData->nmSentinelHeroIndices, 0, sizeof(sharedData->nmSentinelHeroIndices));
+-        memset(sharedData->nmScourgeHeroIndices, 0, sizeof(sharedData->nmScourgeHeroIndices));
+-        sharedData->nmSentinelHeroCount = 0;
+-        sharedData->nmScourgeHeroCount = 0;
+-    }
+-    m_nmTeamHeroPoolTrigger.ref();
+-    emit nmTeamHeroPoolChanged();
+-}
+-
+-bool GameManager::isHeroInNmTeamPoolForTeam(int heroIndex, int team) const
+-{
+-    if (heroIndex <= 0 || heroIndex > MAX_DOTA83_HERO)
+-        return false;
+-    if (team != 1 && team != 2)
+-        return false;
+-    if (team == 1 ? m_nmSentinelHeroSet.contains(heroIndex)
+-                  : m_nmScourgeHeroSet.contains(heroIndex))
+-        return true;
+-
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData)
+-        return false;
+-    const uint32_t *list = team == 1 ? sharedData->nmSentinelHeroIndices
+-                                     : sharedData->nmScourgeHeroIndices;
+-    const uint32_t count = team == 1 ? qMin<uint32_t>(sharedData->nmSentinelHeroCount, MAX_SENTINEL)
+-                                     : qMin<uint32_t>(sharedData->nmScourgeHeroCount, MAX_SCOURGE);
+-    for (uint32_t i = 0; i < count; ++i) {
+-        if (list[i] == static_cast<uint32_t>(heroIndex))
+-            return true;
+-    }
+-    return false;
+-}
+-
+-bool GameManager::isHeroInNmTeamPool(int heroIndex) const
+-{
+-    return isHeroInNmTeamPoolForTeam(heroIndex, getLocalPlayerTeam());
+-}
+-
+-bool GameManager::isHeroPickCompleted() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    bool pickCompleted = (sharedData && sharedData->isHeroPickCompleted)
+-            || isPlayerPickCompletedBySlotIndex(RoomManager::instance().getLocalPlayerSlot())
+-            || m_isHeroPickCompleted;
+-
+-    DebugHelper::recordTreeLog("hero_pick_completed", QString("🏁 [Manager] 查询本地选人总完成标志 | 结果: %1")
+-                                                          .arg(pickCompleted ? "已完成 (TRUE)" : "未完成 (FALSE)"), 0, true);
+-
+-    return pickCompleted;
+-}
+-
+-bool GameManager::localPlayerHasHero() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return false;
+-
+-    // gameStats[].heroHandle 由 DLL 的 K1（玩家英雄单位句柄）同步，下标为 JASS 玩家索引
+-    const uint32_t slot = sharedData->localPlayerSlotIndex;
+-    if (slot >= 1 && slot < MAX_SLOT && slot != 6) {
+-        return sharedData->gameStats[slot].heroHandle != 0;
+-    }
+-    return false;
+-}
+-
+-bool GameManager::isPlayerPickCompletedByIndex(int index) const
+-{
+-    if (index < 0 || index > 9) {
+-        return false;
+-    }
+-
+-    int slotIndex = (index <= 4) ? (index + 1) : (index + 2);
+-
+-    return isPlayerPickCompletedBySlotIndex(slotIndex);
+-}
+-
+-bool GameManager::isPlayerPickCompletedBySlotIndex(int slotIndex) const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return false;
+-
+-    if (slotIndex >= 1 && slotIndex < MAX_SLOT && slotIndex != 6) {
+-        // return sharedData->isPlayerPickCompleted[slotIndex]
+-        //     || sharedData->gameStats[slotIndex].heroHandle != 0;
+-        return sharedData->isPlayerPickCompleted[slotIndex];
+-    }
+-
+-    return false;
+-}
+-
+-bool GameManager::isPlayerTurn(int slotIndex, int round, int firstTeam, int flag) const
+-{
+-    static const QString LOG_TAG = (flag == 0) ? "hero_turn_check" : "hero_turn_click";
+-
+-    // 1. 基础状态检查
+-    bool picking = isHeroPicking();
+-    bool inGame = RoomManager::instance().isInGame();
+-    if (!picking || !inGame) {
+-        DebugHelper::recordSimpleLog(LOG_TAG, QString("🚫 [isPlayerTurn 拦截] 基础状态不满足: isHeroPicking=%1, isInGame=%2, SlotId=%3")
+-                                                  .arg(picking ? "TRUE" : "FALSE", inGame ? "TRUE" : "FALSE")
+-                                                  .arg(slotIndex));
+-        return false;
+-    }
+-
+-    // 2. 轮次与阵营检查
+-    if (firstTeam <= 0 || round < 1 || round > 6) {
+-        DebugHelper::recordSimpleLog(LOG_TAG, QString("🚫 [isPlayerTurn 拦截] 轮次或阵营参数非法: round=%1 (预期1~6), firstTeam=%2 (预期1或2), SlotId=%3")
+-                                                  .arg(round).arg(firstTeam).arg(slotIndex));
+-        return false;
+-    }
+-
+-    // 3. 静态映射表
+-    static const int sentinelStartOrder[10] = { 1,  7, 8,  2, 3,  9, 10,  4, 5,  11 };
+-    static const int scourgeStartOrder[10]  = { 7,  1, 2,  8, 9,  3, 4,  10, 11,  5 };
+-    const int *targetOrder = (firstTeam == 1) ? sentinelStartOrder : scourgeStartOrder;
+-
+-    // 4. 计算当前轮次激活的槽位 (1-2-2-2-2-1 模式)
+-    int activeCount = 0;
+-    int activeIndices[2] = { -1, -1 };
+-
+-    switch (round) {
+-    case 1: activeIndices[0] = 0; activeCount = 1; break;
+-    case 2: activeIndices[0] = 1; activeIndices[1] = 2; activeCount = 2; break;
+-    case 3: activeIndices[0] = 3; activeIndices[1] = 4; activeCount = 2; break;
+-    case 4: activeIndices[0] = 5; activeIndices[1] = 6; activeCount = 2; break;
+-    case 5: activeIndices[0] = 7; activeIndices[1] = 8; activeCount = 2; break;
+-    case 6: activeIndices[0] = 9; activeCount = 1; break;
+-    default: return false;
+-    }
+-
+-    // 提取当前激活的槽位列表
+-    QStringList activeSlotsStr;
+-    bool isMatch = false;
+-    for (int i = 0; i < activeCount; ++i) {
+-        int actSlot = targetOrder[activeIndices[i]];
+-        activeSlotsStr << QString::number(actSlot);
+-        if (slotIndex == actSlot) {
+-            isMatch = true;
+-        }
+-    }
+-
+-    // 5. 打印比对结果
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("🎯 [isPlayerTurn 判定] 目标槽位 SlotId: %1").arg(slotIndex), 0, false);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🕹 游戏轮次: 第 %1 轮 (1-2-2-2-2-1)").arg(round), 1, true);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🚩 先选阵营: %1 (1:近卫, 2:天灾)").arg(firstTeam == 1 ? "近卫先选" : (firstTeam == 2 ? "天灾先选" : "未知")), 1, true);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ ⚡ 当前激活槽位: [%1]").arg(activeSlotsStr.join(", ")), 1, true);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("└─ 🏁 判定结果: %1").arg(isMatch ? "✅ 轮到该玩家" : "❌ 非该玩家轮次"), 0, true);
+-
+-    return isMatch;
+-}
+-
+-bool GameManager::isLocalPlayerTurn() const
+-{
+-    static const QString LOG_TAG = "hero_turn";
+-
+-    // 1. 获取本地关键参数
+-    int mySlotId = RoomManager::instance().getLocalPlayerSlot();
+-    int currentRound = getCurrentRound();
+-    int firstTeam = getFirstPickTeam();
+-    quint8 myPid = RoomManager::instance().myPid();
+-    QString myName = RoomManager::instance().userName();
+-
+-    DebugHelper::recordTreeLog(LOG_TAG, "🔍 [isLocalPlayerTurn 判定] 发起本地玩家轮次检查", 0, false);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 👤 本地玩家: %1 (PID: %2)").arg(myName).arg(myPid), 1, true);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🏷 获取到的本地槽位: SlotId=%1").arg(mySlotId), 1, true);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🔢 当前轮次: %1").arg(currentRound), 1, true);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("└─ 🚩 先选阵营: %1").arg(firstTeam), 1, true);
+-
+-    // 2. 预检本地槽位有效性
+-    if (mySlotId == -1) {
+-        DebugHelper::recordSimpleLog(LOG_TAG, "❌ [isLocalPlayerTurn 失败] 未能识别到本地玩家的逻辑槽位号 (mySlotId == -1)！");
+-        return false;
+-    }
+-
+-    // 3. 进入主逻辑比对
+-    bool result = isPlayerTurn(mySlotId, currentRound, firstTeam);
+-    DebugHelper::recordSimpleLog(LOG_TAG, QString("🏁 [isLocalPlayerTurn 最终输出] LocalPlayerTurn = %1").arg(result ? "TRUE" : "FALSE"));
+-
+-    return result;
+-}
+-
+-int GameManager::getXlBanCount() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-    return static_cast<int>(sharedData->xlBanCount > 8 ? 8 : sharedData->xlBanCount);
+-}
+-
+-int GameManager::getXlBanHeroIndex(int slotIndex) const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData || slotIndex < 0 || slotIndex >= getXlBanCount()) return -1;
+-    const uint32_t heroIndex = sharedData->xlBanHeroIndices[slotIndex];
+-    return heroIndex < static_cast<uint32_t>(MAX_HERO) ? static_cast<int>(heroIndex) : -1;
+-}
+-
+-int GameManager::getXlBanPlayerId(int slotIndex) const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData || slotIndex < 0 || slotIndex >= getXlBanCount()) return -1;
+-    return static_cast<int>(sharedData->xlBanPlayerIds[slotIndex]);
+-}
+-
+-int GameManager::getXlPhase() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    return sharedData ? static_cast<int>(sharedData->xlPhase) : 0;
+-}
+-
+-int GameManager::getXlBanRemaining() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    return sharedData ? static_cast<int>(sharedData->xlBanRemaining) : 0;
+-}
+-
+-int GameManager::getXlPickRemaining() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    return sharedData ? static_cast<int>(sharedData->xlPickRemaining) : 0;
+-}
+-
+-int GameManager::getXlLocalHeroIndex() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData || sharedData->xlLocalHeroIndex >= static_cast<uint32_t>(MAX_HERO)) return -1;
+-    return sharedData->xlLocalHeroIndex == 0 ? -1 : static_cast<int>(sharedData->xlLocalHeroIndex);
+-}
+-
+-int GameManager::getArHeroOwnerSlot(int heroIndex) const
+-{
+-    if (heroIndex < 0 || heroIndex >= MAX_HERO) return 0;
+-
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-
+-    const uint32_t ownerSlot = sharedData->arHeroOwnerSlot[heroIndex];
+-    if (ownerSlot == 0 || ownerSlot >= MAX_SLOT) return 0;
+-    return static_cast<int>(ownerSlot);
+-}
+-
+-int GameManager::getLocalPlayerSlot() const
+-{
+-    int slot = RoomManager::instance().getLocalPlayerSlot();
+-
+-    DebugHelper::recordTreeLog("hero_pick_action.log",
+-                               QString("🔍 [GameManager] QML 查询 localPlayerSlot ➔ 返回值: %1")
+-                                   .arg(slot), 0, true);
+-
+-    return slot;
+-}
+-
+-QString GameManager::getPickHeroRemaining0() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return "00:00";
+-
+-    uint32_t totalSeconds = sharedData->pickHeroRemaining0;
+-    QString timeStr = "00:00";
+-
+-    if (sharedData->isHeroWaiting) {
+-        uint32_t mins = totalSeconds / 60;
+-        uint32_t secs = totalSeconds % 60;
+-        timeStr = QString("%1:%2").arg(mins, 2, 10, QChar('0')).arg(secs, 2, 10, QChar('0'));
+-    }
+-
+-    // 仅在跳秒时记录，避免高频属性读取刷盘
+-    static uint32_t lastSec0 = 0;
+-    if (totalSeconds != lastSec0) {
+-        DebugHelper::recordTreeLog("hero_pick_remaining0",
+-                                   QString("⏱️ [GameManager] 准备倒计时(0): %1").arg(timeStr), 0, true);
+-        lastSec0 = totalSeconds;
+-    }
+-
+-    return timeStr;
+-}
+-
+-QString GameManager::getPickHeroRemaining1() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return "00:00";
+-
+-    uint32_t totalSeconds = sharedData->pickHeroRemaining1;
+-    QString timeStr = "00:00";
+-
+-    if (sharedData->isHeroPicking) {
+-        uint32_t mins = totalSeconds / 60;
+-        uint32_t secs = totalSeconds % 60;
+-        timeStr = QString("%1:%2").arg(mins, 2, 10, QChar('0')).arg(secs, 2, 10, QChar('0'));
+-    }
+-
+-    // 仅在跳秒时记录
+-    static uint32_t lastSec1 = 0;
+-    if (totalSeconds != lastSec1) {
+-        DebugHelper::recordTreeLog("hero_pick_remaining1",
+-                                   QString("⏱️ [GameManager] 选人倒计时(1): %1").arg(timeStr), 0, true);
+-        lastSec1 = totalSeconds;
+-    }
+-
+-    return timeStr;
+-}
+-
+-QString GameManager::getPickHeroRemaining2() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return "00:00";
+-
+-    uint32_t totalSeconds = sharedData->pickHeroRemaining2;
+-    QString timeStr = "00:00";
+-
+-    if (sharedData->isHeroPicking) {
+-        uint32_t mins = totalSeconds / 60;
+-        uint32_t secs = totalSeconds % 60;
+-        timeStr = QString("%1:%2").arg(mins, 2, 10, QChar('0')).arg(secs, 2, 10, QChar('0'));
+-    }
+-
+-    // 仅在跳秒时记录
+-    static uint32_t lastSec2 = 0;
+-    if (totalSeconds != lastSec2) {
+-        DebugHelper::recordTreeLog("hero_pick_remaining2",
+-                                   QString("⏱️ [GameManager] 轮选倒计时(2): %1").arg(timeStr), 0, true);
+-        lastSec2 = totalSeconds;
+-    }
+-
+-    return timeStr;
+-}
+-
+-int GameManager::getCurrentRound() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    int round = sharedData ? static_cast<int>(sharedData->currentRound) : -1;
+-
+-    DebugHelper::recordTreeLog("hero_pick_round",
+-                               QString("📊 [GameManager] 查询选人轮次 | 当前值: %1").arg(round),
+-                               0,
+-                               true);
+-
+-    return round;
+-}
+-
+-int GameManager::getFirstPickTeam() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    int firstTeam = sharedData ? static_cast<int>(sharedData->firstPickTeam) : -1;
+-
+-    QString teamName = (firstTeam == 1 ? "近卫" : (firstTeam == 2 ? "天灾" : "未确定"));
+-
+-    DebugHelper::recordTreeLog("hero_pick_first_team",
+-                               QString("🛡️ [GameManager] 查询首选阵营 | ID: %1 (%2)").arg(firstTeam).arg(teamName),
+-                               0,
+-                               true);
+-
+-    return firstTeam;
+-}
+-
+-int GameManager::getKills(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) {
+-        static bool warnOnce = true;
+-        if (warnOnce) {
+-            DebugHelper::recordTreeLog("game_stats", "❌ 错误: getKills 失败，共享内存指针为空 (NULL)", 1, true);
+-            warnOnce = false;
+-        }
+-        return 0;
+-    }
+-
+-    int value = static_cast<int>(sharedData->gameStats[playerId].kills);
+-
+-    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+-    if (value != lastVal[playerId]) {
+-        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].kills);
+-        DebugHelper::recordTreeLog("game_stats", QString("└─ 🎯 [数据变更] 玩家 %1 | 击杀数(Kills)更新: %2 | 内存物理地址: 0x%3")
+-                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
+-        lastVal[playerId] = value;
+-    }
+-
+-    return value;
+-}
+-
+-int GameManager::getDeaths(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-
+-    int value = static_cast<int>(sharedData->gameStats[playerId].deaths);
+-
+-    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+-    if (value != lastVal[playerId]) {
+-        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].deaths);
+-        DebugHelper::recordTreeLog("game_stats", QString("└─ 💀 [数据变更] 玩家 %1 | 死亡数(Deaths)更新: %2 | 内存物理地址: 0x%3")
+-                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
+-        lastVal[playerId] = value;
+-    }
+-
+-    return value;
+-}
+-
+-int GameManager::getAssists(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-
+-    int value = static_cast<int>(sharedData->gameStats[playerId].assists);
+-
+-    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+-    if (value != lastVal[playerId]) {
+-        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].assists);
+-        DebugHelper::recordTreeLog("game_stats", QString("└─ 🤝 [数据变更] 玩家 %1 | 助攻数(Assists)更新: %2 | 内存物理地址: 0x%3")
+-                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
+-        lastVal[playerId] = value;
+-    }
+-
+-    return value;
+-}
+-
+-int GameManager::getLastHits(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-
+-    int value = static_cast<int>(sharedData->gameStats[playerId].lastHits);
+-
+-    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+-    if (value != lastVal[playerId]) {
+-        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].lastHits);
+-        DebugHelper::recordTreeLog("game_stats", QString("└─ ⚔ [数据变更] 玩家 %1 | 正补数(LastHits)更新: %2 | 内存物理地址: 0x%3")
+-                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
+-        lastVal[playerId] = value;
+-    }
+-
+-    return value;
+-}
+-
+-int GameManager::getDenies(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-
+-    int value = static_cast<int>(sharedData->gameStats[playerId].denies);
+-
+-    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+-    if (value != lastVal[playerId]) {
+-        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].denies);
+-        DebugHelper::recordTreeLog("game_stats", QString("└─ 🛡 [数据变更] 玩家 %1 | 反补数(Denies)更新: %2 | 内存物理地址: 0x%3")
+-                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
+-        lastVal[playerId] = value;
+-    }
+-
+-    return value;
+-}
+-
+-int GameManager::getNeutrals(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-
+-    int value = static_cast<int>(sharedData->gameStats[playerId].neutrals);
+-
+-    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+-    if (value != lastVal[playerId]) {
+-        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].neutrals);
+-        DebugHelper::recordTreeLog("game_stats", QString("└─ 🌲 [数据变更] 玩家 %1 | 杀野数(Neutrals)更新: %2 | 内存物理地址: 0x%3")
+-                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
+-        lastVal[playerId] = value;
+-    }
+-
+-    return value;
+-}
+-
+-int GameManager::getCurrentGold(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-
+-    int value = static_cast<int>(sharedData->gameStats[playerId].currentGold);
+-
+-    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+-    if (value != lastVal[playerId]) {
+-        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].currentGold);
+-        DebugHelper::recordTreeLog("game_stats", QString("└─ 💰 [数据变更] 玩家 %1 | 现有金钱(Gold)更新: %2 | 内存物理地址: 0x%3")
+-                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
+-        lastVal[playerId] = value;
+-    }
+-
+-    return value;
+-}
+-
+-int GameManager::getTowers(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-
+-    int value = static_cast<int>(sharedData->gameStats[playerId].towers);
+-
+-    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+-    if (value != lastVal[playerId]) {
+-        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].towers);
+-        DebugHelper::recordTreeLog("game_stats", QString("└─ 🏰 [数据变更] 玩家 %1 | 推塔数量(Towers)更新: %2 | 内存物理地址: 0x%3")
+-                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
+-        lastVal[playerId] = value;
+-    }
+-
+-    return value;
+-}
+-
+-int GameManager::getStreak(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-
+-    int value = static_cast<int>(sharedData->gameStats[playerId].streak);
+-
+-    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+-    if (value != lastVal[playerId]) {
+-        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].streak);
+-        DebugHelper::recordTreeLog("game_stats", QString("└─ 📈 [数据变更] 玩家 %1 | 当前连杀(Streak)更新: %2 | 内存物理地址: 0x%3")
+-                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
+-        lastVal[playerId] = value;
+-    }
+-
+-    return value;
+-}
+-
+-int GameManager::getDoubleKills(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-
+-    int value = static_cast<int>(sharedData->gameStats[playerId].doubleKills);
+-
+-    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+-    if (value != lastVal[playerId]) {
+-        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].doubleKills);
+-        DebugHelper::recordTreeLog("game_stats", QString("└─ 🔥 [数据变更] 玩家 %1 | 双杀次数(DoubleKills)更新: %2 | 内存物理地址: 0x%3")
+-                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
+-        lastVal[playerId] = value;
+-    }
+-
+-    return value;
+-}
+-
+-int GameManager::getMaxStreak(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-
+-    int value = static_cast<int>(sharedData->gameStats[playerId].maxStreak);
+-
+-    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+-    if (value != lastVal[playerId]) {
+-        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].maxStreak);
+-        DebugHelper::recordTreeLog("game_stats", QString("└─ 🏆 [数据变更] 玩家 %1 | 最高连杀(MaxStreak)更新: %2 | 内存物理地址: 0x%3")
+-                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
+-        lastVal[playerId] = value;
+-    }
+-
+-    return value;
+-}
+-
+-int GameManager::getTripleKills(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-
+-    int value = static_cast<int>(sharedData->gameStats[playerId].tripleKills);
+-
+-    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+-    if (value != lastVal[playerId]) {
+-        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].tripleKills);
+-        DebugHelper::recordTreeLog("game_stats", QString("└─ ⚡ [数据变更] 玩家 %1 | 三杀次数(TripleKills)更新: %2 | 内存物理地址: 0x%3")
+-                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
+-        lastVal[playerId] = value;
+-    }
+-
+-    return value;
+-}
+-
+-int GameManager::getHeroLevel(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 1;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 1;
+-    int val = static_cast<int>(sharedData->gameStats[playerId].heroLevel);
+-    return val > 0 ? val : 1;
+-}
+-
+-int GameManager::getHeroTeam(int index) const
+-{
+-    if (index < 1 || index > MAX_DOTA83_HERO)
+-        return 0;
+-
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (sharedData) {
+-        const uint8_t team = sharedData->allHeroIconSource[index].team;
+-        if (team == 1 || team == 2)
+-            return static_cast<int>(team);
+-    }
+-
+-    // DotA 6.83: DE0..DF0 = 1..59 近卫, DG0..DH0 = 60..112 天灾
+-    return (index <= 59) ? 1 : 2;
+-}
+-
+-int GameManager::getLocalPlayerTeam() const
+-{
+-    int slot = getLocalPlayerSlot();
+-    const char *slotSource = "RoomManager";
+-    if (slot <= 0) {
+-        auto *sharedData = IpcManager::instance().m_pSharedData;
+-        if (sharedData && sharedData->localPlayerSlotIndex >= 1 && sharedData->localPlayerSlotIndex < MAX_SLOT) {
+-            slot = static_cast<int>(sharedData->localPlayerSlotIndex);
+-            slotSource = "SharedMemory";
+-        }
+-    }
+-    int team = 0;
+-    if (slot >= 1 && slot <= 5)
+-        team = 1;
+-    else if (slot >= 7 && slot <= 11)
+-        team = 2;
+-
+-    static int s_lastLoggedSlot = -999;
+-    static int s_lastLoggedTeam = -999;
+-    if (slot != s_lastLoggedSlot || team != s_lastLoggedTeam) {
+-        s_lastLoggedSlot = slot;
+-        s_lastLoggedTeam = team;
+-        DebugHelper::recordTreeLog("hero_pick",
+-            QString("[NM阵营排查] 本地玩家槽位: %1 (来源:%2) -> 判定阵营: %3 (%4)")
+-                .arg(slot)
+-                .arg(slotSource)
+-                .arg(team)
+-                .arg(team == 1 ? "近卫" : (team == 2 ? "天灾" : "未知")),
+-            0, true);
+-    }
+-    return team;
+-}
+-
+-bool GameManager::isHeroAllowedForLocalPlayer(int heroIndex) const
+-{
+-    const QString mode = RoomManager::instance().effectiveMode().trimmed().toUpper();
+-    // 精确匹配 NM，避免误伤其它模式字符串
+-    if (mode != QStringLiteral("NM") && !mode.startsWith(QStringLiteral("NM")))
+-        return true;
+-
+-    const int localTeam = getLocalPlayerTeam();
+-    if (localTeam != 1 && localTeam != 2) {
+-        DebugHelper::recordTreeLog("hero_pick",
+-            QString("[NM选人排查] 本地阵营未知，拒绝 hero=%1").arg(heroIndex), 0, true);
+-        return false;
+-    }
+-
+-    // 优先走 DLL IPC 下发的近卫/天灾序号池（与 RD 随机池同思路）
+-    if (hasNmTeamHeroPoolForTeam(localTeam)) {
+-        const bool inPool = isHeroInNmTeamPoolForTeam(heroIndex, localTeam);
+-        if (!inPool) {
+-            DebugHelper::recordTreeLog("hero_pick",
+-                QString("[NM选人排查] IPC池拦截: hero=%1 不在本地阵营%2池内")
+-                    .arg(heroIndex).arg(localTeam == 1 ? QStringLiteral("近卫") : QStringLiteral("天灾")),
+-                0, true);
+-        }
+-        return inPool;
+-    }
+-
+-    const int heroTeam = getHeroTeam(heroIndex);
+-    const bool allowed = (heroTeam == localTeam);
+-    if (!allowed) {
+-        DebugHelper::recordTreeLog("hero_pick",
+-            QString("[NM选人排查] 拦截敌方阵营英雄: hero=%1 (阵营:%2) 本地阵营:%3 -> 不允许选择/显示")
+-                .arg(heroIndex)
+-                .arg(heroTeam == 1 ? "近卫" : (heroTeam == 2 ? "天灾" : "未知"))
+-                .arg(localTeam == 1 ? "近卫" : (localTeam == 2 ? "天灾" : "未知")),
+-            0, true);
+-    }
+-    return allowed;
+-}
+-
+-int GameManager::getHeroAttribute(int index) const
+-{
+-    // 静态属性映射表 (根据 DotA 1 经典 112 位英雄排列)
+-    // 0:未知, 1:力量(STR), 2:敏捷(AGI), 3:智力(INT)
+-    static const uint8_t attrMap[113] = {
+-        0,                              // 0        不使用
+-        2, 3, 3, 2, 3, 1, 2, 1, 2, 2,   // 1-10     复仇之魂, 宙斯, 魅惑魔女, 变体精灵, 水晶室女, 流浪剑客, 娜迦海妖, 撼地神牛, 隐形刺客, 德鲁伊
+-        3, 2, 3, 1, 1, 3, 2, 3, 3, 3,   // 11-20    秀逗魔导士, 剑圣, 沉默术士, 树精卫士, 牛头人酋长, 光之守卫, 熊战士, 食人魔魔法师, 修补匠, 先知
+-        2, 1, 3, 3, 2, 2, 2, 3, 1, 1,   // 21-30    幻影长矛手, 山岭巨人, 地精工程师, 圣骑士, 月之骑士, 矮人火枪手, 巨魔战将, 暗影萨满, 守护精灵, 熊猫酒仙
+-        1, 2, 1, 2, 2, 1, 1, 3, 1, 2,   // 31-40    半人马战行者, 赏金猎人, 龙骑士, 敌法师, 卓尔游侠, 全能骑士, 兽王, 双头龙, 炼金术士, 月之女祭司
+-        3, 1, 2, 3, 1, 1, 2, 2, 3, 1,   // 41-50    风暴之灵, 神灵武士, 圣堂刺客, 仙女龙, 发条地精, 昆卡, 风行者, 矮人直升机, 干扰者, 巨牙海民
+-        1, 1, 3, 2, 1, 3, 1, 1, 3, 2,   // 51-60    凤凰, 钢背兽, 拉比克, 灰烬之灵, 军团指挥官, 天怒法师, 地精撕裂者, 土猫, 神谕者, 幻影刺客
+-        2, 1, 1, 1, 2, 1, 3, 2, 2, 2,   // 61-70    美杜莎, 暗夜魔王, 骷髅王, 末日使者, 地穴刺客, 鱼人守卫, 痛苦女王, 骷髅射手, 虚空假面, 蝮蛇
+-        2, 2, 3, 1, 3, 3, 1, 1, 2, 2,   // 71-80    闪电幽魂, 噬魂鬼, 湮灭法师, 潮汐猎人, 祸乱之源, 死灵法师, 胖子, 裂魂人, 地穴编织者, 影魔
+-        1, 1, 2, 1, 2, 3, 3, 3, 2, 3,   // 81-90    沙王, 斧王, 嗜血狂魔, 地狱领主, 幽鬼, 巫医, 黑曜毁灭者, 术士, 地卜师, 暗影牧师
+-        1, 1, 3, 3, 3, 3, 3, 2, 2, 3,   // 91-100   深渊领主, 不朽尸王, 黑暗聆者, 祈求者, 谜团, 蝙蝠骑士, 远古冰魂, 鱼人夜行者, 灵魂守卫, 受折磨的灵魂
+-        3, 3, 3, 3, 2, 1, 3, 1, 3, 3,   // 101-110  暗影恶魔, 巫妖, 死亡先知, 恶魔巫师, 剧毒术士, 半人猛犸, 死灵飞龙, 混沌骑士, 寒冬飞龙, 弧光守卫者
+-        1, 2                            // 111-112  狼人, 育母蜘蛛
+-    };
+-
+-    if (index >= 1 && index <= 112) {
+-        return static_cast<int>(attrMap[index]);
+-    }
+-
+-    return 0; // 未知属性
+-}
+-
+-QString GameManager::getItem(int playerId, int itemIndex) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT || itemIndex < 0 || itemIndex >= 6) return "";
+-
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return "";
+-
+-    QString currentPath = QString::fromLatin1(sharedData->gameStats[playerId].items[itemIndex]);
+-
+-    static QString lastItemPaths[MAX_SLOT][6];
+-
+-    if (currentPath != lastItemPaths[playerId][itemIndex]) {
+-        auto formatPath = [](const QString &path) -> QString {
+-            if (path.isEmpty()) return QStringLiteral("空");
+-            return path.section('\\', -1);
+-        };
+-
+-        QString oldItemStr = formatPath(lastItemPaths[playerId][itemIndex]);
+-        QString newItemStr = formatPath(currentPath);
+-
+-        DebugHelper::recordTreeLog("game_stats",
+-                                   QString(" │   ├─ 📦 [物品变更] 玩家 %1 | 槽位 %2: %3 ➔ %4")
+-                                       .arg(playerId)
+-                                       .arg(itemIndex)
+-                                       .arg(oldItemStr, newItemStr), 1, true);
+-
+-        lastItemPaths[playerId][itemIndex] = currentPath;
+-    }
+-
+-    return currentPath;
+-}
+-
+-int GameManager::getExtraGold(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-    return static_cast<int>(sharedData->gameStats[playerId].extraGold);
+-}
+-
+-int GameManager::getExtraExp(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-    return static_cast<int>(sharedData->gameStats[playerId].extraExp);
+-}
+-
+-int GameManager::getBuyWards(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-    return static_cast<int>(sharedData->gameStats[playerId].buyWards);
+-}
+-
+-int GameManager::getKillBounty(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-    return static_cast<int>(sharedData->gameStats[playerId].killBounty);
+-}
+-
+-int GameManager::getDeathTime(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-    return static_cast<int>(sharedData->gameStats[playerId].deathTime);
+-}
+-
+-QString GameManager::getDeathTimeFormatted(int playerId) const {
+-    uint32_t seconds = static_cast<uint32_t>(getDeathTime(playerId));
+-    return StringHelper::formatTime(seconds, true);
+-}
+-
+-int GameManager::getGoldLost(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-    return static_cast<int>(sharedData->gameStats[playerId].goldLost);
+-}
+-
+-int GameManager::getConsumables(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-    return static_cast<int>(sharedData->gameStats[playerId].consumables);
+-}
+-
+-int GameManager::getLeftTime(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-
+-    if (strcmp(sharedData->gameStats[playerId].lastLeaveString, "Here") == 0) {
+-        return 0;
+-    }
+-
+-    return static_cast<int>(sharedData->gameStats[playerId].lastLeaveTime);
+-}
+-
+-QString GameManager::getLeftTimeFormatted(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return "";
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return "";
+-
+-    const char *leaveString = sharedData->gameStats[playerId].lastLeaveString;
+-
+-    if (strcmp(leaveString, "Here") == 0 || strlen(leaveString) == 0) {
+-        return "-";
+-    }
+-
+-    int seconds = static_cast<int>(sharedData->gameStats[playerId].lastLeaveTime);
+-    return StringHelper::formatTime(seconds, true);
+-}
+-
+-QString GameManager::getGameTimeFormatted() const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return "00:00";
+-
+-    uint32_t mins = sharedData->gameMinutes;
+-    uint32_t secs = sharedData->gameSeconds;
+-
+-    return QString("%1:%2")
+-        .arg(mins, 2, 10, QChar('0'))
+-        .arg(secs, 2, 10, QChar('0'));
+-}
+-
+-int GameManager::getActions(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0;
+-
+-    return static_cast<int>(sharedData->gameStats[playerId].actions);
+-}
+-
+-float GameManager::getApm(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return 0.0f;
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return 0.0f;
+-    return sharedData->gameStats[playerId].apm;
+-}
+-
+-QString GameManager::getAllHeroIconSource(int index) const
+-{
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-
+-    if (!sharedData) {
+-        DebugHelper::recordTreeLog("hero_icons2", QString("❌ [错误] 索引 %1: 共享内存未就绪").arg(index), 1, true);
+-        return "";
+-    }
+-
+-    if (index < 0 || index >= MAX_HERO) {
+-        DebugHelper::recordTreeLog("hero_icons2", QString("❌ [错误] 索引 %1: 超出范围").arg(index), 1, true);
+-        return "";
+-    }
+-
+-    return QString::fromLocal8Bit(sharedData->allHeroIconSource[index].path2);
+-}
+-
+-QString GameManager::getHeroName(int index) const
+-{
+-    if (index < 0 || index >= MAX_HERO ) {
+-        return tr("未知单位");
+-    }
+-
+-    const char *sourceName = ZH_HERO_NAMES[index];
+-    return tr(sourceName);
+-}
+-
+-QString GameManager::getSdRandomHeroName(int playerIndex, int candidateIndex) const
+-{
+-    const int heroIndex = getSdRandomHeroIndex(playerIndex, candidateIndex);
+-    if (heroIndex < 0) {
+-        return QString();
+-    }
+-
+-    return getHeroName(heroIndex);
+-}
+-
+-int GameManager::getSdRandomHeroIndex(int playerIndex, int candidateIndex) const
+-{
+-    if (playerIndex < 0 || playerIndex >= MAX_SLOT
+-            || candidateIndex < 0 || candidateIndex >= MAX_SD_RANDOM_HEROES) {
+-        return -1;
+-    }
+-
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData
+-            || sharedData->sdRandomHeroCounts[playerIndex]
+-                    <= static_cast<uint32_t>(candidateIndex)) {
+-        return -1;
+-    }
+-
+-    const uint32_t heroIndex =
+-            sharedData->sdRandomHeroHeroIndices[playerIndex][candidateIndex];
+-    if (heroIndex >= MAX_HERO) {
+-        return -1;
+-    }
+-    return static_cast<int>(heroIndex);
+-}
+-
+-QString GameManager::heroIconFile(const QString &label) const
+-{
+-    return DotaHeroHelper::instance().iconFileForLabel(label);
+-}
+-
+-QString GameManager::heroDisplayName(const QString &label) const
+-{
+-    return DotaHeroHelper::instance().displayNameForLabel(label);
+-}
+-
+-QString GameManager::getHeroIconSource(int playerId) const
+-{
+-    if (playerId < 0 || playerId >= MAX_SLOT) return "";
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return "";
+-
+-    QString currentIcon = QString::fromLatin1(sharedData->gameStats[playerId].heroIconSource);
+-
+-    static QString lastIcons[MAX_SLOT];
+-
+-    if (currentIcon != lastIcons[playerId]) {
+-        if (!currentIcon.isEmpty()) {
+-            DebugHelper::recordTreeLog("game_stats",
+-                                       QString("└─ 👤 [头像同步] 玩家 %1 | 英雄图标更新为: %2")
+-                                           .arg(playerId).arg(currentIcon), 1, true);
+-        } else {
+-            DebugHelper::recordTreeLog("game_stats",
+-                                       QString("└─ 👤 [头像重置] 玩家 %1 | 图标已清空").arg(playerId), 1, true);
+-        }
+-
+-        lastIcons[playerId] = currentIcon;
+-    }
+-
+-    return currentIcon;
+-}
+-
+-QString GameManager::getMatchup(int playerAId, int playerBId) const
+-{
+-    if (playerAId < 0 || playerAId >= MAX_SLOT || playerBId < 0 || playerBId >= MAX_SLOT) return "0/0";
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (!sharedData) return "0/0";
+-
+-    int kills = sharedData->gameMatchupKills[playerAId][playerBId];
+-    int deaths = sharedData->gameMatchupDeaths[playerAId][playerBId];
+-
+-    static int lastKills[MAX_SLOT][MAX_SLOT]  = { { -1 } };
+-    static int lastDeaths[MAX_SLOT][MAX_SLOT] = { { -1 } };
+-
+-    if (kills != lastKills[playerAId][playerBId] || deaths != lastDeaths[playerAId][playerBId]) {
+-        DebugHelper::recordTreeLog("game_stats", QString("└─ ⚔ [对位变更] 玩家 %1 vs 玩家 %2 | 局势更新为: %3/%4")
+-                                                     .arg(playerAId).arg(playerBId).arg(kills).arg(deaths), 1, true);
+-        lastKills[playerAId][playerBId] = kills;
+-        lastDeaths[playerAId][playerBId] = deaths;
+-    }
+-
+-    return QString("%1/%2").arg(kills).arg(deaths);
+-}
+diff --git a/managers/GameManager_Heroes.cpp b/managers/GameManager_Heroes.cpp
+new file mode 100644
+index 0000000..e8ec1c5
+--- /dev/null
++++ b/managers/GameManager_Heroes.cpp
+@@ -0,0 +1,248 @@
++// 由 GameManager.cpp 按职责切分。函数体保持原样。
++#include "../managers/ThreadManager.h"
++#include "../PerformanceProbe.h"
++#include "../managers/GameManager.h"
++#include "../shared/Timeouts.h"
++#include "../managers/RoomManager.h"
++#include "../managers/IpcManager.h"
++#include "../helpers/StringHelper.h"
++#include "../helpers/DebugHelper.h"
++#include "../helpers/DotaHeroHelper.h"
++#include <QCoreApplication>
++#include <QElapsedTimer>
++#include <QMutexLocker>
++#include <QStringList>
++#include <QFileInfo>
++#include <QDir>
++
++int GameManager::getHeroTeam(int index) const
++{
++    if (index < 1 || index > MAX_DOTA83_HERO)
++        return 0;
++
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (sharedData) {
++        const uint8_t team = sharedData->allHeroIconSource[index].team;
++        if (team == 1 || team == 2)
++            return static_cast<int>(team);
++    }
++
++    // DotA 6.83: DE0..DF0 = 1..59 近卫, DG0..DH0 = 60..112 天灾
++    return (index <= 59) ? 1 : 2;
++}
++
++int GameManager::getLocalPlayerTeam() const
++{
++    int slot = getLocalPlayerSlot();
++    const char *slotSource = "RoomManager";
++    if (slot <= 0) {
++        auto *sharedData = IpcManager::instance().m_pSharedData;
++        if (sharedData && sharedData->localPlayerSlotIndex >= 1 && sharedData->localPlayerSlotIndex < MAX_SLOT) {
++            slot = static_cast<int>(sharedData->localPlayerSlotIndex);
++            slotSource = "SharedMemory";
++        }
++    }
++    int team = 0;
++    if (slot >= 1 && slot <= 5)
++        team = 1;
++    else if (slot >= 7 && slot <= 11)
++        team = 2;
++
++    static int s_lastLoggedSlot = -999;
++    static int s_lastLoggedTeam = -999;
++    if (slot != s_lastLoggedSlot || team != s_lastLoggedTeam) {
++        s_lastLoggedSlot = slot;
++        s_lastLoggedTeam = team;
++        DebugHelper::recordTreeLog("hero_pick",
++            QString("[NM阵营排查] 本地玩家槽位: %1 (来源:%2) -> 判定阵营: %3 (%4)")
++                .arg(slot)
++                .arg(slotSource)
++                .arg(team)
++                .arg(team == 1 ? "近卫" : (team == 2 ? "天灾" : "未知")),
++            0, true);
++    }
++    return team;
++}
++
++bool GameManager::isHeroAllowedForLocalPlayer(int heroIndex) const
++{
++    const QString mode = RoomManager::instance().effectiveMode().trimmed().toUpper();
++    // 精确匹配 NM，避免误伤其它模式字符串
++    if (mode != QStringLiteral("NM") && !mode.startsWith(QStringLiteral("NM")))
++        return true;
++
++    const int localTeam = getLocalPlayerTeam();
++    if (localTeam != 1 && localTeam != 2) {
++        DebugHelper::recordTreeLog("hero_pick",
++            QString("[NM选人排查] 本地阵营未知，拒绝 hero=%1").arg(heroIndex), 0, true);
++        return false;
++    }
++
++    // 优先走 DLL IPC 下发的近卫/天灾序号池（与 RD 随机池同思路）
++    if (hasNmTeamHeroPoolForTeam(localTeam)) {
++        const bool inPool = isHeroInNmTeamPoolForTeam(heroIndex, localTeam);
++        if (!inPool) {
++            DebugHelper::recordTreeLog("hero_pick",
++                QString("[NM选人排查] IPC池拦截: hero=%1 不在本地阵营%2池内")
++                    .arg(heroIndex).arg(localTeam == 1 ? QStringLiteral("近卫") : QStringLiteral("天灾")),
++                0, true);
++        }
++        return inPool;
++    }
++
++    const int heroTeam = getHeroTeam(heroIndex);
++    const bool allowed = (heroTeam == localTeam);
++    if (!allowed) {
++        DebugHelper::recordTreeLog("hero_pick",
++            QString("[NM选人排查] 拦截敌方阵营英雄: hero=%1 (阵营:%2) 本地阵营:%3 -> 不允许选择/显示")
++                .arg(heroIndex)
++                .arg(heroTeam == 1 ? "近卫" : (heroTeam == 2 ? "天灾" : "未知"))
++                .arg(localTeam == 1 ? "近卫" : (localTeam == 2 ? "天灾" : "未知")),
++            0, true);
++    }
++    return allowed;
++}
++
++int GameManager::getHeroAttribute(int index) const
++{
++    // 静态属性映射表 (根据 DotA 1 经典 112 位英雄排列)
++    // 0:未知, 1:力量(STR), 2:敏捷(AGI), 3:智力(INT)
++    static const uint8_t attrMap[113] = {
++        0,                              // 0        不使用
++        2, 3, 3, 2, 3, 1, 2, 1, 2, 2,   // 1-10     复仇之魂, 宙斯, 魅惑魔女, 变体精灵, 水晶室女, 流浪剑客, 娜迦海妖, 撼地神牛, 隐形刺客, 德鲁伊
++        3, 2, 3, 1, 1, 3, 2, 3, 3, 3,   // 11-20    秀逗魔导士, 剑圣, 沉默术士, 树精卫士, 牛头人酋长, 光之守卫, 熊战士, 食人魔魔法师, 修补匠, 先知
++        2, 1, 3, 3, 2, 2, 2, 3, 1, 1,   // 21-30    幻影长矛手, 山岭巨人, 地精工程师, 圣骑士, 月之骑士, 矮人火枪手, 巨魔战将, 暗影萨满, 守护精灵, 熊猫酒仙
++        1, 2, 1, 2, 2, 1, 1, 3, 1, 2,   // 31-40    半人马战行者, 赏金猎人, 龙骑士, 敌法师, 卓尔游侠, 全能骑士, 兽王, 双头龙, 炼金术士, 月之女祭司
++        3, 1, 2, 3, 1, 1, 2, 2, 3, 1,   // 41-50    风暴之灵, 神灵武士, 圣堂刺客, 仙女龙, 发条地精, 昆卡, 风行者, 矮人直升机, 干扰者, 巨牙海民
++        1, 1, 3, 2, 1, 3, 1, 1, 3, 2,   // 51-60    凤凰, 钢背兽, 拉比克, 灰烬之灵, 军团指挥官, 天怒法师, 地精撕裂者, 土猫, 神谕者, 幻影刺客
++        2, 1, 1, 1, 2, 1, 3, 2, 2, 2,   // 61-70    美杜莎, 暗夜魔王, 骷髅王, 末日使者, 地穴刺客, 鱼人守卫, 痛苦女王, 骷髅射手, 虚空假面, 蝮蛇
++        2, 2, 3, 1, 3, 3, 1, 1, 2, 2,   // 71-80    闪电幽魂, 噬魂鬼, 湮灭法师, 潮汐猎人, 祸乱之源, 死灵法师, 胖子, 裂魂人, 地穴编织者, 影魔
++        1, 1, 2, 1, 2, 3, 3, 3, 2, 3,   // 81-90    沙王, 斧王, 嗜血狂魔, 地狱领主, 幽鬼, 巫医, 黑曜毁灭者, 术士, 地卜师, 暗影牧师
++        1, 1, 3, 3, 3, 3, 3, 2, 2, 3,   // 91-100   深渊领主, 不朽尸王, 黑暗聆者, 祈求者, 谜团, 蝙蝠骑士, 远古冰魂, 鱼人夜行者, 灵魂守卫, 受折磨的灵魂
++        3, 3, 3, 3, 2, 1, 3, 1, 3, 3,   // 101-110  暗影恶魔, 巫妖, 死亡先知, 恶魔巫师, 剧毒术士, 半人猛犸, 死灵飞龙, 混沌骑士, 寒冬飞龙, 弧光守卫者
++        1, 2                            // 111-112  狼人, 育母蜘蛛
++    };
++
++    if (index >= 1 && index <= 112) {
++        return static_cast<int>(attrMap[index]);
++    }
++
++    return 0; // 未知属性
++}
++
++QString GameManager::getAllHeroIconSource(int index) const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++
++    if (!sharedData) {
++        DebugHelper::recordTreeLog("hero_icons2", QString("❌ [错误] 索引 %1: 共享内存未就绪").arg(index), 1, true);
++        return "";
++    }
++
++    if (index < 0 || index >= MAX_HERO) {
++        DebugHelper::recordTreeLog("hero_icons2", QString("❌ [错误] 索引 %1: 超出范围").arg(index), 1, true);
++        return "";
++    }
++
++    return QString::fromLocal8Bit(sharedData->allHeroIconSource[index].path2);
++}
++
++QString GameManager::getHeroName(int index) const
++{
++    if (index < 0 || index >= MAX_HERO ) {
++        return tr("未知单位");
++    }
++
++    const char *sourceName = ZH_HERO_NAMES[index];
++    return tr(sourceName);
++}
++
++QString GameManager::getSdRandomHeroName(int playerIndex, int candidateIndex) const
++{
++    const int heroIndex = getSdRandomHeroIndex(playerIndex, candidateIndex);
++    if (heroIndex < 0) {
++        return QString();
++    }
++
++    return getHeroName(heroIndex);
++}
++
++int GameManager::getSdRandomHeroIndex(int playerIndex, int candidateIndex) const
++{
++    if (playerIndex < 0 || playerIndex >= MAX_SLOT
++            || candidateIndex < 0 || candidateIndex >= MAX_SD_RANDOM_HEROES) {
++        return -1;
++    }
++
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData
++            || sharedData->sdRandomHeroCounts[playerIndex]
++                    <= static_cast<uint32_t>(candidateIndex)) {
++        return -1;
++    }
++
++    const uint32_t heroIndex =
++            sharedData->sdRandomHeroHeroIndices[playerIndex][candidateIndex];
++    if (heroIndex >= MAX_HERO) {
++        return -1;
++    }
++    return static_cast<int>(heroIndex);
++}
++
++QString GameManager::heroIconFile(const QString &label) const
++{
++    return DotaHeroHelper::instance().iconFileForLabel(label);
++}
++
++QString GameManager::heroDisplayName(const QString &label) const
++{
++    return DotaHeroHelper::instance().displayNameForLabel(label);
++}
++
++QString GameManager::getHeroIconSource(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return "";
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return "";
++
++    QString currentIcon = QString::fromLatin1(sharedData->gameStats[playerId].heroIconSource);
++
++    static QString lastIcons[MAX_SLOT];
++
++    if (currentIcon != lastIcons[playerId]) {
++        if (!currentIcon.isEmpty()) {
++            DebugHelper::recordTreeLog("game_stats",
++                                       QString("└─ 👤 [头像同步] 玩家 %1 | 英雄图标更新为: %2")
++                                           .arg(playerId).arg(currentIcon), 1, true);
++        } else {
++            DebugHelper::recordTreeLog("game_stats",
++                                       QString("└─ 👤 [头像重置] 玩家 %1 | 图标已清空").arg(playerId), 1, true);
++        }
++
++        lastIcons[playerId] = currentIcon;
++    }
++
++    return currentIcon;
++}
++
++QString GameManager::getMatchup(int playerAId, int playerBId) const
++{
++    if (playerAId < 0 || playerAId >= MAX_SLOT || playerBId < 0 || playerBId >= MAX_SLOT) return "0/0";
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return "0/0";
++
++    int kills = sharedData->gameMatchupKills[playerAId][playerBId];
++    int deaths = sharedData->gameMatchupDeaths[playerAId][playerBId];
++
++    static int lastKills[MAX_SLOT][MAX_SLOT]  = { { -1 } };
++    static int lastDeaths[MAX_SLOT][MAX_SLOT] = { { -1 } };
++
++    if (kills != lastKills[playerAId][playerBId] || deaths != lastDeaths[playerAId][playerBId]) {
++        DebugHelper::recordTreeLog("game_stats", QString("└─ ⚔ [对位变更] 玩家 %1 vs 玩家 %2 | 局势更新为: %3/%4")
++                                                     .arg(playerAId).arg(playerBId).arg(kills).arg(deaths), 1, true);
++        lastKills[playerAId][playerBId] = kills;
++        lastDeaths[playerAId][playerBId] = deaths;
++    }
++
++    return QString("%1/%2").arg(kills).arg(deaths);
++}
+diff --git a/managers/GameManager_Notify.cpp b/managers/GameManager_Notify.cpp
+new file mode 100644
+index 0000000..5474e50
+--- /dev/null
++++ b/managers/GameManager_Notify.cpp
+@@ -0,0 +1,347 @@
++// 由 GameManager.cpp 按职责切分。函数体保持原样。
++#include "../managers/ThreadManager.h"
++#include "../PerformanceProbe.h"
++#include "../managers/GameManager.h"
++#include "../shared/Timeouts.h"
++#include "../managers/RoomManager.h"
++#include "../managers/IpcManager.h"
++#include "../helpers/StringHelper.h"
++#include "../helpers/DebugHelper.h"
++#include "../helpers/DotaHeroHelper.h"
++#include <QCoreApplication>
++#include <QElapsedTimer>
++#include <QMutexLocker>
++#include <QStringList>
++#include <QFileInfo>
++#include <QDir>
++
++void GameManager::notifyHeroIconConverted(int heroIndex, const QString &heroPath)
++{
++    PERF_FUNCTION();
++    PERF_PARAMETER("heroIndex", QString::number(heroIndex));
++    PERF_PARAMETER("imageExtension", QFileInfo(heroPath).suffix().toLower());
++    QString logTag = "hero_icon_converted";
++    m_heroIconUpdatedTrigger.ref();
++    m_lastHeroIconUpdatedIndex = heroIndex;
++
++    DebugHelper::recordTreeLog(logTag, QString("🎨 [资源更新] 图标就绪 - 索引: #%1").arg(heroIndex), 1, false);
++    DebugHelper::recordTreeLog(logTag, QString("└─ 📂 转换路径: %1").arg(heroPath), 0, true);
++
++    emit heroIconUpdatedTriggerChanged();
++}
++
++void GameManager::notifyHeroPoolRandomUpdated(int slotIndex, int heroIndex)
++{
++    PERF_FUNCTION();
++    PERF_PARAMETER("slotIndex", QString::number(slotIndex));
++    PERF_PARAMETER("heroIndex", QString::number(heroIndex));
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (sharedData) {
++        for (int i = 1; i <= 24; ++i) {
++            int hId = static_cast<int>(sharedData->rdHeroSlots[i]);
++            if (hId > 0) {
++                m_randomHeroSet.insert(hId);
++            }
++        }
++    } else if (heroIndex > 0) {
++        m_randomHeroSet.insert(heroIndex);
++    }
++
++    m_heroPoolRandomTrigger.ref();
++
++    DebugHelper::recordTreeLog("hero_pool_random",
++                               QString("✅ 槽位 %1 已分配英雄序号 %2").arg(slotIndex).arg(heroIndex), 2, true);
++
++    emit heroPoolRandomChanged();
++}
++
++int GameManager::nmTeamHeroPoolTrigger() const
++{
++    return m_nmTeamHeroPoolTrigger.loadAcquire();
++}
++
++void GameManager::notifyNmTeamHeroPoolUpdated(int team, int heroIndex)
++{
++    PERF_FUNCTION();
++    PERF_PARAMETER("team", QString::number(team));
++    PERF_PARAMETER("heroIndex", QString::number(heroIndex));
++
++    if ((team != 1 && team != 2) || heroIndex <= 0 || heroIndex > MAX_DOTA83_HERO)
++        return;
++
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (sharedData && heroIndex < MAX_HERO)
++        sharedData->allHeroIconSource[heroIndex].team = static_cast<uint8_t>(team);
++
++    if (team == 1)
++        m_nmSentinelHeroSet.insert(heroIndex);
++    else
++        m_nmScourgeHeroSet.insert(heroIndex);
++
++    m_nmTeamHeroPoolTrigger.ref();
++    DebugHelper::recordTreeLog(
++                "nm_team_hero_pool",
++                QString("✅ [NM英雄池] 阵营%1 加入英雄序号 %2 | 近卫=%3 天灾=%4")
++                    .arg(team == 1 ? QStringLiteral("近卫") : QStringLiteral("天灾"))
++                    .arg(heroIndex)
++                    .arg(m_nmSentinelHeroSet.size())
++                    .arg(m_nmScourgeHeroSet.size()),
++                2, true);
++    emit nmTeamHeroPoolChanged();
++}
++
++void GameManager::notifyRandomHeroStateChanged()
++{
++    m_randomHeroStateTrigger.ref();
++    emit randomHeroStateChanged();
++}
++
++void GameManager::notifyXlDraftChanged()
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (sharedData) {
++        DebugHelper::recordTreeLog("hero_wait_sync",
++                                   QString("⏱ [XL] 阶段:%1 | 禁用剩余:%2 | 选人剩余:%3")
++                                   .arg(sharedData->xlPhase)
++                                   .arg(sharedData->xlBanRemaining)
++                                   .arg(sharedData->xlPickRemaining),
++                                   0, true);
++    }
++    if (sharedData && (sharedData->xlPhase == 1 || sharedData->xlPhase == 2)
++            && m_waitingHeroTimer && !m_waitingHeroTimer->isActive()) {
++        m_waitingHeroTimer->start(LauncherTimeouts::WAITING_HERO_TICK_INTERVAL_MS);
++    }
++    m_cmDraftUiTrigger.ref();
++    emit cmDraftUiTriggerChanged();
++    m_heroPickChangedTrigger.ref();
++    emit heroPickChangedTriggerChanged();
++}
++
++void GameManager::notifyFirstPickTeamChanged(int firstPickTeam)
++{
++    QString teamName = (firstPickTeam == 1 ? "近卫 (Sentinel)" : (firstPickTeam == 2 ? "天灾 (Scourge)" : "未确定"));
++
++    DebugHelper::recordTreeLog("hero_pick_first_team",
++                               QString("🛡 先手阵营同步 | ID:%1 | 阵营:%2")
++                                   .arg(firstPickTeam).arg(teamName),
++                               1, true);
++
++    emit firstPickTeamChanged();
++}
++
++void GameManager::notifTurnRoundChanged(int round)
++{
++    DebugHelper::recordTreeLog("hero_pick_round",
++                               QString("🔄 选人轮次同步 | 当前: 第 %1 轮").arg(round),
++                               1, true);
++
++    emit turnRoundChanged();
++}
++
++void GameManager::notifyNotYourTurnToPick()
++{
++    QString logTag = "not_your_turn";
++    // m_pendingPickedHeroIndices.clear();
++    // m_heroPickChangedTrigger.ref();
++    // emit heroPickChangedTriggerChanged();
++    m_isHeroPickCompleted = false;
++    m_heroPickCompletedTrigger.ref();
++
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (sharedData) {
++        sharedData->isHeroPickCompleted = false;
++    }
++
++    DebugHelper::recordTreeLog(logTag, "🚫 [GameManager] 确认选人被底层拒绝：重置锁定状态并派发警告信号", 0, true);
++
++    emit notYourTurnPickReceived();
++    emit isHeroPickCompletedChanged();
++    emit heroPickCompletedTriggerChanged();
++}
++
++void GameManager::notifyPickHeroRemaining1Changed(int seconds)
++{
++    emit pickHeroRemaining1Changed();
++}
++
++void GameManager::notifyPickHeroRemaining2Changed(int seconds)
++{
++    emit pickHeroRemaining2Changed();
++}
++
++void GameManager::notifyCmDraftTimerChanged(int timerKind, int teamIndex, int remainingSeconds)
++{
++    DebugHelper::recordTreeLog("cm_draft_timer",
++                               QString("⏱ CM计时同步 | 类型: %1 | 队伍: %2 | 剩余: %3秒")
++                                   .arg(timerKind).arg(teamIndex).arg(remainingSeconds),
++                               1, true);
++    if (remainingSeconds < 0) {
++        DebugHelper::recordTreeLog("cm_draft_timer",
++                                   QString("❌ CM计时值无效: %1").arg(remainingSeconds),
++                                   0, true);
++        return;
++    }
++    if (timerKind == CM_DRAFT_TIMER_PY0 && teamIndex == 0) {
++        m_cmDraftSingleTurnRemaining = static_cast<uint32_t>(remainingSeconds);
++    } else if (timerKind == CM_DRAFT_TIMER_PX0 && teamIndex > 0 && teamIndex < MAX_TEAM) {
++        m_cmDraftExtraTimeRemaining[teamIndex] = static_cast<uint32_t>(remainingSeconds);
++    } else {
++        DebugHelper::recordTreeLog("cm_draft_timer",
++                                   QString("❌ CM计时类型或队伍索引无效: kind=%1, team=%2")
++                                       .arg(timerKind).arg(teamIndex),
++                                   0, true);
++        return;
++    }
++    m_cmDraftUiTrigger.ref();
++    emit cmDraftUiTriggerChanged();
++    emit cmDraftTimerChanged(timerKind, teamIndex, remainingSeconds);
++}
++
++void GameManager::notifyCmDraftPhaseChanged(int round, int phase)
++{
++    DebugHelper::recordTreeLog("cm_draft_phase",
++                               QString("🔄 CM阶段同步 | 轮次: %1 | 阶段: %2")
++                                   .arg(round).arg(phase),
++                               1, true);
++    emit cmDraftPhaseChanged(round, phase);
++    emit isHeroPickingChanged();
++    m_cmDraftUiTrigger.ref();
++    emit cmDraftUiTriggerChanged();
++}
++
++void GameManager::notifyCmDraftTurnStateChanged()
++{
++    m_cmDraftUiTrigger.ref();
++    emit cmDraftUiTriggerChanged();
++}
++
++void GameManager::notifyCmDraftHeroListsChanged()
++{
++    emit cmDraftHeroListsChanged();
++    emit isHeroPickingChanged();
++    m_cmDraftUiTrigger.ref();
++    emit cmDraftUiTriggerChanged();
++}
++
++void GameManager::notifyHeroPicked(int index)
++{
++    PERF_FUNCTION();
++    PERF_PARAMETER("heroIndex", QString::number(index));
++    if (index >= 0 && index < MAX_HERO) {
++        m_confirmedPickedHeroIndices.insert(index);
++    }
++    QString logTag = "hero_picked";
++    m_lastPickedHeroIndex = index;
++    m_heroPickChangedTrigger.ref();
++
++    QString heroName = getHeroName(index);
++    DebugHelper::recordTreeLog(logTag, QString("📢 [GameManager] 处理选人信号"), 1, false);
++    DebugHelper::recordTreeLog(logTag, QString("├─ 🏷 英雄名称: %1").arg(heroName), 2, true);
++    DebugHelper::recordTreeLog(logTag, QString("├─ 🔢 内部序号: %1").arg(index), 2, true);
++    DebugHelper::recordTreeLog(logTag, QString("└─ ⚡ 信号发射: heroPickChangedTrigger (Value: %1)").arg(m_heroPickChangedTrigger.loadRelaxed()), 0, true);
++
++    emit heroPickChangedTriggerChanged();
++}
++
++void GameManager::notifyHeroWaitTimerStart()
++{
++    const QString logFile = "hero_wait_sync";
++
++    setPreviewHeroIndex(-1);
++
++    if (m_waitingHeroTimer) {
++        m_waitingHeroTimer->stop();
++        m_waitingHeroTimer->start(LauncherTimeouts::WAITING_HERO_TICK_INTERVAL_MS);
++    }
++
++    DebugHelper::recordTreeLog(logFile, "▶️ [GameManager] 选人准备倒计时启动: 激活 1s 周期递减定时器并派发 UI 信号", 0, true);
++
++    emit heroWaitTimerStart();
++    emit isHeroWaitingChanged();
++    emit isHeroWaitingTimerChanged();
++}
++
++void GameManager::notifySdHeroPickStarted()
++{
++    const QString logFile = "hero_wait_sync";
++
++    if (m_waitingHeroTimer && m_waitingHeroTimer->isActive()) {
++        m_waitingHeroTimer->stop();
++    }
++
++    DebugHelper::recordTreeLog(logFile, "⚡ [GameManager] SD 模式跳过 15 秒准备等待，立即进入选人", 0, true);
++
++    emit heroWaitTimerEnd();
++    emit isHeroWaitingChanged();
++    emit isHeroWaitingTimerChanged();
++    emit isHeroPickingChanged();
++    emit refreshDataTriggerChanged();
++}
++
++void GameManager::notifyArHeroDisplayStarted()
++{
++    const QString logFile = "hero_wait_sync";
++
++    if (m_waitingHeroTimer && m_waitingHeroTimer->isActive()) {
++        m_waitingHeroTimer->stop();
++    }
++
++    DebugHelper::recordTreeLog(logFile, "⚡ [GameManager] AR 模式跳过 15 秒准备等待，改为展示随机结果", 0, true);
++
++    emit heroWaitTimerEnd();
++    emit isHeroWaitingChanged();
++    emit isHeroWaitingTimerChanged();
++    emit isHeroPickingChanged();
++    emit refreshDataTriggerChanged();
++}
++
++void GameManager::notifyHeroWaitTimerEnd()
++{
++    const QString logFile = "hero_wait_sync";
++
++    if (m_waitingHeroTimer && m_waitingHeroTimer->isActive()) {
++        m_waitingHeroTimer->stop();
++    }
++
++    DebugHelper::recordTreeLog(logFile, "🏁 [GameManager] 收到倒计时结束信号: 准备定时器已停用并清零状态", 0, true);
++
++    emit heroWaitTimerEnd();
++    emit isHeroWaitingChanged();
++    emit isHeroWaitingTimerChanged();
++}
++
++void GameManager::notifyHeroPickCompleted()
++{
++    PERF_FUNCTION();
++    QString logTag = "hero_pick_completed";
++    m_isHeroPickCompleted = true;
++    m_heroPickCompletedTrigger.ref();
++
++    DebugHelper::recordTreeLog(logTag, QString("🔒 [GameManager] 选人流程强制锁定"), 0, false);
++    DebugHelper::recordTreeLog(logTag, QString("└─ 🏁 状态: m_isHeroPickCompleted = true, 发射完成信号"), 0, true);
++
++    emit isHeroPickCompletedChanged();
++    emit heroPickCompletedTriggerChanged();
++}
++
++void GameManager::notifyPlayerPickCompleted(int index, int slotIndex, bool isCompleted)
++{
++    const QString logFile = "hero_pick_sync";
++
++    m_playerPickCompletedTrigger.ref();
++
++    DebugHelper::recordTreeLog(logFile, QString("📢 [GameManager] 收到玩家选人完成同步 | 序号: %1 | 槽位: %2 | 状态: %3")
++                                            .arg(index)
++                                            .arg(slotIndex)
++                                            .arg(isCompleted ? "✅ 已完成" : "⏳ 未完成"), 0, true);
++
++    emit playerPickCompletedTriggerChanged();
++}
++
++void GameManager::notifyAiHeroPickRequested(int heroIndex)
++{
++    if (heroIndex < 0)
++        return;
++    setPreviewHeroIndex(heroIndex);
++    emit aiHeroPickRequested(heroIndex);
++}
+diff --git a/managers/GameManager_Pick.cpp b/managers/GameManager_Pick.cpp
+new file mode 100644
+index 0000000..85edc9d
+--- /dev/null
++++ b/managers/GameManager_Pick.cpp
+@@ -0,0 +1,551 @@
++// 由 GameManager.cpp 按职责切分。函数体保持原样。
++#include "../managers/ThreadManager.h"
++#include "../PerformanceProbe.h"
++#include "../managers/GameManager.h"
++#include "../shared/Timeouts.h"
++#include "../managers/RoomManager.h"
++#include "../managers/IpcManager.h"
++#include "../helpers/StringHelper.h"
++#include "../helpers/DebugHelper.h"
++#include "../helpers/DotaHeroHelper.h"
++#include <QCoreApplication>
++#include <QElapsedTimer>
++#include <QMutexLocker>
++#include <QStringList>
++#include <QFileInfo>
++#include <QDir>
++
++int GameManager::getLastPickedHeroIndex() const
++{
++    return m_lastPickedHeroIndex.loadAcquire();
++}
++
++int GameManager::heroPickCompletedTrigger() const
++{
++    return m_heroPickCompletedTrigger.loadAcquire();
++}
++
++int GameManager::playerPickCompletedTrigger() const
++{
++    return m_playerPickCompletedTrigger.loadRelaxed();
++}
++
++int GameManager::previewHeroIndex() const
++{
++    return m_previewHeroIndex;
++}
++
++int GameManager::cmDraftUiTrigger() const
++{
++    return m_cmDraftUiTrigger.loadRelaxed();
++}
++
++int GameManager::getCmDraftPhase() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    return sharedData ? static_cast<int>(sharedData->cmDraftPhase) : CM_DRAFT_PHASE_UNKNOWN;
++}
++
++int GameManager::getCmDraftRound() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    return sharedData ? static_cast<int>(sharedData->cmDraftRound) : 0;
++}
++
++int GameManager::getCmDraftTurnState() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    return sharedData ? static_cast<int>(sharedData->cmDraftTurnState) : 0;
++}
++
++int GameManager::getCmDraftSingleTurnRemaining() const
++{
++    return static_cast<int>(m_cmDraftSingleTurnRemaining);
++}
++
++int GameManager::getCmDraftExtraTimeRemaining(int teamIndex) const
++{
++    if (teamIndex <= 0 || teamIndex >= MAX_TEAM) return 0;
++    return static_cast<int>(m_cmDraftExtraTimeRemaining[teamIndex]);
++}
++
++int GameManager::getCmBanHeroCount(int teamIndex) const
++{
++    if (teamIndex <= 0 || teamIndex >= MAX_TEAM) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++    const uint32_t count = sharedData->cmBanHeroCounts[teamIndex];
++    return static_cast<int>(count > MAX_SIDE ? MAX_SIDE : count);
++}
++
++int GameManager::getCmBanHeroIndex(int teamIndex, int slotIndex) const
++{
++    if (teamIndex <= 0 || teamIndex >= MAX_TEAM || slotIndex < 0 || slotIndex >= MAX_SIDE) return -1;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData || slotIndex >= static_cast<int>(sharedData->cmBanHeroCounts[teamIndex])) return -1;
++    const uint32_t heroIndex = sharedData->cmBanHeroIndices[teamIndex][slotIndex];
++    return heroIndex < static_cast<uint32_t>(MAX_HERO) ? static_cast<int>(heroIndex) : -1;
++}
++
++int GameManager::getCmPickHeroCount(int teamIndex) const
++{
++    if (teamIndex <= 0 || teamIndex >= MAX_TEAM) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++    const uint32_t count = sharedData->cmPickHeroCounts[teamIndex];
++    return static_cast<int>(count > MAX_SIDE ? MAX_SIDE : count);
++}
++
++int GameManager::getCmPickHeroIndex(int teamIndex, int slotIndex) const
++{
++    if (teamIndex <= 0 || teamIndex >= MAX_TEAM || slotIndex < 0 || slotIndex >= MAX_SIDE) return -1;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData || slotIndex >= static_cast<int>(sharedData->cmPickHeroCounts[teamIndex])) return -1;
++    const uint32_t heroIndex = sharedData->cmPickHeroIndices[teamIndex][slotIndex];
++    return heroIndex < static_cast<uint32_t>(MAX_HERO) ? static_cast<int>(heroIndex) : -1;
++}
++
++void GameManager::setPreviewHeroIndex(int heroIndex)
++{
++    if (heroIndex < -1 || heroIndex >= MAX_HERO
++            || m_previewHeroIndex == heroIndex) {
++        return;
++    }
++
++    m_previewHeroIndex = heroIndex;
++    emit previewHeroIndexChanged();
++}
++
++bool GameManager::isHeroWaiting() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    bool waiting = sharedData ? sharedData->isHeroWaiting : false;
++
++    DebugHelper::recordTreeLog("hero_waiting", QString("⏳ [Manager] 查询等待英雄状态 | 结果: %1")
++                                                   .arg(waiting ? "在等待 (TRUE)" : "未等待 (FALSE)"), 0, true);
++
++    return waiting;
++}
++
++bool GameManager::isHeroPicking() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    bool picking = sharedData ? sharedData->isHeroPicking : false;
++
++    DebugHelper::recordTreeLog("hero_picking", QString("⏳ [Manager] 查询选人阶段状态 | 结果: %1")
++                                                   .arg(picking ? "进行中 (TRUE)" : "未开始 (FALSE)"), 0, true);
++
++    return picking;
++}
++
++bool GameManager::isHeroPicked(int heroIndex) const
++{
++    if (heroIndex < 0 || heroIndex >= MAX_HERO) return false;
++
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++
++    bool picked = (sharedData && sharedData->allHeroIconSource[heroIndex].isPicked)
++            || m_confirmedPickedHeroIndices.contains(heroIndex);
++
++    if (picked) {
++        DebugHelper::recordTreeLog("hero_picked", QString("👤 [Manager] 查询英雄锁定状态 | 索引: %1 | 状态: 已选 (TRUE)")
++                                                      .arg(heroIndex), 0, true);
++    }
++
++    return picked;
++}
++
++bool GameManager::hasConfirmedHeroPicks() const
++{
++    return !m_confirmedPickedHeroIndices.isEmpty();
++}
++
++bool GameManager::isHeroInRandomPool(int heroIndex) const
++{
++    return m_randomHeroSet.contains(heroIndex);
++}
++
++bool GameManager::hasNmTeamHeroPool() const
++{
++    return hasNmTeamHeroPoolForTeam(1) || hasNmTeamHeroPoolForTeam(2);
++}
++
++bool GameManager::hasNmTeamHeroPoolForTeam(int team) const
++{
++    if (team == 1) {
++        if (!m_nmSentinelHeroSet.isEmpty())
++            return true;
++    } else if (team == 2) {
++        if (!m_nmScourgeHeroSet.isEmpty())
++            return true;
++    } else {
++        return false;
++    }
++    // IPC 消息可能丢包，共享内存中的池由 DLL 直接写入，作为兜底
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData)
++        return false;
++    return team == 1 ? sharedData->nmSentinelHeroCount > 0
++                     : sharedData->nmScourgeHeroCount > 0;
++}
++
++void GameManager::clearNmTeamHeroPool()
++{
++    if (m_nmSentinelHeroSet.isEmpty() && m_nmScourgeHeroSet.isEmpty())
++        return;
++    m_nmSentinelHeroSet.clear();
++    m_nmScourgeHeroSet.clear();
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (sharedData) {
++        memset(sharedData->nmSentinelHeroIndices, 0, sizeof(sharedData->nmSentinelHeroIndices));
++        memset(sharedData->nmScourgeHeroIndices, 0, sizeof(sharedData->nmScourgeHeroIndices));
++        sharedData->nmSentinelHeroCount = 0;
++        sharedData->nmScourgeHeroCount = 0;
++    }
++    m_nmTeamHeroPoolTrigger.ref();
++    emit nmTeamHeroPoolChanged();
++}
++
++bool GameManager::isHeroInNmTeamPoolForTeam(int heroIndex, int team) const
++{
++    if (heroIndex <= 0 || heroIndex > MAX_DOTA83_HERO)
++        return false;
++    if (team != 1 && team != 2)
++        return false;
++    if (team == 1 ? m_nmSentinelHeroSet.contains(heroIndex)
++                  : m_nmScourgeHeroSet.contains(heroIndex))
++        return true;
++
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData)
++        return false;
++    const uint32_t *list = team == 1 ? sharedData->nmSentinelHeroIndices
++                                     : sharedData->nmScourgeHeroIndices;
++    const uint32_t count = team == 1 ? qMin<uint32_t>(sharedData->nmSentinelHeroCount, MAX_SENTINEL)
++                                     : qMin<uint32_t>(sharedData->nmScourgeHeroCount, MAX_SCOURGE);
++    for (uint32_t i = 0; i < count; ++i) {
++        if (list[i] == static_cast<uint32_t>(heroIndex))
++            return true;
++    }
++    return false;
++}
++
++bool GameManager::isHeroInNmTeamPool(int heroIndex) const
++{
++    return isHeroInNmTeamPoolForTeam(heroIndex, getLocalPlayerTeam());
++}
++
++bool GameManager::isHeroPickCompleted() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    bool pickCompleted = (sharedData && sharedData->isHeroPickCompleted)
++            || isPlayerPickCompletedBySlotIndex(RoomManager::instance().getLocalPlayerSlot())
++            || m_isHeroPickCompleted;
++
++    DebugHelper::recordTreeLog("hero_pick_completed", QString("🏁 [Manager] 查询本地选人总完成标志 | 结果: %1")
++                                                          .arg(pickCompleted ? "已完成 (TRUE)" : "未完成 (FALSE)"), 0, true);
++
++    return pickCompleted;
++}
++
++bool GameManager::localPlayerHasHero() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return false;
++
++    // gameStats[].heroHandle 由 DLL 的 K1（玩家英雄单位句柄）同步，下标为 JASS 玩家索引
++    const uint32_t slot = sharedData->localPlayerSlotIndex;
++    if (slot >= 1 && slot < MAX_SLOT && slot != 6) {
++        return sharedData->gameStats[slot].heroHandle != 0;
++    }
++    return false;
++}
++
++bool GameManager::isPlayerPickCompletedByIndex(int index) const
++{
++    if (index < 0 || index > 9) {
++        return false;
++    }
++
++    int slotIndex = (index <= 4) ? (index + 1) : (index + 2);
++
++    return isPlayerPickCompletedBySlotIndex(slotIndex);
++}
++
++bool GameManager::isPlayerPickCompletedBySlotIndex(int slotIndex) const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return false;
++
++    if (slotIndex >= 1 && slotIndex < MAX_SLOT && slotIndex != 6) {
++        // return sharedData->isPlayerPickCompleted[slotIndex]
++        //     || sharedData->gameStats[slotIndex].heroHandle != 0;
++        return sharedData->isPlayerPickCompleted[slotIndex];
++    }
++
++    return false;
++}
++
++bool GameManager::isPlayerTurn(int slotIndex, int round, int firstTeam, int flag) const
++{
++    static const QString LOG_TAG = (flag == 0) ? "hero_turn_check" : "hero_turn_click";
++
++    // 1. 基础状态检查
++    bool picking = isHeroPicking();
++    bool inGame = RoomManager::instance().isInGame();
++    if (!picking || !inGame) {
++        DebugHelper::recordSimpleLog(LOG_TAG, QString("🚫 [isPlayerTurn 拦截] 基础状态不满足: isHeroPicking=%1, isInGame=%2, SlotId=%3")
++                                                  .arg(picking ? "TRUE" : "FALSE", inGame ? "TRUE" : "FALSE")
++                                                  .arg(slotIndex));
++        return false;
++    }
++
++    // 2. 轮次与阵营检查
++    if (firstTeam <= 0 || round < 1 || round > 6) {
++        DebugHelper::recordSimpleLog(LOG_TAG, QString("🚫 [isPlayerTurn 拦截] 轮次或阵营参数非法: round=%1 (预期1~6), firstTeam=%2 (预期1或2), SlotId=%3")
++                                                  .arg(round).arg(firstTeam).arg(slotIndex));
++        return false;
++    }
++
++    // 3. 静态映射表
++    static const int sentinelStartOrder[10] = { 1,  7, 8,  2, 3,  9, 10,  4, 5,  11 };
++    static const int scourgeStartOrder[10]  = { 7,  1, 2,  8, 9,  3, 4,  10, 11,  5 };
++    const int *targetOrder = (firstTeam == 1) ? sentinelStartOrder : scourgeStartOrder;
++
++    // 4. 计算当前轮次激活的槽位 (1-2-2-2-2-1 模式)
++    int activeCount = 0;
++    int activeIndices[2] = { -1, -1 };
++
++    switch (round) {
++    case 1: activeIndices[0] = 0; activeCount = 1; break;
++    case 2: activeIndices[0] = 1; activeIndices[1] = 2; activeCount = 2; break;
++    case 3: activeIndices[0] = 3; activeIndices[1] = 4; activeCount = 2; break;
++    case 4: activeIndices[0] = 5; activeIndices[1] = 6; activeCount = 2; break;
++    case 5: activeIndices[0] = 7; activeIndices[1] = 8; activeCount = 2; break;
++    case 6: activeIndices[0] = 9; activeCount = 1; break;
++    default: return false;
++    }
++
++    // 提取当前激活的槽位列表
++    QStringList activeSlotsStr;
++    bool isMatch = false;
++    for (int i = 0; i < activeCount; ++i) {
++        int actSlot = targetOrder[activeIndices[i]];
++        activeSlotsStr << QString::number(actSlot);
++        if (slotIndex == actSlot) {
++            isMatch = true;
++        }
++    }
++
++    // 5. 打印比对结果
++    DebugHelper::recordTreeLog(LOG_TAG, QString("🎯 [isPlayerTurn 判定] 目标槽位 SlotId: %1").arg(slotIndex), 0, false);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🕹 游戏轮次: 第 %1 轮 (1-2-2-2-2-1)").arg(round), 1, true);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🚩 先选阵营: %1 (1:近卫, 2:天灾)").arg(firstTeam == 1 ? "近卫先选" : (firstTeam == 2 ? "天灾先选" : "未知")), 1, true);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ ⚡ 当前激活槽位: [%1]").arg(activeSlotsStr.join(", ")), 1, true);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("└─ 🏁 判定结果: %1").arg(isMatch ? "✅ 轮到该玩家" : "❌ 非该玩家轮次"), 0, true);
++
++    return isMatch;
++}
++
++bool GameManager::isLocalPlayerTurn() const
++{
++    static const QString LOG_TAG = "hero_turn";
++
++    // 1. 获取本地关键参数
++    int mySlotId = RoomManager::instance().getLocalPlayerSlot();
++    int currentRound = getCurrentRound();
++    int firstTeam = getFirstPickTeam();
++    quint8 myPid = RoomManager::instance().myPid();
++    QString myName = RoomManager::instance().userName();
++
++    DebugHelper::recordTreeLog(LOG_TAG, "🔍 [isLocalPlayerTurn 判定] 发起本地玩家轮次检查", 0, false);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 👤 本地玩家: %1 (PID: %2)").arg(myName).arg(myPid), 1, true);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🏷 获取到的本地槽位: SlotId=%1").arg(mySlotId), 1, true);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 🔢 当前轮次: %1").arg(currentRound), 1, true);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("└─ 🚩 先选阵营: %1").arg(firstTeam), 1, true);
++
++    // 2. 预检本地槽位有效性
++    if (mySlotId == -1) {
++        DebugHelper::recordSimpleLog(LOG_TAG, "❌ [isLocalPlayerTurn 失败] 未能识别到本地玩家的逻辑槽位号 (mySlotId == -1)！");
++        return false;
++    }
++
++    // 3. 进入主逻辑比对
++    bool result = isPlayerTurn(mySlotId, currentRound, firstTeam);
++    DebugHelper::recordSimpleLog(LOG_TAG, QString("🏁 [isLocalPlayerTurn 最终输出] LocalPlayerTurn = %1").arg(result ? "TRUE" : "FALSE"));
++
++    return result;
++}
++
++int GameManager::getXlBanCount() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++    return static_cast<int>(sharedData->xlBanCount > 8 ? 8 : sharedData->xlBanCount);
++}
++
++int GameManager::getXlBanHeroIndex(int slotIndex) const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData || slotIndex < 0 || slotIndex >= getXlBanCount()) return -1;
++    const uint32_t heroIndex = sharedData->xlBanHeroIndices[slotIndex];
++    return heroIndex < static_cast<uint32_t>(MAX_HERO) ? static_cast<int>(heroIndex) : -1;
++}
++
++int GameManager::getXlBanPlayerId(int slotIndex) const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData || slotIndex < 0 || slotIndex >= getXlBanCount()) return -1;
++    return static_cast<int>(sharedData->xlBanPlayerIds[slotIndex]);
++}
++
++int GameManager::getXlPhase() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    return sharedData ? static_cast<int>(sharedData->xlPhase) : 0;
++}
++
++int GameManager::getXlBanRemaining() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    return sharedData ? static_cast<int>(sharedData->xlBanRemaining) : 0;
++}
++
++int GameManager::getXlPickRemaining() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    return sharedData ? static_cast<int>(sharedData->xlPickRemaining) : 0;
++}
++
++int GameManager::getXlLocalHeroIndex() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData || sharedData->xlLocalHeroIndex >= static_cast<uint32_t>(MAX_HERO)) return -1;
++    return sharedData->xlLocalHeroIndex == 0 ? -1 : static_cast<int>(sharedData->xlLocalHeroIndex);
++}
++
++int GameManager::getArHeroOwnerSlot(int heroIndex) const
++{
++    if (heroIndex < 0 || heroIndex >= MAX_HERO) return 0;
++
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++
++    const uint32_t ownerSlot = sharedData->arHeroOwnerSlot[heroIndex];
++    if (ownerSlot == 0 || ownerSlot >= MAX_SLOT) return 0;
++    return static_cast<int>(ownerSlot);
++}
++
++int GameManager::getLocalPlayerSlot() const
++{
++    int slot = RoomManager::instance().getLocalPlayerSlot();
++
++    DebugHelper::recordTreeLog("hero_pick_action.log",
++                               QString("🔍 [GameManager] QML 查询 localPlayerSlot ➔ 返回值: %1")
++                                   .arg(slot), 0, true);
++
++    return slot;
++}
++
++QString GameManager::getPickHeroRemaining0() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return "00:00";
++
++    uint32_t totalSeconds = sharedData->pickHeroRemaining0;
++    QString timeStr = "00:00";
++
++    if (sharedData->isHeroWaiting) {
++        uint32_t mins = totalSeconds / 60;
++        uint32_t secs = totalSeconds % 60;
++        timeStr = QString("%1:%2").arg(mins, 2, 10, QChar('0')).arg(secs, 2, 10, QChar('0'));
++    }
++
++    // 仅在跳秒时记录，避免高频属性读取刷盘
++    static uint32_t lastSec0 = 0;
++    if (totalSeconds != lastSec0) {
++        DebugHelper::recordTreeLog("hero_pick_remaining0",
++                                   QString("⏱️ [GameManager] 准备倒计时(0): %1").arg(timeStr), 0, true);
++        lastSec0 = totalSeconds;
++    }
++
++    return timeStr;
++}
++
++QString GameManager::getPickHeroRemaining1() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return "00:00";
++
++    uint32_t totalSeconds = sharedData->pickHeroRemaining1;
++    QString timeStr = "00:00";
++
++    if (sharedData->isHeroPicking) {
++        uint32_t mins = totalSeconds / 60;
++        uint32_t secs = totalSeconds % 60;
++        timeStr = QString("%1:%2").arg(mins, 2, 10, QChar('0')).arg(secs, 2, 10, QChar('0'));
++    }
++
++    // 仅在跳秒时记录
++    static uint32_t lastSec1 = 0;
++    if (totalSeconds != lastSec1) {
++        DebugHelper::recordTreeLog("hero_pick_remaining1",
++                                   QString("⏱️ [GameManager] 选人倒计时(1): %1").arg(timeStr), 0, true);
++        lastSec1 = totalSeconds;
++    }
++
++    return timeStr;
++}
++
++QString GameManager::getPickHeroRemaining2() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return "00:00";
++
++    uint32_t totalSeconds = sharedData->pickHeroRemaining2;
++    QString timeStr = "00:00";
++
++    if (sharedData->isHeroPicking) {
++        uint32_t mins = totalSeconds / 60;
++        uint32_t secs = totalSeconds % 60;
++        timeStr = QString("%1:%2").arg(mins, 2, 10, QChar('0')).arg(secs, 2, 10, QChar('0'));
++    }
++
++    // 仅在跳秒时记录
++    static uint32_t lastSec2 = 0;
++    if (totalSeconds != lastSec2) {
++        DebugHelper::recordTreeLog("hero_pick_remaining2",
++                                   QString("⏱️ [GameManager] 轮选倒计时(2): %1").arg(timeStr), 0, true);
++        lastSec2 = totalSeconds;
++    }
++
++    return timeStr;
++}
++
++int GameManager::getCurrentRound() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    int round = sharedData ? static_cast<int>(sharedData->currentRound) : -1;
++
++    DebugHelper::recordTreeLog("hero_pick_round",
++                               QString("📊 [GameManager] 查询选人轮次 | 当前值: %1").arg(round),
++                               0,
++                               true);
++
++    return round;
++}
++
++int GameManager::getFirstPickTeam() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    int firstTeam = sharedData ? static_cast<int>(sharedData->firstPickTeam) : -1;
++
++    QString teamName = (firstTeam == 1 ? "近卫" : (firstTeam == 2 ? "天灾" : "未确定"));
++
++    DebugHelper::recordTreeLog("hero_pick_first_team",
++                               QString("🛡️ [GameManager] 查询首选阵营 | ID: %1 (%2)").arg(firstTeam).arg(teamName),
++                               0,
++                               true);
++
++    return firstTeam;
++}
+diff --git a/managers/GameManager_Stats.cpp b/managers/GameManager_Stats.cpp
+new file mode 100644
+index 0000000..398022d
+--- /dev/null
++++ b/managers/GameManager_Stats.cpp
+@@ -0,0 +1,412 @@
++// 由 GameManager.cpp 按职责切分。函数体保持原样。
++#include "../managers/ThreadManager.h"
++#include "../PerformanceProbe.h"
++#include "../managers/GameManager.h"
++#include "../shared/Timeouts.h"
++#include "../managers/RoomManager.h"
++#include "../managers/IpcManager.h"
++#include "../helpers/StringHelper.h"
++#include "../helpers/DebugHelper.h"
++#include "../helpers/DotaHeroHelper.h"
++#include <QCoreApplication>
++#include <QElapsedTimer>
++#include <QMutexLocker>
++#include <QStringList>
++#include <QFileInfo>
++#include <QDir>
++
++int GameManager::getKills(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) {
++        static bool warnOnce = true;
++        if (warnOnce) {
++            DebugHelper::recordTreeLog("game_stats", "❌ 错误: getKills 失败，共享内存指针为空 (NULL)", 1, true);
++            warnOnce = false;
++        }
++        return 0;
++    }
++
++    int value = static_cast<int>(sharedData->gameStats[playerId].kills);
++
++    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
++    if (value != lastVal[playerId]) {
++        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].kills);
++        DebugHelper::recordTreeLog("game_stats", QString("└─ 🎯 [数据变更] 玩家 %1 | 击杀数(Kills)更新: %2 | 内存物理地址: 0x%3")
++                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
++        lastVal[playerId] = value;
++    }
++
++    return value;
++}
++
++int GameManager::getDeaths(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++
++    int value = static_cast<int>(sharedData->gameStats[playerId].deaths);
++
++    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
++    if (value != lastVal[playerId]) {
++        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].deaths);
++        DebugHelper::recordTreeLog("game_stats", QString("└─ 💀 [数据变更] 玩家 %1 | 死亡数(Deaths)更新: %2 | 内存物理地址: 0x%3")
++                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
++        lastVal[playerId] = value;
++    }
++
++    return value;
++}
++
++int GameManager::getAssists(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++
++    int value = static_cast<int>(sharedData->gameStats[playerId].assists);
++
++    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
++    if (value != lastVal[playerId]) {
++        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].assists);
++        DebugHelper::recordTreeLog("game_stats", QString("└─ 🤝 [数据变更] 玩家 %1 | 助攻数(Assists)更新: %2 | 内存物理地址: 0x%3")
++                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
++        lastVal[playerId] = value;
++    }
++
++    return value;
++}
++
++int GameManager::getLastHits(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++
++    int value = static_cast<int>(sharedData->gameStats[playerId].lastHits);
++
++    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
++    if (value != lastVal[playerId]) {
++        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].lastHits);
++        DebugHelper::recordTreeLog("game_stats", QString("└─ ⚔ [数据变更] 玩家 %1 | 正补数(LastHits)更新: %2 | 内存物理地址: 0x%3")
++                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
++        lastVal[playerId] = value;
++    }
++
++    return value;
++}
++
++int GameManager::getDenies(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++
++    int value = static_cast<int>(sharedData->gameStats[playerId].denies);
++
++    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
++    if (value != lastVal[playerId]) {
++        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].denies);
++        DebugHelper::recordTreeLog("game_stats", QString("└─ 🛡 [数据变更] 玩家 %1 | 反补数(Denies)更新: %2 | 内存物理地址: 0x%3")
++                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
++        lastVal[playerId] = value;
++    }
++
++    return value;
++}
++
++int GameManager::getNeutrals(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++
++    int value = static_cast<int>(sharedData->gameStats[playerId].neutrals);
++
++    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
++    if (value != lastVal[playerId]) {
++        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].neutrals);
++        DebugHelper::recordTreeLog("game_stats", QString("└─ 🌲 [数据变更] 玩家 %1 | 杀野数(Neutrals)更新: %2 | 内存物理地址: 0x%3")
++                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
++        lastVal[playerId] = value;
++    }
++
++    return value;
++}
++
++int GameManager::getCurrentGold(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++
++    int value = static_cast<int>(sharedData->gameStats[playerId].currentGold);
++
++    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
++    if (value != lastVal[playerId]) {
++        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].currentGold);
++        DebugHelper::recordTreeLog("game_stats", QString("└─ 💰 [数据变更] 玩家 %1 | 现有金钱(Gold)更新: %2 | 内存物理地址: 0x%3")
++                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
++        lastVal[playerId] = value;
++    }
++
++    return value;
++}
++
++int GameManager::getTowers(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++
++    int value = static_cast<int>(sharedData->gameStats[playerId].towers);
++
++    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
++    if (value != lastVal[playerId]) {
++        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].towers);
++        DebugHelper::recordTreeLog("game_stats", QString("└─ 🏰 [数据变更] 玩家 %1 | 推塔数量(Towers)更新: %2 | 内存物理地址: 0x%3")
++                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
++        lastVal[playerId] = value;
++    }
++
++    return value;
++}
++
++int GameManager::getStreak(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++
++    int value = static_cast<int>(sharedData->gameStats[playerId].streak);
++
++    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
++    if (value != lastVal[playerId]) {
++        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].streak);
++        DebugHelper::recordTreeLog("game_stats", QString("└─ 📈 [数据变更] 玩家 %1 | 当前连杀(Streak)更新: %2 | 内存物理地址: 0x%3")
++                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
++        lastVal[playerId] = value;
++    }
++
++    return value;
++}
++
++int GameManager::getDoubleKills(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++
++    int value = static_cast<int>(sharedData->gameStats[playerId].doubleKills);
++
++    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
++    if (value != lastVal[playerId]) {
++        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].doubleKills);
++        DebugHelper::recordTreeLog("game_stats", QString("└─ 🔥 [数据变更] 玩家 %1 | 双杀次数(DoubleKills)更新: %2 | 内存物理地址: 0x%3")
++                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
++        lastVal[playerId] = value;
++    }
++
++    return value;
++}
++
++int GameManager::getMaxStreak(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++
++    int value = static_cast<int>(sharedData->gameStats[playerId].maxStreak);
++
++    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
++    if (value != lastVal[playerId]) {
++        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].maxStreak);
++        DebugHelper::recordTreeLog("game_stats", QString("└─ 🏆 [数据变更] 玩家 %1 | 最高连杀(MaxStreak)更新: %2 | 内存物理地址: 0x%3")
++                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
++        lastVal[playerId] = value;
++    }
++
++    return value;
++}
++
++int GameManager::getTripleKills(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++
++    int value = static_cast<int>(sharedData->gameStats[playerId].tripleKills);
++
++    static int lastVal[MAX_SLOT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
++    if (value != lastVal[playerId]) {
++        quintptr valAddr = reinterpret_cast<quintptr>(&sharedData->gameStats[playerId].tripleKills);
++        DebugHelper::recordTreeLog("game_stats", QString("└─ ⚡ [数据变更] 玩家 %1 | 三杀次数(TripleKills)更新: %2 | 内存物理地址: 0x%3")
++                                                     .arg(playerId).arg(value).arg(QString::number(valAddr, MAX_SLOT).toUpper()), 1, true);
++        lastVal[playerId] = value;
++    }
++
++    return value;
++}
++
++int GameManager::getHeroLevel(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 1;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 1;
++    int val = static_cast<int>(sharedData->gameStats[playerId].heroLevel);
++    return val > 0 ? val : 1;
++}
++
++QString GameManager::getItem(int playerId, int itemIndex) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT || itemIndex < 0 || itemIndex >= 6) return "";
++
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return "";
++
++    QString currentPath = QString::fromLatin1(sharedData->gameStats[playerId].items[itemIndex]);
++
++    static QString lastItemPaths[MAX_SLOT][6];
++
++    if (currentPath != lastItemPaths[playerId][itemIndex]) {
++        auto formatPath = [](const QString &path) -> QString {
++            if (path.isEmpty()) return QStringLiteral("空");
++            return path.section('\\', -1);
++        };
++
++        QString oldItemStr = formatPath(lastItemPaths[playerId][itemIndex]);
++        QString newItemStr = formatPath(currentPath);
++
++        DebugHelper::recordTreeLog("game_stats",
++                                   QString(" │   ├─ 📦 [物品变更] 玩家 %1 | 槽位 %2: %3 ➔ %4")
++                                       .arg(playerId)
++                                       .arg(itemIndex)
++                                       .arg(oldItemStr, newItemStr), 1, true);
++
++        lastItemPaths[playerId][itemIndex] = currentPath;
++    }
++
++    return currentPath;
++}
++
++int GameManager::getExtraGold(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++    return static_cast<int>(sharedData->gameStats[playerId].extraGold);
++}
++
++int GameManager::getExtraExp(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++    return static_cast<int>(sharedData->gameStats[playerId].extraExp);
++}
++
++int GameManager::getBuyWards(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++    return static_cast<int>(sharedData->gameStats[playerId].buyWards);
++}
++
++int GameManager::getKillBounty(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++    return static_cast<int>(sharedData->gameStats[playerId].killBounty);
++}
++
++int GameManager::getDeathTime(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++    return static_cast<int>(sharedData->gameStats[playerId].deathTime);
++}
++
++QString GameManager::getDeathTimeFormatted(int playerId) const {
++    uint32_t seconds = static_cast<uint32_t>(getDeathTime(playerId));
++    return StringHelper::formatTime(seconds, true);
++}
++
++int GameManager::getGoldLost(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++    return static_cast<int>(sharedData->gameStats[playerId].goldLost);
++}
++
++int GameManager::getConsumables(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++    return static_cast<int>(sharedData->gameStats[playerId].consumables);
++}
++
++int GameManager::getLeftTime(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++
++    if (strcmp(sharedData->gameStats[playerId].lastLeaveString, "Here") == 0) {
++        return 0;
++    }
++
++    return static_cast<int>(sharedData->gameStats[playerId].lastLeaveTime);
++}
++
++QString GameManager::getLeftTimeFormatted(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return "";
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return "";
++
++    const char *leaveString = sharedData->gameStats[playerId].lastLeaveString;
++
++    if (strcmp(leaveString, "Here") == 0 || strlen(leaveString) == 0) {
++        return "-";
++    }
++
++    int seconds = static_cast<int>(sharedData->gameStats[playerId].lastLeaveTime);
++    return StringHelper::formatTime(seconds, true);
++}
++
++QString GameManager::getGameTimeFormatted() const
++{
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return "00:00";
++
++    uint32_t mins = sharedData->gameMinutes;
++    uint32_t secs = sharedData->gameSeconds;
++
++    return QString("%1:%2")
++        .arg(mins, 2, 10, QChar('0'))
++        .arg(secs, 2, 10, QChar('0'));
++}
++
++int GameManager::getActions(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0;
++
++    return static_cast<int>(sharedData->gameStats[playerId].actions);
++}
++
++float GameManager::getApm(int playerId) const
++{
++    if (playerId < 0 || playerId >= MAX_SLOT) return 0.0f;
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (!sharedData) return 0.0f;
++    return sharedData->gameStats[playerId].apm;
++}
