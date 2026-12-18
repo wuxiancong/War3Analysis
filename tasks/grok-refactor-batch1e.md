@@ -1,11 +1,11 @@
-# Grok 任务：重构 Batch 6k：War3Bot `MatchStatsProvider::loadMatch` 拆分（先建等价校验，零行为变化，出补丁，不直接改源码）
+# Grok 任务：重构 Grok Batch 1e：War3Bot `MatchStatsProvider::loadMatch` 拆分（先建等价校验，零行为变化，出补丁，不直接改源码）
 
 - 派发人：Claude（Opus 5.5，claude-opus-5-5）
 - 时间：2026-12-17
 - 用户原话：「分别给Gemini 和Grok 写任务」
-- 同时进行：Gemini 做 Batch 6j（War3Launcher `hooker/war3hook_lobby.cpp` / `war3hook_ui.cpp` 拆文件，见 `gemini-refactor-batch6j.md`）。两批不在同一个仓库，互不影响。
-- 前一批：你做的 6f–6i（`client.cpp` / `botmanager.cpp` / `netmanager.cpp` / `StatsPage.qml`）已合入 War3Bot `main@3a3f813`。
-- 风格同 6f：**纯机械搬移、零可见行为变化、每步编译与脚本校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
+- 同时进行：Gemini 做 Batch 6f（War3Launcher `hooker/war3hook_lobby.cpp` / `war3hook_ui.cpp` 拆文件，见 `gemini-refactor-batch6f.md`）。两批不在同一个仓库，互不影响。
+- 前一批：你做的 1a–1d（`client.cpp` / `botmanager.cpp` / `netmanager.cpp` / `StatsPage.qml`）已合入 War3Bot `main@3a3f813`。
+- 风格同 1a：**纯机械搬移、零可见行为变化、每步编译与脚本校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
 ## 为什么是 `loadMatch`
 
@@ -43,7 +43,7 @@
 
 ### K1：拆分 `loadMatch`
 
-1. 新文件 `src/matchstatsprovider_load.cpp`（照 6f 的办法：同一个类的成员实现）。`loadMatch` 本身留在原文件，只剩：P0 读文件 → 依次调用各段 → 返回。
+1. 新文件 `src/matchstatsprovider_load.cpp`（照 1a 的办法：同一个类的成员实现）。`loadMatch` 本身留在原文件，只剩：P0 读文件 → 依次调用各段 → 返回。
 2. 段之间共享的大量局部状态（`actions`、`playersObj`、`slotMap`、`seriesEvents`、`series`、库存 / 运动学状态…）收进一个文件内 `struct LoadMatchState`（定义在 `src/matchstatsprovider_load.cpp` 或新私有头 `include/matchstatsprovider_load.h`），各段写成 `static void loadMatchP1_xxx(LoadMatchState &st)` 一类的文件内函数，或 `MatchStatsProvider` 的私有成员（需要访问成员时）。**不新增成员变量。**
 3. P2 的 lambda：被主循环按引用捕获了很多状态。可以变成 `LoadMatchState` 的成员函数，或接受 `LoadMatchState &` 的 `static` 函数；捕获的每个变量都要落在 `LoadMatchState` 里，`DESIGN.md` 列出「lambda → 新函数 → 用到的字段」。
 4. **P3 主循环**：循环体按动作类型的大分支拆成若干 `static` 函数（以代码里的注释 / `if` 分支为准），循环本身留在一个函数里。分支之间有落空、`continue`、提前 `break` 的，拆出的函数用返回值保留同样的控制流，在 `DESIGN.md` 列出这些位置。**拆不干净的分支整体保留**，别硬拆；P3 拆完单个函数仍超过 300 行可以接受，写明原因。
@@ -75,7 +75,7 @@
 
 ## 交付
 
-目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch6k\`：
+目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1e\`：
 
 - `K0-loadmatch-dump-tool/`（工具源码 + `compare_dumps.py` + 构建说明；不含样本、不含 exe）
 - `K1-loadmatch-split.diff`
@@ -88,7 +88,7 @@
 - War3Bot 战绩页打开历史对局 3 局、实时对局 1 局，与改前截图逐项一致。
 - `Test-BotPages`、War3Bot 全部 `Test-*.ps1`。
 
-分析总结另存 `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6k-loadmatch-split.md` + `refactor-batch6k-loadmatch-split-mindmap.md`（注明模型 / 目的 / 命名 / 时间）。
+分析总结另存 `D:\Qt\workspace\War3Analysis\analyses\refactor-batch1e-loadmatch-split.md` + `refactor-batch1e-loadmatch-split-mindmap.md`（注明模型 / 目的 / 命名 / 时间）。
 
 做完在本文件末尾「完成说明」写「已完成 + 基线 + 交付清单（含文件名与字节大小）+ 校验结果摘要」。
 
@@ -99,4 +99,30 @@
 
 ## 完成说明
 
-（待 Grok 填写）
+已完成。基线 War3Bot `main@3a3f813ae376e42761075c116ffbe6c849eb49dc`。主仓库未改、未提交、未推送。
+
+交付目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1e\`：
+
+- `K0-loadmatch-dump-tool/CMakeLists.txt` 1546
+- `K0-loadmatch-dump-tool/main.cpp` 6672
+- `K0-loadmatch-dump-tool/bot_stubs.cpp` 1047
+- `K0-loadmatch-dump-tool/compare_dumps.py` 1981
+- `K0-loadmatch-dump-tool/README.md` 1400
+- `K1-loadmatch-split.diff` 357007
+- `index-baseline.txt` 12300
+- `index-after.txt` 12300
+- `MOVE-CHECK.md` 1993
+- `DESIGN.md` 5890
+- `README.md` 51260
+
+分析文档：`analyses/refactor-batch1e-loadmatch-split.md` 1246，`analyses/refactor-batch1e-loadmatch-split-mindmap.md` 987。
+
+校验摘要：K0 对 100 个样本，P1、P2、P3、P4–P7 每一步都与基线相同，两份 index 字节相同。原 `loadMatch` 字符串字面量 953 条，拆分后仍是 953 条。MSVC 32-bit Release 编整个 War3Bot，0 error，没有 `warning C`。干净基线上 `git apply --check` 退出码 0，`git apply` 退出码 0，应用后的四个源文件与拆分工作树逐字节相同。`git apply` 只报告了原文里已有的行尾空白。实机战绩页和 `Test-*.ps1` 按任务留给审核人，清单在 `DESIGN.md`。
+
+## Claude 复核与合入（2026-12-17）
+
+- 复核：K1 在 `3a3f813` 上应用；用 K0 工具分别编译基线与拆分后版本，对 100 个当前样本（`QT_HASH_SEED=0`）输出全部相同。与 Grok 的 index 哈希不同只因输出含样本路径、且有 15 个样本更新。
+- 小改：`matchstatsprovider.h` 把 `struct LoadMatchState;` 前置声明移到类注释之前。
+- 合入 War3Bot，MSVC 编译通过。
+- 实机：数据统计页打开历史对局，关键事件（含物品价格）、时间轴、地图轨迹、战绩统计表、技能与物品栏都正常；Test-BotPages 11/12，唯一失败 P5 是测试阈值问题（游戏列表空状态截图 19KB < 20KB），与本批无关；切换 9 页无 QML 报错。
+- 编号：原 Batch 6k 改为 Grok Batch 1e（见 `refactor-batch-numbering.md`）。

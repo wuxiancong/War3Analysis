@@ -1,10 +1,10 @@
-# Gemini 任务：重构 Batch 6j：Launcher `hooker/war3hook_lobby.cpp`、`hooker/war3hook_ui.cpp` 按钩子拆文件（零行为变化，出补丁，不直接改源码）
+# Gemini 任务：重构 Batch 6f：Launcher `hooker/war3hook_lobby.cpp`、`hooker/war3hook_ui.cpp` 按钩子拆文件（零行为变化，出补丁，不直接改源码）
 
 - 派发人：Claude（Opus 5.5，claude-opus-5-5）
 - 时间：2026-12-17
 - 用户原话：「分别给Gemini 和Grok 写任务」
-- 同时进行：Grok 做 Batch 6k（War3Bot `MatchStatsProvider::loadMatch`，见 `grok-refactor-batch6k.md`）。两批不在同一个仓库，互不影响。
-- 前几批：6e（`AiRemoteCommands.cpp` / `main_commands.cpp`）、6f–6i（War3Bot `client.cpp` / `botmanager.cpp` / `netmanager.cpp` / `StatsPage.qml`）都已合入。
+- 同时进行：Grok 做 1e（War3Bot `MatchStatsProvider::loadMatch`，见 `grok-refactor-batch1e.md`）。两批不在同一个仓库，互不影响。
+- 前几批：6e（`AiRemoteCommands.cpp` / `main_commands.cpp`）、1a–1d（War3Bot `client.cpp` / `botmanager.cpp` / `netmanager.cpp` / `StatsPage.qml`）都已合入。
 - 延续 6a / 6e 风格：**纯机械搬移、零可见行为变化、每步编译校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
 ## 为什么是这两个
@@ -71,7 +71,7 @@
 
 ## 每步校验（J1、J2 各自做，结果写进 `MOVE-CHECK.md`）
 
-`tools/verify_batch6j.py` 自动检查，任何一项失败退出码非 0：
+`tools/verify_batch6f.py` 自动检查，任何一项失败退出码非 0：
 
 1. **行多重集**：原文件全部行（去掉行尾空白）的多重集 ⊆ 拆分后全部文件行的多重集；多出来的行只允许是新文件头注释、`#include`、新头文件里的声明、去掉的 `namespace {` / `}`、`static` 关键字被去掉的那几行（逐行列出，应能一一对上 `DESIGN.md`）。
 2. **段完整**：原文件里每个 `// ... Hook 实现` 段（到下一个段首为止）在新文件里作为连续块原样出现（逐字节相同），输出「段名 → 新文件 → 起止行」表。
@@ -82,10 +82,10 @@
 
 ## 交付
 
-目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch6j\`：
+目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch6f\`：
 
 - `J1-hook-lobby-split.diff`、`J2-hook-ui-split.diff`（J2 以 J1 应用后为基线，因为都改 `CMakeLists.txt`）
-- `tools/verify_batch6j.py`
+- `tools/verify_batch6f.py`
 - `MOVE-CHECK.md`、`DESIGN.md`、`README.md`（内容同 6e）
 
 **实机验证清单**（写进 `DESIGN.md`，Claude 照做；任何一项不过就整批不合入）：
@@ -95,7 +95,7 @@
 - `War3Hook.log` 安装段每个钩子都是 `[OK ✅]`，卸载段同样，与改前一局逐行对比钩子列表。
 - 1.24.4、1.26 各起一次看安装段（这两版钩 6 字节入口）。
 
-分析总结另存 `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6j-hook-lobby-ui-split.md` + `refactor-batch6j-hook-lobby-ui-split-mindmap.md`（注明模型 / 目的 / 命名 / 时间）。
+分析总结另存 `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6f-hook-lobby-ui-split.md` + `refactor-batch6f-hook-lobby-ui-split-mindmap.md`（注明模型 / 目的 / 命名 / 时间）。
 
 做完在本文件末尾「完成说明」写「已完成 + 基线 + 交付文件名与大小 + 校验结果摘要」。
 
@@ -107,4 +107,31 @@
 
 ## 完成说明
 
-（待 Gemini 填写）
+已完成（Gemini 4 Neon）。基线 `War3Launcher main@c3b00a3`。零可见行为变化，未改主仓库，未提交、未推送，未启动 bnetd / War3Bot / War3Launcher / war3，主工作区原有的 `hooker/war3hook_ai_*.inl` 未提交改动未带入补丁，临时目录 `C:\War3Build\b6j*` 已全部清理。
+
+交付清单（字节大小）：
+
+- `patches/refactor-batch6f/J1-hook-lobby-split.diff` — 425622
+- `patches/refactor-batch6f/J2-hook-ui-split.diff` — 432579
+- `patches/refactor-batch6f/tools/verify_batch6f.py` — 16855
+- `patches/refactor-batch6f/MOVE-CHECK.md` — 9650
+- `patches/refactor-batch6f/DESIGN.md` — 6739
+- `patches/refactor-batch6f/README.md` — 5447
+- `analyses/refactor-batch6f-hook-lobby-ui-split.md` — 3691
+- `analyses/refactor-batch6f-hook-lobby-ui-split-mindmap.md` — 1717
+
+校验结果摘要：
+- `verify_batch6f.py` 全门禁 PASS：
+  - J1 `war3hook_lobby.cpp`（6,150 → 2,126 行 + 3 个新 `.cpp` + `war3hook_internal_lobby.h`）：行多重集 PASS（仅移出 `namespace {` / `} // namespace`）、34/34 段连续逐字节匹配、34/34 段预处理守卫栈一致（含跨 6 段的 `#ifndef DISABLED_HOOK` 双文件完整包裹）、146/146 源函数定义一致、真实 COFF `dumpbin /symbols` 外部符号 `143 -> 145`（仅多出 `installLobbyInlineHook` 与 `uninstallLobbyInlineHook`）、字符串字面量 `1212/1212`、全部 UTF-8 无 BOM + CRLF。
+  - J2 `war3hook_ui.cpp`（5,741 → 1,041 行 + 3 个新 `.cpp`）：行多重集 PASS、30/30 段连续逐字节匹配、30/30 段预处理守卫栈一致、136/136 源函数定义一致、真实 COFF `dumpbin /symbols` 外部符号 `154 -> 154`（0 增量）、字符串字面量 `1238/1238`、全部 UTF-8 无 BOM + CRLF。
+- 干净基线 `c3b00a3` 按 `J1 -> J2` 执行 `git apply --check` 与 `git apply` 均 exit 0，应用后的 10 个文件与生成树逐字节 100% 一致。
+- MSVC 32-bit Release（Ninja `-j2`，`ENABLED_AI_CONTROL=ON` + `ENABLE_TEST_HOOKS=ON`）全量编过整个 `War3Launcher`（含 `War3Hook` / `War3Load`），0 error、0 新增 `warning C`。
+- MinGW 32-bit Release（Ninja `-j2`）单独编译全部 8 个改动 `.cpp.obj`，全部 0 error、0 warning 通过。
+- 实机回归清单已写入 `DESIGN.md`，留待 Claude 合入后执行。
+
+## Claude 复核与合入（2026-12-17）
+
+- 复核：J1、J2 在 `c3b00a3` 上干净应用；自写脚本核对 34 + 30 段各出现一次且逐字节一致，丢失行只有 `namespace {` / `} // namespace`，字符串 0 丢失；8 个改动 `.cpp` 用真实 MSVC 参数编译无警告。
+- 合入 War3Launcher，MSVC 全量 + MinGW 8 个文件编译通过。
+- 实机：1.27、1.24.4、1.26 各启动一次，均 98 个钩子安装成功、0 失败、「全部成功」，退出时 98 个卸载成功；`Start-AiGame -Hero cm` 开局正常；RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7、ChatTranslate 8/8、ChatTranslateSend 10/10、RoomFlow 0 失败；无新崩溃转储。
+- 编号：原 Batch 6j 改为 Batch 6f（见 `refactor-batch-numbering.md`）。

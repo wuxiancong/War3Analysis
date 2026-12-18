@@ -1,0 +1,1085 @@
+diff --git a/components/StatsPage.qml b/components/StatsPage.qml
+index 4a517ea..4ccc793 100644
+--- a/components/StatsPage.qml
++++ b/components/StatsPage.qml
+@@ -2,6 +2,7 @@ import QtQuick 2.15
+ import QtQuick.Controls 2.15
+ import QtQuick.Layouts 1.15
+ import QtGraphicalEffects 1.15
++import "stats"
+ 
+ Item {
+     id: statsPage
+@@ -2783,525 +2784,6 @@ Item {
+         }
+     }
+ 
+-    component HeroSkillEquipPanel: Rectangle {
+-        id: hsep
+-        property var page
+-        color: "#0F141C"
+-        radius: 8
+-        border.color: clrBorder
+-        border.width: 1
+-        clip: true
+-
+-        readonly property string activeCmd: {
+-            if (!hsep.page || !hsep.page.md || !hsep.page.md.packets)
+-                return "";
+-            var pkts = hsep.page.md.packets;
+-            var targetT = hsep.page.curSec * 1000;
+-
+-            // 单个数据包指令分类辅助函数
+-            function classifyPacket(pkt) {
+-                if (!pkt)
+-                    return "";
+-                var oHex = String(pkt.orderHex || "").toLowerCase();
+-                var oCode = String(pkt.orderCode || "");
+-                var desc = String(pkt.desc || pkt.skillDesc || "");
+-
+-                // 打开技能加点菜单 (O)
+-                if (pkt.id === 0x66 || pkt.idHex === "0x66" || pkt.id === 0x1B || oCode === "Aamk" || oCode === "A0NR" || desc.indexOf("技能加点") !== -1 || desc.indexOf("技能菜单") !== -1 || desc.indexOf("属性") !== -1)
+-                    return "O";
+-
+-                // 保持原位 (H)
+-                if (Boolean(pkt.isHold) || oHex.indexOf("d0019") !== -1 || oHex.indexOf("d0005") !== -1 || desc.indexOf("保持原位") !== -1 || desc.indexOf("驻留") !== -1)
+-                    return "H";
+-
+-                // 停止 (S)
+-                if (oHex.indexOf("d0004") !== -1 || desc.indexOf("停止") !== -1 || (pkt.isStop && oHex.indexOf("d0019") === -1))
+-                    return "S";
+-
+-                // 攻击 (A)
+-                if (oHex.indexOf("d000f") !== -1 || oHex.indexOf("d0007") !== -1 || oHex.indexOf("d0008") !== -1 || desc.indexOf("攻击") !== -1)
+-                    return "A";
+-
+-                // 巡逻 (P)
+-                if (oHex.indexOf("d0016") !== -1 || desc.indexOf("巡逻") !== -1)
+-                    return "P";
+-
+-                // 移动 (M) - 包含 0xD0003, 0xD00032, 0xD0032, 0xD0012
+-                var isMoveOrder = (oHex.indexOf("d0003") !== -1 || oHex.indexOf("d0032") !== -1 || oHex.indexOf("d0012") !== -1 || desc.indexOf("移动") !== -1);
+-                if (isMoveOrder || ((pkt.id >= 0x10 && pkt.id <= 0x12) && (pkt.x !== 0 || pkt.y !== 0))) {
+-                    if (!pkt.isSkillInstant && !pkt.isItemInstant && !pkt.isItemMovSlot && oHex.indexOf("d000f") === -1 && oHex.indexOf("d0016") === -1) {
+-                        if (isMoveOrder)
+-                            return "M";
+-                        if (!oCode)
+-                            return "M";
+-                    }
+-                }
+-
+-                // 技能使用 (FourCC 代码)
+-                if (oCode)
+-                    return oCode;
+-                return "";
+-            }
+-
+-            // 1. 优先检测当前窗口内的瞬时 UI 指令：快捷键 O (打开技能加点菜单)
+-            // 若在 targetT 前后 1000ms 存在 O 指令，优先临时展示加点菜单高亮，不打断英雄底层物理状态
+-            for (var i = 0; i < pkts.length; ++i) {
+-                var pi = pkts[i];
+-                if (pi.t > targetT + 500)
+-                    break;
+-                if (targetT >= pi.t && (targetT - pi.t) <= 1200) {
+-                    if (classifyPacket(pi) === "O") {
+-                        return "O";
+-                    }
+-                }
+-            }
+-
+-            // 2. 从 targetT 往前回溯查找最后一个核心物理控制指令 (S, H, P, M, A, 或施放技能)
+-            var lastCorePkt = null;
+-            var lastCoreCmd = "";
+-            for (var j = pkts.length - 1; j >= 0; --j) {
+-                var pj = pkts[j];
+-                if (pj.t > targetT)
+-                    continue;
+-
+-                // 过滤非物理控制数据包：选定单位 0x16、同步 0x6B、聊天 0x60、暂停 0x01、继续 0x02
+-                if (pj.id === 0x16 || pj.id === 0x6B || pj.id === 0x60 || pj.id === 0x01 || pj.id === 0x02)
+-                    continue;
+-
+-                var c = classifyPacket(pj);
+-                // 忽略打开加点菜单 O 与未识别包
+-                if (c === "O" || c === "")
+-                    continue;
+-
+-                lastCorePkt = pj;
+-                lastCoreCmd = c;
+-                break;
+-            }
+-
+-            if (!lastCoreCmd)
+-                return "S"; // 初始状态默认为停止待命 (S)
+-
+-            // 3. 状态决断：
+-            // (1) 若核心指令为直接停驻类 (S 或 H)：一直保持该状态，直到出现新的打断动作
+-            if (lastCoreCmd === "S" || lastCoreCmd === "H") {
+-                return lastCoreCmd;
+-            }
+-
+-            // (2) 若核心指令为持续巡逻 (P)：在两点间往返，一直保持 P，直到出现新的打断动作 (M, S, H, A 或技能)
+-            if (lastCoreCmd === "P") {
+-                return "P";
+-            }
+-
+-            // (3) 若核心指令为移动 (M) 或攻击移动 (A)：具有距离与时间消耗
+-            if (lastCoreCmd === "M" || lastCoreCmd === "A") {
+-                // 利用真实运动学模型计算在 targetT 时刻英雄是否还在移动
+-                var mvList = (hsep.page && hsep.page.md && hsep.page.md.moves) ? hsep.page.md.moves : [];
+-                var sim = (hsep.page && typeof hsep.page.getRealMovement === "function") ? hsep.page.getRealMovement(mvList, targetT) : null;
+-                // 若中途未按 S 或 H，且此时仍在位移途中，保持 M 或 A
+-                if (sim && sim.isMoving) {
+-                    return lastCoreCmd;
+-                }
+-                // 若已到达指定位置或目标（isMoving === false），状态自动转为停止 S 并持续保持！
+-                return "S";
+-            }
+-
+-            // (4) 若核心指令为技能施放：施法窗口 (800ms) 内显示该技能，施法结束后自动恢复为停止 S
+-            if (lastCoreCmd.length === 4 || lastCoreCmd.indexOf("0x") === 0) {
+-                if (lastCorePkt && (targetT - lastCorePkt.t) <= 800) {
+-                    return lastCoreCmd;
+-                }
+-                return "S";
+-            }
+-
+-            return "S";
+-        }
+-
+-        readonly property var curGrid12: (hsep.page && hsep.page.md) ? hsep.page.commandGrid12At(hsep.page.curSec) : []
+-        readonly property var curItems: (hsep.page && hsep.page.md) ? hsep.page.inventoryAt(hsep.page.curSec) : []
+-
+-        ColumnLayout {
+-            anchors.fill: parent
+-            anchors.margins: 14
+-            spacing: 12
+-
+-            RowLayout {
+-                Layout.fillWidth: true
+-                Layout.preferredHeight: 30
+-                spacing: 10
+-
+-                Text {
+-                    text: qsTranslate("main", "🛡️ 英雄技能与物品栏 (随时间轴实时变化)")
+-                    color: "white"
+-                    font.bold: true
+-                    font.pixelSize: rootWindow.scaledFontSize(14)
+-                }
+-
+-                Text {
+-                    text: (hsep.page && hsep.page.md) ? ("[" + (hsep.page.md.player || "") + " · " + (hsep.page.md.heroName || hsep.page.md.hero || qsTranslate("main", "未选英雄")) + " · " + hsep.page.clock(hsep.page.curSec) + "]") : ""
+-                    color: clrPrimary
+-                    font.family: "Consolas"
+-                    font.bold: true
+-                    font.pixelSize: rootWindow.scaledFontSize(13)
+-                    elide: Text.ElideRight
+-                    Layout.fillWidth: true
+-                }
+-            }
+-
+-            RowLayout {
+-                Layout.fillWidth: true
+-                Layout.fillHeight: true
+-                spacing: 14
+-
+-                // 左侧：3行x4列 指令与技能面板（上排：移动/停止/原位/攻击；中排：巡逻/附加1/附加2/学习属性；下排：1-4技能）
+-                Rectangle {
+-                    Layout.fillWidth: true
+-                    Layout.preferredWidth: 620
+-                    Layout.fillHeight: true
+-                    color: "#121923"
+-                    radius: 8
+-                    border.color: "#1E293B"
+-                    border.width: 1
+-
+-                    ColumnLayout {
+-                        anchors.fill: parent
+-                        anchors.margins: 12
+-                        spacing: 10
+-
+-                        RowLayout {
+-                            Layout.fillWidth: true
+-                            Text {
+-                                text: qsTranslate("main", "📘 技能表")
+-                                color: "#94A3B8"
+-                                font.bold: true
+-                                font.pixelSize: rootWindow.scaledFontSize(12)
+-                            }
+-
+-                            Item {
+-                                Layout.fillWidth: true
+-                            }
+-
+-                            Text {
+-                                visible: Boolean(hsep.activeCmd)
+-                                text: {
+-                                    var ac = hsep.activeCmd;
+-                                    if (ac === "M")
+-                                        return qsTranslate("main", "👟 执行移动 [M]");
+-                                    if (ac === "S")
+-                                        return qsTranslate("main", "🛑 执行停止 [S]");
+-                                    if (ac === "H")
+-                                        return qsTranslate("main", "⚔️ 保持原位 [H]");
+-                                    if (ac === "A")
+-                                        return qsTranslate("main", "🗡️ 执行攻击 [A]");
+-                                    if (ac === "P")
+-                                        return qsTranslate("main", "🔄 执行巡逻 [P]");
+-                                    if (ac === "O")
+-                                        return qsTranslate("main", "📘 技能加点菜单 [O]");
+-                                    return qsTranslate("main", "⚡ 执行: ") + ac;
+-                                }
+-                                color: "#34D399"
+-                                font.bold: true
+-                                font.pixelSize: rootWindow.scaledFontSize(11)
+-                            }
+-                        }
+-
+-                        GridLayout {
+-                            Layout.fillWidth: true
+-                            Layout.fillHeight: true
+-                            columns: 4
+-                            rowSpacing: 8
+-                            columnSpacing: 8
+-
+-                            Repeater {
+-                                model: hsep.curGrid12
+-                                delegate: Rectangle {
+-                                    Layout.fillWidth: true
+-                                    Layout.fillHeight: true
+-                                    radius: 6
+-                                    readonly property bool isCmd: Boolean(modelData.isCmd)
+-                                    readonly property int lv: Number(modelData.level || 0)
+-                                    readonly property int maxLv: Number(modelData.maxLevel || 0)
+-                                    readonly property bool learned: isCmd ? true : (lv > 0)
+-                                    readonly property bool isUlt: Boolean(modelData.isUlt)
+-                                    readonly property bool isAttr: Boolean(modelData.isAttrSlot)
+-                                    readonly property bool isExtraSlot: Boolean(modelData.isExtra)
+-
+-                                    // 状态位：根据数据包流设置这些状态位（触发就设置边框绿色）
+-                                    readonly property bool isTriggered: {
+-                                        if (!hsep.activeCmd)
+-                                            return false;
+-                                        if (modelData.cmdKey && modelData.cmdKey === hsep.activeCmd)
+-                                            return true;
+-                                        if (modelData.code && modelData.code === hsep.activeCmd)
+-                                            return true;
+-                                        return false;
+-                                    }
+-
+-                                    color: isTriggered ? "rgba(16, 185, 129, 0.28)" : (learned ? (isUlt ? "rgba(224, 64, 251, 0.15)" : (isAttr ? "rgba(250, 204, 21, 0.13)" : (isExtraSlot ? "rgba(16, 185, 129, 0.14)" : (isCmd ? "#111827" : "rgba(56, 189, 248, 0.14)")))) : "#0D131B")
+-                                    border.color: isTriggered ? "#10B981" : (learned ? (isUlt ? "#E040FB" : (isAttr ? "#FACC15" : (isExtraSlot ? "#10B981" : (isCmd ? "#334155" : "#38BDF8")))) : "#1E293B")
+-                                    border.width: isTriggered ? 2.5 : (learned ? 1.5 : 1)
+-
+-                                    ColumnLayout {
+-                                        anchors.fill: parent
+-                                        anchors.margins: 8
+-                                        spacing: 3
+-
+-                                        RowLayout {
+-                                            Layout.fillWidth: true
+-                                            spacing: 4
+-
+-                                            Rectangle {
+-                                                Layout.preferredHeight: 20
+-                                                Layout.preferredWidth: slotBadgeTxt.implicitWidth + 8
+-                                                radius: 4
+-                                                color: isTriggered ? "#064E3B" : (learned ? "#1E293B" : "#151C26")
+-                                                border.color: isTriggered ? "#34D399" : "transparent"
+-                                                border.width: isTriggered ? 1 : 0
+-                                                Text {
+-                                                    id: slotBadgeTxt
+-                                                    anchors.centerIn: parent
+-                                                    text: {
+-                                                        if (isCmd) {
+-                                                            return (modelData.icon || "") + " [" + (modelData.hotkey || "") + "]";
+-                                                        }
+-                                                        var badgePrefix = "";
+-                                                        if (modelData.gridBadge)
+-                                                            badgePrefix = String(modelData.gridBadge);
+-                                                        else if (isAttr)
+-                                                            badgePrefix = qsTranslate("main", "属性附加");
+-                                                        else if (isExtraSlot)
+-                                                            badgePrefix = qsTranslate("main", "附加技能");
+-                                                        else if (Number(modelData.slot) === 4)
+-                                                            badgePrefix = qsTranslate("main", "4技能");
+-                                                        else
+-                                                            badgePrefix = modelData.slot + qsTranslate("main", "技能");
+-
+-                                                        if (modelData.code && String(modelData.code).length > 0)
+-                                                            return badgePrefix + " (" + String(modelData.code) + ")";
+-                                                        return badgePrefix;
+-                                                    }
+-                                                    color: isTriggered ? "#6EE7B7" : (learned ? "#E2E8F0" : "#64748B")
+-                                                    font.pixelSize: rootWindow.scaledFontSize(10)
+-                                                    font.bold: true
+-                                                }
+-                                            }
+-
+-                                            Item {
+-                                                Layout.fillWidth: true
+-                                            }
+-
+-                                            Text {
+-                                                visible: isTriggered
+-                                                text: qsTranslate("main", "🟢 触发")
+-                                                color: "#34D399"
+-                                                font.pixelSize: rootWindow.scaledFontSize(10)
+-                                                font.bold: true
+-                                            }
+-                                        }
+-
+-                                        Text {
+-                                            Layout.fillWidth: true
+-                                            // 动态支持被动技能提示、专属快捷键显示，避免未习得/被动技能强行展示快捷键
+-                                            text: {
+-                                                if (isCmd) {
+-                                                    return String(modelData.name || "") + (modelData.hotkey ? (" (" + modelData.hotkey + ")") : "");
+-                                                }
+-                                                var n = String(modelData.name || "-");
+-                                                if (!modelData.code && (n === "未习得" || n === "附加技能1" || n === "附加技能2"))
+-                                                    return qsTranslate("main", "未习得");
+-                                                var isPass = Boolean(modelData.isPassive) || (n.indexOf("被动") !== -1) || (n.indexOf("光环") !== -1);
+-                                                if (isPass) {
+-                                                    if (n.indexOf("被动") !== -1)
+-                                                        return n;
+-                                                    return n + qsTranslate("main", " (被动)");
+-                                                }
+-                                                if (modelData.hotkey && String(modelData.hotkey).length > 0)
+-                                                    return n + " (" + String(modelData.hotkey) + ")";
+-                                                return n;
+-                                            }
+-                                            color: isTriggered ? "#A7F3D0" : (learned ? "white" : "#64748B")
+-                                            font.bold: learned || isTriggered
+-                                            font.pixelSize: rootWindow.scaledFontSize(12)
+-                                            elide: Text.ElideRight
+-                                        }
+-
+-                                        Item {
+-                                            Layout.fillHeight: true
+-                                        }
+-
+-                                        RowLayout {
+-                                            Layout.fillWidth: true
+-                                            spacing: 4
+-
+-                                            Row {
+-                                                visible: !isCmd && !isExtraSlot && maxLv > 0
+-                                                spacing: 2
+-                                                Repeater {
+-                                                    model: Math.min(10, maxLv)
+-                                                    delegate: Rectangle {
+-                                                        width: maxLv > 4 ? 7 : 12
+-                                                        height: 4
+-                                                        radius: 2
+-                                                        color: index < lv ? (isTriggered ? "#34D399" : (isUlt ? "#E040FB" : (isAttr ? "#FACC15" : (isExtraSlot ? "#10B981" : "#38BDF8")))) : "#1E293B"
+-                                                    }
+-                                                }
+-                                            }
+-
+-                                            Text {
+-                                                visible: isCmd
+-                                                text: String(modelData.desc || "")
+-                                                color: isTriggered ? "#6EE7B7" : "#64748B"
+-                                                font.pixelSize: rootWindow.scaledFontSize(10)
+-                                                elide: Text.ElideRight
+-                                            }
+-
+-                                            Item {
+-                                                Layout.fillWidth: true
+-                                            }
+-
+-                                            Text {
+-                                                visible: !isCmd && !isExtraSlot && maxLv > 0
+-                                                text: (qsTranslate("main", "Lv.") + lv + "/" + maxLv)
+-                                                color: isTriggered ? "#6EE7B7" : (learned ? (isUlt ? "#F0ABFC" : (isAttr ? "#FDE047" : (isExtraSlot ? "#34D399" : "#38BDF8"))) : "#475569")
+-                                                font.family: "Consolas"
+-                                                font.bold: true
+-                                                font.pixelSize: rootWindow.scaledFontSize(10)
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
+-
+-                // 右侧：6 格物品栏（按魔兽小键盘 2列x3行：Num7/Num8, Num4/Num5, Num1/Num2）
+-                Rectangle {
+-                    Layout.fillWidth: true
+-                    Layout.preferredWidth: 540
+-                    Layout.fillHeight: true
+-                    color: "#121923"
+-                    radius: 8
+-                    border.color: "#1E293B"
+-                    border.width: 1
+-
+-                    ColumnLayout {
+-                        anchors.fill: parent
+-                        anchors.margins: 12
+-                        spacing: 10
+-
+-                        RowLayout {
+-                            Layout.fillWidth: true
+-                            Text {
+-                                text: qsTranslate("main", "🎒 物品表")
+-                                color: "#94A3B8"
+-                                font.bold: true
+-                                font.pixelSize: rootWindow.scaledFontSize(12)
+-                                elide: Text.ElideRight
+-                                Layout.fillWidth: true
+-                            }
+-                        }
+-
+-                        GridLayout {
+-                            Layout.fillWidth: true
+-                            Layout.fillHeight: true
+-                            columns: 2
+-                            rowSpacing: 10
+-                            columnSpacing: 10
+-
+-                            Repeater {
+-                                model: hsep.curItems
+-                                delegate: Rectangle {
+-                                    Layout.fillWidth: true
+-                                    Layout.fillHeight: true
+-                                    radius: 6
+-                                    readonly property bool hasItem: Boolean(modelData.code && String(modelData.code).length > 0)
+-                                    readonly property string itType: String(modelData.type || "empty")
+-                                    readonly property bool isBlinkItem: itType === "blink"
+-                                    readonly property bool isTpItem: itType === "tp" || itType === "travel"
+-                                    readonly property bool isForceItem: itType === "force"
+-                                    color: !hasItem ? "#0D131B" : (isBlinkItem ? "rgba(255, 193, 7, 0.16)" : (isTpItem ? "rgba(56, 189, 248, 0.15)" : (isForceItem ? "rgba(224, 64, 251, 0.14)" : "rgba(16, 185, 129, 0.13)")))
+-                                    border.color: !hasItem ? "#1E293B" : (isBlinkItem ? "#FFC107" : (isTpItem ? "#38BDF8" : (isForceItem ? "#E040FB" : "#10B981")))
+-                                    border.width: hasItem ? 1.5 : 1
+-
+-                                    ColumnLayout {
+-                                        anchors.fill: parent
+-                                        anchors.margins: 10
+-                                        spacing: 6
+-
+-                                        RowLayout {
+-                                            Layout.fillWidth: true
+-                                            spacing: 6
+-                                            Rectangle {
+-                                                Layout.preferredHeight: 22
+-                                                Layout.preferredWidth: invSlotBadge.implicitWidth + 10
+-                                                radius: 4
+-                                                color: hasItem ? "#261F10" : "#151C26"
+-                                                border.color: hasItem ? "#F59E0B" : "#1E293B"
+-                                                border.width: 1
+-                                                Text {
+-                                                    id: invSlotBadge
+-                                                    anchors.centerIn: parent
+-                                                    text: qsTranslate("main", "槽位#") + modelData.slot + " [" + String(modelData.hotkey || "") + "]"
+-                                                    color: hasItem ? "#FBBF24" : "#64748B"
+-                                                    font.family: "Consolas"
+-                                                    font.bold: true
+-                                                    font.pixelSize: rootWindow.scaledFontSize(11)
+-                                                }
+-                                            }
+-                                            Item {
+-                                                Layout.fillWidth: true
+-                                            }
+-                                            Text {
+-                                                visible: hasItem
+-                                                text: (Number(modelData.cost || 0) > 0 ? ("💰" + modelData.cost + qsTranslate("main", "金")) : "")
+-                                                color: "#FBBF24"
+-                                                font.bold: true
+-                                                font.family: "Consolas"
+-                                                font.pixelSize: rootWindow.scaledFontSize(12)
+-                                            }
+-                                        }
+-
+-                                        Text {
+-                                            Layout.fillWidth: true
+-                                            text: hasItem ? (String(modelData.name || modelData.code) + (Number(modelData.charges || 0) > 1 ? (" x" + modelData.charges) : "")) : qsTranslate("main", "空槽位")
+-                                            color: hasItem ? (isBlinkItem ? "#FDE047" : (isTpItem ? "#7DD3FC" : "white")) : "#475569"
+-                                            font.bold: hasItem
+-                                            font.pixelSize: rootWindow.scaledFontSize(14)
+-                                            wrapMode: Text.WordWrap
+-                                        }
+-
+-                                        Item {
+-                                            Layout.fillHeight: true
+-                                        }
+-
+-                                        RowLayout {
+-                                            Layout.fillWidth: true
+-                                            Text {
+-                                                text: hasItem ? (qsTranslate("main", "物编: ") + String(modelData.code || "")) : "-"
+-                                                color: "#64748B"
+-                                                font.family: "Consolas"
+-                                                font.pixelSize: rootWindow.scaledFontSize(11)
+-                                            }
+-                                            Item {
+-                                                Layout.fillWidth: true
+-                                            }
+-                                            Text {
+-                                                visible: hasItem
+-                                                text: isBlinkItem ? qsTranslate("main", "⚡ 闪烁位移") : (isTpItem ? qsTranslate("main", "🌀 传送物品") : (isForceItem ? qsTranslate("main", "💨 弹射位移") : qsTranslate("main", "🎒 装备/消耗品")))
+-                                                color: isBlinkItem ? "#FDE047" : (isTpItem ? "#38BDF8" : (isForceItem ? "#F0ABFC" : "#34D399"))
+-                                                font.pixelSize: rootWindow.scaledFontSize(11)
+-                                            }
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-        }
+-    }
+-
+     component PacketStreamPanel: Rectangle {
+         id: psp
+         property var page
+diff --git a/components/stats/HeroSkillEquipPanel.qml b/components/stats/HeroSkillEquipPanel.qml
+new file mode 100644
+index 0000000..bb67afb
+--- /dev/null
++++ b/components/stats/HeroSkillEquipPanel.qml
+@@ -0,0 +1,529 @@
++import QtQuick 2.15
++import QtQuick.Layouts 1.15
++
++// 英雄技能与装备面板。
++// 从 StatsPage.qml 的内联组件原样拆出，宿主页通过 page 传入。
++
++Rectangle {
++    id: hsep
++    property var page
++    // 外层颜色和窗口原来靠内联作用域看见。
++    // 拆出后改成根属性并绑到 page，page 为空时沿用 StatsPage 的初始值。
++    readonly property color clrBorder: page ? page.clrBorder : "#2D2D2D"
++    readonly property color clrPrimary: page ? page.clrPrimary : "#4CAF50"
++    property var rootWindow: page ? page.rootWindow : null
++    color: "#0F141C"
++    radius: 8
++    border.color: clrBorder
++    border.width: 1
++    clip: true
++
++    readonly property string activeCmd: {
++        if (!hsep.page || !hsep.page.md || !hsep.page.md.packets)
++            return "";
++        var pkts = hsep.page.md.packets;
++        var targetT = hsep.page.curSec * 1000;
++
++        // 单个数据包指令分类辅助函数
++        function classifyPacket(pkt) {
++            if (!pkt)
++                return "";
++            var oHex = String(pkt.orderHex || "").toLowerCase();
++            var oCode = String(pkt.orderCode || "");
++            var desc = String(pkt.desc || pkt.skillDesc || "");
++
++            // 打开技能加点菜单 (O)
++            if (pkt.id === 0x66 || pkt.idHex === "0x66" || pkt.id === 0x1B || oCode === "Aamk" || oCode === "A0NR" || desc.indexOf("技能加点") !== -1 || desc.indexOf("技能菜单") !== -1 || desc.indexOf("属性") !== -1)
++                return "O";
++
++            // 保持原位 (H)
++            if (Boolean(pkt.isHold) || oHex.indexOf("d0019") !== -1 || oHex.indexOf("d0005") !== -1 || desc.indexOf("保持原位") !== -1 || desc.indexOf("驻留") !== -1)
++                return "H";
++
++            // 停止 (S)
++            if (oHex.indexOf("d0004") !== -1 || desc.indexOf("停止") !== -1 || (pkt.isStop && oHex.indexOf("d0019") === -1))
++                return "S";
++
++            // 攻击 (A)
++            if (oHex.indexOf("d000f") !== -1 || oHex.indexOf("d0007") !== -1 || oHex.indexOf("d0008") !== -1 || desc.indexOf("攻击") !== -1)
++                return "A";
++
++            // 巡逻 (P)
++            if (oHex.indexOf("d0016") !== -1 || desc.indexOf("巡逻") !== -1)
++                return "P";
++
++            // 移动 (M) - 包含 0xD0003, 0xD00032, 0xD0032, 0xD0012
++            var isMoveOrder = (oHex.indexOf("d0003") !== -1 || oHex.indexOf("d0032") !== -1 || oHex.indexOf("d0012") !== -1 || desc.indexOf("移动") !== -1);
++            if (isMoveOrder || ((pkt.id >= 0x10 && pkt.id <= 0x12) && (pkt.x !== 0 || pkt.y !== 0))) {
++                if (!pkt.isSkillInstant && !pkt.isItemInstant && !pkt.isItemMovSlot && oHex.indexOf("d000f") === -1 && oHex.indexOf("d0016") === -1) {
++                    if (isMoveOrder)
++                        return "M";
++                    if (!oCode)
++                        return "M";
++                }
++            }
++
++            // 技能使用 (FourCC 代码)
++            if (oCode)
++                return oCode;
++            return "";
++        }
++
++        // 1. 优先检测当前窗口内的瞬时 UI 指令：快捷键 O (打开技能加点菜单)
++        // 若在 targetT 前后 1000ms 存在 O 指令，优先临时展示加点菜单高亮，不打断英雄底层物理状态
++        for (var i = 0; i < pkts.length; ++i) {
++            var pi = pkts[i];
++            if (pi.t > targetT + 500)
++                break;
++            if (targetT >= pi.t && (targetT - pi.t) <= 1200) {
++                if (classifyPacket(pi) === "O") {
++                    return "O";
++                }
++            }
++        }
++
++        // 2. 从 targetT 往前回溯查找最后一个核心物理控制指令 (S, H, P, M, A, 或施放技能)
++        var lastCorePkt = null;
++        var lastCoreCmd = "";
++        for (var j = pkts.length - 1; j >= 0; --j) {
++            var pj = pkts[j];
++            if (pj.t > targetT)
++                continue;
++
++            // 过滤非物理控制数据包：选定单位 0x16、同步 0x6B、聊天 0x60、暂停 0x01、继续 0x02
++            if (pj.id === 0x16 || pj.id === 0x6B || pj.id === 0x60 || pj.id === 0x01 || pj.id === 0x02)
++                continue;
++
++            var c = classifyPacket(pj);
++            // 忽略打开加点菜单 O 与未识别包
++            if (c === "O" || c === "")
++                continue;
++
++            lastCorePkt = pj;
++            lastCoreCmd = c;
++            break;
++        }
++
++        if (!lastCoreCmd)
++            return "S"; // 初始状态默认为停止待命 (S)
++
++        // 3. 状态决断：
++        // (1) 若核心指令为直接停驻类 (S 或 H)：一直保持该状态，直到出现新的打断动作
++        if (lastCoreCmd === "S" || lastCoreCmd === "H") {
++            return lastCoreCmd;
++        }
++
++        // (2) 若核心指令为持续巡逻 (P)：在两点间往返，一直保持 P，直到出现新的打断动作 (M, S, H, A 或技能)
++        if (lastCoreCmd === "P") {
++            return "P";
++        }
++
++        // (3) 若核心指令为移动 (M) 或攻击移动 (A)：具有距离与时间消耗
++        if (lastCoreCmd === "M" || lastCoreCmd === "A") {
++            // 利用真实运动学模型计算在 targetT 时刻英雄是否还在移动
++            var mvList = (hsep.page && hsep.page.md && hsep.page.md.moves) ? hsep.page.md.moves : [];
++            var sim = (hsep.page && typeof hsep.page.getRealMovement === "function") ? hsep.page.getRealMovement(mvList, targetT) : null;
++            // 若中途未按 S 或 H，且此时仍在位移途中，保持 M 或 A
++            if (sim && sim.isMoving) {
++                return lastCoreCmd;
++            }
++            // 若已到达指定位置或目标（isMoving === false），状态自动转为停止 S 并持续保持！
++            return "S";
++        }
++
++        // (4) 若核心指令为技能施放：施法窗口 (800ms) 内显示该技能，施法结束后自动恢复为停止 S
++        if (lastCoreCmd.length === 4 || lastCoreCmd.indexOf("0x") === 0) {
++            if (lastCorePkt && (targetT - lastCorePkt.t) <= 800) {
++                return lastCoreCmd;
++            }
++            return "S";
++        }
++
++        return "S";
++    }
++
++    readonly property var curGrid12: (hsep.page && hsep.page.md) ? hsep.page.commandGrid12At(hsep.page.curSec) : []
++    readonly property var curItems: (hsep.page && hsep.page.md) ? hsep.page.inventoryAt(hsep.page.curSec) : []
++
++    ColumnLayout {
++        anchors.fill: parent
++        anchors.margins: 14
++        spacing: 12
++
++        RowLayout {
++            Layout.fillWidth: true
++            Layout.preferredHeight: 30
++            spacing: 10
++
++            Text {
++                text: qsTranslate("main", "🛡️ 英雄技能与物品栏 (随时间轴实时变化)")
++                color: "white"
++                font.bold: true
++                font.pixelSize: rootWindow.scaledFontSize(14)
++            }
++
++            Text {
++                text: (hsep.page && hsep.page.md) ? ("[" + (hsep.page.md.player || "") + " · " + (hsep.page.md.heroName || hsep.page.md.hero || qsTranslate("main", "未选英雄")) + " · " + hsep.page.clock(hsep.page.curSec) + "]") : ""
++                color: clrPrimary
++                font.family: "Consolas"
++                font.bold: true
++                font.pixelSize: rootWindow.scaledFontSize(13)
++                elide: Text.ElideRight
++                Layout.fillWidth: true
++            }
++        }
++
++        RowLayout {
++            Layout.fillWidth: true
++            Layout.fillHeight: true
++            spacing: 14
++
++            // 左侧：3行x4列 指令与技能面板（上排：移动/停止/原位/攻击；中排：巡逻/附加1/附加2/学习属性；下排：1-4技能）
++            Rectangle {
++                Layout.fillWidth: true
++                Layout.preferredWidth: 620
++                Layout.fillHeight: true
++                color: "#121923"
++                radius: 8
++                border.color: "#1E293B"
++                border.width: 1
++
++                ColumnLayout {
++                    anchors.fill: parent
++                    anchors.margins: 12
++                    spacing: 10
++
++                    RowLayout {
++                        Layout.fillWidth: true
++                        Text {
++                            text: qsTranslate("main", "📘 技能表")
++                            color: "#94A3B8"
++                            font.bold: true
++                            font.pixelSize: rootWindow.scaledFontSize(12)
++                        }
++
++                        Item {
++                            Layout.fillWidth: true
++                        }
++
++                        Text {
++                            visible: Boolean(hsep.activeCmd)
++                            text: {
++                                var ac = hsep.activeCmd;
++                                if (ac === "M")
++                                    return qsTranslate("main", "👟 执行移动 [M]");
++                                if (ac === "S")
++                                    return qsTranslate("main", "🛑 执行停止 [S]");
++                                if (ac === "H")
++                                    return qsTranslate("main", "⚔️ 保持原位 [H]");
++                                if (ac === "A")
++                                    return qsTranslate("main", "🗡️ 执行攻击 [A]");
++                                if (ac === "P")
++                                    return qsTranslate("main", "🔄 执行巡逻 [P]");
++                                if (ac === "O")
++                                    return qsTranslate("main", "📘 技能加点菜单 [O]");
++                                return qsTranslate("main", "⚡ 执行: ") + ac;
++                            }
++                            color: "#34D399"
++                            font.bold: true
++                            font.pixelSize: rootWindow.scaledFontSize(11)
++                        }
++                    }
++
++                    GridLayout {
++                        Layout.fillWidth: true
++                        Layout.fillHeight: true
++                        columns: 4
++                        rowSpacing: 8
++                        columnSpacing: 8
++
++                        Repeater {
++                            model: hsep.curGrid12
++                            delegate: Rectangle {
++                                Layout.fillWidth: true
++                                Layout.fillHeight: true
++                                radius: 6
++                                readonly property bool isCmd: Boolean(modelData.isCmd)
++                                readonly property int lv: Number(modelData.level || 0)
++                                readonly property int maxLv: Number(modelData.maxLevel || 0)
++                                readonly property bool learned: isCmd ? true : (lv > 0)
++                                readonly property bool isUlt: Boolean(modelData.isUlt)
++                                readonly property bool isAttr: Boolean(modelData.isAttrSlot)
++                                readonly property bool isExtraSlot: Boolean(modelData.isExtra)
++
++                                // 状态位：根据数据包流设置这些状态位（触发就设置边框绿色）
++                                readonly property bool isTriggered: {
++                                    if (!hsep.activeCmd)
++                                        return false;
++                                    if (modelData.cmdKey && modelData.cmdKey === hsep.activeCmd)
++                                        return true;
++                                    if (modelData.code && modelData.code === hsep.activeCmd)
++                                        return true;
++                                    return false;
++                                }
++
++                                color: isTriggered ? "rgba(16, 185, 129, 0.28)" : (learned ? (isUlt ? "rgba(224, 64, 251, 0.15)" : (isAttr ? "rgba(250, 204, 21, 0.13)" : (isExtraSlot ? "rgba(16, 185, 129, 0.14)" : (isCmd ? "#111827" : "rgba(56, 189, 248, 0.14)")))) : "#0D131B")
++                                border.color: isTriggered ? "#10B981" : (learned ? (isUlt ? "#E040FB" : (isAttr ? "#FACC15" : (isExtraSlot ? "#10B981" : (isCmd ? "#334155" : "#38BDF8")))) : "#1E293B")
++                                border.width: isTriggered ? 2.5 : (learned ? 1.5 : 1)
++
++                                ColumnLayout {
++                                    anchors.fill: parent
++                                    anchors.margins: 8
++                                    spacing: 3
++
++                                    RowLayout {
++                                        Layout.fillWidth: true
++                                        spacing: 4
++
++                                        Rectangle {
++                                            Layout.preferredHeight: 20
++                                            Layout.preferredWidth: slotBadgeTxt.implicitWidth + 8
++                                            radius: 4
++                                            color: isTriggered ? "#064E3B" : (learned ? "#1E293B" : "#151C26")
++                                            border.color: isTriggered ? "#34D399" : "transparent"
++                                            border.width: isTriggered ? 1 : 0
++                                            Text {
++                                                id: slotBadgeTxt
++                                                anchors.centerIn: parent
++                                                text: {
++                                                    if (isCmd) {
++                                                        return (modelData.icon || "") + " [" + (modelData.hotkey || "") + "]";
++                                                    }
++                                                    var badgePrefix = "";
++                                                    if (modelData.gridBadge)
++                                                        badgePrefix = String(modelData.gridBadge);
++                                                    else if (isAttr)
++                                                        badgePrefix = qsTranslate("main", "属性附加");
++                                                    else if (isExtraSlot)
++                                                        badgePrefix = qsTranslate("main", "附加技能");
++                                                    else if (Number(modelData.slot) === 4)
++                                                        badgePrefix = qsTranslate("main", "4技能");
++                                                    else
++                                                        badgePrefix = modelData.slot + qsTranslate("main", "技能");
++
++                                                    if (modelData.code && String(modelData.code).length > 0)
++                                                        return badgePrefix + " (" + String(modelData.code) + ")";
++                                                    return badgePrefix;
++                                                }
++                                                color: isTriggered ? "#6EE7B7" : (learned ? "#E2E8F0" : "#64748B")
++                                                font.pixelSize: rootWindow.scaledFontSize(10)
++                                                font.bold: true
++                                            }
++                                        }
++
++                                        Item {
++                                            Layout.fillWidth: true
++                                        }
++
++                                        Text {
++                                            visible: isTriggered
++                                            text: qsTranslate("main", "🟢 触发")
++                                            color: "#34D399"
++                                            font.pixelSize: rootWindow.scaledFontSize(10)
++                                            font.bold: true
++                                        }
++                                    }
++
++                                    Text {
++                                        Layout.fillWidth: true
++                                        // 动态支持被动技能提示、专属快捷键显示，避免未习得/被动技能强行展示快捷键
++                                        text: {
++                                            if (isCmd) {
++                                                return String(modelData.name || "") + (modelData.hotkey ? (" (" + modelData.hotkey + ")") : "");
++                                            }
++                                            var n = String(modelData.name || "-");
++                                            if (!modelData.code && (n === "未习得" || n === "附加技能1" || n === "附加技能2"))
++                                                return qsTranslate("main", "未习得");
++                                            var isPass = Boolean(modelData.isPassive) || (n.indexOf("被动") !== -1) || (n.indexOf("光环") !== -1);
++                                            if (isPass) {
++                                                if (n.indexOf("被动") !== -1)
++                                                    return n;
++                                                return n + qsTranslate("main", " (被动)");
++                                            }
++                                            if (modelData.hotkey && String(modelData.hotkey).length > 0)
++                                                return n + " (" + String(modelData.hotkey) + ")";
++                                            return n;
++                                        }
++                                        color: isTriggered ? "#A7F3D0" : (learned ? "white" : "#64748B")
++                                        font.bold: learned || isTriggered
++                                        font.pixelSize: rootWindow.scaledFontSize(12)
++                                        elide: Text.ElideRight
++                                    }
++
++                                    Item {
++                                        Layout.fillHeight: true
++                                    }
++
++                                    RowLayout {
++                                        Layout.fillWidth: true
++                                        spacing: 4
++
++                                        Row {
++                                            visible: !isCmd && !isExtraSlot && maxLv > 0
++                                            spacing: 2
++                                            Repeater {
++                                                model: Math.min(10, maxLv)
++                                                delegate: Rectangle {
++                                                    width: maxLv > 4 ? 7 : 12
++                                                    height: 4
++                                                    radius: 2
++                                                    color: index < lv ? (isTriggered ? "#34D399" : (isUlt ? "#E040FB" : (isAttr ? "#FACC15" : (isExtraSlot ? "#10B981" : "#38BDF8")))) : "#1E293B"
++                                                }
++                                            }
++                                        }
++
++                                        Text {
++                                            visible: isCmd
++                                            text: String(modelData.desc || "")
++                                            color: isTriggered ? "#6EE7B7" : "#64748B"
++                                            font.pixelSize: rootWindow.scaledFontSize(10)
++                                            elide: Text.ElideRight
++                                        }
++
++                                        Item {
++                                            Layout.fillWidth: true
++                                        }
++
++                                        Text {
++                                            visible: !isCmd && !isExtraSlot && maxLv > 0
++                                            text: (qsTranslate("main", "Lv.") + lv + "/" + maxLv)
++                                            color: isTriggered ? "#6EE7B7" : (learned ? (isUlt ? "#F0ABFC" : (isAttr ? "#FDE047" : (isExtraSlot ? "#34D399" : "#38BDF8"))) : "#475569")
++                                            font.family: "Consolas"
++                                            font.bold: true
++                                            font.pixelSize: rootWindow.scaledFontSize(10)
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++
++            // 右侧：6 格物品栏（按魔兽小键盘 2列x3行：Num7/Num8, Num4/Num5, Num1/Num2）
++            Rectangle {
++                Layout.fillWidth: true
++                Layout.preferredWidth: 540
++                Layout.fillHeight: true
++                color: "#121923"
++                radius: 8
++                border.color: "#1E293B"
++                border.width: 1
++
++                ColumnLayout {
++                    anchors.fill: parent
++                    anchors.margins: 12
++                    spacing: 10
++
++                    RowLayout {
++                        Layout.fillWidth: true
++                        Text {
++                            text: qsTranslate("main", "🎒 物品表")
++                            color: "#94A3B8"
++                            font.bold: true
++                            font.pixelSize: rootWindow.scaledFontSize(12)
++                            elide: Text.ElideRight
++                            Layout.fillWidth: true
++                        }
++                    }
++
++                    GridLayout {
++                        Layout.fillWidth: true
++                        Layout.fillHeight: true
++                        columns: 2
++                        rowSpacing: 10
++                        columnSpacing: 10
++
++                        Repeater {
++                            model: hsep.curItems
++                            delegate: Rectangle {
++                                Layout.fillWidth: true
++                                Layout.fillHeight: true
++                                radius: 6
++                                readonly property bool hasItem: Boolean(modelData.code && String(modelData.code).length > 0)
++                                readonly property string itType: String(modelData.type || "empty")
++                                readonly property bool isBlinkItem: itType === "blink"
++                                readonly property bool isTpItem: itType === "tp" || itType === "travel"
++                                readonly property bool isForceItem: itType === "force"
++                                color: !hasItem ? "#0D131B" : (isBlinkItem ? "rgba(255, 193, 7, 0.16)" : (isTpItem ? "rgba(56, 189, 248, 0.15)" : (isForceItem ? "rgba(224, 64, 251, 0.14)" : "rgba(16, 185, 129, 0.13)")))
++                                border.color: !hasItem ? "#1E293B" : (isBlinkItem ? "#FFC107" : (isTpItem ? "#38BDF8" : (isForceItem ? "#E040FB" : "#10B981")))
++                                border.width: hasItem ? 1.5 : 1
++
++                                ColumnLayout {
++                                    anchors.fill: parent
++                                    anchors.margins: 10
++                                    spacing: 6
++
++                                    RowLayout {
++                                        Layout.fillWidth: true
++                                        spacing: 6
++                                        Rectangle {
++                                            Layout.preferredHeight: 22
++                                            Layout.preferredWidth: invSlotBadge.implicitWidth + 10
++                                            radius: 4
++                                            color: hasItem ? "#261F10" : "#151C26"
++                                            border.color: hasItem ? "#F59E0B" : "#1E293B"
++                                            border.width: 1
++                                            Text {
++                                                id: invSlotBadge
++                                                anchors.centerIn: parent
++                                                text: qsTranslate("main", "槽位#") + modelData.slot + " [" + String(modelData.hotkey || "") + "]"
++                                                color: hasItem ? "#FBBF24" : "#64748B"
++                                                font.family: "Consolas"
++                                                font.bold: true
++                                                font.pixelSize: rootWindow.scaledFontSize(11)
++                                            }
++                                        }
++                                        Item {
++                                            Layout.fillWidth: true
++                                        }
++                                        Text {
++                                            visible: hasItem
++                                            text: (Number(modelData.cost || 0) > 0 ? ("💰" + modelData.cost + qsTranslate("main", "金")) : "")
++                                            color: "#FBBF24"
++                                            font.bold: true
++                                            font.family: "Consolas"
++                                            font.pixelSize: rootWindow.scaledFontSize(12)
++                                        }
++                                    }
++
++                                    Text {
++                                        Layout.fillWidth: true
++                                        text: hasItem ? (String(modelData.name || modelData.code) + (Number(modelData.charges || 0) > 1 ? (" x" + modelData.charges) : "")) : qsTranslate("main", "空槽位")
++                                        color: hasItem ? (isBlinkItem ? "#FDE047" : (isTpItem ? "#7DD3FC" : "white")) : "#475569"
++                                        font.bold: hasItem
++                                        font.pixelSize: rootWindow.scaledFontSize(14)
++                                        wrapMode: Text.WordWrap
++                                    }
++
++                                    Item {
++                                        Layout.fillHeight: true
++                                    }
++
++                                    RowLayout {
++                                        Layout.fillWidth: true
++                                        Text {
++                                            text: hasItem ? (qsTranslate("main", "物编: ") + String(modelData.code || "")) : "-"
++                                            color: "#64748B"
++                                            font.family: "Consolas"
++                                            font.pixelSize: rootWindow.scaledFontSize(11)
++                                        }
++                                        Item {
++                                            Layout.fillWidth: true
++                                        }
++                                        Text {
++                                            visible: hasItem
++                                            text: isBlinkItem ? qsTranslate("main", "⚡ 闪烁位移") : (isTpItem ? qsTranslate("main", "🌀 传送物品") : (isForceItem ? qsTranslate("main", "💨 弹射位移") : qsTranslate("main", "🎒 装备/消耗品")))
++                                            color: isBlinkItem ? "#FDE047" : (isTpItem ? "#38BDF8" : (isForceItem ? "#F0ABFC" : "#34D399"))
++                                            font.pixelSize: rootWindow.scaledFontSize(11)
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/resources.qrc b/resources.qrc
+index 216e61f..26fdacc 100644
+--- a/resources.qrc
++++ b/resources.qrc
+@@ -9,6 +9,7 @@
+         <file>components/PortPage.qml</file>
+         <file>components/LogPage.qml</file>
+         <file>components/StatsPage.qml</file>
++        <file>components/stats/HeroSkillEquipPanel.qml</file>
+         <file>components/SettingsPage.qml</file>
+         <file>components/OverviewPage.qml</file>
+         <file>components/CusButton.qml</file>

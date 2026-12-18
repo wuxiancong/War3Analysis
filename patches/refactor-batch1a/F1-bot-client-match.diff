@@ -1,0 +1,2658 @@
+diff --git a/src/client.cpp b/src/client.cpp
+index 33e9f88..07cefaa 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -6342,1309 +6342,3 @@ void Client::announceCurrentGameTickInterval()
+     broadcastChatMessage(msg);
+ }
+ 
+-// =========================================================================
+-// 玩家动作流解析与分类 (AI 反作弊 / Three.js 3D 轨迹 / DotA 战绩总入口)
+-// =========================================================================
+-
+-int Client::getActionPayloadLength(const QByteArray &data, int offset) const
+-{
+-    if (offset >= data.size()) return -1;
+-    quint8 actionId = static_cast<quint8>(data[offset]);
+-    int remaining = data.size() - offset - 1;
+-
+-    switch (actionId) {
+-    // -------- 0 字节附加参数 --------
+-    case 0x01: // Pause
+-    case 0x02: // Resume
+-    case 0x04: // Increase game speed
+-    case 0x05: // Decrease game speed
+-    case 0x1A: // PreSubselection（无附加字节；旧实现误写为 1 会导致吃掉后续 0x19）
+-    case 0x20: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: // SP cheats (no args)
+-    case 0x29: case 0x2A: case 0x2B: case 0x2C: // SP cheats (no args)
+-    case 0x2F: case 0x30: case 0x31: case 0x32: // SP cheats (no args)
+-    case 0x61: // ESC
+-    case 0x66: // Enter choose hero skill submenu（不是 GameCache）
+-    case 0x67: // Enter choose building submenu
+-        return 0;
+-
+-    // -------- 固定长度 --------
+-    case 0x03: return 1;   // Set game speed
+-    case 0x75: return 1;   // Arrow key event
+-    case 0x18: return 2;   // Select group hotkey
+-    case 0x07: return 4;   // Save game finished
+-    case 0x2E: return 4;   // Cheat: set time of day (float)
+-    case 0x27: case 0x28: case 0x2D: return 5; // Cheat: gold/lumber/both
+-    case 0x1E: case 0x1F: return 5; // Remove unit from building queue
+-    case 0x50: return 5;   // Change ally options
+-    case 0x21: return 8;   // Rare unknown (patch <=1.05 style)
+-    case 0x1D: return 8;   // Cancel hero revival
+-    case 0x63: case 0x64: case 0x65: return 8; // TriggerSyncReady / Trackable hit/track
+-    case 0x1B: return 9;   // Select unit (mode + ObjectID×2)
+-    case 0x1C: return 9;   // Select ground item
+-    case 0x51: return 9;   // Transfer resources
+-    case 0x76: return 10;  // Mouse (Reforged+)
+-    case 0x19: return 12;  // Select subgroup (ItemID + ObjectID×2)
+-    case 0x62: return 12;  // Scenario / TriggerSleep sync
+-    case 0x68: return 12;  // Minimap ping
+-    case 0x10: return 14;  // Unit ability (no target)
+-    case 0x69: case 0x6A: return 16; // Dialog button / continue-game blocks (同长度)
+-    case 0x11: return 22;  // Unit ability (point)
+-    case 0x12: return 30;  // Unit ability (target object)
+-    case 0x13: return 38;  // Give / drop item
+-    case 0x14: return 43;  // Ability with two target positions (含 owner 1B)
+-    case 0x15: return 51;  // Ability two targets + object
+-
+-    // -------- 变长：选择 / 编队 --------
+-    case 0x16:
+-    case 0x17: {
+-        if (remaining < 3) return -1;
+-        quint16 count = static_cast<quint8>(data[offset + 2]) |
+-                       (static_cast<quint8>(data[offset + 3]) << 8);
+-        int totalLen = 3 + count * 8; // Mode/Group(1) + Count(2) + Count*8
+-        return (remaining >= totalLen) ? totalLen : -1;
+-    }
+-
+-    // -------- 变长：存盘名 / 聊天 --------
+-    case 0x06: { // Save game (null-terminated name)
+-        int nullIdx = data.indexOf('\0', offset + 1);
+-        if (nullIdx == -1) return -1;
+-        return nullIdx - offset; // 含 '\0'
+-    }
+-    case 0x60: { // Trigger chat: Trigger(4)+Event(4)+text\0
+-        int nullIdx = data.indexOf('\0', offset + 1 + 8);
+-        if (nullIdx == -1) return -1;
+-        return nullIdx - offset; // 含 '\0'
+-    }
+-
+-    // -------- 变长：GameCache Sync（DotA 战绩走 0x6B）--------
+-    case 0x6B: // SyncStoredInteger
+-    case 0x6C: // SyncStoredReal
+-    case 0x6D: { // SyncStoredBoolean（按 4 字节值对齐，与 Integer/Real 同布局）
+-        int cur = offset + 1;
+-        for (int i = 0; i < 3; ++i) {
+-            int nextNull = data.indexOf('\0', cur);
+-            if (nextNull == -1) return -1;
+-            cur = nextNull + 1;
+-        }
+-        cur += 4;
+-        int totalLen = cur - (offset + 1);
+-        return (remaining >= totalLen) ? totalLen : -1;
+-    }
+-    case 0x70: // Sync empty integer
+-    case 0x71: // Sync empty real
+-    case 0x72: // Sync empty boolean
+-    case 0x73: // Sync empty unit
+-    case 0x74: { // Sync empty string
+-        int cur = offset + 1;
+-        for (int i = 0; i < 3; ++i) {
+-            int nextNull = data.indexOf('\0', cur);
+-            if (nextNull == -1) return -1;
+-            cur = nextNull + 1;
+-        }
+-        int totalLen = cur - (offset + 1);
+-        return (remaining >= totalLen) ? totalLen : -1;
+-    }
+-    case 0x78: { // BlzSync: id\0 + value\0 + u32
+-        int cur = offset + 1;
+-        for (int i = 0; i < 2; ++i) {
+-            int nextNull = data.indexOf('\0', cur);
+-            if (nextNull == -1) return -1;
+-            cur = nextNull + 1;
+-        }
+-        cur += 4;
+-        int totalLen = cur - (offset + 1);
+-        return (remaining >= totalLen) ? totalLen : -1;
+-    }
+-
+-    default:
+-        // 未知动作：返回 -1，由调用方中止本包解析，避免吞掉整段动作流
+-        return -1;
+-    }
+-}
+-
+-PlayerActionCategory Client::categorizeAction(quint8 actionId) const
+-{
+-    switch (actionId) {
+-    case 0x01: case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07:
+-    case 0x50: case 0x51:
+-        return PlayerActionCategory::GameControl;
+-
+-    case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15:
+-        return PlayerActionCategory::UnitOrder;
+-
+-    case 0x16: case 0x17: case 0x18: case 0x19: case 0x1A: case 0x1B:
+-        return PlayerActionCategory::Selection;
+-
+-    case 0x1C: case 0x1D: case 0x1E: case 0x1F:
+-    case 0x61: case 0x66: case 0x67: case 0x68: case 0x69: case 0x6A:
+-        return PlayerActionCategory::ItemAndUI;
+-
+-    case 0x60:
+-        return PlayerActionCategory::Chat;
+-
+-    case 0x6B: case 0x6C: case 0x6D: case 0x6E:
+-    case 0x70: case 0x71: case 0x72: case 0x73: case 0x74:
+-    case 0x78:
+-        return PlayerActionCategory::SyncData;
+-
+-    case 0x62: case 0x63: case 0x64: case 0x65: case 0x75:
+-        return PlayerActionCategory::Trigger;
+-
+-    default:
+-        return PlayerActionCategory::Unknown;
+-    }
+-}
+-
+-QString Client::getActionName(quint8 actionId) const
+-{
+-    switch (actionId) {
+-    case 0x01: return QString("暂停游戏 (0x01)");
+-    case 0x02: return QString("继续游戏 (0x02)");
+-    case 0x03: return QString("设置游戏速度 (0x03)");
+-    case 0x04: return QString("加快游戏速度 (0x04)");
+-    case 0x05: return QString("减慢游戏速度 (0x05)");
+-    case 0x06: return QString("存盘请求 (0x06)");
+-    case 0x07: return QString("存盘完成 (0x07)");
+-    case 0x10: return QString("无目标指令/停止 (0x10)");
+-    case 0x11: return QString("点目标移动/A地 (0x11)");
+-    case 0x12: return QString("目标单位施法/攻击 (0x12)");
+-    case 0x13: return QString("物品转移/丢弃 (0x13)");
+-    case 0x14: return QString("双点目标/迷雾目标 (0x14)");
+-    case 0x15: return QString("双目标+物品 (0x15)");
+-    case 0x16: return QString("框选/加减选 (0x16)");
+-    case 0x17: return QString("编队设置 (0x17)");
+-    case 0x18: return QString("切换编队 (0x18)");
+-    case 0x19: return QString("子编队轮换 (0x19)");
+-    case 0x1A: return QString("预选择 (0x1A)");
+-    case 0x1B: return QString("选择单位 (0x1B)");
+-    case 0x1C: return QString("选择地面物品 (0x1C)");
+-    case 0x1D: return QString("取消英雄复活 (0x1D)");
+-    case 0x1E: return QString("取消训练/研发队列 (0x1E)");
+-    case 0x1F: return QString("取消建筑建造 (0x1F)");
+-    case 0x50: return QString("修改同盟选项 (0x50)");
+-    case 0x51: return QString("转交资源 (0x51)");
+-    case 0x60: return QString("游戏聊天/命令 (0x60)");
+-    case 0x61: return QString("按ESC键 (0x61)");
+-    case 0x62: return QString("场景/触发器同步 (0x62)");
+-    case 0x63: return QString("TriggerSyncReady (0x63)");
+-    case 0x64: return QString("Trackable点击 (0x64)");
+-    case 0x65: return QString("Trackable悬停 (0x65)");
+-    case 0x66: return QString("英雄技能加点菜单 (0x66)");
+-    case 0x67: return QString("建造子菜单 (0x67)");
+-    case 0x68: return QString("小地图信号 (0x68)");
+-    case 0x69: return QString("对话框按钮点击 (0x69)");
+-    case 0x6A: return QString("对话框任意按钮 (0x6A)");
+-    case 0x6B: return QString("DotA战绩/GameCache同步 (0x6B)");
+-    case 0x6C: return QString("GameCache同步Real (0x6C)");
+-    case 0x6D: return QString("GameCache同步Boolean (0x6D)");
+-    case 0x6E: return QString("GameCache同步Unit (0x6E)");
+-    case 0x70: return QString("GameCache清空Integer (0x70)");
+-    case 0x71: return QString("GameCache清空Real (0x71)");
+-    case 0x72: return QString("GameCache清空Boolean (0x72)");
+-    case 0x73: return QString("GameCache清空Unit (0x73)");
+-    case 0x74: return QString("GameCache清空String (0x74)");
+-    case 0x75: return QString("方向键事件 (0x75)");
+-    case 0x78: return QString("BlzSync同步数据 (0x78)");
+-    default:   return QString("未知动作 (0x%1)").arg(QString::number(actionId, 16).toUpper().rightJustified(2, '0'));
+-    }
+-}
+-
+-void Client::processPlayerActions(quint8 pid, const QString &playerName, const QByteArray &actionData)
+-{
+-    if (actionData.isEmpty()) return;
+-
+-    int offset = 0;
+-    int dataSize = actionData.size();
+-
+-    while (offset < dataSize) {
+-        quint8 actionId = static_cast<quint8>(actionData[offset]);
+-        int paramLen = getActionPayloadLength(actionData, offset);
+-
+-        if (paramLen < 0 || offset + 1 + paramLen > dataSize) {
+-            // 数据包截断或解析越界，记录畸形动作包审计并退出保护
+-            if (m_acMonitor) {
+-                m_acMonitor->onMalformedAction(pid, actionId, offset, dataSize - offset);
+-            }
+-            break;
+-        }
+-
+-        if (m_acMonitor) {
+-            m_acMonitor->onPlayerAction(pid, actionId);
+-        }
+-
+-        ParsedPlayerAction action;
+-        action.actionId = actionId;
+-        action.category = categorizeAction(actionId);
+-        action.actionName = getActionName(actionId);
+-        action.payloadLength = paramLen;
+-        action.payload = actionData.mid(offset + 1, paramLen);
+-
+-        // 提取指令/技能 ID (Flags(2) 之后的 4 字节)，用于识别回城(TP)等物品技能
+-        if (actionId >= 0x10 && actionId <= 0x15 && paramLen >= 6) {
+-            action.orderId = *reinterpret_cast<const quint32*>(action.payload.constData() + 2);
+-        }
+-
+-        // 提取核心业务数据 (坐标、目标、聊天、同步)
+-        if (actionId == 0x11 && paramLen >= 22) {
+-            // 点目标移动 / A地: Flags(2) + AbilityId(4) + Order(8) + X(4 float) + Y(4 float)
+-            const char *raw = action.payload.constData();
+-            action.targetX = *reinterpret_cast<const float*>(raw + 14);
+-            action.targetY = *reinterpret_cast<const float*>(raw + 18);
+-            action.hasTargetPos = true;
+-        } else if (actionId == 0x12 && paramLen >= 30) {
+-            // 单位目标 / 攻击 / 施法: ... + X(4) + Y(4) + TargetUnitId1(4) + TargetUnitId2(4)
+-            const char *raw = action.payload.constData();
+-            action.targetX = *reinterpret_cast<const float*>(raw + 14);
+-            action.targetY = *reinterpret_cast<const float*>(raw + 18);
+-            action.hasTargetPos = true;
+-            action.targetUnitId1 = *reinterpret_cast<const quint32*>(raw + 22);
+-            action.targetUnitId2 = *reinterpret_cast<const quint32*>(raw + 26);
+-        } else if (actionId == 0x60 && paramLen >= 9) {
+-            // 聊天文本: TriggerHandle(4) + EventHandle(4) + text\0
+-            action.chatText = QString::fromLocal8Bit(action.payload.mid(8).constData()).trimmed();
+-        } else if ((actionId == 0x6B || actionId == 0x6C || actionId == 0x6D) && paramLen >= 7) {
+-            // DotA / GameCache 同步: CacheName\0 + MissionKey\0 + Key\0 + Value(4B)
+-            // 注意：0x66 是英雄技能菜单（0 字节），绝不是 GameCache
+-            int cur = 0;
+-            int n1 = action.payload.indexOf('\0', cur);
+-            if (n1 != -1) {
+-                action.syncCacheName = QString::fromLatin1(action.payload.mid(cur, n1 - cur));
+-                cur = n1 + 1;
+-                int n2 = action.payload.indexOf('\0', cur);
+-                if (n2 != -1) {
+-                    action.syncMissionKey = QString::fromLatin1(action.payload.mid(cur, n2 - cur));
+-                    cur = n2 + 1;
+-                    int n3 = action.payload.indexOf('\0', cur);
+-                    if (n3 != -1 && cur + (n3 - cur) + 1 + 4 <= action.payload.size()) {
+-                        action.syncKey = QString::fromLatin1(action.payload.mid(cur, n3 - cur));
+-                        cur = n3 + 1;
+-                        action.syncValue = *reinterpret_cast<const quint32*>(action.payload.constData() + cur);
+-                        action.hasSyncData = true;
+-                    }
+-                }
+-            }
+-        }
+-
+-        // 输出统一结构化日志
+-        logParsedPlayerAction(pid, playerName, action);
+-
+-        // 记录单条动作到该玩家当局历史容器中 (用于赛后 3D 轨迹与 AI 分析)
+-        recordPlayerAction(pid, action);
+-
+-        if (action.hasSyncData) {
+-            updateDotaLiveSyncData(action.syncMissionKey, action.syncKey, action.syncValue);
+-        }
+-
+-        // 检查是否收到 DotA 胜负结算信号 Global/Winner，交由 AntiCheatMonitor 多端投票确认后触发归档与结算
+-        if (action.hasSyncData
+-            && action.syncKey == QLatin1String("Winner")
+-            && action.syncMissionKey.compare(QLatin1String("Global"), Qt::CaseInsensitive) == 0) {
+-            if (m_acMonitor) {
+-                LOG_PLAYER_ACTION(QString("🗳 [DotA 胜负投票] 收到玩家 %1 (PID %2) Global/Winner = %3")
+-                                      .arg(playerName).arg(pid).arg(action.syncValue));
+-                m_acMonitor->submitWinnerVote(pid, action.syncValue);
+-            } else {
+-                LOG_PLAYER_ACTION(QString("🏆 [DotA 胜负已定] 收到 Global/Winner = %1 结算信号，立即持久化全员动作流并执行天梯结算").arg(action.syncValue));
+-                saveAllPlayerMatchLogs();
+-                settleMatchResult(static_cast<quint8>(action.syncValue));
+-            }
+-        }
+-
+-        offset += (1 + paramLen);
+-    }
+-}
+-
+-void Client::logParsedPlayerAction(quint8 pid, const QString &playerName, const ParsedPlayerAction &action) const
+-{
+-    // 根据主开关、采样频率以及特定动作筛选决定是否打印日志
+-    bool shouldLog = false;
+-    if (m_enableGameTickLog) {
+-        if (m_gameTickLogSpecificActionOnly) {
+-            // 仅记录特定关键动作（聊天 0x60、GameCache 0x6B、目标施法 0x12、物品 0x13、编队 0x17 等）
+-            if (action.actionId == 0x60 || action.actionId == 0x6B ||
+-                action.actionId == 0x12 || action.actionId == 0x13 || action.actionId == 0x17 ||
+-                action.category == PlayerActionCategory::Chat || action.category == PlayerActionCategory::SyncData) {
+-                shouldLog = true;
+-            }
+-        } else {
+-            // 关键数据同步与聊天依然保底记录，普通高频动作（如 0x11 移动）按频率采样
+-            if (action.hasSyncData || !action.chatText.isEmpty()) {
+-                shouldLog = true;
+-            } else {
+-                shouldLog = (m_gameTickLogFrequency <= 1) || (m_actionLogCount % m_gameTickLogFrequency == 0);
+-            }
+-        }
+-    }
+-
+-    if (!shouldLog) return;
+-
+-    QString categoryStr;
+-    switch (action.category) {
+-    case PlayerActionCategory::GameControl: categoryStr = "🎮 游戏控制"; break;
+-    case PlayerActionCategory::UnitOrder:   categoryStr = "🎯 单位指令"; break;
+-    case PlayerActionCategory::Selection:   categoryStr = "🖱 选择编队"; break;
+-    case PlayerActionCategory::ItemAndUI:   categoryStr = "📦 物品界面"; break;
+-    case PlayerActionCategory::Chat:        categoryStr = "💬 玩家聊天"; break;
+-    case PlayerActionCategory::SyncData:    categoryStr = "🔄 数据同步"; break;
+-    case PlayerActionCategory::Trigger:     categoryStr = "⚙ 触发器"; break;
+-    default:                                categoryStr = "❓ 未知类别"; break;
+-    }
+-
+-    QString extra;
+-    if (action.hasTargetPos) {
+-        extra = QString("目标坐标: (%1, %2)").arg(QString::number(action.targetX, 'f', 1), QString::number(action.targetY, 'f', 1));
+-        if (action.targetUnitId1 != 0 || action.targetUnitId2 != 0) {
+-            extra += QString(" | 目标单位: 0x%1-0x%2")
+-                     .arg(QString::number(action.targetUnitId1, 16).toUpper())
+-                     .arg(QString::number(action.targetUnitId2, 16).toUpper());
+-        }
+-    } else if (!action.chatText.isEmpty()) {
+-        extra = QString("文本: [%1]").arg(action.chatText);
+-    } else if (action.hasSyncData) {
+-        extra = QString("GameCache: [%1] 作用域: [%2] 键: [%3] = %4")
+-                .arg(action.syncCacheName, action.syncMissionKey, action.syncKey)
+-                .arg(action.syncValue);
+-    }
+-
+-    LOG_PLAYER_ACTION(QString("📥 [动作拦截] 玩家: %1 (PID: %2) | %3 | %4 %5")
+-                   .arg(playerName).arg(pid)
+-                   .arg(categoryStr)
+-                   .arg(action.actionName)
+-                   .arg(extra.isEmpty() ? "" : QString("| %1").arg(extra)));
+-}
+-
+-// =========================================================================
+-// 玩家全场动作历史归档与管理 (用于 Three.js 3D 轨迹还原与 AI 反作弊离线分析)
+-// =========================================================================
+-
+-void Client::initPlayerMatchLogs()
+-{
+-    m_playerMatchLogs.clear();
+-    m_matchStartTime = QDateTime::currentMSecsSinceEpoch();
+-    m_matchLogsSaved = false;
+-    m_matchSettled = false;
+-    m_earlyAbandon = false;
+-    m_dotaLiveStats.clear();
+-    m_initialMatchSlots.clear();
+-    m_dotaEventDedupMap.clear();
+-    m_dotaWinnerMinutes = 0;
+-    m_dotaWinnerSeconds = 0;
+-
+-    // 启动本局反作弊监控（从 war3bot.ini [anticheat] 读取可覆盖参数）
+-    if (m_acMonitor) {
+-        const BotConfig::AntiCheatSettings acIni = BotConfig::loadAntiCheatSettings(getIniPath());
+-        AntiCheatMonitor::Config cfg;
+-        cfg.enabled             = acIni.enabled;
+-        cfg.enforceWinnerVote   = acIni.enforceWinnerVote;
+-        cfg.winnerVoteTimeoutMs = acIni.winnerVoteTimeoutMs;
+-        cfg.winnerMinVotes      = acIni.winnerMinVotes;
+-        cfg.orderApmLimit       = acIni.orderApmLimit;
+-        m_acMonitor->setConfig(cfg);
+-
+-        QHash<quint8, QString> humans;
+-        for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-            if (it.key() != m_botPid) {
+-                humans.insert(it.key(), it.value().name);
+-            }
+-        }
+-        m_acMonitor->beginMatch(humans, m_matchStartTime);
+-    }
+-
+-    static const quint8 DOTA_COMBAT_COLORS[10] = { 1, 2, 3, 4, 5, 7, 8, 9, 10, 11 };
+-    for (int i = 0; i < m_gameSlots.size() && i < 10; ++i) {
+-        const GameSlot &gs = m_gameSlots[i];
+-        if (gs.pid == 0 || gs.pid == m_botPid || gs.computer == Computer) {
+-            continue;
+-        }
+-        auto pit = m_players.constFind(gs.pid);
+-        if (pit == m_players.constEnd()) {
+-            continue;
+-        }
+-        const QString &pName = pit.value().name;
+-        if (pName.isEmpty() || pName.compare(QLatin1String("Computer"), Qt::CaseInsensitive) == 0) {
+-            continue;
+-        }
+-        InitialMatchSlot ims;
+-        ims.slot = static_cast<quint8>(i);
+-        ims.color = (gs.color > 0) ? gs.color : DOTA_COMBAT_COLORS[i];
+-        ims.pid = gs.pid;
+-        ims.team = (i < 5) ? 1 : 2;
+-        ims.userName = pName;
+-        ims.clientId = pit.value().clientId;
+-        m_initialMatchSlots.append(ims);
+-    }
+-
+-    QString room = m_gameCreateInfo.roomName.isEmpty() ? "DotaMatch" : m_gameCreateInfo.roomName;
+-    room.replace(QRegularExpression("[^a-zA-Z0-9_\\-\\.]"), "_");
+-    m_currentMatchId = QString("%1_%2")
+-                           .arg(QDateTime::fromMSecsSinceEpoch(m_matchStartTime).toString("yyyyMMdd_hhmmss"))
+-                           .arg(room);
+-
+-    const QMap<int, QString> initialPlayerMap = getDotaPlayerNameMap();
+-    int sentinelCpuCount = 0;
+-    int scourgeCpuCount = 0;
+-    for (int i = 0; i < m_gameSlots.size() && i < 10; ++i) {
+-        const GameSlot &slot = m_gameSlots[i];
+-        if (slot.slotStatus == Occupied && slot.computer == Computer) {
+-            if (i < 5) sentinelCpuCount++;
+-            else scourgeCpuCount++;
+-        }
+-    }
+-    
+-    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-        quint8 pid = it.key();
+-        if (pid == m_botPid) continue;
+-
+-        PlayerMatchActionLog matchLog;
+-        matchLog.matchId = m_currentMatchId;
+-        matchLog.playerName = it.value().name;
+-        matchLog.clientId = it.value().clientId;
+-        matchLog.pid = pid;
+-        matchLog.gameStartMs = m_matchStartTime;
+-        matchLog.sentinelComputers = sentinelCpuCount;
+-        matchLog.scourgeComputers = scourgeCpuCount;
+-        matchLog.roomPlayers = initialPlayerMap;
+-        if (!matchLog.playerName.isEmpty() && matchLog.playerName.compare(QLatin1String("Computer"), Qt::CaseInsensitive) != 0) {
+-            matchLog.roomPlayers.insert(static_cast<int>(pid), matchLog.playerName);
+-            const int slotIdx = getSlotIndexByPid(pid);
+-            if (slotIdx >= 0 && slotIdx < m_gameSlots.size() && m_gameSlots[slotIdx].color > 0) {
+-                matchLog.roomPlayers.insert(static_cast<int>(m_gameSlots[slotIdx].color), matchLog.playerName);
+-            }
+-        }
+-        matchLog.records.reserve(4500); // 预分配 4500 条动作内存，避免中途反复扩容
+-
+-        m_playerMatchLogs[pid] = matchLog;
+-    }
+-
+-    LOG_PLAYER_ACTION(QString("🎮 [全场归档初始化] 比赛ID: %1 | 登记玩家数: %2")
+-                          .arg(m_currentMatchId)
+-                          .arg(m_playerMatchLogs.size()));
+-}
+-
+-void Client::recordPlayerAction(quint8 pid, const ParsedPlayerAction &action)
+-{
+-    if (!m_playerMatchLogs.contains(pid)) return;
+-
+-    qint64 now = QDateTime::currentMSecsSinceEpoch();
+-    quint32 offsetMs = static_cast<quint32>(m_matchStartTime > 0 ? qMax<qint64>(0, now - m_matchStartTime) : 0);
+-
+-    ActionRecord rec;
+-    rec.timeOffsetMs = offsetMs;
+-    rec.actionId     = action.actionId;
+-    rec.x            = action.hasTargetPos ? action.targetX : 0.0f;
+-    rec.y            = action.hasTargetPos ? action.targetY : 0.0f;
+-    rec.targetId     = action.targetUnitId1;
+-    rec.orderId      = action.orderId;
+-
+-    if (!action.chatText.isEmpty()) {
+-        rec.extra = action.chatText;
+-    } else if (action.hasSyncData) {
+-        rec.extra = QString("%1:%2=%3").arg(action.syncMissionKey, action.syncKey).arg(action.syncValue);
+-        // 如果同步了英雄选择信息 (Key="9")
+-        if (action.syncKey == "9") {
+-            m_playerMatchLogs[pid].heroId = action.syncValue;
+-        }
+-    }
+-
+-    m_playerMatchLogs[pid].records.append(rec);
+-}
+-
+-void Client::saveAllPlayerMatchLogs()
+-{
+-    if (m_matchLogsSaved) return;
+-    if (m_playerMatchLogs.isEmpty()) return;
+-
+-    qint64 endMs = QDateTime::currentMSecsSinceEpoch();
+-    m_matchLogsSaved = true;
+-
+-    LOG_PLAYER_ACTION(QString("💾 [全场动作归档] 正在将比赛 %1 的玩家全量动作压缩持久化...")
+-                          .arg(m_currentMatchId));
+-
+-    for (auto it = m_playerMatchLogs.begin(); it != m_playerMatchLogs.end(); ++it) {
+-        it.value().gameEndMs = endMs;
+-        // 过滤掉没有任何动作的空记录
+-        if (it.value().records.isEmpty()) continue;
+-        savePlayerMatchLog(it.value());
+-    }
+-}
+-
+-void Client::savePlayerMatchLog(const PlayerMatchActionLog &matchLog)
+-{
+-    QJsonObject root;
+-    root["matchId"]      = matchLog.matchId;
+-    root["player"]       = matchLog.playerName;
+-    root["clientId"]     = matchLog.clientId;
+-    root["pid"]          = matchLog.pid;
+-    root["heroId"]       = QString::number(matchLog.heroId, 16).toUpper();
+-    root["gameStartMs"]  = matchLog.gameStartMs;
+-    root["gameEndMs"]    = matchLog.gameEndMs;
+-    root["durationMs"]   = static_cast<qint64>(matchLog.gameEndMs - matchLog.gameStartMs);
+-    root["totalActions"] = matchLog.records.size();
+-
+-    // 写入实时反作弊监控快照（供数据统计页与离线审计复盘合并展示）
+-    if (m_acMonitor && m_acMonitor->isActive()) {
+-        QJsonObject acObj;
+-        acObj["acStatus"]       = m_acMonitor->matchStatus();
+-        acObj["playerFrozen"]   = m_acMonitor->isPlayerFrozen(matchLog.playerName);
+-        acObj["comparedFrames"] = static_cast<qint64>(m_acMonitor->comparedFrames());
+-
+-        QJsonArray playerDets;
+-        const QJsonArray allDets = m_acMonitor->detectionsToJson();
+-        for (const QJsonValue &v : allDets) {
+-            const QJsonObject d = v.toObject();
+-            if (d.value("userName").toString().compare(matchLog.playerName, Qt::CaseInsensitive) == 0) {
+-                playerDets.append(d);
+-            }
+-        }
+-        acObj["detections"] = playerDets;
+-        root["acReport"] = acObj;
+-    }
+-
+-    // 格式约定说明: [timeOffsetMs, actionId, x, y, targetId, extra, orderId]
+-    root["format"]       = "t,a,x,y,target,ext,order";
+-
+-    QJsonObject playersObj;
+-    QMap<int, QString> mergedPlayers = matchLog.roomPlayers;
+-    const QMap<int, QString> liveMap = getDotaPlayerNameMap();
+-    for (auto pit = liveMap.constBegin(); pit != liveMap.constEnd(); ++pit) {
+-        mergedPlayers.insert(pit.key(), pit.value());
+-    }
+-    for (auto pit = mergedPlayers.constBegin(); pit != mergedPlayers.constEnd(); ++pit) {
+-        playersObj.insert(QString::number(pit.key()), pit.value());
+-    }
+-    if (!playersObj.isEmpty()) {
+-        root["players"] = playersObj;
+-    }
+-    root["sentinelComputers"] = matchLog.sentinelComputers;
+-    root["scourgeComputers"]  = matchLog.scourgeComputers;
+-    
+-    QJsonArray actionMatrix;
+-    for (const auto &rec : matchLog.records) {
+-        QJsonArray row;
+-        row.append(static_cast<qint64>(rec.timeOffsetMs));
+-        row.append(rec.actionId);
+-        row.append(static_cast<double>(rec.x));
+-        row.append(static_cast<double>(rec.y));
+-        row.append(static_cast<qint64>(rec.targetId));
+-        if (!rec.extra.isEmpty() || rec.orderId != 0) {
+-            row.append(rec.extra);
+-        }
+-        if (rec.orderId != 0) {
+-            row.append(static_cast<qint64>(rec.orderId));
+-        }
+-        actionMatrix.append(row);
+-    }
+-    root["actions"] = actionMatrix;
+-
+-    // 转换为 Compact JSON 并采用 Zlib 压缩
+-    QByteArray rawJson = QJsonDocument(root).toJson(QJsonDocument::Compact);
+-    QByteArray compressedData = qCompress(rawJson, 9); // 最高压缩级别
+-
+-    // 安全用户名目录
+-    QString safeName = matchLog.playerName;
+-    safeName.replace(QRegularExpression("[^a-zA-Z0-9_\\-\\.]"), "_");
+-    QString baseDir = QString("data/player_actions/%1").arg(safeName);
+-    QDir dir(baseDir);
+-    if (!dir.exists()) {
+-        dir.mkpath(".");
+-    }
+-
+-    QString fileName = QString("match_%1_%2.dat")
+-                           .arg(QDateTime::fromMSecsSinceEpoch(matchLog.gameStartMs).toString("yyyyMMdd_hhmmss"))
+-                           .arg(matchLog.matchId);
+-    QString fullPath = dir.filePath(fileName);
+-
+-    QFile file(fullPath);
+-    if (file.open(QIODevice::WriteOnly)) {
+-        file.write(compressedData);
+-        file.close();
+-        LOG_PLAYER_ACTION(QString("💾 [动作日志已保存] 玩家: %1 | 文件: %2 | 动作数: %3 | 原体积: %4 KB -> 压缩后: %5 KB")
+-                              .arg(matchLog.playerName)
+-                              .arg(fileName)
+-                              .arg(matchLog.records.size())
+-                              .arg(rawJson.size() / 1024.0, 0, 'f', 1)
+-                              .arg(compressedData.size() / 1024.0, 0, 'f', 1));
+-    } else {
+-        LOG_ERROR(QString("❌ [动作日志保存失败] 无法创建文件: %1").arg(fullPath));
+-    }
+-
+-    // 自动清理，保持最近 100 场比赛动作数据
+-    cleanupOldMatchLogs(baseDir, 100);
+-}
+-
+-void Client::cleanupOldMatchLogs(const QString &playerDir, int maxKeepCount)
+-{
+-    QDir dir(playerDir);
+-    if (!dir.exists()) return;
+-
+-    QStringList filters;
+-    filters << "match_*.dat";
+-    QFileInfoList fileList = dir.entryInfoList(filters, QDir::Files, QDir::Name | QDir::Reversed);
+-
+-    if (fileList.size() > maxKeepCount) {
+-        for (int i = maxKeepCount; i < fileList.size(); ++i) {
+-            QString path = fileList.at(i).absoluteFilePath();
+-            if (QFile::remove(path)) {
+-                LOG_PLAYER_ACTION(QString("🧹 [历史淘汰] 玩家动作历史超过 %1 场，删除旧档案: %2")
+-                                      .arg(maxKeepCount)
+-                                      .arg(fileList.at(i).fileName()));
+-            }
+-        }
+-    }
+-}
+-
+-bool Client::isLiveMatchActive() const
+-{
+-    return m_matchStartTime > 0 && !m_matchLogsSaved && !m_playerMatchLogs.isEmpty();
+-}
+-
+-QString Client::currentMatchId() const
+-{
+-    return m_currentMatchId;
+-}
+-
+-QString Client::currentRoomName() const
+-{
+-    return m_gameCreateInfo.roomName.isEmpty() ? QStringLiteral("DotaMatch") : m_gameCreateInfo.roomName;
+-}
+-
+-qint64 Client::matchStartTime() const
+-{
+-    return m_matchStartTime;
+-}
+-
+-QList<quint8> Client::liveMatchPlayerPids() const
+-{
+-    return m_playerMatchLogs.keys();
+-}
+-
+-QJsonObject Client::buildLiveMatchJsonObject(quint8 pid, bool includeActions) const
+-{
+-    QJsonObject root;
+-    if (!m_playerMatchLogs.contains(pid)) return root;
+-
+-    const PlayerMatchActionLog &matchLog = m_playerMatchLogs.value(pid);
+-    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+-
+-    root["matchId"]      = matchLog.matchId;
+-    root["player"]       = matchLog.playerName;
+-    root["clientId"]     = matchLog.clientId;
+-    root["pid"]          = matchLog.pid;
+-    root["heroId"]       = QString::number(matchLog.heroId, 16).toUpper();
+-    root["gameStartMs"]  = matchLog.gameStartMs;
+-    root["gameEndMs"]    = nowMs;
+-    root["durationMs"]   = static_cast<qint64>(qMax<qint64>(0, nowMs - matchLog.gameStartMs));
+-    root["totalActions"] = matchLog.records.size();
+-    root["format"]       = "t,a,x,y,target,ext,order";
+-    root["isLive"]       = true;
+-    root["sentinelComputers"] = matchLog.sentinelComputers;
+-    root["scourgeComputers"]  = matchLog.scourgeComputers;
+-
+-    if (!includeActions) {
+-        return root;
+-    }
+-
+-    QJsonObject playersObj;
+-    QMap<int, QString> mergedPlayers = matchLog.roomPlayers;
+-    const QMap<int, QString> liveMap = getDotaPlayerNameMap();
+-    for (auto pit = liveMap.constBegin(); pit != liveMap.constEnd(); ++pit) {
+-        mergedPlayers.insert(pit.key(), pit.value());
+-    }
+-    for (auto pit = mergedPlayers.constBegin(); pit != mergedPlayers.constEnd(); ++pit) {
+-        playersObj.insert(QString::number(pit.key()), pit.value());
+-    }
+-    if (!playersObj.isEmpty()) {
+-        root["players"] = playersObj;
+-    }
+-    
+-    QJsonArray actionMatrix;
+-    for (const auto &rec : matchLog.records) {
+-        QJsonArray row;
+-        row.append(static_cast<qint64>(rec.timeOffsetMs));
+-        row.append(rec.actionId);
+-        row.append(static_cast<double>(rec.x));
+-        row.append(static_cast<double>(rec.y));
+-        row.append(static_cast<qint64>(rec.targetId));
+-        if (!rec.extra.isEmpty() || rec.orderId != 0) {
+-            row.append(rec.extra);
+-        }
+-        if (rec.orderId != 0) {
+-            row.append(static_cast<qint64>(rec.orderId));
+-        }
+-        actionMatrix.append(row);
+-    }
+-    root["actions"] = actionMatrix;
+-    return root;
+-}
+-
+-void Client::updateDotaLiveSyncData(const QString &missionKey, const QString &key, quint32 value)
+-{
+-    auto isHumanDotaColor = [](int colorId) -> bool {
+-        return (colorId >= 1 && colorId <= 5) || (colorId >= 7 && colorId <= 11);
+-    };
+-    auto teamOfColor = [](int colorId) -> int {
+-        if (colorId >= 1 && colorId <= 5) return 1;
+-        if (colorId >= 7 && colorId <= 11) return 2;
+-        return 0;
+-    };
+-    auto checkEventDuplicate = [this](const QString &eventKey, quint32 eventVal) -> bool {
+-        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+-        const QString dedupKey = QString("%1=%2").arg(eventKey).arg(eventVal);
+-        const qint64 prevMs = m_dotaEventDedupMap.value(dedupKey, 0);
+-        if (prevMs > 0 && (nowMs - prevMs) < BotTimeouts::DOTA_EVENT_DEDUP_WINDOW_MS) {
+-            return true;
+-        }
+-        m_dotaEventDedupMap.insert(dedupKey, nowMs);
+-        return false;
+-    };
+-
+-    if (missionKey.compare(QLatin1String("Global"), Qt::CaseInsensitive) == 0) {
+-        if (key == QLatin1String("m")) {
+-            m_dotaWinnerMinutes = static_cast<int>(value);
+-        } else if (key == QLatin1String("s")) {
+-            m_dotaWinnerSeconds = static_cast<int>(value);
+-        }
+-        return;
+-    }
+-
+-    if (missionKey.compare(QLatin1String("Data"), Qt::CaseInsensitive) == 0) {
+-        // 1. SWO 周期性正/反补/打野同步 (每 210 游戏秒约 262.5 现实秒触发一次)
+-        if (key.startsWith(QLatin1String("CSK"))) {
+-            bool okColor = false;
+-            int colorId = key.mid(3).toInt(&okColor);
+-            if (okColor && isHumanDotaColor(colorId)) {
+-                m_dotaLiveStats[colorId].lastHits = static_cast<int>(value);
+-            }
+-            return;
+-        }
+-        if (key.startsWith(QLatin1String("CSD"))) {
+-            bool okColor = false;
+-            int colorId = key.mid(3).toInt(&okColor);
+-            if (okColor && isHumanDotaColor(colorId)) {
+-                m_dotaLiveStats[colorId].denies = static_cast<int>(value);
+-            }
+-            return;
+-        }
+-        if (key.startsWith(QLatin1String("NK"))) {
+-            bool okColor = false;
+-            int colorId = key.mid(2).toInt(&okColor);
+-            if (okColor && isHumanDotaColor(colorId)) {
+-                m_dotaLiveStats[colorId].neutralKills = static_cast<int>(value);
+-            }
+-            return;
+-        }
+-        // 2. 英雄升级实时广播 Level<等级> = <玩家颜色编号>
+-        if (key.startsWith(QLatin1String("Level"))) {
+-            bool okLvl = false;
+-            int lvl = key.mid(5).toInt(&okLvl);
+-            int colorId = static_cast<int>(value);
+-            if (okLvl && lvl > 0 && isHumanDotaColor(colorId)) {
+-                m_dotaLiveStats[colorId].level = qMax(m_dotaLiveStats[colorId].level, lvl);
+-            }
+-            return;
+-        }
+-        // 3. 强退瞬间补刀/野怪快照 CK<a>D<b>N<c> = <玩家颜色编号>
+-        if (key.startsWith(QLatin1String("CK"))) {
+-            static const QRegularExpression ckRe(QStringLiteral("^CK(\\d+)D(\\d+)N(\\d+)$"));
+-            const QRegularExpressionMatch m = ckRe.match(key);
+-            if (m.hasMatch()) {
+-                int colorId = static_cast<int>(value);
+-                if (isHumanDotaColor(colorId)) {
+-                    DotaLivePlayerStat &st = m_dotaLiveStats[colorId];
+-                    st.lastHits = m.captured(1).toInt();
+-                    st.denies = m.captured(2).toInt();
+-                    st.neutralKills = m.captured(3).toInt();
+-                }
+-            }
+-            return;
+-        }
+-        // 4. 实时击杀/死亡广播 Hero<受害者颜色ID> = <击杀者颜色ID> (1500ms 窗口去重，终局 1..7 权威覆盖)
+-        if (key.startsWith(QLatin1String("Hero"))) {
+-            bool okVictim = false;
+-            int victimColor = key.mid(4).toInt(&okVictim);
+-            int killerColor = static_cast<int>(value);
+-            if (okVictim && isHumanDotaColor(victimColor) && !checkEventDuplicate(key, value)) {
+-                m_dotaLiveStats[victimColor].deaths += 1;
+-                if (isHumanDotaColor(killerColor) && teamOfColor(killerColor) != teamOfColor(victimColor)) {
+-                    m_dotaLiveStats[killerColor].kills += 1;
+-                }
+-            }
+-            return;
+-        }
+-        // 5. 实时助攻广播 Assist<助攻者颜色ID> = <受害者颜色ID>
+-        if (key.startsWith(QLatin1String("Assist"))) {
+-            bool okAssist = false;
+-            int assistColor = key.mid(6).toInt(&okAssist);
+-            if (okAssist && isHumanDotaColor(assistColor) && !checkEventDuplicate(key, value)) {
+-                m_dotaLiveStats[assistColor].assists += 1;
+-            }
+-            return;
+-        }
+-        // 6. 实时拆塔与破兵营事件 Tower* / Rax*
+-        if (key.startsWith(QLatin1String("Tower"))) {
+-            int killerColor = static_cast<int>(value);
+-            if (isHumanDotaColor(killerColor) && !checkEventDuplicate(key, value)) {
+-                m_dotaLiveStats[killerColor].towers += 1;
+-            }
+-            return;
+-        }
+-        if (key.startsWith(QLatin1String("Rax"))) {
+-            int killerColor = static_cast<int>(value);
+-            if (isHumanDotaColor(killerColor) && !checkEventDuplicate(key, value)) {
+-                m_dotaLiveStats[killerColor].rax += 1;
+-            }
+-            return;
+-        }
+-        return;
+-    }
+-
+-    bool ok = false;
+-    int slot = missionKey.toInt(&ok);
+-    if (!ok || slot < 0 || slot >= 12) {
+-        return;
+-    }
+-
+-    if (key == QLatin1String("1")) {
+-        m_dotaLiveStats[slot].kills = static_cast<int>(value);
+-    } else if (key == QLatin1String("2")) {
+-        m_dotaLiveStats[slot].deaths = static_cast<int>(value);
+-    } else if (key == QLatin1String("3")) {
+-        m_dotaLiveStats[slot].lastHits = static_cast<int>(value);
+-    } else if (key == QLatin1String("4")) {
+-        m_dotaLiveStats[slot].denies = static_cast<int>(value);
+-    } else if (key == QLatin1String("5")) {
+-        m_dotaLiveStats[slot].assists = static_cast<int>(value);
+-    } else if (key == QLatin1String("6")) {
+-        m_dotaLiveStats[slot].gold = static_cast<int>(value);
+-    } else if (key == QLatin1String("7")) {
+-        m_dotaLiveStats[slot].neutralKills = static_cast<int>(value);
+-    } else if (key.startsWith(QLatin1String("8_"))) {
+-        bool okIdx = false;
+-        int itemIdx = key.mid(2).toInt(&okIdx);
+-        if (okIdx && itemIdx >= 0 && itemIdx < 6) {
+-            m_dotaLiveStats[slot].items[itemIdx] = value;
+-        }
+-    } else if (key == QLatin1String("9")) {
+-        if (value != 0) {
+-            m_dotaLiveStats[slot].heroId = value;
+-        }
+-    }
+-}
+-
+-namespace {
+-
+-QString normalizeLadderMode(QString raw)
+-{
+-    raw = raw.trimmed().toLower();
+-    while (raw.startsWith(QLatin1Char('-')) || raw.startsWith(QLatin1Char('#'))) {
+-        raw.remove(0, 1);
+-    }
+-    return raw.trimmed();
+-}
+-
+-/** 仅 5v5 标准模式（含 83/TB）或 SOLO 1v1 允许写入天梯 */
+-bool isEligibleLadderMode(const QString &rawMode)
+-{
+-    const QString mode = normalizeLadderMode(rawMode);
+-    if (mode.isEmpty()) {
+-        return false;
+-    }
+-    static const QRegularExpression re(
+-        QStringLiteral("^(ap|cm|rd|sd|ar|xl)(83)?(tb)?$|^solo(83)?$"),
+-        QRegularExpression::CaseInsensitiveOption);
+-    return re.match(mode).hasMatch();
+-}
+-
+-} // namespace
+-
+-struct Client::MatchSettlementContext {
+-    QString ladderMode;
+-    bool debugMode = false;
+-    int durationSec = 60;
+-    quint32 numMatchId = 0;
+-    QVector<PlayerMatchStats> playerStatsList;
+-    MatchSettlementResult settlement;
+-};
+-
+-void Client::settleMatchResult(quint8 winnerTeam)
+-{
+-    if (m_matchSettled) {
+-        return;
+-    }
+-    m_matchSettled = true;
+-
+-    const QString rawMode = m_gameCreateInfo.gameMode.isEmpty()
+-            ? QStringLiteral("ap")
+-            : m_gameCreateInfo.gameMode;
+-    const QString ladderMode = normalizeLadderMode(rawMode);
+-    const bool debugMode = BotManager::instance()->isRunningDebugMode();
+-
+-    if (!isEligibleLadderMode(ladderMode)) {
+-        LOG_PLAYER_ACTION(QStringLiteral("⛔ [天梯结算] 非正规模式 [%1] 禁止写入数据库（仅 5v5 / SOLO 1v1；debug=%2）")
+-                              .arg(rawMode, debugMode ? QStringLiteral("on") : QStringLiteral("off")));
+-        return;
+-    }
+-
+-    MatchSettlementContext ctx;
+-    ctx.ladderMode = ladderMode;
+-    ctx.debugMode = debugMode;
+-
+-    if (!collectMatchPlayerStats(ctx)) {
+-        return;
+-    }
+-    calculateAndApplyMatchSettlement(winnerTeam, ctx);
+-    broadcastMatchResultPacket(ctx);
+-    logMatchSettlementReport(winnerTeam, ctx);
+-    reportMatchSettlementToApi(winnerTeam, ctx);
+-}
+-
+-bool Client::collectMatchPlayerStats(MatchSettlementContext &ctx)
+-{
+-    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+-    int durationSec = static_cast<int>(qMax(qint64(60), (nowMs - m_matchStartTime) / 1000));
+-    if (m_dotaWinnerMinutes > 0 || m_dotaWinnerSeconds > 0) {
+-        durationSec = qMax(60, m_dotaWinnerMinutes * 60 + m_dotaWinnerSeconds);
+-    }
+-    static const quint8 DOTA_COMBAT_COLORS[10] = { 1, 2, 3, 4, 5, 7, 8, 9, 10, 11 };
+-    QHash<int, InitialMatchSlot> initialBySlot;
+-    for (const auto &ims : qAsConst(m_initialMatchSlots)) {
+-        initialBySlot.insert(ims.slot, ims);
+-    }
+-    quint32 numMatchId = static_cast<quint32>(qHash(m_currentMatchId) & 0x7FFFFFFF);
+-
+-    QVector<PlayerMatchStats> playerStatsList;
+-    const QMap<int, QString> playerNames = getDotaPlayerNameMap();
+-
+-    // 针对 DotA 的 10 个战斗槽位 (0~4 近卫，5~9 天灾)
+-    for (int i = 0; i < m_gameSlots.size() && i < 10; ++i) {
+-        const GameSlot &slot = m_gameSlots[i];
+-        const bool hasInitial = initialBySlot.contains(i);
+-        const InitialMatchSlot initSlot = hasInitial ? initialBySlot.value(i) : InitialMatchSlot();
+-        const int statKeyColor = (slot.color > 0) ? static_cast<int>(slot.color)
+-                                                  : (hasInitial && initSlot.color > 0 ? static_cast<int>(initSlot.color) : static_cast<int>(DOTA_COMBAT_COLORS[i]));
+-
+-        if (slot.slotStatus != 2 && slot.slotStatus != 1 && !hasInitial) { // 2 为 Occupied，1 为 Closed
+-            // 如果该槽位没有分配有效玩家且未映射名字，则跳过
+-            if (!playerNames.contains(slot.pid) && !playerNames.contains(slot.color)) {
+-                continue;
+-            }
+-        }
+-
+-        PlayerMatchStats p;
+-        p.slot = static_cast<quint8>(i);
+-        p.team = (i < 5) ? 1 : 2; // 0..4 为近卫(Team 1)，5..9 为天灾(Team 2)
+-
+-        bool playerOnline = false;
+-        if (slot.pid != 0 && m_players.contains(slot.pid)) {
+-            p.userName = m_players[slot.pid].name;
+-            p.clientId = m_players[slot.pid].clientId;
+-            playerOnline = true;
+-        } else if (hasInitial) {
+-            // 若玩家中途离线导致 handlePlayerLeave 清空当前槽位，使用开局快照保留结算并标记为逃跑
+-            p.userName = initSlot.userName;
+-            p.clientId = initSlot.clientId;
+-            if (initSlot.pid != 0 && m_players.contains(initSlot.pid)) {
+-                playerOnline = true;
+-            }
+-        } else {
+-            p.userName = playerNames.value(statKeyColor, playerNames.value(slot.pid, ""));
+-            if (m_playerMatchLogs.contains(slot.pid)) {
+-                p.clientId = m_playerMatchLogs[slot.pid].clientId;
+-            }
+-        }
+-
+-        if (p.userName.isEmpty() || p.userName.compare(QLatin1String("Computer"), Qt::CaseInsensitive) == 0) {
+-            continue;
+-        }
+-
+-        const int lookupKey = m_dotaLiveStats.contains(statKeyColor) ? statKeyColor : (m_dotaLiveStats.contains(i) ? i : -1);
+-        if (lookupKey >= 0) {
+-            const DotaLivePlayerStat &live = m_dotaLiveStats[lookupKey];
+-            p.kills     = live.kills;
+-            p.deaths    = live.deaths;
+-            p.assists   = live.assists;
+-            p.lastHits  = live.lastHits;
+-            p.denies    = live.denies;
+-            p.gold      = live.gold;
+-            p.heroLevel = qBound(1, live.level, 25);
+-            if (live.heroId != 0) {
+-                p.heroCode = QString::number(live.heroId, 16).toUpper();
+-            }
+-        }
+-
+-        if (!playerOnline) {
+-            p.isAbandon = true;
+-        }
+-
+-        // 从数据库读取当前真实天梯分
+-        p.oldScore = DbManager::instance().ladderScore(p.userName);
+-        playerStatsList.append(p);
+-    }
+-
+-    if (playerStatsList.isEmpty()) {
+-        LOG_PLAYER_ACTION("⚠ [天梯结算] 未检测到当局有效玩家，跳过天梯结算");
+-        return false;
+-    }
+-
+-    ctx.durationSec = durationSec;
+-    ctx.numMatchId = numMatchId;
+-    ctx.playerStatsList = std::move(playerStatsList);
+-    return true;
+-}
+-
+-void Client::calculateAndApplyMatchSettlement(quint8 winnerTeam, MatchSettlementContext &ctx)
+-{
+-    const quint32 numMatchId = ctx.numMatchId;
+-    const int durationSec = ctx.durationSec;
+-    const QString &ladderMode = ctx.ladderMode;
+-    const bool debugMode = ctx.debugMode;
+-    const QVector<PlayerMatchStats> &playerStatsList = ctx.playerStatsList;
+-
+-    // 1. 调用天梯积分引擎计算（写入真实模式，供本地 MySQL / API 对齐）
+-    MatchSettlementResult settlement = LadderScoreEngine::calculate(
+-        numMatchId, winnerTeam, durationSec, ladderMode, playerStatsList);
+-
+-    bool anyAbandon = false;
+-    for (const auto &p : settlement.players) {
+-        if (p.isAbandon) {
+-            anyAbandon = true;
+-            break;
+-        }
+-    }
+-    const bool earlyRemake = m_earlyAbandon
+-            || (anyAbandon && durationSec < LadderScoreEngine::earlyAbandonLimitSeconds());
+-    if (earlyRemake) {
+-        LadderScoreEngine::applyEarlyRemake(settlement);
+-        LOG_GAME_MATCH(QStringLiteral("⚠ [开局早退] 比赛 #%1 记为无效对局：离开者 -45，其余 %2 人不计胜负")
+-                           .arg(numMatchId)
+-                           .arg(settlement.players.size()));
+-    }
+-
+-    for (PlayerMatchStats &player : settlement.players) {
+-        if (player.scoreVoid || player.deltaScore <= 0) {
+-            continue;
+-        }
+-        const int factor = DbManager::instance().activeScoreMultiplier(player.userName);
+-        if (factor <= 1) {
+-            continue;
+-        }
+-        player.deltaScore *= factor;
+-        player.newScore = qMax(100, player.oldScore + player.deltaScore);
+-        LOG_GAME_MATCH(QStringLiteral("📈 [双倍积分] %1 胜场积分 ×%2 → %+3")
+-                           .arg(player.userName)
+-                           .arg(factor)
+-                           .arg(player.deltaScore));
+-    }
+-
+-    LOG_GAME_MATCH(QStringLiteral("📊 [天梯结算] mode=%1 players=%2 debug=%3 → 本地库+API")
+-                       .arg(ladderMode)
+-                       .arg(playerStatsList.size())
+-                       .arg(debugMode ? QStringLiteral("on") : QStringLiteral("off")));
+-
+-    // 2. 反作弊状态检查：若本局命中强证据，则冻结本地加减分，等待人工/离线审计裁决
+-    const bool acFrozen = (m_acMonitor && m_acMonitor->isMatchFrozen());
+-    if (acFrozen) {
+-        LOG_WARNING(QString("🛡 [反作弊] 比赛 #%1 命中强证据，已冻结本地天梯积分结算，交由 War3Angular 标记为 FROZEN 待审")
+-                        .arg(numMatchId));
+-    } else {
+-        DbManager::instance().applyMatchSettlement(settlement);
+-    }
+-
+-    ctx.settlement = std::move(settlement);
+-}
+-
+-void Client::broadcastMatchResultPacket(const MatchSettlementContext &ctx)
+-{
+-    const MatchSettlementResult &settlement = ctx.settlement;
+-
+-    // 3. 构建并广播结算协议包 S_C_MATCH_RESULT
+-    SCMatchResultPacket pkt;
+-    memset(&pkt, 0, sizeof(pkt));
+-    pkt.matchId = settlement.matchId;
+-    pkt.winnerTeam = settlement.winnerTeam;
+-    pkt.durationSec = static_cast<quint16>(qBound(0, settlement.durationSeconds, 65535));
+-    pkt.playerCount = static_cast<quint8>(qMin(settlement.players.size(), 10));
+-
+-    for (int i = 0; i < pkt.playerCount; ++i) {
+-        const PlayerMatchStats &p = settlement.players.at(i);
+-        MatchPlayerResultWire &wire = pkt.players[i];
+-        memset(&wire, 0, sizeof(wire));
+-
+-        const QByteArray userUtf8 = p.userName.toUtf8();
+-        memcpy(wire.userName, userUtf8.constData(), qMin(userUtf8.size(), int(sizeof(wire.userName) - 1)));
+-
+-        const QByteArray clientUtf8 = p.clientId.toUtf8();
+-        memcpy(wire.clientId, clientUtf8.constData(), qMin(clientUtf8.size(), int(sizeof(wire.clientId) - 1)));
+-
+-        const QByteArray heroUtf8 = p.heroCode.toUtf8();
+-        memcpy(wire.heroCode, heroUtf8.constData(), qMin(heroUtf8.size(), int(sizeof(wire.heroCode) - 1)));
+-
+-        wire.oldScore   = static_cast<quint16>(qBound(0, p.oldScore, 65535));
+-        wire.deltaScore = static_cast<qint16>(p.deltaScore);
+-        wire.newScore   = static_cast<quint16>(qBound(0, p.newScore, 65535));
+-        wire.team       = p.team;
+-        wire.slot       = p.slot;
+-        wire.kills      = static_cast<quint16>(p.kills);
+-        wire.deaths     = static_cast<quint16>(p.deaths);
+-        wire.assists    = static_cast<quint16>(p.assists);
+-        wire.lastHits   = static_cast<quint16>(p.lastHits);
+-        wire.denies     = static_cast<quint16>(p.denies);
+-        wire.isWinner   = p.isWinner ? 1 : 0;
+-        wire.isMvp      = p.isMvp ? 1 : 0;
+-        wire.isAbandon  = p.isAbandon ? 1 : 0;
+-        wire.isSvp      = p.isSvp ? 1 : 0;
+-    }
+-
+-    // 广播给房间内的所有启动器客户端
+-    if (NetManager::instance()) {
+-        for (const auto &p : settlement.players) {
+-            if (!p.clientId.isEmpty()) {
+-                NetManager::instance()->sendTcpPayload(p.clientId, S_C_MATCH_RESULT, &pkt, sizeof(pkt));
+-            }
+-        }
+-    }
+-
+-}
+-
+-void Client::logMatchSettlementReport(quint8 winnerTeam, const MatchSettlementContext &ctx) const
+-{
+-    const quint32 numMatchId = ctx.numMatchId;
+-    const int durationSec = ctx.durationSec;
+-    const MatchSettlementResult &settlement = ctx.settlement;
+-
+-    // 4. 打印终局精美战报日志
+-    LOG_GAME_MATCH("┌────────────────────────────────────────────────────────");
+-    LOG_GAME_MATCH(QString("🏆 [DotA 天梯战报] 比赛 #%1 | 胜利方: %2 | 时长: %3 分钟")
+-                   .arg(numMatchId)
+-                   .arg(winnerTeam == 1 ? "近卫军团" : "天灾军团")
+-                   .arg(durationSec / 60));
+-    for (const auto &p : settlement.players) {
+-        LOG_GAME_MATCH(QString("│ %1 [%2] %3 | 英雄: %4 | K/D/A: %5/%6/%7 | 补刀: %8/%9 | 评分: %10 | 天梯分: %11 (%12%13) %14")
+-                       .arg(p.team == 1 ? "近卫" : "天灾")
+-                       .arg(p.slot)
+-                       .arg(p.userName, -12)
+-                       .arg(p.heroCode.isEmpty() ? "----" : p.heroCode)
+-                       .arg(p.kills).arg(p.deaths).arg(p.assists)
+-                       .arg(p.lastHits).arg(p.denies)
+-                       .arg(p.performanceScore, 0, 'f', 1)
+-                       .arg(p.newScore)
+-                       .arg(p.deltaScore >= 0 ? "+" : "")
+-                       .arg(p.deltaScore)
+-                       .arg(p.isMvp ? "👑 [MVP]" : (p.isSvp ? "🛡️ [SVP]" : (p.isAbandon ? "🏃 [逃跑]" : (p.scoreVoid ? "🚫 [无效]" : "")))));
+-    }
+-    LOG_GAME_MATCH("└────────────────────────────────────────────────────────");
+-
+-}
+-
+-void Client::reportMatchSettlementToApi(quint8 winnerTeam, const MatchSettlementContext &ctx)
+-{
+-    const quint32 numMatchId = ctx.numMatchId;
+-    const QString &ladderMode = ctx.ladderMode;
+-    const int durationSec = ctx.durationSec;
+-    const bool debugMode = ctx.debugMode;
+-    const MatchSettlementResult &settlement = ctx.settlement;
+-
+-    // 5. 异步特权安全上报至 War3Angular Web API (带 HMAC-SHA256 签名体系)
+-    QJsonObject apiPayload;
+-    apiPayload["matchId"] = static_cast<qint64>(numMatchId);
+-    apiPayload["mode"] = ladderMode;
+-    apiPayload["winnerTeam"] = winnerTeam;
+-    apiPayload["durationSeconds"] = durationSec;
+-    apiPayload["earlyRemake"] = settlement.earlyRemake;
+-    apiPayload["debugMode"] = debugMode;
+-    const bool isLocalServer = BotConfig::serverIsLocal(getIniPath());
+-    apiPayload["localMode"] = isLocalServer || debugMode;
+-    if (m_acMonitor) {
+-        apiPayload["acStatus"] = m_acMonitor->matchStatus();
+-        const QJsonArray acDets = m_acMonitor->detectionsToJson();
+-        if (!acDets.isEmpty()) {
+-            apiPayload["acDetections"] = acDets;
+-        }
+-    }
+-
+-    QJsonArray playerArr;
+-    for (const auto &p : settlement.players) {
+-        QJsonObject pObj;
+-        pObj["userName"] = p.userName;
+-        pObj["team"] = p.team;
+-        pObj["slot"] = p.slot;
+-        pObj["heroCode"] = p.heroCode;
+-        pObj["heroName"] = p.heroName;
+-        pObj["kills"] = p.kills;
+-        pObj["deaths"] = p.deaths;
+-        pObj["assists"] = p.assists;
+-        pObj["lastHits"] = p.lastHits;
+-        pObj["denies"] = p.denies;
+-        pObj["gold"] = p.gold;
+-        pObj["isAbandon"] = p.isAbandon;
+-        playerArr.append(pObj);
+-    }
+-    apiPayload["players"] = playerArr;
+-
+-    const QByteArray rawBody = QJsonDocument(apiPayload).toJson(QJsonDocument::Compact);
+-    const qint64 reqTimestamp = QDateTime::currentSecsSinceEpoch();
+-    const QString nonce = QUuid::createUuid().toString(QUuid::WithoutBraces);
+-
+-    // 与 Launcher GlobalConfig.bnetApiAddress 对齐：http://{bnet.server}/api
+-    // 优先级：LADDER_API_BASE > war3bot.ini [ladder] api_base > [bnet] server 推导 > 现网默认
+-    const QString ladderIniPath = getIniPath();
+-    QString apiBase = BotConfig::ladderApiBase(ladderIniPath);
+-    const QString iniSecret = BotConfig::ladderBotSecretKey(ladderIniPath);
+-
+-    const QByteArray envApiBase = qgetenv("LADDER_API_BASE");
+-    if (!envApiBase.isEmpty()) {
+-        apiBase = QString::fromUtf8(envApiBase).trimmed();
+-    } else if (apiBase.isEmpty()) {
+-        const QString bnetHost = BotConfig::bnetServer(ladderIniPath, QStringLiteral("139.155.155.166")).trimmed();
+-        apiBase = bnetHost.isEmpty()
+-                ? QStringLiteral("http://139.155.155.166/api")
+-                : QStringLiteral("http://%1/api").arg(bnetHost);
+-    }
+-    while (apiBase.endsWith(QLatin1Char('/'))) {
+-        apiBase.chop(1);
+-    }
+-
+-    const QByteArray envSecret = qgetenv("BOT_SECRET_KEY");
+-    const QString SECRET_KEY = !envSecret.isEmpty()
+-            ? QString::fromUtf8(envSecret)
+-            : (!iniSecret.isEmpty() ? iniSecret
+-                                    : QStringLiteral("War3_Bot_Ladder_Secret_Token_2026"));
+-
+-    const QByteArray signBase = QString("%1.%2.%3.%4")
+-                                    .arg(reqTimestamp)
+-                                    .arg(nonce)
+-                                    .arg(numMatchId)
+-                                    .arg(QString::fromUtf8(rawBody))
+-                                    .toUtf8();
+-    const QByteArray signature = QMessageAuthenticationCode::hash(
+-        signBase, SECRET_KEY.toUtf8(), QCryptographicHash::Sha256).toHex();
+-
+-    // 基址已含 /api（与 bnetApiAddress 同），路径为 /ladder/settle
+-    QString settlePath = apiBase;
+-    if (settlePath.endsWith(QStringLiteral("/api"))) {
+-        settlePath += QStringLiteral("/ladder/settle");
+-    } else if (!settlePath.contains(QStringLiteral("/ladder/settle"))) {
+-        settlePath += QStringLiteral("/api/ladder/settle");
+-    }
+-    const QUrl settleUrl(settlePath);
+-    QNetworkRequest apiReq(settleUrl);
+-    apiReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+-    apiReq.setRawHeader("X-Bot-Timestamp", QByteArray::number(reqTimestamp));
+-    apiReq.setRawHeader("X-Bot-Nonce", nonce.toUtf8());
+-    apiReq.setRawHeader("X-Bot-Signature", signature);
+-
+-    LOG_GAME_MATCH(QString("🌐 [天梯上报] POST %1").arg(settleUrl.toString()));
+-
+-    QNetworkAccessManager *nam = new QNetworkAccessManager(this);
+-    connect(nam, &QNetworkAccessManager::finished, this, [nam, settleUrl](QNetworkReply *reply) {
+-        if (reply->error() == QNetworkReply::NoError) {
+-            LOG_GAME_MATCH(QString("🌐 [API 上报成功] 天梯战报已同步: %1").arg(settleUrl.toString()));
+-        } else {
+-            LOG_GAME_MATCH(QString("⚠ [API 上报告警] %1 → %2")
+-                           .arg(settleUrl.toString(), reply->errorString()));
+-        }
+-        reply->deleteLater();
+-        nam->deleteLater();
+-    });
+-    nam->post(apiReq, rawBody);
+-}
+diff --git a/src/client_match.cpp b/src/client_match.cpp
+new file mode 100644
+index 0000000..4d7e316
+--- /dev/null
++++ b/src/client_match.cpp
+@@ -0,0 +1,1338 @@
++#include "client.h"
++#include "botconfig.h"
++#include "timeouts.h"
++#include "dbmanager.h"
++#include "netmanager.h"
++#include "botmanager.h"
++#include "ladderscoreengine.h"
++
++#include <QDir>
++#include <QFile>
++#include <QFileInfo>
++#include <QUuid>
++#include <QDateTime>
++#include <QJsonArray>
++#include <QJsonObject>
++#include <QJsonDocument>
++#include <QJsonValue>
++#include <QNetworkReply>
++#include <QNetworkRequest>
++#include <QCryptographicHash>
++#include <QRegularExpression>
++#include <QNetworkAccessManager>
++#include <QMessageAuthenticationCode>
++#include <QUrl>
++#include <QIODevice>
++#include <QMap>
++
++#include <cstring>
++
++// 玩家动作解析、对局日志、实时战况与结算。
++// 从 client.cpp 按职责原样拆出，逻辑与拆分前一致。
++
++// =========================================================================
++// 玩家动作流解析与分类 (AI 反作弊 / Three.js 3D 轨迹 / DotA 战绩总入口)
++// =========================================================================
++
++int Client::getActionPayloadLength(const QByteArray &data, int offset) const
++{
++    if (offset >= data.size()) return -1;
++    quint8 actionId = static_cast<quint8>(data[offset]);
++    int remaining = data.size() - offset - 1;
++
++    switch (actionId) {
++    // -------- 0 字节附加参数 --------
++    case 0x01: // Pause
++    case 0x02: // Resume
++    case 0x04: // Increase game speed
++    case 0x05: // Decrease game speed
++    case 0x1A: // PreSubselection（无附加字节；旧实现误写为 1 会导致吃掉后续 0x19）
++    case 0x20: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: // SP cheats (no args)
++    case 0x29: case 0x2A: case 0x2B: case 0x2C: // SP cheats (no args)
++    case 0x2F: case 0x30: case 0x31: case 0x32: // SP cheats (no args)
++    case 0x61: // ESC
++    case 0x66: // Enter choose hero skill submenu（不是 GameCache）
++    case 0x67: // Enter choose building submenu
++        return 0;
++
++    // -------- 固定长度 --------
++    case 0x03: return 1;   // Set game speed
++    case 0x75: return 1;   // Arrow key event
++    case 0x18: return 2;   // Select group hotkey
++    case 0x07: return 4;   // Save game finished
++    case 0x2E: return 4;   // Cheat: set time of day (float)
++    case 0x27: case 0x28: case 0x2D: return 5; // Cheat: gold/lumber/both
++    case 0x1E: case 0x1F: return 5; // Remove unit from building queue
++    case 0x50: return 5;   // Change ally options
++    case 0x21: return 8;   // Rare unknown (patch <=1.05 style)
++    case 0x1D: return 8;   // Cancel hero revival
++    case 0x63: case 0x64: case 0x65: return 8; // TriggerSyncReady / Trackable hit/track
++    case 0x1B: return 9;   // Select unit (mode + ObjectID×2)
++    case 0x1C: return 9;   // Select ground item
++    case 0x51: return 9;   // Transfer resources
++    case 0x76: return 10;  // Mouse (Reforged+)
++    case 0x19: return 12;  // Select subgroup (ItemID + ObjectID×2)
++    case 0x62: return 12;  // Scenario / TriggerSleep sync
++    case 0x68: return 12;  // Minimap ping
++    case 0x10: return 14;  // Unit ability (no target)
++    case 0x69: case 0x6A: return 16; // Dialog button / continue-game blocks (同长度)
++    case 0x11: return 22;  // Unit ability (point)
++    case 0x12: return 30;  // Unit ability (target object)
++    case 0x13: return 38;  // Give / drop item
++    case 0x14: return 43;  // Ability with two target positions (含 owner 1B)
++    case 0x15: return 51;  // Ability two targets + object
++
++    // -------- 变长：选择 / 编队 --------
++    case 0x16:
++    case 0x17: {
++        if (remaining < 3) return -1;
++        quint16 count = static_cast<quint8>(data[offset + 2]) |
++                       (static_cast<quint8>(data[offset + 3]) << 8);
++        int totalLen = 3 + count * 8; // Mode/Group(1) + Count(2) + Count*8
++        return (remaining >= totalLen) ? totalLen : -1;
++    }
++
++    // -------- 变长：存盘名 / 聊天 --------
++    case 0x06: { // Save game (null-terminated name)
++        int nullIdx = data.indexOf('\0', offset + 1);
++        if (nullIdx == -1) return -1;
++        return nullIdx - offset; // 含 '\0'
++    }
++    case 0x60: { // Trigger chat: Trigger(4)+Event(4)+text\0
++        int nullIdx = data.indexOf('\0', offset + 1 + 8);
++        if (nullIdx == -1) return -1;
++        return nullIdx - offset; // 含 '\0'
++    }
++
++    // -------- 变长：GameCache Sync（DotA 战绩走 0x6B）--------
++    case 0x6B: // SyncStoredInteger
++    case 0x6C: // SyncStoredReal
++    case 0x6D: { // SyncStoredBoolean（按 4 字节值对齐，与 Integer/Real 同布局）
++        int cur = offset + 1;
++        for (int i = 0; i < 3; ++i) {
++            int nextNull = data.indexOf('\0', cur);
++            if (nextNull == -1) return -1;
++            cur = nextNull + 1;
++        }
++        cur += 4;
++        int totalLen = cur - (offset + 1);
++        return (remaining >= totalLen) ? totalLen : -1;
++    }
++    case 0x70: // Sync empty integer
++    case 0x71: // Sync empty real
++    case 0x72: // Sync empty boolean
++    case 0x73: // Sync empty unit
++    case 0x74: { // Sync empty string
++        int cur = offset + 1;
++        for (int i = 0; i < 3; ++i) {
++            int nextNull = data.indexOf('\0', cur);
++            if (nextNull == -1) return -1;
++            cur = nextNull + 1;
++        }
++        int totalLen = cur - (offset + 1);
++        return (remaining >= totalLen) ? totalLen : -1;
++    }
++    case 0x78: { // BlzSync: id\0 + value\0 + u32
++        int cur = offset + 1;
++        for (int i = 0; i < 2; ++i) {
++            int nextNull = data.indexOf('\0', cur);
++            if (nextNull == -1) return -1;
++            cur = nextNull + 1;
++        }
++        cur += 4;
++        int totalLen = cur - (offset + 1);
++        return (remaining >= totalLen) ? totalLen : -1;
++    }
++
++    default:
++        // 未知动作：返回 -1，由调用方中止本包解析，避免吞掉整段动作流
++        return -1;
++    }
++}
++
++PlayerActionCategory Client::categorizeAction(quint8 actionId) const
++{
++    switch (actionId) {
++    case 0x01: case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07:
++    case 0x50: case 0x51:
++        return PlayerActionCategory::GameControl;
++
++    case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15:
++        return PlayerActionCategory::UnitOrder;
++
++    case 0x16: case 0x17: case 0x18: case 0x19: case 0x1A: case 0x1B:
++        return PlayerActionCategory::Selection;
++
++    case 0x1C: case 0x1D: case 0x1E: case 0x1F:
++    case 0x61: case 0x66: case 0x67: case 0x68: case 0x69: case 0x6A:
++        return PlayerActionCategory::ItemAndUI;
++
++    case 0x60:
++        return PlayerActionCategory::Chat;
++
++    case 0x6B: case 0x6C: case 0x6D: case 0x6E:
++    case 0x70: case 0x71: case 0x72: case 0x73: case 0x74:
++    case 0x78:
++        return PlayerActionCategory::SyncData;
++
++    case 0x62: case 0x63: case 0x64: case 0x65: case 0x75:
++        return PlayerActionCategory::Trigger;
++
++    default:
++        return PlayerActionCategory::Unknown;
++    }
++}
++
++QString Client::getActionName(quint8 actionId) const
++{
++    switch (actionId) {
++    case 0x01: return QString("暂停游戏 (0x01)");
++    case 0x02: return QString("继续游戏 (0x02)");
++    case 0x03: return QString("设置游戏速度 (0x03)");
++    case 0x04: return QString("加快游戏速度 (0x04)");
++    case 0x05: return QString("减慢游戏速度 (0x05)");
++    case 0x06: return QString("存盘请求 (0x06)");
++    case 0x07: return QString("存盘完成 (0x07)");
++    case 0x10: return QString("无目标指令/停止 (0x10)");
++    case 0x11: return QString("点目标移动/A地 (0x11)");
++    case 0x12: return QString("目标单位施法/攻击 (0x12)");
++    case 0x13: return QString("物品转移/丢弃 (0x13)");
++    case 0x14: return QString("双点目标/迷雾目标 (0x14)");
++    case 0x15: return QString("双目标+物品 (0x15)");
++    case 0x16: return QString("框选/加减选 (0x16)");
++    case 0x17: return QString("编队设置 (0x17)");
++    case 0x18: return QString("切换编队 (0x18)");
++    case 0x19: return QString("子编队轮换 (0x19)");
++    case 0x1A: return QString("预选择 (0x1A)");
++    case 0x1B: return QString("选择单位 (0x1B)");
++    case 0x1C: return QString("选择地面物品 (0x1C)");
++    case 0x1D: return QString("取消英雄复活 (0x1D)");
++    case 0x1E: return QString("取消训练/研发队列 (0x1E)");
++    case 0x1F: return QString("取消建筑建造 (0x1F)");
++    case 0x50: return QString("修改同盟选项 (0x50)");
++    case 0x51: return QString("转交资源 (0x51)");
++    case 0x60: return QString("游戏聊天/命令 (0x60)");
++    case 0x61: return QString("按ESC键 (0x61)");
++    case 0x62: return QString("场景/触发器同步 (0x62)");
++    case 0x63: return QString("TriggerSyncReady (0x63)");
++    case 0x64: return QString("Trackable点击 (0x64)");
++    case 0x65: return QString("Trackable悬停 (0x65)");
++    case 0x66: return QString("英雄技能加点菜单 (0x66)");
++    case 0x67: return QString("建造子菜单 (0x67)");
++    case 0x68: return QString("小地图信号 (0x68)");
++    case 0x69: return QString("对话框按钮点击 (0x69)");
++    case 0x6A: return QString("对话框任意按钮 (0x6A)");
++    case 0x6B: return QString("DotA战绩/GameCache同步 (0x6B)");
++    case 0x6C: return QString("GameCache同步Real (0x6C)");
++    case 0x6D: return QString("GameCache同步Boolean (0x6D)");
++    case 0x6E: return QString("GameCache同步Unit (0x6E)");
++    case 0x70: return QString("GameCache清空Integer (0x70)");
++    case 0x71: return QString("GameCache清空Real (0x71)");
++    case 0x72: return QString("GameCache清空Boolean (0x72)");
++    case 0x73: return QString("GameCache清空Unit (0x73)");
++    case 0x74: return QString("GameCache清空String (0x74)");
++    case 0x75: return QString("方向键事件 (0x75)");
++    case 0x78: return QString("BlzSync同步数据 (0x78)");
++    default:   return QString("未知动作 (0x%1)").arg(QString::number(actionId, 16).toUpper().rightJustified(2, '0'));
++    }
++}
++
++void Client::processPlayerActions(quint8 pid, const QString &playerName, const QByteArray &actionData)
++{
++    if (actionData.isEmpty()) return;
++
++    int offset = 0;
++    int dataSize = actionData.size();
++
++    while (offset < dataSize) {
++        quint8 actionId = static_cast<quint8>(actionData[offset]);
++        int paramLen = getActionPayloadLength(actionData, offset);
++
++        if (paramLen < 0 || offset + 1 + paramLen > dataSize) {
++            // 数据包截断或解析越界，记录畸形动作包审计并退出保护
++            if (m_acMonitor) {
++                m_acMonitor->onMalformedAction(pid, actionId, offset, dataSize - offset);
++            }
++            break;
++        }
++
++        if (m_acMonitor) {
++            m_acMonitor->onPlayerAction(pid, actionId);
++        }
++
++        ParsedPlayerAction action;
++        action.actionId = actionId;
++        action.category = categorizeAction(actionId);
++        action.actionName = getActionName(actionId);
++        action.payloadLength = paramLen;
++        action.payload = actionData.mid(offset + 1, paramLen);
++
++        // 提取指令/技能 ID (Flags(2) 之后的 4 字节)，用于识别回城(TP)等物品技能
++        if (actionId >= 0x10 && actionId <= 0x15 && paramLen >= 6) {
++            action.orderId = *reinterpret_cast<const quint32*>(action.payload.constData() + 2);
++        }
++
++        // 提取核心业务数据 (坐标、目标、聊天、同步)
++        if (actionId == 0x11 && paramLen >= 22) {
++            // 点目标移动 / A地: Flags(2) + AbilityId(4) + Order(8) + X(4 float) + Y(4 float)
++            const char *raw = action.payload.constData();
++            action.targetX = *reinterpret_cast<const float*>(raw + 14);
++            action.targetY = *reinterpret_cast<const float*>(raw + 18);
++            action.hasTargetPos = true;
++        } else if (actionId == 0x12 && paramLen >= 30) {
++            // 单位目标 / 攻击 / 施法: ... + X(4) + Y(4) + TargetUnitId1(4) + TargetUnitId2(4)
++            const char *raw = action.payload.constData();
++            action.targetX = *reinterpret_cast<const float*>(raw + 14);
++            action.targetY = *reinterpret_cast<const float*>(raw + 18);
++            action.hasTargetPos = true;
++            action.targetUnitId1 = *reinterpret_cast<const quint32*>(raw + 22);
++            action.targetUnitId2 = *reinterpret_cast<const quint32*>(raw + 26);
++        } else if (actionId == 0x60 && paramLen >= 9) {
++            // 聊天文本: TriggerHandle(4) + EventHandle(4) + text\0
++            action.chatText = QString::fromLocal8Bit(action.payload.mid(8).constData()).trimmed();
++        } else if ((actionId == 0x6B || actionId == 0x6C || actionId == 0x6D) && paramLen >= 7) {
++            // DotA / GameCache 同步: CacheName\0 + MissionKey\0 + Key\0 + Value(4B)
++            // 注意：0x66 是英雄技能菜单（0 字节），绝不是 GameCache
++            int cur = 0;
++            int n1 = action.payload.indexOf('\0', cur);
++            if (n1 != -1) {
++                action.syncCacheName = QString::fromLatin1(action.payload.mid(cur, n1 - cur));
++                cur = n1 + 1;
++                int n2 = action.payload.indexOf('\0', cur);
++                if (n2 != -1) {
++                    action.syncMissionKey = QString::fromLatin1(action.payload.mid(cur, n2 - cur));
++                    cur = n2 + 1;
++                    int n3 = action.payload.indexOf('\0', cur);
++                    if (n3 != -1 && cur + (n3 - cur) + 1 + 4 <= action.payload.size()) {
++                        action.syncKey = QString::fromLatin1(action.payload.mid(cur, n3 - cur));
++                        cur = n3 + 1;
++                        action.syncValue = *reinterpret_cast<const quint32*>(action.payload.constData() + cur);
++                        action.hasSyncData = true;
++                    }
++                }
++            }
++        }
++
++        // 输出统一结构化日志
++        logParsedPlayerAction(pid, playerName, action);
++
++        // 记录单条动作到该玩家当局历史容器中 (用于赛后 3D 轨迹与 AI 分析)
++        recordPlayerAction(pid, action);
++
++        if (action.hasSyncData) {
++            updateDotaLiveSyncData(action.syncMissionKey, action.syncKey, action.syncValue);
++        }
++
++        // 检查是否收到 DotA 胜负结算信号 Global/Winner，交由 AntiCheatMonitor 多端投票确认后触发归档与结算
++        if (action.hasSyncData
++            && action.syncKey == QLatin1String("Winner")
++            && action.syncMissionKey.compare(QLatin1String("Global"), Qt::CaseInsensitive) == 0) {
++            if (m_acMonitor) {
++                LOG_PLAYER_ACTION(QString("🗳 [DotA 胜负投票] 收到玩家 %1 (PID %2) Global/Winner = %3")
++                                      .arg(playerName).arg(pid).arg(action.syncValue));
++                m_acMonitor->submitWinnerVote(pid, action.syncValue);
++            } else {
++                LOG_PLAYER_ACTION(QString("🏆 [DotA 胜负已定] 收到 Global/Winner = %1 结算信号，立即持久化全员动作流并执行天梯结算").arg(action.syncValue));
++                saveAllPlayerMatchLogs();
++                settleMatchResult(static_cast<quint8>(action.syncValue));
++            }
++        }
++
++        offset += (1 + paramLen);
++    }
++}
++
++void Client::logParsedPlayerAction(quint8 pid, const QString &playerName, const ParsedPlayerAction &action) const
++{
++    // 根据主开关、采样频率以及特定动作筛选决定是否打印日志
++    bool shouldLog = false;
++    if (m_enableGameTickLog) {
++        if (m_gameTickLogSpecificActionOnly) {
++            // 仅记录特定关键动作（聊天 0x60、GameCache 0x6B、目标施法 0x12、物品 0x13、编队 0x17 等）
++            if (action.actionId == 0x60 || action.actionId == 0x6B ||
++                action.actionId == 0x12 || action.actionId == 0x13 || action.actionId == 0x17 ||
++                action.category == PlayerActionCategory::Chat || action.category == PlayerActionCategory::SyncData) {
++                shouldLog = true;
++            }
++        } else {
++            // 关键数据同步与聊天依然保底记录，普通高频动作（如 0x11 移动）按频率采样
++            if (action.hasSyncData || !action.chatText.isEmpty()) {
++                shouldLog = true;
++            } else {
++                shouldLog = (m_gameTickLogFrequency <= 1) || (m_actionLogCount % m_gameTickLogFrequency == 0);
++            }
++        }
++    }
++
++    if (!shouldLog) return;
++
++    QString categoryStr;
++    switch (action.category) {
++    case PlayerActionCategory::GameControl: categoryStr = "🎮 游戏控制"; break;
++    case PlayerActionCategory::UnitOrder:   categoryStr = "🎯 单位指令"; break;
++    case PlayerActionCategory::Selection:   categoryStr = "🖱 选择编队"; break;
++    case PlayerActionCategory::ItemAndUI:   categoryStr = "📦 物品界面"; break;
++    case PlayerActionCategory::Chat:        categoryStr = "💬 玩家聊天"; break;
++    case PlayerActionCategory::SyncData:    categoryStr = "🔄 数据同步"; break;
++    case PlayerActionCategory::Trigger:     categoryStr = "⚙ 触发器"; break;
++    default:                                categoryStr = "❓ 未知类别"; break;
++    }
++
++    QString extra;
++    if (action.hasTargetPos) {
++        extra = QString("目标坐标: (%1, %2)").arg(QString::number(action.targetX, 'f', 1), QString::number(action.targetY, 'f', 1));
++        if (action.targetUnitId1 != 0 || action.targetUnitId2 != 0) {
++            extra += QString(" | 目标单位: 0x%1-0x%2")
++                     .arg(QString::number(action.targetUnitId1, 16).toUpper())
++                     .arg(QString::number(action.targetUnitId2, 16).toUpper());
++        }
++    } else if (!action.chatText.isEmpty()) {
++        extra = QString("文本: [%1]").arg(action.chatText);
++    } else if (action.hasSyncData) {
++        extra = QString("GameCache: [%1] 作用域: [%2] 键: [%3] = %4")
++                .arg(action.syncCacheName, action.syncMissionKey, action.syncKey)
++                .arg(action.syncValue);
++    }
++
++    LOG_PLAYER_ACTION(QString("📥 [动作拦截] 玩家: %1 (PID: %2) | %3 | %4 %5")
++                   .arg(playerName).arg(pid)
++                   .arg(categoryStr)
++                   .arg(action.actionName)
++                   .arg(extra.isEmpty() ? "" : QString("| %1").arg(extra)));
++}
++
++// =========================================================================
++// 玩家全场动作历史归档与管理 (用于 Three.js 3D 轨迹还原与 AI 反作弊离线分析)
++// =========================================================================
++
++void Client::initPlayerMatchLogs()
++{
++    m_playerMatchLogs.clear();
++    m_matchStartTime = QDateTime::currentMSecsSinceEpoch();
++    m_matchLogsSaved = false;
++    m_matchSettled = false;
++    m_earlyAbandon = false;
++    m_dotaLiveStats.clear();
++    m_initialMatchSlots.clear();
++    m_dotaEventDedupMap.clear();
++    m_dotaWinnerMinutes = 0;
++    m_dotaWinnerSeconds = 0;
++
++    // 启动本局反作弊监控（从 war3bot.ini [anticheat] 读取可覆盖参数）
++    if (m_acMonitor) {
++        const BotConfig::AntiCheatSettings acIni = BotConfig::loadAntiCheatSettings(getIniPath());
++        AntiCheatMonitor::Config cfg;
++        cfg.enabled             = acIni.enabled;
++        cfg.enforceWinnerVote   = acIni.enforceWinnerVote;
++        cfg.winnerVoteTimeoutMs = acIni.winnerVoteTimeoutMs;
++        cfg.winnerMinVotes      = acIni.winnerMinVotes;
++        cfg.orderApmLimit       = acIni.orderApmLimit;
++        m_acMonitor->setConfig(cfg);
++
++        QHash<quint8, QString> humans;
++        for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++            if (it.key() != m_botPid) {
++                humans.insert(it.key(), it.value().name);
++            }
++        }
++        m_acMonitor->beginMatch(humans, m_matchStartTime);
++    }
++
++    static const quint8 DOTA_COMBAT_COLORS[10] = { 1, 2, 3, 4, 5, 7, 8, 9, 10, 11 };
++    for (int i = 0; i < m_gameSlots.size() && i < 10; ++i) {
++        const GameSlot &gs = m_gameSlots[i];
++        if (gs.pid == 0 || gs.pid == m_botPid || gs.computer == Computer) {
++            continue;
++        }
++        auto pit = m_players.constFind(gs.pid);
++        if (pit == m_players.constEnd()) {
++            continue;
++        }
++        const QString &pName = pit.value().name;
++        if (pName.isEmpty() || pName.compare(QLatin1String("Computer"), Qt::CaseInsensitive) == 0) {
++            continue;
++        }
++        InitialMatchSlot ims;
++        ims.slot = static_cast<quint8>(i);
++        ims.color = (gs.color > 0) ? gs.color : DOTA_COMBAT_COLORS[i];
++        ims.pid = gs.pid;
++        ims.team = (i < 5) ? 1 : 2;
++        ims.userName = pName;
++        ims.clientId = pit.value().clientId;
++        m_initialMatchSlots.append(ims);
++    }
++
++    QString room = m_gameCreateInfo.roomName.isEmpty() ? "DotaMatch" : m_gameCreateInfo.roomName;
++    room.replace(QRegularExpression("[^a-zA-Z0-9_\\-\\.]"), "_");
++    m_currentMatchId = QString("%1_%2")
++                           .arg(QDateTime::fromMSecsSinceEpoch(m_matchStartTime).toString("yyyyMMdd_hhmmss"))
++                           .arg(room);
++
++    const QMap<int, QString> initialPlayerMap = getDotaPlayerNameMap();
++    int sentinelCpuCount = 0;
++    int scourgeCpuCount = 0;
++    for (int i = 0; i < m_gameSlots.size() && i < 10; ++i) {
++        const GameSlot &slot = m_gameSlots[i];
++        if (slot.slotStatus == Occupied && slot.computer == Computer) {
++            if (i < 5) sentinelCpuCount++;
++            else scourgeCpuCount++;
++        }
++    }
++    
++    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++        quint8 pid = it.key();
++        if (pid == m_botPid) continue;
++
++        PlayerMatchActionLog matchLog;
++        matchLog.matchId = m_currentMatchId;
++        matchLog.playerName = it.value().name;
++        matchLog.clientId = it.value().clientId;
++        matchLog.pid = pid;
++        matchLog.gameStartMs = m_matchStartTime;
++        matchLog.sentinelComputers = sentinelCpuCount;
++        matchLog.scourgeComputers = scourgeCpuCount;
++        matchLog.roomPlayers = initialPlayerMap;
++        if (!matchLog.playerName.isEmpty() && matchLog.playerName.compare(QLatin1String("Computer"), Qt::CaseInsensitive) != 0) {
++            matchLog.roomPlayers.insert(static_cast<int>(pid), matchLog.playerName);
++            const int slotIdx = getSlotIndexByPid(pid);
++            if (slotIdx >= 0 && slotIdx < m_gameSlots.size() && m_gameSlots[slotIdx].color > 0) {
++                matchLog.roomPlayers.insert(static_cast<int>(m_gameSlots[slotIdx].color), matchLog.playerName);
++            }
++        }
++        matchLog.records.reserve(4500); // 预分配 4500 条动作内存，避免中途反复扩容
++
++        m_playerMatchLogs[pid] = matchLog;
++    }
++
++    LOG_PLAYER_ACTION(QString("🎮 [全场归档初始化] 比赛ID: %1 | 登记玩家数: %2")
++                          .arg(m_currentMatchId)
++                          .arg(m_playerMatchLogs.size()));
++}
++
++void Client::recordPlayerAction(quint8 pid, const ParsedPlayerAction &action)
++{
++    if (!m_playerMatchLogs.contains(pid)) return;
++
++    qint64 now = QDateTime::currentMSecsSinceEpoch();
++    quint32 offsetMs = static_cast<quint32>(m_matchStartTime > 0 ? qMax<qint64>(0, now - m_matchStartTime) : 0);
++
++    ActionRecord rec;
++    rec.timeOffsetMs = offsetMs;
++    rec.actionId     = action.actionId;
++    rec.x            = action.hasTargetPos ? action.targetX : 0.0f;
++    rec.y            = action.hasTargetPos ? action.targetY : 0.0f;
++    rec.targetId     = action.targetUnitId1;
++    rec.orderId      = action.orderId;
++
++    if (!action.chatText.isEmpty()) {
++        rec.extra = action.chatText;
++    } else if (action.hasSyncData) {
++        rec.extra = QString("%1:%2=%3").arg(action.syncMissionKey, action.syncKey).arg(action.syncValue);
++        // 如果同步了英雄选择信息 (Key="9")
++        if (action.syncKey == "9") {
++            m_playerMatchLogs[pid].heroId = action.syncValue;
++        }
++    }
++
++    m_playerMatchLogs[pid].records.append(rec);
++}
++
++void Client::saveAllPlayerMatchLogs()
++{
++    if (m_matchLogsSaved) return;
++    if (m_playerMatchLogs.isEmpty()) return;
++
++    qint64 endMs = QDateTime::currentMSecsSinceEpoch();
++    m_matchLogsSaved = true;
++
++    LOG_PLAYER_ACTION(QString("💾 [全场动作归档] 正在将比赛 %1 的玩家全量动作压缩持久化...")
++                          .arg(m_currentMatchId));
++
++    for (auto it = m_playerMatchLogs.begin(); it != m_playerMatchLogs.end(); ++it) {
++        it.value().gameEndMs = endMs;
++        // 过滤掉没有任何动作的空记录
++        if (it.value().records.isEmpty()) continue;
++        savePlayerMatchLog(it.value());
++    }
++}
++
++void Client::savePlayerMatchLog(const PlayerMatchActionLog &matchLog)
++{
++    QJsonObject root;
++    root["matchId"]      = matchLog.matchId;
++    root["player"]       = matchLog.playerName;
++    root["clientId"]     = matchLog.clientId;
++    root["pid"]          = matchLog.pid;
++    root["heroId"]       = QString::number(matchLog.heroId, 16).toUpper();
++    root["gameStartMs"]  = matchLog.gameStartMs;
++    root["gameEndMs"]    = matchLog.gameEndMs;
++    root["durationMs"]   = static_cast<qint64>(matchLog.gameEndMs - matchLog.gameStartMs);
++    root["totalActions"] = matchLog.records.size();
++
++    // 写入实时反作弊监控快照（供数据统计页与离线审计复盘合并展示）
++    if (m_acMonitor && m_acMonitor->isActive()) {
++        QJsonObject acObj;
++        acObj["acStatus"]       = m_acMonitor->matchStatus();
++        acObj["playerFrozen"]   = m_acMonitor->isPlayerFrozen(matchLog.playerName);
++        acObj["comparedFrames"] = static_cast<qint64>(m_acMonitor->comparedFrames());
++
++        QJsonArray playerDets;
++        const QJsonArray allDets = m_acMonitor->detectionsToJson();
++        for (const QJsonValue &v : allDets) {
++            const QJsonObject d = v.toObject();
++            if (d.value("userName").toString().compare(matchLog.playerName, Qt::CaseInsensitive) == 0) {
++                playerDets.append(d);
++            }
++        }
++        acObj["detections"] = playerDets;
++        root["acReport"] = acObj;
++    }
++
++    // 格式约定说明: [timeOffsetMs, actionId, x, y, targetId, extra, orderId]
++    root["format"]       = "t,a,x,y,target,ext,order";
++
++    QJsonObject playersObj;
++    QMap<int, QString> mergedPlayers = matchLog.roomPlayers;
++    const QMap<int, QString> liveMap = getDotaPlayerNameMap();
++    for (auto pit = liveMap.constBegin(); pit != liveMap.constEnd(); ++pit) {
++        mergedPlayers.insert(pit.key(), pit.value());
++    }
++    for (auto pit = mergedPlayers.constBegin(); pit != mergedPlayers.constEnd(); ++pit) {
++        playersObj.insert(QString::number(pit.key()), pit.value());
++    }
++    if (!playersObj.isEmpty()) {
++        root["players"] = playersObj;
++    }
++    root["sentinelComputers"] = matchLog.sentinelComputers;
++    root["scourgeComputers"]  = matchLog.scourgeComputers;
++    
++    QJsonArray actionMatrix;
++    for (const auto &rec : matchLog.records) {
++        QJsonArray row;
++        row.append(static_cast<qint64>(rec.timeOffsetMs));
++        row.append(rec.actionId);
++        row.append(static_cast<double>(rec.x));
++        row.append(static_cast<double>(rec.y));
++        row.append(static_cast<qint64>(rec.targetId));
++        if (!rec.extra.isEmpty() || rec.orderId != 0) {
++            row.append(rec.extra);
++        }
++        if (rec.orderId != 0) {
++            row.append(static_cast<qint64>(rec.orderId));
++        }
++        actionMatrix.append(row);
++    }
++    root["actions"] = actionMatrix;
++
++    // 转换为 Compact JSON 并采用 Zlib 压缩
++    QByteArray rawJson = QJsonDocument(root).toJson(QJsonDocument::Compact);
++    QByteArray compressedData = qCompress(rawJson, 9); // 最高压缩级别
++
++    // 安全用户名目录
++    QString safeName = matchLog.playerName;
++    safeName.replace(QRegularExpression("[^a-zA-Z0-9_\\-\\.]"), "_");
++    QString baseDir = QString("data/player_actions/%1").arg(safeName);
++    QDir dir(baseDir);
++    if (!dir.exists()) {
++        dir.mkpath(".");
++    }
++
++    QString fileName = QString("match_%1_%2.dat")
++                           .arg(QDateTime::fromMSecsSinceEpoch(matchLog.gameStartMs).toString("yyyyMMdd_hhmmss"))
++                           .arg(matchLog.matchId);
++    QString fullPath = dir.filePath(fileName);
++
++    QFile file(fullPath);
++    if (file.open(QIODevice::WriteOnly)) {
++        file.write(compressedData);
++        file.close();
++        LOG_PLAYER_ACTION(QString("💾 [动作日志已保存] 玩家: %1 | 文件: %2 | 动作数: %3 | 原体积: %4 KB -> 压缩后: %5 KB")
++                              .arg(matchLog.playerName)
++                              .arg(fileName)
++                              .arg(matchLog.records.size())
++                              .arg(rawJson.size() / 1024.0, 0, 'f', 1)
++                              .arg(compressedData.size() / 1024.0, 0, 'f', 1));
++    } else {
++        LOG_ERROR(QString("❌ [动作日志保存失败] 无法创建文件: %1").arg(fullPath));
++    }
++
++    // 自动清理，保持最近 100 场比赛动作数据
++    cleanupOldMatchLogs(baseDir, 100);
++}
++
++void Client::cleanupOldMatchLogs(const QString &playerDir, int maxKeepCount)
++{
++    QDir dir(playerDir);
++    if (!dir.exists()) return;
++
++    QStringList filters;
++    filters << "match_*.dat";
++    QFileInfoList fileList = dir.entryInfoList(filters, QDir::Files, QDir::Name | QDir::Reversed);
++
++    if (fileList.size() > maxKeepCount) {
++        for (int i = maxKeepCount; i < fileList.size(); ++i) {
++            QString path = fileList.at(i).absoluteFilePath();
++            if (QFile::remove(path)) {
++                LOG_PLAYER_ACTION(QString("🧹 [历史淘汰] 玩家动作历史超过 %1 场，删除旧档案: %2")
++                                      .arg(maxKeepCount)
++                                      .arg(fileList.at(i).fileName()));
++            }
++        }
++    }
++}
++
++bool Client::isLiveMatchActive() const
++{
++    return m_matchStartTime > 0 && !m_matchLogsSaved && !m_playerMatchLogs.isEmpty();
++}
++
++QString Client::currentMatchId() const
++{
++    return m_currentMatchId;
++}
++
++QString Client::currentRoomName() const
++{
++    return m_gameCreateInfo.roomName.isEmpty() ? QStringLiteral("DotaMatch") : m_gameCreateInfo.roomName;
++}
++
++qint64 Client::matchStartTime() const
++{
++    return m_matchStartTime;
++}
++
++QList<quint8> Client::liveMatchPlayerPids() const
++{
++    return m_playerMatchLogs.keys();
++}
++
++QJsonObject Client::buildLiveMatchJsonObject(quint8 pid, bool includeActions) const
++{
++    QJsonObject root;
++    if (!m_playerMatchLogs.contains(pid)) return root;
++
++    const PlayerMatchActionLog &matchLog = m_playerMatchLogs.value(pid);
++    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
++
++    root["matchId"]      = matchLog.matchId;
++    root["player"]       = matchLog.playerName;
++    root["clientId"]     = matchLog.clientId;
++    root["pid"]          = matchLog.pid;
++    root["heroId"]       = QString::number(matchLog.heroId, 16).toUpper();
++    root["gameStartMs"]  = matchLog.gameStartMs;
++    root["gameEndMs"]    = nowMs;
++    root["durationMs"]   = static_cast<qint64>(qMax<qint64>(0, nowMs - matchLog.gameStartMs));
++    root["totalActions"] = matchLog.records.size();
++    root["format"]       = "t,a,x,y,target,ext,order";
++    root["isLive"]       = true;
++    root["sentinelComputers"] = matchLog.sentinelComputers;
++    root["scourgeComputers"]  = matchLog.scourgeComputers;
++
++    if (!includeActions) {
++        return root;
++    }
++
++    QJsonObject playersObj;
++    QMap<int, QString> mergedPlayers = matchLog.roomPlayers;
++    const QMap<int, QString> liveMap = getDotaPlayerNameMap();
++    for (auto pit = liveMap.constBegin(); pit != liveMap.constEnd(); ++pit) {
++        mergedPlayers.insert(pit.key(), pit.value());
++    }
++    for (auto pit = mergedPlayers.constBegin(); pit != mergedPlayers.constEnd(); ++pit) {
++        playersObj.insert(QString::number(pit.key()), pit.value());
++    }
++    if (!playersObj.isEmpty()) {
++        root["players"] = playersObj;
++    }
++    
++    QJsonArray actionMatrix;
++    for (const auto &rec : matchLog.records) {
++        QJsonArray row;
++        row.append(static_cast<qint64>(rec.timeOffsetMs));
++        row.append(rec.actionId);
++        row.append(static_cast<double>(rec.x));
++        row.append(static_cast<double>(rec.y));
++        row.append(static_cast<qint64>(rec.targetId));
++        if (!rec.extra.isEmpty() || rec.orderId != 0) {
++            row.append(rec.extra);
++        }
++        if (rec.orderId != 0) {
++            row.append(static_cast<qint64>(rec.orderId));
++        }
++        actionMatrix.append(row);
++    }
++    root["actions"] = actionMatrix;
++    return root;
++}
++
++void Client::updateDotaLiveSyncData(const QString &missionKey, const QString &key, quint32 value)
++{
++    auto isHumanDotaColor = [](int colorId) -> bool {
++        return (colorId >= 1 && colorId <= 5) || (colorId >= 7 && colorId <= 11);
++    };
++    auto teamOfColor = [](int colorId) -> int {
++        if (colorId >= 1 && colorId <= 5) return 1;
++        if (colorId >= 7 && colorId <= 11) return 2;
++        return 0;
++    };
++    auto checkEventDuplicate = [this](const QString &eventKey, quint32 eventVal) -> bool {
++        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
++        const QString dedupKey = QString("%1=%2").arg(eventKey).arg(eventVal);
++        const qint64 prevMs = m_dotaEventDedupMap.value(dedupKey, 0);
++        if (prevMs > 0 && (nowMs - prevMs) < BotTimeouts::DOTA_EVENT_DEDUP_WINDOW_MS) {
++            return true;
++        }
++        m_dotaEventDedupMap.insert(dedupKey, nowMs);
++        return false;
++    };
++
++    if (missionKey.compare(QLatin1String("Global"), Qt::CaseInsensitive) == 0) {
++        if (key == QLatin1String("m")) {
++            m_dotaWinnerMinutes = static_cast<int>(value);
++        } else if (key == QLatin1String("s")) {
++            m_dotaWinnerSeconds = static_cast<int>(value);
++        }
++        return;
++    }
++
++    if (missionKey.compare(QLatin1String("Data"), Qt::CaseInsensitive) == 0) {
++        // 1. SWO 周期性正/反补/打野同步 (每 210 游戏秒约 262.5 现实秒触发一次)
++        if (key.startsWith(QLatin1String("CSK"))) {
++            bool okColor = false;
++            int colorId = key.mid(3).toInt(&okColor);
++            if (okColor && isHumanDotaColor(colorId)) {
++                m_dotaLiveStats[colorId].lastHits = static_cast<int>(value);
++            }
++            return;
++        }
++        if (key.startsWith(QLatin1String("CSD"))) {
++            bool okColor = false;
++            int colorId = key.mid(3).toInt(&okColor);
++            if (okColor && isHumanDotaColor(colorId)) {
++                m_dotaLiveStats[colorId].denies = static_cast<int>(value);
++            }
++            return;
++        }
++        if (key.startsWith(QLatin1String("NK"))) {
++            bool okColor = false;
++            int colorId = key.mid(2).toInt(&okColor);
++            if (okColor && isHumanDotaColor(colorId)) {
++                m_dotaLiveStats[colorId].neutralKills = static_cast<int>(value);
++            }
++            return;
++        }
++        // 2. 英雄升级实时广播 Level<等级> = <玩家颜色编号>
++        if (key.startsWith(QLatin1String("Level"))) {
++            bool okLvl = false;
++            int lvl = key.mid(5).toInt(&okLvl);
++            int colorId = static_cast<int>(value);
++            if (okLvl && lvl > 0 && isHumanDotaColor(colorId)) {
++                m_dotaLiveStats[colorId].level = qMax(m_dotaLiveStats[colorId].level, lvl);
++            }
++            return;
++        }
++        // 3. 强退瞬间补刀/野怪快照 CK<a>D<b>N<c> = <玩家颜色编号>
++        if (key.startsWith(QLatin1String("CK"))) {
++            static const QRegularExpression ckRe(QStringLiteral("^CK(\\d+)D(\\d+)N(\\d+)$"));
++            const QRegularExpressionMatch m = ckRe.match(key);
++            if (m.hasMatch()) {
++                int colorId = static_cast<int>(value);
++                if (isHumanDotaColor(colorId)) {
++                    DotaLivePlayerStat &st = m_dotaLiveStats[colorId];
++                    st.lastHits = m.captured(1).toInt();
++                    st.denies = m.captured(2).toInt();
++                    st.neutralKills = m.captured(3).toInt();
++                }
++            }
++            return;
++        }
++        // 4. 实时击杀/死亡广播 Hero<受害者颜色ID> = <击杀者颜色ID> (1500ms 窗口去重，终局 1..7 权威覆盖)
++        if (key.startsWith(QLatin1String("Hero"))) {
++            bool okVictim = false;
++            int victimColor = key.mid(4).toInt(&okVictim);
++            int killerColor = static_cast<int>(value);
++            if (okVictim && isHumanDotaColor(victimColor) && !checkEventDuplicate(key, value)) {
++                m_dotaLiveStats[victimColor].deaths += 1;
++                if (isHumanDotaColor(killerColor) && teamOfColor(killerColor) != teamOfColor(victimColor)) {
++                    m_dotaLiveStats[killerColor].kills += 1;
++                }
++            }
++            return;
++        }
++        // 5. 实时助攻广播 Assist<助攻者颜色ID> = <受害者颜色ID>
++        if (key.startsWith(QLatin1String("Assist"))) {
++            bool okAssist = false;
++            int assistColor = key.mid(6).toInt(&okAssist);
++            if (okAssist && isHumanDotaColor(assistColor) && !checkEventDuplicate(key, value)) {
++                m_dotaLiveStats[assistColor].assists += 1;
++            }
++            return;
++        }
++        // 6. 实时拆塔与破兵营事件 Tower* / Rax*
++        if (key.startsWith(QLatin1String("Tower"))) {
++            int killerColor = static_cast<int>(value);
++            if (isHumanDotaColor(killerColor) && !checkEventDuplicate(key, value)) {
++                m_dotaLiveStats[killerColor].towers += 1;
++            }
++            return;
++        }
++        if (key.startsWith(QLatin1String("Rax"))) {
++            int killerColor = static_cast<int>(value);
++            if (isHumanDotaColor(killerColor) && !checkEventDuplicate(key, value)) {
++                m_dotaLiveStats[killerColor].rax += 1;
++            }
++            return;
++        }
++        return;
++    }
++
++    bool ok = false;
++    int slot = missionKey.toInt(&ok);
++    if (!ok || slot < 0 || slot >= 12) {
++        return;
++    }
++
++    if (key == QLatin1String("1")) {
++        m_dotaLiveStats[slot].kills = static_cast<int>(value);
++    } else if (key == QLatin1String("2")) {
++        m_dotaLiveStats[slot].deaths = static_cast<int>(value);
++    } else if (key == QLatin1String("3")) {
++        m_dotaLiveStats[slot].lastHits = static_cast<int>(value);
++    } else if (key == QLatin1String("4")) {
++        m_dotaLiveStats[slot].denies = static_cast<int>(value);
++    } else if (key == QLatin1String("5")) {
++        m_dotaLiveStats[slot].assists = static_cast<int>(value);
++    } else if (key == QLatin1String("6")) {
++        m_dotaLiveStats[slot].gold = static_cast<int>(value);
++    } else if (key == QLatin1String("7")) {
++        m_dotaLiveStats[slot].neutralKills = static_cast<int>(value);
++    } else if (key.startsWith(QLatin1String("8_"))) {
++        bool okIdx = false;
++        int itemIdx = key.mid(2).toInt(&okIdx);
++        if (okIdx && itemIdx >= 0 && itemIdx < 6) {
++            m_dotaLiveStats[slot].items[itemIdx] = value;
++        }
++    } else if (key == QLatin1String("9")) {
++        if (value != 0) {
++            m_dotaLiveStats[slot].heroId = value;
++        }
++    }
++}
++
++namespace {
++
++QString normalizeLadderMode(QString raw)
++{
++    raw = raw.trimmed().toLower();
++    while (raw.startsWith(QLatin1Char('-')) || raw.startsWith(QLatin1Char('#'))) {
++        raw.remove(0, 1);
++    }
++    return raw.trimmed();
++}
++
++/** 仅 5v5 标准模式（含 83/TB）或 SOLO 1v1 允许写入天梯 */
++bool isEligibleLadderMode(const QString &rawMode)
++{
++    const QString mode = normalizeLadderMode(rawMode);
++    if (mode.isEmpty()) {
++        return false;
++    }
++    static const QRegularExpression re(
++        QStringLiteral("^(ap|cm|rd|sd|ar|xl)(83)?(tb)?$|^solo(83)?$"),
++        QRegularExpression::CaseInsensitiveOption);
++    return re.match(mode).hasMatch();
++}
++
++} // namespace
++
++struct Client::MatchSettlementContext {
++    QString ladderMode;
++    bool debugMode = false;
++    int durationSec = 60;
++    quint32 numMatchId = 0;
++    QVector<PlayerMatchStats> playerStatsList;
++    MatchSettlementResult settlement;
++};
++
++void Client::settleMatchResult(quint8 winnerTeam)
++{
++    if (m_matchSettled) {
++        return;
++    }
++    m_matchSettled = true;
++
++    const QString rawMode = m_gameCreateInfo.gameMode.isEmpty()
++            ? QStringLiteral("ap")
++            : m_gameCreateInfo.gameMode;
++    const QString ladderMode = normalizeLadderMode(rawMode);
++    const bool debugMode = BotManager::instance()->isRunningDebugMode();
++
++    if (!isEligibleLadderMode(ladderMode)) {
++        LOG_PLAYER_ACTION(QStringLiteral("⛔ [天梯结算] 非正规模式 [%1] 禁止写入数据库（仅 5v5 / SOLO 1v1；debug=%2）")
++                              .arg(rawMode, debugMode ? QStringLiteral("on") : QStringLiteral("off")));
++        return;
++    }
++
++    MatchSettlementContext ctx;
++    ctx.ladderMode = ladderMode;
++    ctx.debugMode = debugMode;
++
++    if (!collectMatchPlayerStats(ctx)) {
++        return;
++    }
++    calculateAndApplyMatchSettlement(winnerTeam, ctx);
++    broadcastMatchResultPacket(ctx);
++    logMatchSettlementReport(winnerTeam, ctx);
++    reportMatchSettlementToApi(winnerTeam, ctx);
++}
++
++bool Client::collectMatchPlayerStats(MatchSettlementContext &ctx)
++{
++    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
++    int durationSec = static_cast<int>(qMax(qint64(60), (nowMs - m_matchStartTime) / 1000));
++    if (m_dotaWinnerMinutes > 0 || m_dotaWinnerSeconds > 0) {
++        durationSec = qMax(60, m_dotaWinnerMinutes * 60 + m_dotaWinnerSeconds);
++    }
++    static const quint8 DOTA_COMBAT_COLORS[10] = { 1, 2, 3, 4, 5, 7, 8, 9, 10, 11 };
++    QHash<int, InitialMatchSlot> initialBySlot;
++    for (const auto &ims : qAsConst(m_initialMatchSlots)) {
++        initialBySlot.insert(ims.slot, ims);
++    }
++    quint32 numMatchId = static_cast<quint32>(qHash(m_currentMatchId) & 0x7FFFFFFF);
++
++    QVector<PlayerMatchStats> playerStatsList;
++    const QMap<int, QString> playerNames = getDotaPlayerNameMap();
++
++    // 针对 DotA 的 10 个战斗槽位 (0~4 近卫，5~9 天灾)
++    for (int i = 0; i < m_gameSlots.size() && i < 10; ++i) {
++        const GameSlot &slot = m_gameSlots[i];
++        const bool hasInitial = initialBySlot.contains(i);
++        const InitialMatchSlot initSlot = hasInitial ? initialBySlot.value(i) : InitialMatchSlot();
++        const int statKeyColor = (slot.color > 0) ? static_cast<int>(slot.color)
++                                                  : (hasInitial && initSlot.color > 0 ? static_cast<int>(initSlot.color) : static_cast<int>(DOTA_COMBAT_COLORS[i]));
++
++        if (slot.slotStatus != 2 && slot.slotStatus != 1 && !hasInitial) { // 2 为 Occupied，1 为 Closed
++            // 如果该槽位没有分配有效玩家且未映射名字，则跳过
++            if (!playerNames.contains(slot.pid) && !playerNames.contains(slot.color)) {
++                continue;
++            }
++        }
++
++        PlayerMatchStats p;
++        p.slot = static_cast<quint8>(i);
++        p.team = (i < 5) ? 1 : 2; // 0..4 为近卫(Team 1)，5..9 为天灾(Team 2)
++
++        bool playerOnline = false;
++        if (slot.pid != 0 && m_players.contains(slot.pid)) {
++            p.userName = m_players[slot.pid].name;
++            p.clientId = m_players[slot.pid].clientId;
++            playerOnline = true;
++        } else if (hasInitial) {
++            // 若玩家中途离线导致 handlePlayerLeave 清空当前槽位，使用开局快照保留结算并标记为逃跑
++            p.userName = initSlot.userName;
++            p.clientId = initSlot.clientId;
++            if (initSlot.pid != 0 && m_players.contains(initSlot.pid)) {
++                playerOnline = true;
++            }
++        } else {
++            p.userName = playerNames.value(statKeyColor, playerNames.value(slot.pid, ""));
++            if (m_playerMatchLogs.contains(slot.pid)) {
++                p.clientId = m_playerMatchLogs[slot.pid].clientId;
++            }
++        }
++
++        if (p.userName.isEmpty() || p.userName.compare(QLatin1String("Computer"), Qt::CaseInsensitive) == 0) {
++            continue;
++        }
++
++        const int lookupKey = m_dotaLiveStats.contains(statKeyColor) ? statKeyColor : (m_dotaLiveStats.contains(i) ? i : -1);
++        if (lookupKey >= 0) {
++            const DotaLivePlayerStat &live = m_dotaLiveStats[lookupKey];
++            p.kills     = live.kills;
++            p.deaths    = live.deaths;
++            p.assists   = live.assists;
++            p.lastHits  = live.lastHits;
++            p.denies    = live.denies;
++            p.gold      = live.gold;
++            p.heroLevel = qBound(1, live.level, 25);
++            if (live.heroId != 0) {
++                p.heroCode = QString::number(live.heroId, 16).toUpper();
++            }
++        }
++
++        if (!playerOnline) {
++            p.isAbandon = true;
++        }
++
++        // 从数据库读取当前真实天梯分
++        p.oldScore = DbManager::instance().ladderScore(p.userName);
++        playerStatsList.append(p);
++    }
++
++    if (playerStatsList.isEmpty()) {
++        LOG_PLAYER_ACTION("⚠ [天梯结算] 未检测到当局有效玩家，跳过天梯结算");
++        return false;
++    }
++
++    ctx.durationSec = durationSec;
++    ctx.numMatchId = numMatchId;
++    ctx.playerStatsList = std::move(playerStatsList);
++    return true;
++}
++
++void Client::calculateAndApplyMatchSettlement(quint8 winnerTeam, MatchSettlementContext &ctx)
++{
++    const quint32 numMatchId = ctx.numMatchId;
++    const int durationSec = ctx.durationSec;
++    const QString &ladderMode = ctx.ladderMode;
++    const bool debugMode = ctx.debugMode;
++    const QVector<PlayerMatchStats> &playerStatsList = ctx.playerStatsList;
++
++    // 1. 调用天梯积分引擎计算（写入真实模式，供本地 MySQL / API 对齐）
++    MatchSettlementResult settlement = LadderScoreEngine::calculate(
++        numMatchId, winnerTeam, durationSec, ladderMode, playerStatsList);
++
++    bool anyAbandon = false;
++    for (const auto &p : settlement.players) {
++        if (p.isAbandon) {
++            anyAbandon = true;
++            break;
++        }
++    }
++    const bool earlyRemake = m_earlyAbandon
++            || (anyAbandon && durationSec < LadderScoreEngine::earlyAbandonLimitSeconds());
++    if (earlyRemake) {
++        LadderScoreEngine::applyEarlyRemake(settlement);
++        LOG_GAME_MATCH(QStringLiteral("⚠ [开局早退] 比赛 #%1 记为无效对局：离开者 -45，其余 %2 人不计胜负")
++                           .arg(numMatchId)
++                           .arg(settlement.players.size()));
++    }
++
++    for (PlayerMatchStats &player : settlement.players) {
++        if (player.scoreVoid || player.deltaScore <= 0) {
++            continue;
++        }
++        const int factor = DbManager::instance().activeScoreMultiplier(player.userName);
++        if (factor <= 1) {
++            continue;
++        }
++        player.deltaScore *= factor;
++        player.newScore = qMax(100, player.oldScore + player.deltaScore);
++        LOG_GAME_MATCH(QStringLiteral("📈 [双倍积分] %1 胜场积分 ×%2 → %+3")
++                           .arg(player.userName)
++                           .arg(factor)
++                           .arg(player.deltaScore));
++    }
++
++    LOG_GAME_MATCH(QStringLiteral("📊 [天梯结算] mode=%1 players=%2 debug=%3 → 本地库+API")
++                       .arg(ladderMode)
++                       .arg(playerStatsList.size())
++                       .arg(debugMode ? QStringLiteral("on") : QStringLiteral("off")));
++
++    // 2. 反作弊状态检查：若本局命中强证据，则冻结本地加减分，等待人工/离线审计裁决
++    const bool acFrozen = (m_acMonitor && m_acMonitor->isMatchFrozen());
++    if (acFrozen) {
++        LOG_WARNING(QString("🛡 [反作弊] 比赛 #%1 命中强证据，已冻结本地天梯积分结算，交由 War3Angular 标记为 FROZEN 待审")
++                        .arg(numMatchId));
++    } else {
++        DbManager::instance().applyMatchSettlement(settlement);
++    }
++
++    ctx.settlement = std::move(settlement);
++}
++
++void Client::broadcastMatchResultPacket(const MatchSettlementContext &ctx)
++{
++    const MatchSettlementResult &settlement = ctx.settlement;
++
++    // 3. 构建并广播结算协议包 S_C_MATCH_RESULT
++    SCMatchResultPacket pkt;
++    memset(&pkt, 0, sizeof(pkt));
++    pkt.matchId = settlement.matchId;
++    pkt.winnerTeam = settlement.winnerTeam;
++    pkt.durationSec = static_cast<quint16>(qBound(0, settlement.durationSeconds, 65535));
++    pkt.playerCount = static_cast<quint8>(qMin(settlement.players.size(), 10));
++
++    for (int i = 0; i < pkt.playerCount; ++i) {
++        const PlayerMatchStats &p = settlement.players.at(i);
++        MatchPlayerResultWire &wire = pkt.players[i];
++        memset(&wire, 0, sizeof(wire));
++
++        const QByteArray userUtf8 = p.userName.toUtf8();
++        memcpy(wire.userName, userUtf8.constData(), qMin(userUtf8.size(), int(sizeof(wire.userName) - 1)));
++
++        const QByteArray clientUtf8 = p.clientId.toUtf8();
++        memcpy(wire.clientId, clientUtf8.constData(), qMin(clientUtf8.size(), int(sizeof(wire.clientId) - 1)));
++
++        const QByteArray heroUtf8 = p.heroCode.toUtf8();
++        memcpy(wire.heroCode, heroUtf8.constData(), qMin(heroUtf8.size(), int(sizeof(wire.heroCode) - 1)));
++
++        wire.oldScore   = static_cast<quint16>(qBound(0, p.oldScore, 65535));
++        wire.deltaScore = static_cast<qint16>(p.deltaScore);
++        wire.newScore   = static_cast<quint16>(qBound(0, p.newScore, 65535));
++        wire.team       = p.team;
++        wire.slot       = p.slot;
++        wire.kills      = static_cast<quint16>(p.kills);
++        wire.deaths     = static_cast<quint16>(p.deaths);
++        wire.assists    = static_cast<quint16>(p.assists);
++        wire.lastHits   = static_cast<quint16>(p.lastHits);
++        wire.denies     = static_cast<quint16>(p.denies);
++        wire.isWinner   = p.isWinner ? 1 : 0;
++        wire.isMvp      = p.isMvp ? 1 : 0;
++        wire.isAbandon  = p.isAbandon ? 1 : 0;
++        wire.isSvp      = p.isSvp ? 1 : 0;
++    }
++
++    // 广播给房间内的所有启动器客户端
++    if (NetManager::instance()) {
++        for (const auto &p : settlement.players) {
++            if (!p.clientId.isEmpty()) {
++                NetManager::instance()->sendTcpPayload(p.clientId, S_C_MATCH_RESULT, &pkt, sizeof(pkt));
++            }
++        }
++    }
++
++}
++
++void Client::logMatchSettlementReport(quint8 winnerTeam, const MatchSettlementContext &ctx) const
++{
++    const quint32 numMatchId = ctx.numMatchId;
++    const int durationSec = ctx.durationSec;
++    const MatchSettlementResult &settlement = ctx.settlement;
++
++    // 4. 打印终局精美战报日志
++    LOG_GAME_MATCH("┌────────────────────────────────────────────────────────");
++    LOG_GAME_MATCH(QString("🏆 [DotA 天梯战报] 比赛 #%1 | 胜利方: %2 | 时长: %3 分钟")
++                   .arg(numMatchId)
++                   .arg(winnerTeam == 1 ? "近卫军团" : "天灾军团")
++                   .arg(durationSec / 60));
++    for (const auto &p : settlement.players) {
++        LOG_GAME_MATCH(QString("│ %1 [%2] %3 | 英雄: %4 | K/D/A: %5/%6/%7 | 补刀: %8/%9 | 评分: %10 | 天梯分: %11 (%12%13) %14")
++                       .arg(p.team == 1 ? "近卫" : "天灾")
++                       .arg(p.slot)
++                       .arg(p.userName, -12)
++                       .arg(p.heroCode.isEmpty() ? "----" : p.heroCode)
++                       .arg(p.kills).arg(p.deaths).arg(p.assists)
++                       .arg(p.lastHits).arg(p.denies)
++                       .arg(p.performanceScore, 0, 'f', 1)
++                       .arg(p.newScore)
++                       .arg(p.deltaScore >= 0 ? "+" : "")
++                       .arg(p.deltaScore)
++                       .arg(p.isMvp ? "👑 [MVP]" : (p.isSvp ? "🛡️ [SVP]" : (p.isAbandon ? "🏃 [逃跑]" : (p.scoreVoid ? "🚫 [无效]" : "")))));
++    }
++    LOG_GAME_MATCH("└────────────────────────────────────────────────────────");
++
++}
++
++void Client::reportMatchSettlementToApi(quint8 winnerTeam, const MatchSettlementContext &ctx)
++{
++    const quint32 numMatchId = ctx.numMatchId;
++    const QString &ladderMode = ctx.ladderMode;
++    const int durationSec = ctx.durationSec;
++    const bool debugMode = ctx.debugMode;
++    const MatchSettlementResult &settlement = ctx.settlement;
++
++    // 5. 异步特权安全上报至 War3Angular Web API (带 HMAC-SHA256 签名体系)
++    QJsonObject apiPayload;
++    apiPayload["matchId"] = static_cast<qint64>(numMatchId);
++    apiPayload["mode"] = ladderMode;
++    apiPayload["winnerTeam"] = winnerTeam;
++    apiPayload["durationSeconds"] = durationSec;
++    apiPayload["earlyRemake"] = settlement.earlyRemake;
++    apiPayload["debugMode"] = debugMode;
++    const bool isLocalServer = BotConfig::serverIsLocal(getIniPath());
++    apiPayload["localMode"] = isLocalServer || debugMode;
++    if (m_acMonitor) {
++        apiPayload["acStatus"] = m_acMonitor->matchStatus();
++        const QJsonArray acDets = m_acMonitor->detectionsToJson();
++        if (!acDets.isEmpty()) {
++            apiPayload["acDetections"] = acDets;
++        }
++    }
++
++    QJsonArray playerArr;
++    for (const auto &p : settlement.players) {
++        QJsonObject pObj;
++        pObj["userName"] = p.userName;
++        pObj["team"] = p.team;
++        pObj["slot"] = p.slot;
++        pObj["heroCode"] = p.heroCode;
++        pObj["heroName"] = p.heroName;
++        pObj["kills"] = p.kills;
++        pObj["deaths"] = p.deaths;
++        pObj["assists"] = p.assists;
++        pObj["lastHits"] = p.lastHits;
++        pObj["denies"] = p.denies;
++        pObj["gold"] = p.gold;
++        pObj["isAbandon"] = p.isAbandon;
++        playerArr.append(pObj);
++    }
++    apiPayload["players"] = playerArr;
++
++    const QByteArray rawBody = QJsonDocument(apiPayload).toJson(QJsonDocument::Compact);
++    const qint64 reqTimestamp = QDateTime::currentSecsSinceEpoch();
++    const QString nonce = QUuid::createUuid().toString(QUuid::WithoutBraces);
++
++    // 与 Launcher GlobalConfig.bnetApiAddress 对齐：http://{bnet.server}/api
++    // 优先级：LADDER_API_BASE > war3bot.ini [ladder] api_base > [bnet] server 推导 > 现网默认
++    const QString ladderIniPath = getIniPath();
++    QString apiBase = BotConfig::ladderApiBase(ladderIniPath);
++    const QString iniSecret = BotConfig::ladderBotSecretKey(ladderIniPath);
++
++    const QByteArray envApiBase = qgetenv("LADDER_API_BASE");
++    if (!envApiBase.isEmpty()) {
++        apiBase = QString::fromUtf8(envApiBase).trimmed();
++    } else if (apiBase.isEmpty()) {
++        const QString bnetHost = BotConfig::bnetServer(ladderIniPath, QStringLiteral("139.155.155.166")).trimmed();
++        apiBase = bnetHost.isEmpty()
++                ? QStringLiteral("http://139.155.155.166/api")
++                : QStringLiteral("http://%1/api").arg(bnetHost);
++    }
++    while (apiBase.endsWith(QLatin1Char('/'))) {
++        apiBase.chop(1);
++    }
++
++    const QByteArray envSecret = qgetenv("BOT_SECRET_KEY");
++    const QString SECRET_KEY = !envSecret.isEmpty()
++            ? QString::fromUtf8(envSecret)
++            : (!iniSecret.isEmpty() ? iniSecret
++                                    : QStringLiteral("War3_Bot_Ladder_Secret_Token_2026"));
++
++    const QByteArray signBase = QString("%1.%2.%3.%4")
++                                    .arg(reqTimestamp)
++                                    .arg(nonce)
++                                    .arg(numMatchId)
++                                    .arg(QString::fromUtf8(rawBody))
++                                    .toUtf8();
++    const QByteArray signature = QMessageAuthenticationCode::hash(
++        signBase, SECRET_KEY.toUtf8(), QCryptographicHash::Sha256).toHex();
++
++    // 基址已含 /api（与 bnetApiAddress 同），路径为 /ladder/settle
++    QString settlePath = apiBase;
++    if (settlePath.endsWith(QStringLiteral("/api"))) {
++        settlePath += QStringLiteral("/ladder/settle");
++    } else if (!settlePath.contains(QStringLiteral("/ladder/settle"))) {
++        settlePath += QStringLiteral("/api/ladder/settle");
++    }
++    const QUrl settleUrl(settlePath);
++    QNetworkRequest apiReq(settleUrl);
++    apiReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
++    apiReq.setRawHeader("X-Bot-Timestamp", QByteArray::number(reqTimestamp));
++    apiReq.setRawHeader("X-Bot-Nonce", nonce.toUtf8());
++    apiReq.setRawHeader("X-Bot-Signature", signature);
++
++    LOG_GAME_MATCH(QString("🌐 [天梯上报] POST %1").arg(settleUrl.toString()));
++
++    QNetworkAccessManager *nam = new QNetworkAccessManager(this);
++    connect(nam, &QNetworkAccessManager::finished, this, [nam, settleUrl](QNetworkReply *reply) {
++        if (reply->error() == QNetworkReply::NoError) {
++            LOG_GAME_MATCH(QString("🌐 [API 上报成功] 天梯战报已同步: %1").arg(settleUrl.toString()));
++        } else {
++            LOG_GAME_MATCH(QString("⚠ [API 上报告警] %1 → %2")
++                           .arg(settleUrl.toString(), reply->errorString()));
++        }
++        reply->deleteLater();
++        nam->deleteLater();
++    });
++    nam->post(apiReq, rawBody);
++}

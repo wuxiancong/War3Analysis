@@ -1,0 +1,3800 @@
+diff --git a/src/client.cpp b/src/client.cpp
+index 055ef24..bfb94fd 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -1709,1477 +1709,261 @@ void Client::handlePlatformTcpPacket(const QByteArray &data, QTcpSocket *socket)
+     }
+ }
+ // =========================================================
+-// 9. 房间主机逻辑
++// 10. 地图数据处理
+ // =========================================================
+ 
+-void Client::stopAdv(const QString &context)
+-{
+-    LOG_INFO(QString("🛑 [停止广播] 发送 SID_STOPADV (0x02) | 来源: %1").arg(context));
+-    sendPacket(SID_STOPADV, QByteArray());
+-}
+-
+-bool Client::updateRoomSettings(const QString &roomName, const QString &passWord, const QString &gameMode)
++void Client::onMapLoad(const bool success, const QString &mapPath, const QString &mapName, const quint32 mapCRC)
+ {
+-    if (!isConnected()) {
+-        LOG_WARNING("│   └─ ❌ [房间热更新] TCP 未连接，拒绝更新");
+-        return false;
+-    }
+-    if (isGameUnderway() || m_gameStarted || m_isLaunching) {
+-        LOG_WARNING("│   └─ ❌ [房间热更新] 游戏已启动/加载中，拒绝更新");
+-        return false;
+-    }
++    LOG_CMD_HOST("---------- 创建游戏核心 ----------");
+ 
+-    const QString newRoomName = roomName.trimmed();
+-    if (newRoomName.isEmpty()) {
+-        LOG_WARNING("│   └─ ❌ [房间热更新] 房间名为空，拒绝更新");
+-        return false;
++    if (!success) {
++        LOG_CRITICAL(QString("❌ [严重错误] 地图加载或哈希计算失败: %1").arg(m_currentMapPath));
++        emit gameCreateFail(GameCreate_Error);
++        return;
+     }
+ 
+-    const QString oldRoomName = m_gameConfig.roomName;
+-    const QString oldPassWord = m_gameConfig.passWord;
+-    const QString oldGameMode = m_gameCreateInfo.gameMode;
+-
+-    m_gameConfig.roomName = newRoomName;
+-    m_gameConfig.passWord = passWord;
+-    m_gameCreateInfo.roomName = newRoomName;
+-    m_gameCreateInfo.passWord = passWord;
+-    if (!gameMode.trimmed().isEmpty()) {
+-        m_gameCreateInfo.gameMode = gameMode.trimmed();
+-        const bool isSolo = m_gameCreateInfo.gameMode.contains(QStringLiteral("solo"), Qt::CaseInsensitive);
+-        m_gameCreateInfo.isSolo = isSolo;
+-        setSoloMode(isSolo);
+-    }
+-
+-    LOG_CMD_HOST(QString("♻ [房间热更新] %1 -> %2 | 模式: %3 -> %4 | 密码: %5 -> %6")
+-                     .arg(oldRoomName.isEmpty() ? "<空>" : oldRoomName,
+-                          newRoomName,
+-                          oldGameMode.isEmpty() ? "<空>" : oldGameMode,
+-                          m_gameCreateInfo.gameMode.isEmpty() ? "<空>" : m_gameCreateInfo.gameMode,
+-                          oldPassWord.isEmpty() ? "无" : "有",
+-                          passWord.isEmpty() ? "无" : "有"));
+-
+-    updateAdv();
+-
+-    MultiLangMsg notice;
+-    notice.add("zh_CN", QString("房主已更新房间设置: %1").arg(coloredGreenText(newRoomName)))
+-          .add("en",    QString("Host updated room settings: %1").arg(coloredGreenText(newRoomName)));
+-    broadcastChatMessage(notice);
+-    return true;
+-}
+-
+-void Client::updateAdv()
+-{
+-    // 1. 基础状态检查
+-    if (!isConnected() || isGameUnderway()) return;
+-
+-    m_isRefreshingAdv = true;
+-
+-    LOG_INFO(QString("♻ [Adv热更新] 开始复刻创建逻辑以同步看板 | 房主: %1").arg(m_gameCreator));
+-
+-    // 2. 地图加载校验
+-    if (!m_war3Map.isValid() || m_lastLoadedMapPath != currentMapKey()) {
+-        LOG_INFO(QString("│   ├─ 🔄 检测到地图状态变更，尝试重新加载: %1").arg(m_currentMapPath));
+-        if (!m_war3Map.load(m_currentMapPath, m_currentScriptDir)) {
+-            LOG_ERROR("│   └─ ❌ [严重错误] 重新加载地图失败，热更新中止");
+-            return;
+-        }
+-        setMapData(m_war3Map.getMapRawData());
+-        m_lastLoadedMapPath = currentMapKey();
+-    }
++    emit mapLoadSuccess(mapPath, mapName, mapCRC);
++    // 1. 同步数据状态
++    setMapData(m_war3Map.getMapRawData());
++    m_lastLoadedMapPath = currentMapKey();
+ 
+-    // 3. 同步地图选项
++    // 2. 设置裁判/观察者
+     if (m_enableObservers) {
+         m_war3Map.enableObservers();
+     }
+ 
+-    // 4. 获取最新的 StatString
++    // 3. 生成 StatString (包含已算好的 CRC, SHA1 等)
+     QString statDisplayName = m_gameCreator.isEmpty() ? m_botDisplayName : m_gameCreator;
+     // TEST22（1.17~1.22）房间：StatString 不带 SHA1，见 War3Map::getEncodedStatString
+     QByteArray encodedData = m_war3Map.getEncodedStatString(statDisplayName, QString(), !m_omitMapSha1);
+ 
+-    QByteArray finalStatString;
+-    if (m_maxPlayers == 12) {
+-        finalStatString.append('c'); // 'b' 经过 game.dll + 65DCB0 解析后会变成 13 (0xD)
+-    } else {
+-        finalStatString.append('a'); // 'a' 会解析成 11 (0xB)
++    if (encodedData.isEmpty()) {
++        LOG_CRITICAL("❌ [严重错误] StatString 编码生成为空，取消建房");
++        emit gameCreateFail(GameCreate_Error);
++        return;
+     }
+ 
++    LOG_CMD_HOST(QString("├─ 🗺 [地图就绪] 文件名: %1").arg(mapName));
++    LOG_CMD_HOST(QString("├─ 📂 [地图路径] %1").arg(m_lastLoadedMapPath));
++    LOG_CMD_HOST(QString("├─ 👤 [视觉房主] %1").arg(statDisplayName));
++    LOG_CMD_HOST(QString("├─ 🔑 [地图校验] 0x%1").arg(m_war3Map.getMapCRC(), 8, 16, QChar('0')));
++
++    // 4. 参数构建与 StatString 拼装
++    m_hostCounter++;
++    m_randomSeed = (quint32)QRandomGenerator::global()->generate();
++
++    QByteArray finalStatString;
++    // 根据最大人数决定前缀 ('c'=13人, 'a'=11人)
++    char prefix = (m_maxPlayers == 12 ? 'c' : 'a');
++    finalStatString.append(prefix);
++
+     QString hexCounter = QString("%1").arg(m_hostCounter, 8, 16, QChar('0'));
+-    for(int i = hexCounter.length() - 1; i >= 0; i--) {
++    for (int i = hexCounter.length() - 1; i >= 0; i--) {
+         finalStatString.append(hexCounter[i].toLatin1());
+     }
+     finalStatString.append(encodedData);
+ 
+-    // 5. 构建并发送 0x1C 数据包
++    // 打印 StatString 诊断信息
++    LOG_CMD_HOST(QString("├─ 🧪 [关键数据]"));
++    LOG_CMD_HOST(QString("│  ├─ 前缀标记: '%1' | 自增计数: %2 -> %3")
++                 .arg(prefix).arg(m_hostCounter).arg(hexCounter));
++    LOG_CMD_HOST(QString("│  ├─ 编码数据长度: %1 字节").arg(encodedData.size()));
++    LOG_CMD_HOST(QString("│  ├─ 最终 StatString 长度: %1 字节").arg(finalStatString.size()));
++    LOG_CMD_HOST(QString("│  └─ HEX Dump: %1").arg(QString(finalStatString.toHex(' ')).left(60) + "..."));
++
++    // 5. 构造 0x1C (SID_STARTADVEX3) 数据包
+     QByteArray payload;
+     QDataStream out(&payload, QIODevice::WriteOnly);
+     out.setByteOrder(QDataStream::LittleEndian);
+ 
+     quint32 state = m_gameConfig.passWord.isEmpty() ? 0x00000010 : 0x00000011;
+ 
+-    out << state << (quint32)0
++    out << state
++        << (quint32)0
+         << (quint16)m_gameConfig.comboGameType
+         << (quint16)m_gameConfig.subGameType
+         << (quint32)m_gameConfig.providerVersion
+         << (quint32)m_gameConfig.ladderType;
+ 
+-    out.writeRawData(m_gameConfig.roomName.toUtf8().constData(), m_gameConfig.roomName.toUtf8().size()); out << (quint8)0;
+-    out.writeRawData(m_gameConfig.passWord.toUtf8().constData(), m_gameConfig.passWord.toUtf8().size()); out << (quint8)0;
+-    out.writeRawData(finalStatString.constData(), finalStatString.size()); out << (quint8)0;
+-
+-    sendPacket(SID_STARTADVEX3, payload);
+-}
+-
+-void Client::resetGame(const QString &stopReason)
+-{
+-    LOG_INFO(QString("🧹 [机器人 - %1] 执行内存重置").arg(m_botPid));
+-
+-    // 1. 停止计时器
+-    if (m_startLagFinishedTimer)    m_startLagFinishedTimer->stop();
+-    if (m_gameStartCutdownTimer)    m_gameStartCutdownTimer->stop();
+-    if (m_protectionTickTimer)      m_protectionTickTimer->stop();
+-    if (m_disbandTickTimer)         m_disbandTickTimer->stop();
+-    if (m_pingLoopTimer)            m_pingLoopTimer->stop();
+-    if (m_gameTickTimer)            m_gameTickTimer->stop();
++    out.writeRawData(m_gameConfig.roomName.toUtf8().constData(), m_gameConfig.roomName.toUtf8().size());
++    out << (quint8)0;
++    out.writeRawData(m_gameConfig.passWord.toUtf8().constData(), m_gameConfig.passWord.toUtf8().size());
++    out << (quint8)0;
++    out.writeRawData(finalStatString.constData(), finalStatString.size());
++    out << (quint8)0;
+ 
+-    stopAdv(stopReason);
++    LOG_CMD_HOST(QString("├─ 📦 [数据封包]"));
++    LOG_CMD_HOST(QString("│  ├─ 房间: %1").arg(m_gameConfig.roomName));
++    LOG_CMD_HOST(QString("│  ├─ 密码: %1").arg(m_gameConfig.passWord.isEmpty() ? "空" : m_gameConfig.passWord));
++    LOG_CMD_HOST(QString("│  ├─ 标志: 0x%1 | 校验码: 0x%2 | 版本: 0x%3")
++                 .arg(state, 8, 16, QChar('0'))
++                 .arg(QString::number(mapCRC, 16).toUpper().rightJustified(8, '0'))
++                 .arg(m_gameConfig.providerVersion, 8, 16, QChar('0')));
++    LOG_CMD_HOST(QString("│  └─ 数据包总长度: %1 字节").arg(payload.size()));
+ 
+-    // 0. 持久化当前比赛的玩家全量动作日志 (如果尚未保存)
+-    if (!m_matchLogsSaved && !m_playerMatchLogs.isEmpty()) {
+-        saveAllPlayerMatchLogs();
+-    }
++    // 6. 执行发送
++    sendPacket(SID_STARTADVEX3, payload);
+ 
+-    // 3. 清理玩家连接（先解绑到 this 的信号，防止 disconnectFromHost 同步触发 onPlayerDisconnected -> handlePlayerLeave 走多余的房主继承）
+-    if (!m_playerSockets.isEmpty()) {
+-        LOG_INFO(QString("│   ├─ 🔌 正在释放 %1 个玩家 Socket").arg(m_playerSockets.size()));
+-        for (auto socket : qAsConst(m_playerSockets)) {
+-            if (socket) {
+-                socket->disconnect(this);
+-                socket->disconnectFromHost();
+-                socket->deleteLater();
+-            }
+-        }
+-        m_playerSockets.clear();
+-    }
+-
+-    // 4. 清空容器
+-    m_rejoinCooldowns.clear();
+-    m_bannedNames.clear();
+-    m_heldSlots.clear();
+-    m_playerBuffers.clear();
+-    m_actionQueue.clear();
+-    m_players.clear();
+-    m_playerMatchLogs.clear();
+-    m_matchStartTime = 0;
+-    m_currentMatchId.clear();
+-    m_matchLogsSaved = false;
+-    m_earlyAbandon = false;
+-    if (m_acMonitor) {
+-        m_acMonitor->endMatch();
++    // 7. 启动 Ping 循环
++    if (!m_pingLoopTimer->isActive()) {
++        m_pingLoopTimer->start(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
++        LOG_CMD_HOST("├─ ⏱ [心跳检测] 房间定时器已开启，检测频率为 1 次/秒");
+     }
+ 
+-    m_gameCreator.clear();
+-    m_gameConfig = GameConfig();
+-    m_gameCreateInfo = GameCreateInfo();
+-
+-    // 5. 槽位状态重置
+-    initSlots();
+-    LOG_INFO(QString("│   ├─ 🧩 槽位状态已重置 (当前槽位总数: %1)").arg(m_gameSlots.size()));
+-
+-    // 6. 状态标志位复位
+-    m_gameStarted = false;
+-    m_isLaunching = false;
+-    m_isRefreshingAdv = false;
+-    m_allPlayersEntered = false;
+-
+-    m_loadingStartTime = 0;
+-    m_disbandRemaining = 0;
+-    m_mapCommandStartTime = 0;
+-    m_protectionRemaining = 0;
+-    m_gameStartCutdownValue = 0;
+-
+-    m_playerWhitelist.clear();
+-    m_receivedMapCommand.clear();
+-    m_protectionClientIds.clear();
+-
+-    m_joinRandomChannelAfterEnterChat = false;
+-
+-    LOG_INFO(QString("│   └─ ✅ 重置完成"));
++    LOG_CMD_HOST("└─ 🚀 [完成] 0x1C 房间创建请求发送完毕！。");
+ }
+ 
+-void Client::cancelGame(const QString &stopReason)
++void Client::setMapData(const QByteArray &data)
+ {
+-    // 1. 防重入/递归检查日志
+-    if (m_isCanceling) {
+-        LOG_CMD_CANCEL(QString("🛡 [解散拦截] Bot-%1 正在执行 cancelGame 序列中，忽略重复触发").arg(m_botId));
+-        return;
+-    }
+-
+-    m_isCanceling = true;
+-    const QStringList clientIds = getClientIdsInRoom();
+-
+-    LOG_CMD_CANCEL(QString("📡 -------------------- [房间解散开始] Bot-%1 (%2) --------------------")
+-                 .arg(m_botId).arg(m_botUserName.isEmpty() ? "未命名" : m_botUserName));
+-    LOG_CMD_CANCEL(QString("│   ├─ 🏠 目标房间: [%1]").arg(m_gameCreateInfo.roomName.isEmpty() ? "未命名房间" : m_gameCreateInfo.roomName));
+-    LOG_CMD_CANCEL(QString("│   ├─ 🌐 链路状态: %1").arg(isConnected() ? "✅ TCP 已连接" : "❌ TCP 已断开"));
+-
+-    GameState oldGameState = m_gameState;
+-    LOG_CMD_CANCEL(QString("│   ├─ 🔄 初始游戏状态: [%1]").arg(Bot::gameStateToString(oldGameState)));
+-
+-    resetGame(stopReason);
+-    setGameState(GAME_STATE_IDLE);
+-
+-    // 4. 释放标志位并向外发射信号
+-    m_isCanceling = false;
+-    LOG_CMD_CANCEL("│   └─ 🚀 流程收尾: 正在发射 gameCancelled() 信号...");
+-    emit gameCancelled(clientIds);
++    m_mapData = data; // 浅拷贝
++    m_mapSize = (quint32)m_mapData.size();
+ 
+-    if (isConnected()) {
+-        m_joinRandomChannelAfterEnterChat = true;
+-        LOG_CMD_CANCEL("│   ├─ 🚪 发送 SID_ENTERCHAT，收到服务器确认后再加入随机频道...");
+-        enterChat();
+-    } else {
+-        m_joinRandomChannelAfterEnterChat = false;
+-        LOG_CMD_CANCEL("│   ├─ ⚠ 链路异常: TCP 已断开，无法返回聊天频道");
++    // 可选：打印日志
++    if (m_mapSize > 0) {
++        LOG_INFO(QString("🗺 [Client] 地图数据初始化完成，大小: %1").arg(m_mapSize));
+     }
+-
+-    LOG_CMD_CANCEL(QString("🏁 [解散完成] Bot-%1 房间已注销，成功归位大厅待命").arg(m_botId));
+ }
+ 
+-void Client::createGame(const QString &roomName, const QString &passWord, ProviderVersion providerVersion, ComboGameType comboGameType, SubGameType subGameType, LadderType ladderType, CommandSource commandSource)
++void Client::setCurrentMap(const QString &filePath, const QString &scriptDir)
+ {
+-    // 1. 初始化槽位
+-    if (m_enableObservers) {
+-        initSlotsFromMap(12);
+-    } else {
+-        initSlotsFromMap(10);
+-    }
+-
+-    QString sourceStr = (commandSource == From_Server) ? "服务端" : "客户端";
+-    LOG_CMD_HOST(QString("🚀 [创建房间] 发起异步请求: [%1]").arg(roomName));
+-    LOG_CMD_HOST(QString("│   ├─ 🔧 [命令来源] %1").arg(sourceStr));
+-
+-    // 将参数暂存到成员变量，以便异步回调时使用
+-    m_gameConfig = { roomName, passWord, providerVersion, comboGameType, subGameType, ladderType };
+-    m_gameCreateInfo.commandSource = commandSource;
+-
+-    // 2. UDP 端口汇报检查
+-    if (m_udpSocket->state() == QAbstractSocket::BoundState) {
+-        quint16 localPort = m_udpSocket->localPort();
+-        QByteArray portPayload;
+-        QDataStream portOut(&portPayload, QIODevice::WriteOnly);
+-        portOut.setByteOrder(QDataStream::LittleEndian);
+-        portOut << (quint16)localPort;
+-        sendPacket(SID_NETGAMEPORT, portPayload);
+-        LOG_CMD_HOST(QString("│   ├─ 🔧 [端口汇报] UDP %1 -> SID_NETGAMEPORT").arg(localPort));
+-    } else {
+-        LOG_CRITICAL("│   └─ ❌ [严重错误] UDP 未绑定，无法创建游戏");
+-        return;
+-    }
+-
+-    // 3. 检查地图文件是否存在
+-    if (!QFile::exists(m_currentMapPath)) {
+-        LOG_CRITICAL(QString("│   └─ ❌ [严重错误] 地图文件不存在: %1").arg(m_currentMapPath));
+-        emit gameCreateFail(GameCreate_MapNotExists);
+-        return;
+-    }
+-
+-    QString mapPath = m_currentMapPath;
+-    QString mapName = QFileInfo(mapPath).fileName();
+-
+-    // 4. 判断是否需要重新加载
+-    if (!m_war3Map.isValid() || m_lastLoadedMapPath != currentMapKey()) {
+-        LOG_CMD_HOST(QString("│   ├─ ⏳ [地图验证] 正在后台计算地图哈希: %1").arg(QFileInfo(m_currentMapPath).fileName()));
+-
+-        // 创建异步监控器
+-        QFutureWatcher<bool> *watcher = new QFutureWatcher<bool>(this);
+-
+-        // 绑定结束后的回调
+-        connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, mapPath, mapName]() {
+-            bool result = watcher->result();
+-            quint32 mapCRC = m_war3Map.getMapCRC();
+-
+-            LOG_CMD_HOST(QString("│   ✅ [加载完成] CRC: 0x%1")
+-                         .arg(QString::number(mapCRC, 16).toUpper().rightJustified(8, '0')));
+-
+-            watcher->deleteLater();
+-            this->onMapLoad(result, mapPath, mapName, mapCRC);
+-        });
+-
+-        // 启动多线程计算
+-        QFuture<bool> future = QtConcurrent::run([this]() {
+-            return m_war3Map.load(m_currentMapPath, m_currentScriptDir);
+-        });
+-        watcher->setFuture(future);
+-
++    m_currentScriptDir = scriptDir;
++    const QString scriptNote = scriptDir.isEmpty() ? QString() : QStringLiteral(" | 脚本目录: %1").arg(scriptDir);
++    if (filePath.isEmpty()) {
++        m_currentMapPath = m_dota683dPath;
++        LOG_INFO(QString("🗺 [设置地图] 恢复默认地图: %1%2").arg(QFileInfo(m_currentMapPath).fileName(), scriptNote));
+     } else {
+-        quint32 cachedCRC = m_war3Map.getMapCRC();
+-        LOG_CMD_HOST(QString("│   ├─ ⚡ [快速模式] 命中内存缓存 (CRC: 0x%1)")
+-                     .arg(QString::number(cachedCRC, 16).toUpper().rightJustified(8, '0')));
+-        onMapLoad(true, mapPath, mapName, cachedCRC);
++        m_currentMapPath = filePath;
++        LOG_INFO(QString("🗺 [设置地图] 切换为: %1%2").arg(QFileInfo(m_currentMapPath).fileName(), scriptNote));
+     }
+ }
+ 
+-void Client::startGame()
++QString Client::currentMapKey() const
+ {
+-    if (isStartSequenceLocked()) return;
+-
+-    setIsLaunching(false);
+-
+-    LOG_BOT_TIME("🚀 [Client] 游戏倒计时序列启动");
+-
+-    // 1. 先关大门：停止广播
+-    stopAdv("Start Game"); // 停止 UDP 广播
+-
+-    qint64 now = QDateTime::currentMSecsSinceEpoch();
+-
+-    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+-        it.value().lastResponseTime = now;
+-    }
+-
+-    LOG_BOT_TIME("🛡 [状态保护] 已刷新全员活跃时间，防止倒计时期间超时");
++    return m_currentScriptDir.isEmpty() ? m_currentMapPath : m_currentMapPath + QStringLiteral("|") + m_currentScriptDir;
++}
+ 
+-    // 2. 发送最后一条大厅消息
+-    MultiLangMsg msg;
+-    msg.add("zh_CN", coloredRedText("游戏将于 5 秒后开始..."))
+-            .add("en", coloredRedText("Game starts in 5 seconds..."));
++QString Client::war3FilesDir() const
++{
++    return m_war3ExePath.isEmpty() ? QString() : QFileInfo(m_war3ExePath).absolutePath();
++}
+ 
+-    broadcastChatMessage(msg);
++void Client::setMaxDownloadSpeed(quint32 kbps)
++{
++    m_maxDownloadSpeed = kbps;
++}
+ 
+-    // 3. 发送倒计时开始包
+-    broadcastPacket(createW3GSCountdownStartPacket(), 0);
++// =========================================================
++// 11. 游戏数据处理
++// =========================================================
+ 
+-    // 4. 启动倒计时
+-    startGameCountdown();
+ 
+-    LOG_BOT_TIME("⏳ [游戏启动] 开始倒计时...");
++QString Client::gameVisibleName(const QString &accountName) const
++{
++    const QString nick = DbManager::instance().shopNickname(accountName);
++    return nick.isEmpty() ? accountName : nick;
+ }
+ 
+-void Client::startGameCountdown()
++QByteArray Client::playerInfoPacket(const PlayerData &player, bool forGame)
+ {
+-    if (m_gameStartCutdownTimer->isActive()) return;
+-
+-    m_gameStartCutdownValue = 5;
+-
+-    LOG_BOT_TIME(QString("📢 游戏即将开始倒计时: %1").arg(m_gameStartCutdownValue));
+-
+-    m_gameStartCutdownValue--;
+-    m_gameStartCutdownTimer->start(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
++    const QString shown = forGame ? gameVisibleName(player.name) : player.name;
++    // 外网 / 内网地址一律发 0.0.0.0:0（与 Bot 自己、/hold 占位一致），不让 war3 之间建 P2P：
++    // hook 会把 war3 的所有非战网 connect 重定向到房间端口，P2P 连接实际连到 Bot，
++    // war3 以为对端已连上，就把游戏内聊天改走 P2P（W3GS 0x34），Bot 按「未知 Socket」丢弃，
++    // 房主 / 玩家在游戏里说的话（含发送翻译、喊话）谁也收不到。没有对端地址时 war3 走 0x28 经主机转发。
++    return createPlayerInfoPacket(player.pid, shown, QHostAddress("0.0.0.0"), 0, QHostAddress("0.0.0.0"), 0);
+ }
+ 
+-void Client::abortGame()
++void Client::broadcastRenamedPlayer(const QString &accountName)
+ {
+-    if (m_gameStartCutdownTimer->isActive()) {
+-        m_gameStartCutdownTimer->stop();
+-        MultiLangMsg msg;
+-        msg.add("zh_CN", "倒计时已取消。")
+-                .add("en", "Countdown aborted.");
+-        broadcastChatMessage(msg);
+-
+-        // 3. 恢复 Ping 循环
+-        if (!m_pingLoopTimer->isActive()) {
+-            m_pingLoopTimer->start();
+-            LOG_BOT_TIME("✅ [状态恢复] Ping 循环已重启");
++    const QString key = accountName.trimmed();
++    const PlayerData *renamed = nullptr;
++    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++        if (it.value().name.compare(key, Qt::CaseInsensitive) == 0) {
++            renamed = &it.value();
++            break;
+         }
+-
+-        // 恢复广播
+-        // sendPacket(SID_STARTADVEX3, ...);
++    }
++    if (!renamed) {
++        return;
++    }
++    const PlayerData self = *renamed;
++    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++        const PlayerData &dest = it.value();
++        if (!dest.socket || dest.socket->state() != QAbstractSocket::ConnectedState) {
++            continue;
++        }
++        if (dest.pid == self.pid && dest.joinSource != War3Client) {
++            continue;
++        }
++        const QByteArray info = playerInfoPacket(self, dest.joinSource == War3Client);
++        dest.socket->write(info);
++        dest.socket->flush();
+     }
+ }
+ 
+-void Client::startLoadGame()
++void Client::broadcastPacket(const QByteArray &packet, quint8 pid, bool includeOnly)
+ {
+-    if (m_gameStarted) return;
+-    m_loadingStartTime = QDateTime::currentMSecsSinceEpoch();
+-
+-    // 1. 停止保护房间
+-    stopProtectionTick("startLoadGame");
+-    LOG_CMD_START("🚀 [游戏启动] 倒计时结束，切换至 Loading 阶段");
+-
+-    // 2. 标记游戏开始
+-    m_gameStarted = true;
+-    LOG_CMD_START("│   ├─ ⚙ 状态更新: m_gameStarted = true");
+-
+-    // 3. 发送倒计时结束包
+-    broadcastPacket(createW3GSCountdownEndPacket(), 0);
+-    LOG_CMD_START("│   ├─ 📡 广播指令: W3GS_COUNTDOWN_END (0x0B)");
++    if (packet.isEmpty()) {
++        LOG_ERROR("❌ [数据验证] 广播失败: 数据包为空");
++        return;
++    }
+ 
+-    // 4. 处理机器人隐身
+-    QTimer::singleShot(300, this, [this](){
+-        broadcastPacket(createW3GSPlayerLeftPacket(2, LEAVE_LOBBY), 0, false);
+-        LOG_CMD_START("│   ├─ 👻 [幽灵模式] 已向全员广播机器人(PID:2)离开");
+-    });
++    QList<QTcpSocket*> targetSockets;
+ 
+-    // 5. 重置剩余玩家的加载状态
+-    LOG_CMD_START("│   └─ 🔄 初始化玩家加载状态:");
++    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++        const PlayerData &playerData = it.value();
+ 
+-    int waitCount = 0;
++        bool shouldSend = false;
++        if (includeOnly) {
++            if (playerData.pid == pid) shouldSend = true;
++        } else {
++            if (pid == 0 || playerData.pid != pid) shouldSend = true;
++        }
+ 
+-    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+-        quint8 pid = it.key();
+-        QString pName = it.value().name;
++        if (!shouldSend) continue;
+ 
+-        if (pid == m_botPid) {
+-            it.value().isFinishedLoading = true;
+-            LOG_CMD_START(QString("│   ├─ 🤖 [Bot] %1 (PID:%2) -> ✅ Auto Ready (无需等待)")
+-                          .arg(pName).arg(pid));
+-        } else {
+-            it.value().isFinishedLoading = false;
+-            waitCount++;
+-            LOG_CMD_START(QString("│   ├─ 👤 [Player] %1 (PID:%2) -> ⏳ 等待加载...")
+-                          .arg(pName).arg(pid));
++        if (playerData.socket && playerData.socket->state() == QAbstractSocket::ConnectedState) {
++            targetSockets.append(playerData.socket);
+         }
+     }
+ 
+-    LOG_CMD_START(QString("│   └─ 📊 统计: 共需等待 %1 名真实玩家").arg(waitCount));
+-
+-    setGameState(GAME_STATE_LOADING);
+-    emit gameStarted(getClientIdsInRoom());
++    for (QTcpSocket *socket : targetSockets) {
++        socket->write(packet);
++        socket->flush();
++    }
+ }
+ 
+-void Client::executeStartSequence(quint8 current, quint8 required, const QByteArray &whitelistData)
++void Client::sendHandshakeSequence(quint8 targetPid, QTcpSocket *socket)
+ {
+-    MultiLangMsg startMsg;
+-    startMsg.add("zh_CN", coloredGreenText("房主已发起启动指令，正在调起全员魔兽进程..."))
+-            .add("en",    coloredGreenText("Host started the game. Launching all clients..."));
+-    broadcastChatMessage(startMsg);
+-    LOG_CMD_START("⚡ [启动通知] 发送启动信息给玩家...");
+-
+-    const bool wasAlreadyLaunching = m_isLaunching;
+-    if (wasAlreadyLaunching) {
+-        // 同房二次 /start（如玩家启动中 war3 退出后重开）：刷新 120s 启动保护窗口，避免旧倒计时提前到期
+-        restartProtectionTick("executeStartSequence::relaunch");
+-    } else {
+-        setIsLaunching(true);
+-    }
+-    LOG_CMD_START("⚡ [设置状态] 设置状态为正在启动...");
++    if (!socket || socket->state() != QAbstractSocket::ConnectedState) return;
+ 
+-    const QHash<quint8, PlayerData> &players = getPlayers();
++    QByteArray finalPacket;
++    QHostAddress hostIp = socket->peerAddress();
++    quint16 hostPort = m_udpSocket->localPort();
+ 
+-    m_protectionClientIds.clear();
++    finalPacket.append(createW3GSSlotInfoJoinPacket(targetPid, hostIp, hostPort));
++    finalPacket.append(createPlayerInfoPacket(m_botPid, m_botDisplayName, QHostAddress("0.0.0.0"), 0, QHostAddress("0.0.0.0"), 0));
+ 
+-    for (auto it = players.begin(); it != players.end(); ++it) {
++    const bool joiningGame = m_players.contains(targetPid) && m_players.value(targetPid).joinSource == War3Client;
++    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+         const PlayerData &playerData = it.value();
+-        if (playerData.pid != getBotPid() && !playerData.clientId.isEmpty()) {
+-            m_protectionClientIds.insert(playerData.clientId);
+-        }
++        if (playerData.pid == targetPid || playerData.pid == m_botPid) continue;
++        finalPacket.append(playerInfoPacket(playerData, joiningGame));
++    }
++    if (joiningGame && m_players.contains(targetPid)) {
++        finalPacket.append(playerInfoPacket(m_players.value(targetPid), true));
+     }
+-    LOG_CMD_START(QString("🛡 [保护机制] 已将 %1 名玩家加入启动保护名单。").arg(m_protectionClientIds.size()));
+ 
+-    // 收集所有在魔兽外等待启动的平台玩家名单
+-    QStringList waitingPlayers;
+-    for (auto it = players.begin(); it != players.end(); ++it) {
+-        if (it.key() == getBotPid()) continue;
+-        const PlayerData &playerData = it.value();
+-        if (playerData.joinSource == Launcher && !playerData.isRealConnection) {
+-            QString pName = playerData.name.isEmpty() ? QString("PID:%1").arg(playerData.pid) : playerData.name;
+-            waitingPlayers.append(pName);
+-        }
+-    }
+-
+-    bool everyoneIsReadyInGame = waitingPlayers.isEmpty();
+-
+-    if (everyoneIsReadyInGame) {
+-        LOG_CMD_START("⚡ [状态检查] 检测到所有玩家已在魔兽内准备，直接开局！");
+-        m_allPlayersEntered = true;
+-        startGame();
+-    }
+-    else {
+-        // 在此处明确打印出到底是哪些玩家在魔兽外待命
+-        LOG_CMD_START(QString("🚀 [状态检查] 检测到 %1 位玩家在魔兽外等待启动: [%2]，正在通过网络进程唤起待命玩家...")
+-                      .arg(waitingPlayers.size())
+-                      .arg(waitingPlayers.join(", ")));
+-
+-        for (auto it = players.begin(); it != players.end(); ++it) {
+-            const PlayerData &playerData = it.value();
+-            if (playerData.pid == getBotPid() || playerData.clientId.isEmpty()) continue;
+-
+-            QString playerName = playerData.name.isEmpty() ? "空" : playerData.name;
+-
+-            if (playerData.joinSource == Launcher && !playerData.isRealConnection) {
+-                LOG_CMD_START(QString("│   ├─ 🚀 [下发启动] 来源: 平台客户端 [待拉起 ⏳] | 模式: 1 (需拉起魔兽) | 玩家名称: %1 | 客户端: %2")
+-                              .arg(playerName, playerData.clientId));
+-                emit sendStartWar3(playerData.clientId, 1, ERR_OK, current, required, whitelistData);
+-            } else if (playerData.joinSource == Launcher) {
+-                // 多人房重开保护：已接管真实魔兽的队友不再下发 mode=1 避免重复拉起，直接放行
+-                LOG_CMD_START(QString("│   ├─ ⚡ [下发就绪] 来源: 平台客户端 [已在魔兽内 ✅] | 模式: 2 (直接放行) | 玩家名称: %1 | 客户端: %2")
+-                              .arg(playerName, playerData.clientId));
+-                emit sendStartWar3(playerData.clientId, 2, ERR_OK, current, required, whitelistData);
+-            } else {
+-                LOG_CMD_START(QString("│   ├─ ⚡ [下发就绪] 来源: 魔兽客户端 | 模式: 2 (直接放行)   | 玩家名称: %1 | 客户端: %2")
+-                              .arg(playerName, playerData.clientId));
+-                emit sendStartWar3(playerData.clientId, 2, ERR_OK, current, required, whitelistData);
+-            }
+-        }
+-
+-        if (m_gameState != GAME_STATE_STARTING) {
+-            setGameState(GAME_STATE_STARTING);
+-            emit gameStarting(getClientIdsInRoom());
+-        } else {
+-            LOG_CMD_START("ℹ [重开启动] 房间已处于 GAME_STATE_STARTING，跳过重复状态广播（已定向重发 S_C_START_WAR3 并刷新保护计时）");
+-        }
+-    }
+-}
+-
+-bool Client::isLaunching() const
+-{
+-    return m_isLaunching;
+-}
+-
+-void Client::setIsLaunching(bool launching)
+-{
+-    if (m_isLaunching == launching) return;
+-
+-    m_isLaunching = launching;
+-
+-    LOG_CMD_START(QString("🚀 [设置状态] 是否正在启动: %1")
+-                  .arg(launching ? "是" : "不是"));
+-
+-    if (launching) {
+-        startProtectionTick("setIsLaunching");
+-    } else {
+-        stopProtectionTick("setIsLaunching");
+-    }
+-}
+-
+-void Client::setIsLocal(bool isLocal)
+-{
+-    m_isLocal = isLocal;
+-}
+-
+-void Client::startProtectionTick(const QString &startFrom)
+-{
+-    if (m_protectionTickTimer && m_protectionTickTimer->isActive()) {
+-        LOG_BOT_TIME(QString("ℹ 保护计时器已在运行中 (剩余: %2s)，跳过重复启动 | 来源: %3")
+-                     .arg(m_protectionRemaining).arg(startFrom));
+-        return;
+-    }
+-
+-    m_protectionRemaining = m_configProtectionTime;
+-
+-    if (!m_protectionTickTimer) {
+-        m_protectionTickTimer = new QTimer(this);
+-        bool ok = connect(m_protectionTickTimer, &QTimer::timeout, this, &Client::onProtectionTick);
+-        LOG_CMD_START(QString("🔗 [启动保护] 信号连接状态: %1").arg(ok ? "✅ 成功" : "❌ 失败"));
+-    }
+-
+-    LOG_BOT_TIME(QString("🛡 [启动保护] 开启倒计时 | 来源: %1").arg(startFrom));
+-    LOG_BOT_TIME(QString("│   ├─ ⏱ 保护时长: %1 秒").arg(m_configProtectionTime));
+-
+-    m_protectionTickTimer->start(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
+-}
+-
+-void Client::restartProtectionTick(const QString &startFrom)
+-{
+-    const int prevRemaining = m_protectionRemaining;
+-    m_protectionRemaining = m_configProtectionTime;
+-
+-    if (!m_protectionTickTimer) {
+-        m_protectionTickTimer = new QTimer(this);
+-        bool ok = connect(m_protectionTickTimer, &QTimer::timeout, this, &Client::onProtectionTick);
+-        LOG_CMD_START(QString("🔗 [启动保护] 信号连接状态: %1").arg(ok ? "✅ 成功" : "❌ 失败"));
+-    }
+-
+-    LOG_BOT_TIME(QString("🔄 [启动保护] 刷新保护倒计时: %1s -> %2s | 来源: %3")
+-                 .arg(prevRemaining).arg(m_configProtectionTime).arg(startFrom));
+-
+-    m_protectionTickTimer->start(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
+-}
+-
+-void Client::stopProtectionTick(const QString &stopFrom)
+-{
+-    if (m_protectionTickTimer && m_protectionTickTimer->isActive()) {
+-        m_protectionTickTimer->stop();
+-        LOG_BOT_TIME(QString("🛑 [停止保护] 倒计时已主动停止 | 来源: %1").arg(stopFrom));
+-    }
+-
+-    m_protectionRemaining = 0;
+-}
+-
+-quint8 Client::getProtectionRemaining() const
+-{
+-    QString logMsg = QString("🔍 [启动保护] 机器人: %1 | 剩余: %2s | 保护名单 (%3 人):")
+-            .arg(m_protectionRemaining).arg(m_protectionClientIds.size());
+-
+-    if (m_protectionClientIds.isEmpty()) {
+-        logMsg += "\n│   └─ (无)";
+-    } else {
+-        int index = 0;
+-        int total = m_protectionClientIds.size();
+-        for (const QString &clientId : m_protectionClientIds) {
+-            index++;
+-            bool isLast = (index == total);
+-            logMsg += QString("\n   %1 %2")
+-                    .arg(isLast ? "└─" : "├─", clientId);
+-        }
+-    }
+-
+-    LOG_BOT_TIME(logMsg);
+-
+-    return m_protectionRemaining;
+-}
+-
+-void Client::setBotDisplayName(const QString &name)
+-{
+-    m_botDisplayName = name;
+-}
+-
+-void Client::setBotFlag(bool isBot)
+-{
+-    m_isBot = isBot;
+-}
+-
+-void Client::setSoloMode(bool enable)
+-{
+-    m_isSoloMode = enable;
+-    LOG_INFO(QString("⚙ [Client] 已切换至 %1 逻辑").arg(enable ? "SOLO 阵营分配" : "普通顺序分配"));
+-}
+-
+-void Client::setGameCreator(QString gameCreator)
+-{
+-    m_gameCreator = gameCreator;
+-}
+-
+-void Client::setGameState(const GameState gameState, const QString &clientId)
+-{
+-    QString oldStateStr = Bot::gameStateToString(m_gameState);
+-    QString newStateStr = Bot::gameStateToString(gameState);
+-
+-    LOG_GAME_STATE("┌────────────────────────────────────────────────────────");
+-    LOG_GAME_STATE(QString("⚡ [游戏状态] 房间: [%1]").arg(m_gameCreateInfo.roomName.isEmpty() ? "未命名房间" : m_gameCreateInfo.roomName));
+-    LOG_GAME_STATE(QString("│   ├─ 🔄 状态流转 : %1  ➡  %2").arg(oldStateStr, newStateStr));
+-    LOG_GAME_STATE(QString("│   └─ 👤 触发来源 : ClientId [%1]").arg(clientId.isEmpty() ? "系统/环境触发" : clientId));
+-    LOG_GAME_STATE("└────────────────────────────────────────────────────────");
+-
+-    m_gameState = gameState;
+-
+-    QStringList clientIds = getClientIdsInRoom();
+-    QString roomName = m_gameCreateInfo.roomName;
+-    QString hostName = m_gameCreateInfo.hostName;
+-
+-    emit gameStateChanged(gameState, clientIds, clientId, roomName, hostName);
+-}
+-
+-void Client::changeGameCreateInfo(const GameCreateInfo &gameCreateInfo)
+-{
+-    // 1. 过滤：判断是不是发给自己
+-    // 2. 同步游戏信息
+-    m_gameCreateInfo = gameCreateInfo;
+-}
+-// =========================================================
+-// 10. 地图数据处理
+-// =========================================================
+-
+-void Client::onMapLoad(const bool success, const QString &mapPath, const QString &mapName, const quint32 mapCRC)
+-{
+-    LOG_CMD_HOST("---------- 创建游戏核心 ----------");
+-
+-    if (!success) {
+-        LOG_CRITICAL(QString("❌ [严重错误] 地图加载或哈希计算失败: %1").arg(m_currentMapPath));
+-        emit gameCreateFail(GameCreate_Error);
+-        return;
+-    }
+-
+-    emit mapLoadSuccess(mapPath, mapName, mapCRC);
+-    // 1. 同步数据状态
+-    setMapData(m_war3Map.getMapRawData());
+-    m_lastLoadedMapPath = currentMapKey();
+-
+-    // 2. 设置裁判/观察者
+-    if (m_enableObservers) {
+-        m_war3Map.enableObservers();
+-    }
+-
+-    // 3. 生成 StatString (包含已算好的 CRC, SHA1 等)
+-    QString statDisplayName = m_gameCreator.isEmpty() ? m_botDisplayName : m_gameCreator;
+-    // TEST22（1.17~1.22）房间：StatString 不带 SHA1，见 War3Map::getEncodedStatString
+-    QByteArray encodedData = m_war3Map.getEncodedStatString(statDisplayName, QString(), !m_omitMapSha1);
+-
+-    if (encodedData.isEmpty()) {
+-        LOG_CRITICAL("❌ [严重错误] StatString 编码生成为空，取消建房");
+-        emit gameCreateFail(GameCreate_Error);
+-        return;
+-    }
+-
+-    LOG_CMD_HOST(QString("├─ 🗺 [地图就绪] 文件名: %1").arg(mapName));
+-    LOG_CMD_HOST(QString("├─ 📂 [地图路径] %1").arg(m_lastLoadedMapPath));
+-    LOG_CMD_HOST(QString("├─ 👤 [视觉房主] %1").arg(statDisplayName));
+-    LOG_CMD_HOST(QString("├─ 🔑 [地图校验] 0x%1").arg(m_war3Map.getMapCRC(), 8, 16, QChar('0')));
+-
+-    // 4. 参数构建与 StatString 拼装
+-    m_hostCounter++;
+-    m_randomSeed = (quint32)QRandomGenerator::global()->generate();
+-
+-    QByteArray finalStatString;
+-    // 根据最大人数决定前缀 ('c'=13人, 'a'=11人)
+-    char prefix = (m_maxPlayers == 12 ? 'c' : 'a');
+-    finalStatString.append(prefix);
+-
+-    QString hexCounter = QString("%1").arg(m_hostCounter, 8, 16, QChar('0'));
+-    for (int i = hexCounter.length() - 1; i >= 0; i--) {
+-        finalStatString.append(hexCounter[i].toLatin1());
+-    }
+-    finalStatString.append(encodedData);
+-
+-    // 打印 StatString 诊断信息
+-    LOG_CMD_HOST(QString("├─ 🧪 [关键数据]"));
+-    LOG_CMD_HOST(QString("│  ├─ 前缀标记: '%1' | 自增计数: %2 -> %3")
+-                 .arg(prefix).arg(m_hostCounter).arg(hexCounter));
+-    LOG_CMD_HOST(QString("│  ├─ 编码数据长度: %1 字节").arg(encodedData.size()));
+-    LOG_CMD_HOST(QString("│  ├─ 最终 StatString 长度: %1 字节").arg(finalStatString.size()));
+-    LOG_CMD_HOST(QString("│  └─ HEX Dump: %1").arg(QString(finalStatString.toHex(' ')).left(60) + "..."));
+-
+-    // 5. 构造 0x1C (SID_STARTADVEX3) 数据包
+-    QByteArray payload;
+-    QDataStream out(&payload, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    quint32 state = m_gameConfig.passWord.isEmpty() ? 0x00000010 : 0x00000011;
+-
+-    out << state
+-        << (quint32)0
+-        << (quint16)m_gameConfig.comboGameType
+-        << (quint16)m_gameConfig.subGameType
+-        << (quint32)m_gameConfig.providerVersion
+-        << (quint32)m_gameConfig.ladderType;
+-
+-    out.writeRawData(m_gameConfig.roomName.toUtf8().constData(), m_gameConfig.roomName.toUtf8().size());
+-    out << (quint8)0;
+-    out.writeRawData(m_gameConfig.passWord.toUtf8().constData(), m_gameConfig.passWord.toUtf8().size());
+-    out << (quint8)0;
+-    out.writeRawData(finalStatString.constData(), finalStatString.size());
+-    out << (quint8)0;
+-
+-    LOG_CMD_HOST(QString("├─ 📦 [数据封包]"));
+-    LOG_CMD_HOST(QString("│  ├─ 房间: %1").arg(m_gameConfig.roomName));
+-    LOG_CMD_HOST(QString("│  ├─ 密码: %1").arg(m_gameConfig.passWord.isEmpty() ? "空" : m_gameConfig.passWord));
+-    LOG_CMD_HOST(QString("│  ├─ 标志: 0x%1 | 校验码: 0x%2 | 版本: 0x%3")
+-                 .arg(state, 8, 16, QChar('0'))
+-                 .arg(QString::number(mapCRC, 16).toUpper().rightJustified(8, '0'))
+-                 .arg(m_gameConfig.providerVersion, 8, 16, QChar('0')));
+-    LOG_CMD_HOST(QString("│  └─ 数据包总长度: %1 字节").arg(payload.size()));
+-
+-    // 6. 执行发送
+-    sendPacket(SID_STARTADVEX3, payload);
+-
+-    // 7. 启动 Ping 循环
+-    if (!m_pingLoopTimer->isActive()) {
+-        m_pingLoopTimer->start(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
+-        LOG_CMD_HOST("├─ ⏱ [心跳检测] 房间定时器已开启，检测频率为 1 次/秒");
+-    }
+-
+-    LOG_CMD_HOST("└─ 🚀 [完成] 0x1C 房间创建请求发送完毕！。");
+-}
+-
+-void Client::setMapData(const QByteArray &data)
+-{
+-    m_mapData = data; // 浅拷贝
+-    m_mapSize = (quint32)m_mapData.size();
+-
+-    // 可选：打印日志
+-    if (m_mapSize > 0) {
+-        LOG_INFO(QString("🗺 [Client] 地图数据初始化完成，大小: %1").arg(m_mapSize));
+-    }
+-}
+-
+-void Client::setCurrentMap(const QString &filePath, const QString &scriptDir)
+-{
+-    m_currentScriptDir = scriptDir;
+-    const QString scriptNote = scriptDir.isEmpty() ? QString() : QStringLiteral(" | 脚本目录: %1").arg(scriptDir);
+-    if (filePath.isEmpty()) {
+-        m_currentMapPath = m_dota683dPath;
+-        LOG_INFO(QString("🗺 [设置地图] 恢复默认地图: %1%2").arg(QFileInfo(m_currentMapPath).fileName(), scriptNote));
+-    } else {
+-        m_currentMapPath = filePath;
+-        LOG_INFO(QString("🗺 [设置地图] 切换为: %1%2").arg(QFileInfo(m_currentMapPath).fileName(), scriptNote));
+-    }
+-}
+-
+-QString Client::currentMapKey() const
+-{
+-    return m_currentScriptDir.isEmpty() ? m_currentMapPath : m_currentMapPath + QStringLiteral("|") + m_currentScriptDir;
+-}
+-
+-QString Client::war3FilesDir() const
+-{
+-    return m_war3ExePath.isEmpty() ? QString() : QFileInfo(m_war3ExePath).absolutePath();
+-}
+-
+-void Client::setMaxDownloadSpeed(quint32 kbps)
+-{
+-    m_maxDownloadSpeed = kbps;
+-}
+-
+-// =========================================================
+-// 11. 游戏数据处理
+-// =========================================================
+-
+-
+-QString Client::gameVisibleName(const QString &accountName) const
+-{
+-    const QString nick = DbManager::instance().shopNickname(accountName);
+-    return nick.isEmpty() ? accountName : nick;
+-}
+-
+-QByteArray Client::playerInfoPacket(const PlayerData &player, bool forGame)
+-{
+-    const QString shown = forGame ? gameVisibleName(player.name) : player.name;
+-    // 外网 / 内网地址一律发 0.0.0.0:0（与 Bot 自己、/hold 占位一致），不让 war3 之间建 P2P：
+-    // hook 会把 war3 的所有非战网 connect 重定向到房间端口，P2P 连接实际连到 Bot，
+-    // war3 以为对端已连上，就把游戏内聊天改走 P2P（W3GS 0x34），Bot 按「未知 Socket」丢弃，
+-    // 房主 / 玩家在游戏里说的话（含发送翻译、喊话）谁也收不到。没有对端地址时 war3 走 0x28 经主机转发。
+-    return createPlayerInfoPacket(player.pid, shown, QHostAddress("0.0.0.0"), 0, QHostAddress("0.0.0.0"), 0);
+-}
+-
+-void Client::broadcastRenamedPlayer(const QString &accountName)
+-{
+-    const QString key = accountName.trimmed();
+-    const PlayerData *renamed = nullptr;
+-    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-        if (it.value().name.compare(key, Qt::CaseInsensitive) == 0) {
+-            renamed = &it.value();
+-            break;
+-        }
+-    }
+-    if (!renamed) {
+-        return;
+-    }
+-    const PlayerData self = *renamed;
+-    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-        const PlayerData &dest = it.value();
+-        if (!dest.socket || dest.socket->state() != QAbstractSocket::ConnectedState) {
+-            continue;
+-        }
+-        if (dest.pid == self.pid && dest.joinSource != War3Client) {
+-            continue;
+-        }
+-        const QByteArray info = playerInfoPacket(self, dest.joinSource == War3Client);
+-        dest.socket->write(info);
+-        dest.socket->flush();
+-    }
+-}
+-
+-void Client::broadcastPacket(const QByteArray &packet, quint8 pid, bool includeOnly)
+-{
+-    if (packet.isEmpty()) {
+-        LOG_ERROR("❌ [数据验证] 广播失败: 数据包为空");
+-        return;
+-    }
+-
+-    QList<QTcpSocket*> targetSockets;
+-
+-    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-        const PlayerData &playerData = it.value();
+-
+-        bool shouldSend = false;
+-        if (includeOnly) {
+-            if (playerData.pid == pid) shouldSend = true;
+-        } else {
+-            if (pid == 0 || playerData.pid != pid) shouldSend = true;
+-        }
+-
+-        if (!shouldSend) continue;
+-
+-        if (playerData.socket && playerData.socket->state() == QAbstractSocket::ConnectedState) {
+-            targetSockets.append(playerData.socket);
+-        }
+-    }
+-
+-    for (QTcpSocket *socket : targetSockets) {
+-        socket->write(packet);
+-        socket->flush();
+-    }
+-}
+-
+-void Client::sendHandshakeSequence(quint8 targetPid, QTcpSocket *socket)
+-{
+-    if (!socket || socket->state() != QAbstractSocket::ConnectedState) return;
+-
+-    QByteArray finalPacket;
+-    QHostAddress hostIp = socket->peerAddress();
+-    quint16 hostPort = m_udpSocket->localPort();
+-
+-    finalPacket.append(createW3GSSlotInfoJoinPacket(targetPid, hostIp, hostPort));
+-    finalPacket.append(createPlayerInfoPacket(m_botPid, m_botDisplayName, QHostAddress("0.0.0.0"), 0, QHostAddress("0.0.0.0"), 0));
+-
+-    const bool joiningGame = m_players.contains(targetPid) && m_players.value(targetPid).joinSource == War3Client;
+-    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+-        const PlayerData &playerData = it.value();
+-        if (playerData.pid == targetPid || playerData.pid == m_botPid) continue;
+-        finalPacket.append(playerInfoPacket(playerData, joiningGame));
+-    }
+-    if (joiningGame && m_players.contains(targetPid)) {
+-        finalPacket.append(playerInfoPacket(m_players.value(targetPid), true));
+-    }
+-
+-    finalPacket.append(createW3GSMapCheckPacket());
+-    finalPacket.append(createW3GSSlotInfoPacket());
+-
+-    socket->write(finalPacket);
+-    socket->flush();
+-}
+-
+-void Client::broadcastSlotInfo(quint8 excludePid)
+-{
+-    QByteArray slotPacket = createW3GSSlotInfoPacket();
+-
+-    // 调用 broadcastPacket
+-    broadcastPacket(slotPacket, excludePid);
+-
+-    QString excludeStr = (excludePid != 0) ? QString(" (排除 PID: %1)").arg(excludePid) : "";
+-    LOG_CMD_JOIN(QString("📢 [广播状态] 槽位更新 (0x09)%1").arg(excludeStr));
+-}
+-
+-// =========================================================
+-// 12. 槽位辅助函数
+-// =========================================================
+-
+-void Client::initSlots(quint8 maxPlayers)
+-{
+-    LOG_SLOT_INFO(QString("┌─ 🧹 [槽位重置] 物理空间初始化: %1 槽位").arg(maxPlayers));
+-
+-    m_gameSlots.clear();
+-    m_gameSlots.resize(maxPlayers);
+-    m_players.clear();
+-    m_maxPlayers = maxPlayers;
+-
+-    for (auto socket : qAsConst(m_playerSockets)) {
+-        if (socket->state() == QAbstractSocket::ConnectedState) socket->disconnectFromHost();
+-        socket->deleteLater();
+-    }
+-    m_playerSockets.clear();
+-    m_playerBuffers.clear();
+-
+-    static const quint8 DOTA_COLORS[] = { 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 0, 6 };
+-
+-    for (quint8 i = 0; i < maxPlayers; ++i) {
+-        GameSlot &slot = m_gameSlots[i];
+-        slot = GameSlot();
+-        slot.pid = 0;
+-        slot.slotStatus = Open;
+-        slot.computer = Human;
+-        slot.downloadStatus = NotStarted;
+-        slot.color = (i < sizeof(DOTA_COLORS)) ? DOTA_COLORS[i] : 0;
+-        slot.handicap = 100;
+-
+-        // 默认队伍划分
+-        if (i < 5) {
+-            slot.team = (quint8)SlotTeam::Sentinel;
+-            slot.race = (quint8)SlotRace::NightElf;
+-        } else if (i < 10) {
+-            slot.team = (quint8)SlotTeam::Scourge;
+-            slot.race = (quint8)SlotRace::Undead;
+-        } else {
+-            slot.team = (quint8)SlotTeam::Observer;
+-            slot.race = (quint8)SlotRace::Observer;
+-        }
+-
+-        LOG_SLOT_INFO(QString("│   ├─ 🎰 Slot %1: Color=%2 | Team=%3 | Race=%4")
+-                      .arg(i + 1, 2)
+-                      .arg(slot.color, 2)
+-                      .arg(slot.team == 12 ? "OBS(12)" : QString::number(slot.team))
+-                      .arg(slot.race, 2));
+-    }
+-
+-    initBotPlayerData();
+-    LOG_SLOT_INFO("└─ ✅ 物理槽位重置完成 (含机器人 PID:2 注入)");
+-}
+-
+-void Client::initSlotsFromMap(quint8 maxPlayers)
+-{
+-    if (!m_war3Map.isValid()) {
+-        LOG_ERROR("❌ [地图槽位] 初始化失败: 地图对象无效");
+-        return;
+-    }
+-
+-    auto players = m_war3Map.getPlayers();
+-    auto forces = m_war3Map.getForces();
+-    int mapSlotCount = players.size();
+-    if (mapSlotCount == 0) {
+-        LOG_ERROR("⚠ [严重警告] 地图元数据解析出 0 个玩家位，请检查地图文件或解析算法！");
+-        mapSlotCount = 10;
+-    }
+-    int finalSlotCount = (maxPlayers > mapSlotCount) ? maxPlayers : mapSlotCount;
+-
+-    LOG_SLOT_INFO("┌─ 🗺 [地图逻辑载入] 开始解析 w3i 元数据");
+-    LOG_SLOT_INFO(QString("│   ├─ 📂 地图定义人数: %1 | 🎯 最终配置人数: %2").arg(mapSlotCount).arg(finalSlotCount));
+-    LOG_SLOT_INFO(QString("│   ├─ 🕹 运行模式: %1 | 👓 裁判支持: %2")
+-                  .arg(m_isSoloMode ? "SOLO (1v1)" : "NORMAL", m_enableObservers ? "开启 (Slot 11-12)" : "关闭"));
+-
+-    initSlots(finalSlotCount);
+-    quint8 nextComputerPid = 4;
+-
+-    for (int i = 0; i < mapSlotCount; ++i) {
+-        const W3iPlayer &w3iPlayer = players[i];
+-        int teamId = 0;
+-        for (int f = 0; f < forces.size(); ++f) {
+-            if (forces[f].playerMasks & (1 << w3iPlayer.id)) {
+-                teamId = f;
+-                break;
+-            }
+-        }
+-
+-        GameSlot &gameSlot = m_gameSlots[i];
+-        QString typeLog, raceLog;
+-
+-        if (m_isSoloMode) {
+-            // 单挑模式
+-            if (i == 0 || i == 5) {
+-                gameSlot.slotStatus     = Open;
+-                gameSlot.computer       = Human;
+-                gameSlot.pid            = 0;
+-                gameSlot.downloadStatus = NotStarted;
+-                typeLog                 = "OPEN (Solo)";
+-            } else if (i < 10) {
+-                gameSlot.slotStatus     = Occupied;
+-                gameSlot.computer       = Computer;
+-                gameSlot.computerType   = Easy;
+-                gameSlot.pid            = 0;
+-                gameSlot.downloadStatus = NotStarted;
+-                typeLog                 = "AI-COMPUTER";
+-            } else {
+-                gameSlot.slotStatus     = Close;
+-                gameSlot.computer       = Human;
+-                gameSlot.pid            = 0;
+-                gameSlot.downloadStatus = NotStarted;
+-                typeLog                 = "CLOSED (Solo)";
+-            }
+-        } else {
+-            // 普通模式
+-            if (w3iPlayer.type == 1) {
+-                gameSlot.slotStatus     = Open;
+-                gameSlot.pid            = 0;
+-                typeLog                 = "HUMAN";
+-            } else if (w3iPlayer.type == 2) {
+-                if (nextComputerPid == m_botPid) nextComputerPid++;
+-                quint8 compPid = nextComputerPid++;
+-
+-                gameSlot.slotStatus     = Occupied;
+-                gameSlot.computer       = Computer;
+-                gameSlot.computerType   = Normal;
+-                gameSlot.pid            = compPid;
+-                gameSlot.downloadStatus = Completed;
+-                typeLog                 = "AI-NORMAL";
+-
+-                PlayerData compData;
+-                compData.pid               = compPid;
+-                compData.name              = "Computer";
+-                compData.socket            = nullptr;
+-                compData.isFinishedLoading = true;
+-                compData.isReady           = true;
+-                compData.isRealConnection  = true;
+-                compData.extIp             = QHostAddress("0.0.0.0");
+-                compData.intIp             = QHostAddress("0.0.0.0");
+-                m_players.insert(compPid, compData);
+-            } else {
+-                gameSlot.slotStatus     = Close;
+-                gameSlot.pid            = 0;
+-                typeLog                 = "MAP-CLOSED";
+-            }
+-        }
+-
+-        // 种族映射
+-        if (w3iPlayer.race == 1)      { gameSlot.race = 1; raceLog = "Human"; }
+-        else if (w3iPlayer.race == 2) { gameSlot.race = 2; raceLog = "Orc"; }
+-        else if (w3iPlayer.race == 3) { gameSlot.race = 8; raceLog = "Undead"; }
+-        else if (w3iPlayer.race == 4) { gameSlot.race = 4; raceLog = "NightElf"; }
+-        else                          { gameSlot.race = 32; raceLog = "Random"; }
+-
+-        gameSlot.team = teamId;
+-
+-        LOG_SLOT_INFO(QString("│   ├─ 🎰 Slot %1: [%2] Team=%3 | Race=%4")
+-                      .arg(i + 1, 2).arg(typeLog, -16).arg(teamId).arg(raceLog));
+-    }
+-
+-    // 处理超出 w3i 定义的扩展位 (Slot 11-12 裁判位)
+-    if (finalSlotCount > mapSlotCount) {
+-        LOG_SLOT_INFO(QString("│   ├─ 👓 裁判席处理: Slot %1 - %2").arg(mapSlotCount + 1).arg(finalSlotCount));
+-        for (int i = mapSlotCount; i < finalSlotCount; ++i) {
+-            GameSlot &gs = m_gameSlots[i];
+-            gs.pid = 0;
+-            // 依据 m_enableObservers 决定是 Open 还是 Close！
+-            gs.slotStatus = m_enableObservers ? Open : Close;
+-            gs.computer   = Human;
+-            gs.team       = 12;     // Observer Team
+-            gs.race       = 1 << 6; // Observer Race
+-
+-            LOG_SLOT_INFO(QString("│   │  └─ Slot %1: [%2] Team=12")
+-                          .arg(i + 1)
+-                          .arg(gs.slotStatus == Open ? "OBSERVER-OPEN" : "OBSERVER-CLOSED"));
+-        }
+-    }
+-
+-    // 统计总结
+-    int h = 0, c = 0, o = 0;
+-    for (const auto &s : qAsConst(m_gameSlots)) {
+-        if (s.slotStatus == Open) {
+-            if (s.team == 12) o++;
+-            else h++;
+-        } else if (s.slotStatus == Occupied && s.computer == Computer) {
+-            c++;
+-        }
+-    }
+-    LOG_SLOT_INFO(QString("└─ ✅ 解析完成: 真人位:%1 | 电脑位:%2 | 裁判位:%3").arg(h).arg(c).arg(o));
+-}
+-
+-QByteArray Client::serializeSlotData() {
+-    QByteArray data;
+-    QDataStream ds(&data, QIODevice::WriteOnly);
+-    ds.setByteOrder(QDataStream::LittleEndian);
+-
+-    ds << (quint8)m_gameSlots.size();
+-
+-    LOG_SLOT_INFO(QString("📤 [数据构建] 正在构建 SlotInfo (共 %1 槽位)").arg(m_gameSlots.size()));
+-
+-    for (int i = 0; i < m_gameSlots.size(); ++i) {
+-        const auto &slot = m_gameSlots[i];
+-        ds << slot.pid;
+-        ds << slot.downloadStatus;
+-        ds << slot.slotStatus;
+-        ds << slot.computer;
+-        ds << slot.team;
+-        ds << slot.color;
+-        ds << slot.race;
+-        ds << slot.computerType;
+-        ds << slot.handicap;
+-
+-        if (slot.slotStatus == Occupied || slot.pid != 0) {
+-            LOG_SLOT_INFO(QString("│   ➔ Pack Slot %1: PID=%2 | Team=%3 | Status=%4")
+-                          .arg(i + 1, 2)
+-                          .arg(slot.pid)
+-                          .arg(slot.team)
+-                          .arg(slot.slotStatus == 2 ? "OCCUPIED" : "RESERVED"));
+-        }
+-    }
+-    return data;
+-}
+-
+-quint8 Client::getTotalSlots() const
+-{
+-    if (m_gameSlots.isEmpty()) {
+-        LOG_SLOT_INFO("ℹ [槽位总数] 槽位列表为空，返回默认值: 10");
+-        return 10;
+-    }
+-
+-    quint8 total = (quint8)m_gameSlots.size();
+-    LOG_SLOT_INFO(QString("📊 [槽位总数] 查询总槽位数: %1").arg(total));
+-    return total;
+-}
+-
+-quint8 Client::getMaxPlayers() const
+-{
+-    LOG_SLOT_INFO(QString("🚫 [槽位限制] 当前房间最大玩家限制: %1").arg(m_maxPlayers));
+-    return m_maxPlayers;
+-}
+-
+-QVector<GameSlot> Client::getGameSlots() const
+-{
+-    LOG_SLOT_INFO(QString("📂 [槽位信息] 获取槽位信息，当前数量: %1").arg(m_gameSlots.size()));
+-    return m_gameSlots;
+-}
+-
+-quint8 Client::getOccupiedSlots() const
+-{
+-    if (m_gameSlots.isEmpty()) {
+-        LOG_SLOT_INFO("⚠ [槽位占用] 警告: 尝试计算占用槽位，但槽位列表为空 (返回 0)");
+-        return 0;
+-    }
+-
+-    quint8 count = 0;
+-    for (const auto &slot : m_gameSlots) {
+-        if (slot.slotStatus == Occupied && slot.pid != 0 && slot.pid != m_botPid) {
+-            count++;
+-        }
+-    }
+-
+-    LOG_SLOT_INFO(QString("👥 [槽位占用] 当前真人占用槽位: %1 / 总计: %2 (Max: %3 | 已跳过Bot PID: %4)")
+-                  .arg(count)
+-                  .arg(m_gameSlots.size())
+-                  .arg(m_maxPlayers)
+-                  .arg(m_botPid));
+-
+-    return count;
+-}
+-
+-void Client::swapSlots(int slot1, int slot2)
+-{
+-    // 1. 基础校验
+-    if (!isConnected() || isGameUnderway()) return;
+-
+-    int maxSlots = m_gameSlots.size();
+-
+-    // 2. 转换索引 (用户输入 1-12 -> 数组索引 0-11)
+-    int idx1 = slot1 - 1;
+-    int idx2 = slot2 - 1;
+-
+-    // 3. 越界检查
+-    if (idx1 < 0 || idx1 >= maxSlots || idx2 < 0 || idx2 >= maxSlots) {
+-        LOG_SLOT_INFO(QString("⚠ [Swap] 索引越界: %1 <-> %2 (Max: %3)").arg(slot1).arg(slot2).arg(maxSlots));
+-        return;
+-    }
+-
+-    // 4. 保护检查 (防止交换 HostBot，PID 2)
+-    if (m_gameSlots[idx1].pid == m_botPid || m_gameSlots[idx2].pid == m_botPid) {
+-        return;
+-    }
+-
+-    // 5. 获取引用
+-    GameSlot &s1 = m_gameSlots[idx1];
+-    GameSlot &s2 = m_gameSlots[idx2];
+-
+-    // [A] 交换玩家身份与状态 (PID, 下载状态, 槽位开关, 电脑设置)
+-    std::swap(s1.pid,            s2.pid);            // 交换 PID
+-    std::swap(s1.downloadStatus, s2.downloadStatus); // 交换下载进度
+-    std::swap(s1.slotStatus,     s2.slotStatus);     // 交换开/关/占用状态
+-    std::swap(s1.computer,       s2.computer);       // 交换电脑标志
+-    std::swap(s1.computerType,   s2.computerType);   // 交换电脑难度
+-    std::swap(s1.handicap,       s2.handicap);       // 交换生命值设定
+-    // /hold 的保留跟着槽位状态一起换过去
+-    {
+-        const bool has1 = m_heldSlots.contains(idx1);
+-        const bool has2 = m_heldSlots.contains(idx2);
+-        const HeldSlot h1 = m_heldSlots.take(idx1);
+-        const HeldSlot h2 = m_heldSlots.take(idx2);
+-        if (has2) m_heldSlots.insert(idx1, h2);
+-        if (has1) m_heldSlots.insert(idx2, h1);
+-    }
+-
+-    // [B] 以下属性不要交换，保留在原槽位上：
+-    // s1.team  vs s2.team   (队伍必须固定在槽位上)
+-    // s1.color vs s2.color  (颜色通常固定在槽位上)
+-    // s1.race  vs s2.race   (DotA中 1-5是暗夜, 6-10是不死，必须固定)
+-
+-    // 6. 打印日志
+-    // s1.team 是 quint8，直接 arg() 会变成不可见字符或导致崩溃
+-    LOG_SLOT_INFO(QString("🔄 [Slot] 交换完成: %1 (Team %2) <-> %3 (Team %4)")
+-                  .arg(slot1)
+-                  .arg((int)s1.team)
+-                  .arg(slot2)
+-                  .arg((int)s2.team));
+-
+-    // 7. 广播准备状态
+-    syncPlayerReadyStates();
+-
+-    // 8. 广播槽位信息
+-    broadcastSlotInfo();
+-}
+-
+-int Client::getSlotIndexByPid(quint8 pid) const
+-{
+-    if (pid == 0) {
+-        LOG_ROOM_FIND("🔍 [槽位查找] 传入的 PID 为 0 (非法 ID)");
+-        return -1;
+-    }
+-
+-    for (int i = 0; i < m_gameSlots.size(); ++i) {
+-        if (m_gameSlots[i].pid == pid) {
+-            return i;
+-        }
+-    }
+-
+-    LOG_ROOM_FIND(QString("🔍 [槽位查找] 未在物理槽位中找到 PID 为 %1 的槽位 (当前槽位总数: %2)")
+-                      .arg(pid).arg(m_gameSlots.size()));
+-    return -1;
+-}
+-
+-quint8 Client::getHumanCount() const
+-{
+-    int count = 0;
+-    for (const auto &slot : qAsConst(m_gameSlots)) {
+-        if (slot.slotStatus == Occupied &&
+-            slot.computer == Human &&
+-            slot.pid != 0 &&
+-            slot.pid != m_botPid &&
+-            !isHeldPlaceholderPid(slot.pid)) // /hold 占位玩家不是真人
+-        {
+-            count++;
+-        }
+-    }
+-
+-    if (count == 0) {
+-        LOG_ROOM_FIND("🔍 [真人统计] 当前房间真人玩家数量为 0");
+-    }
+-    return count;
+-}
+-
+-quint8 Client::findFreePid() const
+-{
+-    for (quint8 pid = 1; pid <= m_maxPlayers + 1; ++pid) {
+-        if (pid == m_botPid) continue;
+-        if (m_players.contains(pid)) continue;
+-        bool usedInSlot = false;
+-        for (const auto &slot : m_gameSlots) {
+-            if (slot.pid == pid) {
+-                usedInSlot = true;
+-                break;
+-            }
+-        }
+-
+-        if (!usedInSlot) {
+-            return pid;
+-        }
+-    }
+-
+-    LOG_ROOM_FIND(QString("🔍 [分配失败] 可用 PID 池已耗尽 (MaxPlayers: %1, 当前玩家数: %2)")
+-                      .arg(m_maxPlayers).arg(m_players.size()));
+-    return 0;
+-}
+-
+-quint8 Client::getPidBySocket(QTcpSocket *socket) const
+-{
+-    if (!socket) {
+-        LOG_ROOM_FIND("🔍 [查找失败] 传入的 Socket 为空指针");
+-        return 0;
+-    }
+-
+-    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-        if (it.value().socket == socket) {
+-            return it.key();
+-        }
+-    }
+-
+-    LOG_ROOM_FIND(QString("🔍 [查找失败] 未在房间内找到对应 Socket (0x%1) 的玩家，来源: %2:%3")
+-                      .arg(reinterpret_cast<quintptr>(socket), 0, 16)
+-                      .arg(socket->peerAddress().toString())
+-                      .arg(socket->peerPort()));
+-    return 0;
+-}
+-
+-quint8 Client::getPidByClientId(const QString &clientId) const
+-{
+-    if (clientId.isEmpty()) {
+-        LOG_ROOM_FIND("🔍 [查找失败] 传入的 ClientId 为空");
+-        return 0;
+-    }
+-
+-    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-        if (it.value().clientId == clientId) {
+-            return it.key();
+-        }
+-    }
+-
+-    LOG_ROOM_FIND(QString("🔍 [查找失败] 房间 [%1] 内未找到 ClientId 为 [%2] 的玩家 (当前玩家数: %3)")
+-                      .arg(m_gameCreateInfo.roomName, clientId).arg(m_players.size()));
+-    return 0;
+-}
+-
+-quint8 Client::getPidByUserName(const QString &userName) const
+-{
+-    if (userName.isEmpty()) {
+-        LOG_ROOM_FIND("🔍 [查找失败] 传入的 UserName 为空");
+-        return 0;
+-    }
+-
+-    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-        if (it.value().name.compare(userName, Qt::CaseInsensitive) == 0) {
+-            return it.key();
+-        }
+-    }
+-
+-    LOG_ROOM_FIND(QString("🔍 [查找失败] 房间 [%1] 内未找到用户名为 [%2] 的玩家")
+-                      .arg(m_gameCreateInfo.roomName, userName));
+-    return 0;
+-}
+-
+-quint8 Client::getPidByClientIdAndUserName(const QString &clientId, const QString &userName) const
+-{
+-    if (clientId.isEmpty() && userName.isEmpty()) {
+-        LOG_ROOM_FIND("🔍 [查找失败] 双条件检索参数均为空");
+-        return 0;
+-    }
+-
+-    // 1. 优先尝试双条件完全一致
+-    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+-        const PlayerData &player = it.value();
+-        if (!clientId.isEmpty() && !userName.isEmpty()) {
+-            if (player.clientId == clientId && player.name.compare(userName, Qt::CaseInsensitive) == 0) {
+-                return it.key();
+-            }
+-        }
+-    }
+-
+-    // 2. 如果房间内某玩家的 ClientId 为空，但用户名完全匹配，依然视为同一人！
+-    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+-        const PlayerData &player = it.value();
+-        if (!userName.isEmpty() && player.name.compare(userName, Qt::CaseInsensitive) == 0) {
+-            LOG_ROOM_FIND(QString("🔍 [降级匹配成功] 通过用户名锁定玩家: %1 (PID: %2)").arg(userName).arg(it.key()));
+-            return it.key();
+-        }
+-    }
+-
+-    // 3. 再次降级：通过 ClientId 匹配
+-    if (!clientId.isEmpty()) {
+-        for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+-            if (it.value().clientId == clientId) {
+-                return it.key();
+-            }
+-        }
+-    }
+-
+-    return 0;
+-}
+-
+-QStringList Client::getClientIdsInRoom() const
+-{
+-    LOG_INFO(QString("🔍 [成员查找] 目标房间: [%1]").arg(m_gameCreateInfo.roomName));
+-    QSet<QString> clientIds;
+-
+-    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-        if (it.key() == m_botPid) continue; // 跳过机器人自身
+-        const PlayerData &pd = it.value();
+-        if (!pd.clientId.isEmpty()) {
+-            clientIds.insert(pd.clientId);
+-        }
+-    }
+-
+-    QStringList result = clientIds.values();
+-    if (result.isEmpty()) {
+-        LOG_ROOM_FIND(QString("🔍 [成员查找] 房间 [%1] 内无任何在线有效 ClientId (当前玩家数: %2)")
+-                          .arg(m_gameCreateInfo.roomName).arg(m_players.size()));
+-    } else {
+-        LOG_ROOM_FIND(QString("│   └─ ✅ 检索完成: 汇总 %1 个有效推送目标 -> [%2]")
+-                     .arg(result.size()).arg(result.join(", ")));
+-    }
+-
+-    return result;
+-}
+-
+-QString Client::getUserNameBySocket(QTcpSocket *socket) const
+-{
+-    if (!socket) {
+-        LOG_ROOM_FIND("🔍 [查找失败] 传入的 Socket 为空指针");
+-        return QString();
+-    }
+-
+-    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-        if (it.value().socket == socket) {
+-            return it.value().name;
+-        }
+-    }
++    finalPacket.append(createW3GSMapCheckPacket());
++    finalPacket.append(createW3GSSlotInfoPacket());
+ 
+-    LOG_ROOM_FIND(QString("🔍 [查找失败] 未找到 Socket (0x%1) 对应的用户名 (来源: %2:%3)")
+-                      .arg(reinterpret_cast<quintptr>(socket), 0, 16)
+-                      .arg(socket->peerAddress().toString())
+-                      .arg(socket->peerPort()));
+-    return QString();
++    socket->write(finalPacket);
++    socket->flush();
+ }
+ 
+-QString Client::getPlayerNameByPid(quint8 pid) const
+-{
+-    if (pid == 0) {
+-        LOG_ROOM_FIND("🔍 [查找失败] 传入的 PID 为 0");
+-        return QString("");
+-    }
+-
+-    auto it = m_players.constFind(pid);
+-    if (it != m_players.constEnd()) {
+-        return it.value().name;
+-    }
+-
+-    LOG_ROOM_FIND(QString("🔍 [查找失败] 房间 [%1] 内未找到 PID 为 %2 的玩家")
+-                      .arg(m_gameCreateInfo.roomName).arg(pid));
+-    return QString("");
+-}
++// =========================================================
++// 12. 槽位辅助函数
++// =========================================================
+ 
+ QMap<int, QString> Client::getDotaPlayerNameMap() const
+ {
+@@ -3206,459 +1990,15 @@ QMap<int, QString> Client::getDotaPlayerNameMap() const
+     return map;
+ }
+ 
+-QTextCodec* Client::getCodecBySocket(QTcpSocket *socket) const
+-{
+-    QTextCodec *defaultCodec = QTextCodec::codecForName("Windows-1252");
+-
+-    if (!socket) {
+-        LOG_ROOM_FIND("🔍 [查找失败] 传入的 Socket 为空指针，返回默认 Windows-1252");
+-        return defaultCodec;
+-    }
+-
+-    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-        if (it.value().socket == socket) {
+-            return it.value().codec ? it.value().codec : defaultCodec;
+-        }
+-    }
+-
+-    LOG_ROOM_FIND(QString("🔍 [查找失败] 未找到 Socket (0x%1) 对应的编解码器，回退至 Windows-1252")
+-                      .arg(reinterpret_cast<quintptr>(socket), 0, 16));
+-    return defaultCodec;
+-}
+-
+-QString Client::getClientIdByPid(quint8 pid) const
+-{
+-    if (pid == 0) {
+-        LOG_ROOM_FIND("🔍 [查找失败] 传入的 PID 为 0");
+-        return QString();
+-    }
+-
+-    auto it = m_players.constFind(pid);
+-    if (it != m_players.constEnd()) {
+-        return it.value().clientId;
+-    }
+-
+-    LOG_ROOM_FIND(QString("🔍 [查找失败] 房间 [%1] 内未找到 PID 为 %2 的玩家客户端")
+-                      .arg(m_gameCreateInfo.roomName).arg(pid));
+-    return QString();
+-}
+-
+-QTextCodec* Client::getCodecByPid(quint8 pid) const
+-{
+-    QTextCodec *defaultCodec = QTextCodec::codecForName("Windows-1252");
+-
+-    if (m_players.contains(pid)) {
+-        QTextCodec *pCodec = m_players.value(pid).codec;
+-        return pCodec ? pCodec : defaultCodec;
+-    }
+-
+-    LOG_ROOM_FIND(QString("🔍 [查找失败] 未找到 PID %1 的编解码器，回退至 Windows-1252").arg(pid));
+-    return defaultCodec;
+-}
+-
+-quint8 Client::getHostPid() const
+-{
+-    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+-        if (it.value().isVisualHost) return it.key();
+-    }
+-
+-    LOG_ROOM_FIND(QString("🔍 [查找失败] 房间 [%1] 当前没有标记为 isVisualHost 的玩家")
+-                      .arg(m_gameCreateInfo.roomName));
+-    return 0;
+-}
+-
+-bool Client::isSlotOccupied(int slotIndex) const {
+-    int idx = slotIndex - 1;
+-    if (idx < 0 || idx >= m_gameSlots.size()) return false;
+-    return m_gameSlots[idx].slotStatus == Occupied;
+-}
+-
+-QString Client::getSlotInfoString() const
+-{
+-    // 格式化为 (占用/总数)
+-    return QString("(%1/%2)").arg(getOccupiedSlots()).arg(getTotalSlots());
+-}
+-
+ QHash<quint8, PlayerData> Client::getPlayers() const
+ {
+     return m_players;
+ }
+ 
+-quint8 Client::getBotPid() const
+-{
+-    return m_botPid;
+-}
+-
+-QString Client::getHostName() const
+-{
+-    return m_gameCreator;
+-}
+-
+ // =========================================================
+ // 13. 玩家辅助函数
+ // =========================================================
+ 
+-bool Client::isSoloMode() const
+-{
+-    return m_isSoloMode;
+-}
+-
+-bool Client::isGameUnderway() const
+-{
+-    return m_gameStarted || (m_gameStartCutdownTimer && m_gameStartCutdownTimer->isActive());
+-}
+-
+-bool Client::isEveryoneReadyInGame() const
+-{
+-    const QHash<quint8, PlayerData> &players = getPlayers();
+-    bool everyoneIsReadyInGame = true;
+-
+-    LOG_CMD_START("--------------------------------------------------");
+-    LOG_CMD_START(QString("🔍 [就绪检查] 开始核对房间玩家的真实连接状态 (总人数: %1)...").arg(players.size()));
+-
+-    int index = 0;
+-    int total = players.size();
+-
+-    for (auto it = players.constBegin(); it != players.constEnd(); ++it) {
+-        index++;
+-        bool isLast = (index == total);
+-        QString prefix = isLast ? " └─ " : " ├─ ";
+-
+-        quint8 pid = it.key();
+-        const PlayerData &player = it.value();
+-        QString playerName = player.name.isEmpty() ? "空" : player.name;
+-
+-        // 1. 跳过 Bot 自身
+-        if (pid == getBotPid()) {
+-            LOG_CMD_START(QString("%1👤 [PID: %2] %3 - (机器人本体, 跳过核对)")
+-                          .arg(prefix).arg(pid).arg(playerName));
+-            continue;
+-        }
+-
+-        // 2. 检查玩家状态
+-        bool isPlayerReady = true;
+-        QString statusDetail = "已就绪";
+-
+-        if (player.joinSource == Launcher) {
+-            if (!player.isRealConnection) {
+-                isPlayerReady = false;
+-                everyoneIsReadyInGame = false;
+-                statusDetail = "未建立真实连接";
+-            } else {
+-                statusDetail = "已建立真实连接";
+-            }
+-        } else {
+-            statusDetail = QString("来源不是启动器 (%1), 默认放行").arg(joinSourceToString(player.joinSource));
+-        }
+-
+-        // 3. 打印当前玩家节点
+-        QString statusIcon = isPlayerReady ? "✅" : "❌";
+-        LOG_CMD_START(QString("%1👤 [PID: %2] %3 - %4 %5")
+-                      .arg(prefix).arg(pid).arg(playerName, statusIcon, statusDetail));
+-    }
+-
+-    // 4. 打印最终结论
+-    if (everyoneIsReadyInGame) {
+-        LOG_CMD_START(" 📊 [检查结论] ✅ 所有玩家均已准备完毕，符合启动条件！");
+-    } else {
+-        LOG_CMD_START(" 📊 [检查结论] ❌ 存在未建立真实连接的玩家，拦截启动！");
+-    }
+-    LOG_CMD_START("--------------------------------------------------");
+-
+-    return everyoneIsReadyInGame;
+-}
+-
+-bool Client::isStartSequenceLocked() const
+-{
+-    return !m_isLaunching || isGameUnderway();
+-}
+-
+-bool Client::isLocal() const
+-{
+-    return m_isLocal;
+-}
+-
+-bool Client::isHostJoined() const
+-{
+-    if (m_gameCreator.isEmpty()) {
+-        return false;
+-    }
+-
+-    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-        if (it.value().name.compare(m_gameCreator, Qt::CaseInsensitive) == 0) {
+-            return true;
+-        }
+-    }
+-    return false;
+-}
+-
+-bool Client::isVisualHostSend(quint8 pid) const
+-{
+-    if (m_players.contains(pid)) {
+-        return m_players[pid].isVisualHost;
+-    }
+-    return false;
+-}
+-
+-bool Client::isMapCommand(const QString &message) const
+-{
+-    static const QStringList validCommands = {
+-        "-ap", "-cm", "-rd", "-sd", "-ar", "-xl", "-apomnpdu", "-solo"
+-    };
+-
+-    QString cmdLower = message.trimmed().toLower();
+-
+-    for (const QString &validCmd : validCommands) {
+-        if (cmdLower.startsWith(validCmd)) {
+-            LOG_CMD_MAP(QString("🔍 [指令校验] 匹配成功: [%1] | 规则: %2").arg(cmdLower, validCmd));
+-            return true;
+-        }
+-    }
+-
+-    LOG_CMD_MAP(QString("🔍 [指令校验] 非地图指令/跳过匹配: [%1]").arg(cmdLower));
+-    return false;
+-}
+-
+-bool Client::isOwner(const QString &senderClientId) const
+-{
+-    bool isMatched = !m_gameCreateInfo.clientId.isEmpty() && (m_gameCreateInfo.clientId == senderClientId);
+-
+-    if (isMatched) {
+-        LOG_INFO(QString("🛡 [鉴权成功] 确认 ClientId: [%1] 为 Bot-%2 的合法拥有者").arg(senderClientId).arg(m_gameCreateInfo.botId));
+-    } else {
+-        if (!m_gameCreateInfo.clientId.isEmpty()) {
+-            LOG_WARNING(QString("🛡 [鉴权拒绝] 身份核对不一致 (Bot-%1)").arg(m_gameCreateInfo.botId));
+-            LOG_INFO(QString("│   ├─ 🏠 所在房间: [%1]").arg(m_gameCreateInfo.roomName));
+-            LOG_INFO(QString("│   ├─ 👑 记录主人: %1 (ClientId: %2)").arg(m_gameCreateInfo.hostName, m_gameCreateInfo.clientId));
+-            LOG_INFO(QString("│   └─ 🚫 请求来源: %1").arg(senderClientId));
+-        } else {
+-            LOG_INFO(QString("🛡 [鉴权跳过] 房间当前暂无绑定的所有者 ClientId (Bot-%1)").arg(m_gameCreateInfo.botId));
+-        }
+-    }
+-
+-    return isMatched;
+-}
+-
+-void Client::setMatchRoster(QStringList clientIds, QStringList userNames, QList<int> slotIndexes)
+-{
+-    m_matchRoster.clear();
+-    const int count = qMin(clientIds.size(), slotIndexes.size());
+-    for (int i = 0; i < count; ++i) {
+-        MatchRosterLock lock;
+-        lock.clientId = clientIds.at(i);
+-        lock.userName = userNames.value(i);
+-        lock.slot = slotIndexes.at(i);
+-        m_matchRoster.append(lock);
+-    }
+-    m_matchRosterActive = !m_matchRoster.isEmpty();
+-    LOG_CMD_JOIN(QString("匹配名单已锁定，共 %1 人").arg(m_matchRoster.size()));
+-}
+-
+-void Client::clearMatchRoster()
+-{
+-    m_matchRoster.clear();
+-    m_matchRosterActive = false;
+-}
+-
+-int Client::matchSlotIndexFor(const QString &clientId, const QString &userName) const
+-{
+-    for (const MatchRosterLock &lock : m_matchRoster) {
+-        if (!clientId.isEmpty() && lock.clientId.compare(clientId, Qt::CaseInsensitive) == 0) {
+-            return lock.slot;
+-        }
+-    }
+-    for (const MatchRosterLock &lock : m_matchRoster) {
+-        if (!userName.isEmpty() && lock.userName.compare(userName, Qt::CaseInsensitive) == 0) {
+-            return lock.slot;
+-        }
+-    }
+-    return -1;
+-}
+-
+-void Client::initBotPlayerData()
+-{
+-    PlayerData bot;
+-    bot.pid                 = m_botPid;
+-    bot.name                = m_botDisplayName;
+-    bot.socket              = nullptr;
+-    bot.isFinishedLoading   = true;
+-    bot.isDownloadStart     = false;
+-    bot.isReady             = true;
+-    bot.language            = "en";
+-    bot.extIp               = QHostAddress("0.0.0.0");
+-    bot.intIp               = QHostAddress("0.0.0.0");
+-
+-    m_players.insert(bot.pid, bot);
+-
+-    LOG_INFO(QString("🤖 Host Bot 注册完成 (PID: 2) | 状态: 自动就绪 | 显示名: %1").arg(m_botDisplayName));
+-}
+-
+-void Client::checkAllPlayersLoaded()
+-{
+-    if (m_gameTickTimer->isActive() || m_startLagFinishedTimer->isActive()) return;
+-
+-    bool allReady = true;
+-
+-    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+-        if (it.key() == m_botPid) continue;
+-        if (!it.value().isFinishedLoading) {
+-            allReady = false;
+-            break;
+-        }
+-    }
+-
+-    if (allReady && m_players.size() > 1)
+-    {
+-        LOG_CMD_START("🏁 [全员就绪] 触发一次性同步广播...");
+-
+-        QList<quint8> targetPids;
+-
+-        for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-            quint8 pid = it.key();
+-            if (pid != m_botPid) {
+-                targetPids.append(pid);
+-            }
+-        }
+-
+-        for (quint8 pid : targetPids) {
+-            QByteArray playerLoadedPacket = createW3GSPlayerLoadedPacket(pid);
+-            broadcastPacket(playerLoadedPacket, 0);
+-        }
+-        m_gameStarted = true;
+-        m_startLagFinishedTimer->start(m_gameStartLag);
+-        LOG_CMD_START(QString("│   └─ ⏳ 动作: 启动 StartLag 缓冲计时器 (%1 ms)...").arg(m_gameStartLag));
+-    }
+-}
+-
+-ErrorCode Client::checkStartCondition(quint8 &current, quint8 &required, const QString &clientId, bool isRunningDebugMode)
+-{
+-    // 1. 状态检查
+-    LOG_CMD_START("│   ├─ 🔍 检查游戏状态...");
+-    if (m_gameStarted) {
+-        LOG_CMD_START("│   └─ ❌ [条件检查-拦截] 游戏已经开始，忽略启动请求");
+-        return ERR_UNKNOWN;
+-    }
+-
+-    // 2. 权限检查
+-    LOG_CMD_START(QString("│   ├─ 🛡 校验操作权限 (请求者: %1)...").arg(clientId));
+-    if (!isOwner(clientId)) {
+-        LOG_CMD_START("│   └─ ❌ [条件检查-拦截] 非房主操作，拒绝启动");
+-        return ERR_PERMISSION_DENIED;
+-    }
+-
+-    // 2b. /hold 保留的玩家还没来：阻止开始（调试模式也拦截；房主要么等人，要么 /unhold）
+-    if (!m_heldSlots.isEmpty()) {
+-        QStringList waiting;
+-        QList<int> keys = m_heldSlots.keys();
+-        std::sort(keys.begin(), keys.end());
+-        for (int idx : qAsConst(keys)) {
+-            waiting << QString("%1 (%2)").arg(m_heldSlots.value(idx).name).arg(idx + 1);
+-        }
+-        LOG_CMD_START(QString("│   └─ ❌ [条件检查-拦截] 保留的玩家尚未加入: %1").arg(waiting.join(", ")));
+-        MultiLangMsg msg;
+-        msg.add("zh_CN", QString("无法开始：仍在等待保留的玩家加入：%1。/unhold 玩家名 取消保留后再开始。").arg(waiting.join("、")))
+-           .add("en", QString("Cannot start: still waiting for held players: %1. Use /unhold <name> to release.").arg(waiting.join(", ")));
+-        broadcastChatMessage(msg);
+-        return ERR_PLAYERS_NOT_READY;
+-    }
+-
+-    // 3. 统计玩家槽位
+-    LOG_CMD_START("│   ├─ 👥 正在统计玩家槽位分布与准备状态...");
+-    int sentinelHumans = 0;
+-    int scourgeHumans = 0;
+-    bool allReady = true;
+-    QStringList unreadyNames;
+-
+-    const QVector<GameSlot> &gameSlots = getGameSlots();
+-    const QHash<quint8, PlayerData> &playerDataMap = getPlayers();
+-
+-    for (const GameSlot &slot : gameSlots) {
+-        if (slot.slotStatus == Occupied && slot.computer == Human && slot.pid != 0 && slot.pid != getBotPid()) {
+-            if (slot.team == 0) sentinelHumans++;
+-            else if (slot.team == 1) scourgeHumans++;
+-
+-            if (playerDataMap.contains(slot.pid)) {
+-                if (!playerDataMap[slot.pid].isReady) {
+-                    allReady = false;
+-                    unreadyNames << getColoredTextByState(slot.pid, playerDataMap[slot.pid].name, true);
+-                }
+-            }
+-        }
+-    }
+-
+-    current = sentinelHumans + scourgeHumans;
+-
+-    if (isRunningDebugMode) {
+-        required = current;
+-        LOG_CMD_START("⚠ [条件检查] 调试模式：跳过启动条件检查");
+-        return ERR_OK;
+-    }
+-
+-    QString mode = m_gameCreateInfo.gameMode.toLower();
+-    LOG_CMD_START(QString("│   ├─ 📊 统计结果: 模式[%1], 近卫[%2]人, 天灾[%3]人, 总有效玩家[%4]人")
+-                  .arg(mode).arg(sentinelHumans).arg(scourgeHumans).arg(current));
+-
+-    // 4. 人数判定
+-    LOG_CMD_START("│   ├─ ⚖ 校验模式与人数要求...");
+-    if (mode.contains("solo")) {
+-        required = 2;
+-        if (sentinelHumans < 1 || scourgeHumans < 1) {
+-            LOG_CMD_START("│   └─ ❌ [条件检查-拦截] Solo模式需要对阵双方至少各有一人");
+-            MultiLangMsg msg;
+-            msg.add("zh_CN", "无法开始游戏。Solo模式需要对阵双方各就各位。")
+-                    .add("en", "Cannot start. Solo mode requires one player on each side.");
+-            broadcastChatMessage(msg);
+-            return ERR_NOT_ENOUGH_PLAYERS;
+-        }
+-    } else {
+-        required = getMaxPlayers();
+-        if (current < required) {
+-            LOG_CMD_START(QString("│   └─ ❌ [条件检查-拦截] 人数不足 (当前: %1, 所需: %2)").arg(current).arg(required));
+-            MultiLangMsg msg;
+-            msg.add("zh_CN", QString("无法开始。人数不足 (当前: %1, 所需: %2)").arg(current).arg(required))
+-                    .add("en", QString("Cannot start. Not enough players (Current: %1, Req: %2)").arg(current).arg(required));
+-            broadcastChatMessage(msg);
+-            return ERR_NOT_ENOUGH_PLAYERS;
+-        }
+-    }
+-
+-    // 5. 准备状态判定
+-    LOG_CMD_START("│   ✅ 人数条件达成，正在核实全员准备状态...");
+-    if (!allReady) {
+-        LOG_CMD_START(QString("│   └─ ❌ [条件检查-拦截] 存在未准备玩家: %1").arg(unreadyNames.join(", ")));
+-        MultiLangMsg msg;
+-        QString namesText = unreadyNames.join(", ");
+-        msg.add("zh_CN", "无法开始，请等待以下玩家准备: " + namesText)
+-                .add("en", "Cannot start. Waiting for: " + namesText);
+-        broadcastChatMessage(msg);
+-        return ERR_PLAYERS_NOT_READY;
+-    }
+-
+-    LOG_CMD_START("│   └─ 🎉 [条件检查-通过] 所有前置条件校验完毕，允许启动");
+-    return ERR_OK;
+-}
+-
+-QByteArray Client::generatePlayerWhitelist()
+-{
+-    QStringList whitelistNames;
+-    const auto &players = getPlayers();
+-    for (auto it = players.constBegin(); it != players.constEnd(); ++it) {
+-        if (it.key() != getBotPid() && !it.value().name.isEmpty()) {
+-            whitelistNames << it.value().name;
+-        }
+-    }
+-
+-    m_playerWhitelist = whitelistNames;
+-
+-    QByteArray whitelistData = QJsonDocument(QJsonArray::fromStringList(whitelistNames)).toJson(QJsonDocument::Compact);
+-
+-    LOG_CMD_START(QString("│   ├─ 📋 步骤 2.2:共提取 %1 名玩家数据 | JSON: %2")
+-                  .arg(whitelistNames.size())
+-                  .arg(QString::fromUtf8(whitelistData)));
+-
+-    return whitelistData;
+-}
+-
+ QHash<QString, QString> Client::captureLaunchSnapshot()
+ {
+     QHash<QString, QString> userToClientIdMap;
+diff --git a/src/client_room.cpp b/src/client_room.cpp
+new file mode 100644
+index 0000000..bd6b5c5
+--- /dev/null
++++ b/src/client_room.cpp
+@@ -0,0 +1,1684 @@
++#include "client.h"
++#include "timeouts.h"
++#include "war3bot.h"
++
++#include <QFile>
++#include <QFileInfo>
++#include <QDateTime>
++#include <QTextCodec>
++#include <QJsonArray>
++#include <QJsonDocument>
++#include <QtConcurrent>
++#include <QFuture>
++#include <QFutureWatcher>
++#include <QIODevice>
++
++#include <algorithm>
++
++// 房间生命周期、槽位、玩家查询与开局校验。
++// 从 client.cpp 按职责原样拆出，逻辑与拆分前一致。
++
++// =========================================================
++// 9. 房间主机逻辑
++// =========================================================
++
++void Client::stopAdv(const QString &context)
++{
++    LOG_INFO(QString("🛑 [停止广播] 发送 SID_STOPADV (0x02) | 来源: %1").arg(context));
++    sendPacket(SID_STOPADV, QByteArray());
++}
++
++bool Client::updateRoomSettings(const QString &roomName, const QString &passWord, const QString &gameMode)
++{
++    if (!isConnected()) {
++        LOG_WARNING("│   └─ ❌ [房间热更新] TCP 未连接，拒绝更新");
++        return false;
++    }
++    if (isGameUnderway() || m_gameStarted || m_isLaunching) {
++        LOG_WARNING("│   └─ ❌ [房间热更新] 游戏已启动/加载中，拒绝更新");
++        return false;
++    }
++
++    const QString newRoomName = roomName.trimmed();
++    if (newRoomName.isEmpty()) {
++        LOG_WARNING("│   └─ ❌ [房间热更新] 房间名为空，拒绝更新");
++        return false;
++    }
++
++    const QString oldRoomName = m_gameConfig.roomName;
++    const QString oldPassWord = m_gameConfig.passWord;
++    const QString oldGameMode = m_gameCreateInfo.gameMode;
++
++    m_gameConfig.roomName = newRoomName;
++    m_gameConfig.passWord = passWord;
++    m_gameCreateInfo.roomName = newRoomName;
++    m_gameCreateInfo.passWord = passWord;
++    if (!gameMode.trimmed().isEmpty()) {
++        m_gameCreateInfo.gameMode = gameMode.trimmed();
++        const bool isSolo = m_gameCreateInfo.gameMode.contains(QStringLiteral("solo"), Qt::CaseInsensitive);
++        m_gameCreateInfo.isSolo = isSolo;
++        setSoloMode(isSolo);
++    }
++
++    LOG_CMD_HOST(QString("♻ [房间热更新] %1 -> %2 | 模式: %3 -> %4 | 密码: %5 -> %6")
++                     .arg(oldRoomName.isEmpty() ? "<空>" : oldRoomName,
++                          newRoomName,
++                          oldGameMode.isEmpty() ? "<空>" : oldGameMode,
++                          m_gameCreateInfo.gameMode.isEmpty() ? "<空>" : m_gameCreateInfo.gameMode,
++                          oldPassWord.isEmpty() ? "无" : "有",
++                          passWord.isEmpty() ? "无" : "有"));
++
++    updateAdv();
++
++    MultiLangMsg notice;
++    notice.add("zh_CN", QString("房主已更新房间设置: %1").arg(coloredGreenText(newRoomName)))
++          .add("en",    QString("Host updated room settings: %1").arg(coloredGreenText(newRoomName)));
++    broadcastChatMessage(notice);
++    return true;
++}
++
++void Client::updateAdv()
++{
++    // 1. 基础状态检查
++    if (!isConnected() || isGameUnderway()) return;
++
++    m_isRefreshingAdv = true;
++
++    LOG_INFO(QString("♻ [Adv热更新] 开始复刻创建逻辑以同步看板 | 房主: %1").arg(m_gameCreator));
++
++    // 2. 地图加载校验
++    if (!m_war3Map.isValid() || m_lastLoadedMapPath != currentMapKey()) {
++        LOG_INFO(QString("│   ├─ 🔄 检测到地图状态变更，尝试重新加载: %1").arg(m_currentMapPath));
++        if (!m_war3Map.load(m_currentMapPath, m_currentScriptDir)) {
++            LOG_ERROR("│   └─ ❌ [严重错误] 重新加载地图失败，热更新中止");
++            return;
++        }
++        setMapData(m_war3Map.getMapRawData());
++        m_lastLoadedMapPath = currentMapKey();
++    }
++
++    // 3. 同步地图选项
++    if (m_enableObservers) {
++        m_war3Map.enableObservers();
++    }
++
++    // 4. 获取最新的 StatString
++    QString statDisplayName = m_gameCreator.isEmpty() ? m_botDisplayName : m_gameCreator;
++    // TEST22（1.17~1.22）房间：StatString 不带 SHA1，见 War3Map::getEncodedStatString
++    QByteArray encodedData = m_war3Map.getEncodedStatString(statDisplayName, QString(), !m_omitMapSha1);
++
++    QByteArray finalStatString;
++    if (m_maxPlayers == 12) {
++        finalStatString.append('c'); // 'b' 经过 game.dll + 65DCB0 解析后会变成 13 (0xD)
++    } else {
++        finalStatString.append('a'); // 'a' 会解析成 11 (0xB)
++    }
++
++    QString hexCounter = QString("%1").arg(m_hostCounter, 8, 16, QChar('0'));
++    for(int i = hexCounter.length() - 1; i >= 0; i--) {
++        finalStatString.append(hexCounter[i].toLatin1());
++    }
++    finalStatString.append(encodedData);
++
++    // 5. 构建并发送 0x1C 数据包
++    QByteArray payload;
++    QDataStream out(&payload, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++
++    quint32 state = m_gameConfig.passWord.isEmpty() ? 0x00000010 : 0x00000011;
++
++    out << state << (quint32)0
++        << (quint16)m_gameConfig.comboGameType
++        << (quint16)m_gameConfig.subGameType
++        << (quint32)m_gameConfig.providerVersion
++        << (quint32)m_gameConfig.ladderType;
++
++    out.writeRawData(m_gameConfig.roomName.toUtf8().constData(), m_gameConfig.roomName.toUtf8().size()); out << (quint8)0;
++    out.writeRawData(m_gameConfig.passWord.toUtf8().constData(), m_gameConfig.passWord.toUtf8().size()); out << (quint8)0;
++    out.writeRawData(finalStatString.constData(), finalStatString.size()); out << (quint8)0;
++
++    sendPacket(SID_STARTADVEX3, payload);
++}
++
++void Client::resetGame(const QString &stopReason)
++{
++    LOG_INFO(QString("🧹 [机器人 - %1] 执行内存重置").arg(m_botPid));
++
++    // 1. 停止计时器
++    if (m_startLagFinishedTimer)    m_startLagFinishedTimer->stop();
++    if (m_gameStartCutdownTimer)    m_gameStartCutdownTimer->stop();
++    if (m_protectionTickTimer)      m_protectionTickTimer->stop();
++    if (m_disbandTickTimer)         m_disbandTickTimer->stop();
++    if (m_pingLoopTimer)            m_pingLoopTimer->stop();
++    if (m_gameTickTimer)            m_gameTickTimer->stop();
++
++    stopAdv(stopReason);
++
++    // 0. 持久化当前比赛的玩家全量动作日志 (如果尚未保存)
++    if (!m_matchLogsSaved && !m_playerMatchLogs.isEmpty()) {
++        saveAllPlayerMatchLogs();
++    }
++
++    // 3. 清理玩家连接（先解绑到 this 的信号，防止 disconnectFromHost 同步触发 onPlayerDisconnected -> handlePlayerLeave 走多余的房主继承）
++    if (!m_playerSockets.isEmpty()) {
++        LOG_INFO(QString("│   ├─ 🔌 正在释放 %1 个玩家 Socket").arg(m_playerSockets.size()));
++        for (auto socket : qAsConst(m_playerSockets)) {
++            if (socket) {
++                socket->disconnect(this);
++                socket->disconnectFromHost();
++                socket->deleteLater();
++            }
++        }
++        m_playerSockets.clear();
++    }
++
++    // 4. 清空容器
++    m_rejoinCooldowns.clear();
++    m_bannedNames.clear();
++    m_heldSlots.clear();
++    m_playerBuffers.clear();
++    m_actionQueue.clear();
++    m_players.clear();
++    m_playerMatchLogs.clear();
++    m_matchStartTime = 0;
++    m_currentMatchId.clear();
++    m_matchLogsSaved = false;
++    m_earlyAbandon = false;
++    if (m_acMonitor) {
++        m_acMonitor->endMatch();
++    }
++
++    m_gameCreator.clear();
++    m_gameConfig = GameConfig();
++    m_gameCreateInfo = GameCreateInfo();
++
++    // 5. 槽位状态重置
++    initSlots();
++    LOG_INFO(QString("│   ├─ 🧩 槽位状态已重置 (当前槽位总数: %1)").arg(m_gameSlots.size()));
++
++    // 6. 状态标志位复位
++    m_gameStarted = false;
++    m_isLaunching = false;
++    m_isRefreshingAdv = false;
++    m_allPlayersEntered = false;
++
++    m_loadingStartTime = 0;
++    m_disbandRemaining = 0;
++    m_mapCommandStartTime = 0;
++    m_protectionRemaining = 0;
++    m_gameStartCutdownValue = 0;
++
++    m_playerWhitelist.clear();
++    m_receivedMapCommand.clear();
++    m_protectionClientIds.clear();
++
++    m_joinRandomChannelAfterEnterChat = false;
++
++    LOG_INFO(QString("│   └─ ✅ 重置完成"));
++}
++
++void Client::cancelGame(const QString &stopReason)
++{
++    // 1. 防重入/递归检查日志
++    if (m_isCanceling) {
++        LOG_CMD_CANCEL(QString("🛡 [解散拦截] Bot-%1 正在执行 cancelGame 序列中，忽略重复触发").arg(m_botId));
++        return;
++    }
++
++    m_isCanceling = true;
++    const QStringList clientIds = getClientIdsInRoom();
++
++    LOG_CMD_CANCEL(QString("📡 -------------------- [房间解散开始] Bot-%1 (%2) --------------------")
++                 .arg(m_botId).arg(m_botUserName.isEmpty() ? "未命名" : m_botUserName));
++    LOG_CMD_CANCEL(QString("│   ├─ 🏠 目标房间: [%1]").arg(m_gameCreateInfo.roomName.isEmpty() ? "未命名房间" : m_gameCreateInfo.roomName));
++    LOG_CMD_CANCEL(QString("│   ├─ 🌐 链路状态: %1").arg(isConnected() ? "✅ TCP 已连接" : "❌ TCP 已断开"));
++
++    GameState oldGameState = m_gameState;
++    LOG_CMD_CANCEL(QString("│   ├─ 🔄 初始游戏状态: [%1]").arg(Bot::gameStateToString(oldGameState)));
++
++    resetGame(stopReason);
++    setGameState(GAME_STATE_IDLE);
++
++    // 4. 释放标志位并向外发射信号
++    m_isCanceling = false;
++    LOG_CMD_CANCEL("│   └─ 🚀 流程收尾: 正在发射 gameCancelled() 信号...");
++    emit gameCancelled(clientIds);
++
++    if (isConnected()) {
++        m_joinRandomChannelAfterEnterChat = true;
++        LOG_CMD_CANCEL("│   ├─ 🚪 发送 SID_ENTERCHAT，收到服务器确认后再加入随机频道...");
++        enterChat();
++    } else {
++        m_joinRandomChannelAfterEnterChat = false;
++        LOG_CMD_CANCEL("│   ├─ ⚠ 链路异常: TCP 已断开，无法返回聊天频道");
++    }
++
++    LOG_CMD_CANCEL(QString("🏁 [解散完成] Bot-%1 房间已注销，成功归位大厅待命").arg(m_botId));
++}
++
++void Client::createGame(const QString &roomName, const QString &passWord, ProviderVersion providerVersion, ComboGameType comboGameType, SubGameType subGameType, LadderType ladderType, CommandSource commandSource)
++{
++    // 1. 初始化槽位
++    if (m_enableObservers) {
++        initSlotsFromMap(12);
++    } else {
++        initSlotsFromMap(10);
++    }
++
++    QString sourceStr = (commandSource == From_Server) ? "服务端" : "客户端";
++    LOG_CMD_HOST(QString("🚀 [创建房间] 发起异步请求: [%1]").arg(roomName));
++    LOG_CMD_HOST(QString("│   ├─ 🔧 [命令来源] %1").arg(sourceStr));
++
++    // 将参数暂存到成员变量，以便异步回调时使用
++    m_gameConfig = { roomName, passWord, providerVersion, comboGameType, subGameType, ladderType };
++    m_gameCreateInfo.commandSource = commandSource;
++
++    // 2. UDP 端口汇报检查
++    if (m_udpSocket->state() == QAbstractSocket::BoundState) {
++        quint16 localPort = m_udpSocket->localPort();
++        QByteArray portPayload;
++        QDataStream portOut(&portPayload, QIODevice::WriteOnly);
++        portOut.setByteOrder(QDataStream::LittleEndian);
++        portOut << (quint16)localPort;
++        sendPacket(SID_NETGAMEPORT, portPayload);
++        LOG_CMD_HOST(QString("│   ├─ 🔧 [端口汇报] UDP %1 -> SID_NETGAMEPORT").arg(localPort));
++    } else {
++        LOG_CRITICAL("│   └─ ❌ [严重错误] UDP 未绑定，无法创建游戏");
++        return;
++    }
++
++    // 3. 检查地图文件是否存在
++    if (!QFile::exists(m_currentMapPath)) {
++        LOG_CRITICAL(QString("│   └─ ❌ [严重错误] 地图文件不存在: %1").arg(m_currentMapPath));
++        emit gameCreateFail(GameCreate_MapNotExists);
++        return;
++    }
++
++    QString mapPath = m_currentMapPath;
++    QString mapName = QFileInfo(mapPath).fileName();
++
++    // 4. 判断是否需要重新加载
++    if (!m_war3Map.isValid() || m_lastLoadedMapPath != currentMapKey()) {
++        LOG_CMD_HOST(QString("│   ├─ ⏳ [地图验证] 正在后台计算地图哈希: %1").arg(QFileInfo(m_currentMapPath).fileName()));
++
++        // 创建异步监控器
++        QFutureWatcher<bool> *watcher = new QFutureWatcher<bool>(this);
++
++        // 绑定结束后的回调
++        connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, mapPath, mapName]() {
++            bool result = watcher->result();
++            quint32 mapCRC = m_war3Map.getMapCRC();
++
++            LOG_CMD_HOST(QString("│   ✅ [加载完成] CRC: 0x%1")
++                         .arg(QString::number(mapCRC, 16).toUpper().rightJustified(8, '0')));
++
++            watcher->deleteLater();
++            this->onMapLoad(result, mapPath, mapName, mapCRC);
++        });
++
++        // 启动多线程计算
++        QFuture<bool> future = QtConcurrent::run([this]() {
++            return m_war3Map.load(m_currentMapPath, m_currentScriptDir);
++        });
++        watcher->setFuture(future);
++
++    } else {
++        quint32 cachedCRC = m_war3Map.getMapCRC();
++        LOG_CMD_HOST(QString("│   ├─ ⚡ [快速模式] 命中内存缓存 (CRC: 0x%1)")
++                     .arg(QString::number(cachedCRC, 16).toUpper().rightJustified(8, '0')));
++        onMapLoad(true, mapPath, mapName, cachedCRC);
++    }
++}
++
++void Client::startGame()
++{
++    if (isStartSequenceLocked()) return;
++
++    setIsLaunching(false);
++
++    LOG_BOT_TIME("🚀 [Client] 游戏倒计时序列启动");
++
++    // 1. 先关大门：停止广播
++    stopAdv("Start Game"); // 停止 UDP 广播
++
++    qint64 now = QDateTime::currentMSecsSinceEpoch();
++
++    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
++        it.value().lastResponseTime = now;
++    }
++
++    LOG_BOT_TIME("🛡 [状态保护] 已刷新全员活跃时间，防止倒计时期间超时");
++
++    // 2. 发送最后一条大厅消息
++    MultiLangMsg msg;
++    msg.add("zh_CN", coloredRedText("游戏将于 5 秒后开始..."))
++            .add("en", coloredRedText("Game starts in 5 seconds..."));
++
++    broadcastChatMessage(msg);
++
++    // 3. 发送倒计时开始包
++    broadcastPacket(createW3GSCountdownStartPacket(), 0);
++
++    // 4. 启动倒计时
++    startGameCountdown();
++
++    LOG_BOT_TIME("⏳ [游戏启动] 开始倒计时...");
++}
++
++void Client::startGameCountdown()
++{
++    if (m_gameStartCutdownTimer->isActive()) return;
++
++    m_gameStartCutdownValue = 5;
++
++    LOG_BOT_TIME(QString("📢 游戏即将开始倒计时: %1").arg(m_gameStartCutdownValue));
++
++    m_gameStartCutdownValue--;
++    m_gameStartCutdownTimer->start(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
++}
++
++void Client::abortGame()
++{
++    if (m_gameStartCutdownTimer->isActive()) {
++        m_gameStartCutdownTimer->stop();
++        MultiLangMsg msg;
++        msg.add("zh_CN", "倒计时已取消。")
++                .add("en", "Countdown aborted.");
++        broadcastChatMessage(msg);
++
++        // 3. 恢复 Ping 循环
++        if (!m_pingLoopTimer->isActive()) {
++            m_pingLoopTimer->start();
++            LOG_BOT_TIME("✅ [状态恢复] Ping 循环已重启");
++        }
++
++        // 恢复广播
++        // sendPacket(SID_STARTADVEX3, ...);
++    }
++}
++
++void Client::startLoadGame()
++{
++    if (m_gameStarted) return;
++    m_loadingStartTime = QDateTime::currentMSecsSinceEpoch();
++
++    // 1. 停止保护房间
++    stopProtectionTick("startLoadGame");
++    LOG_CMD_START("🚀 [游戏启动] 倒计时结束，切换至 Loading 阶段");
++
++    // 2. 标记游戏开始
++    m_gameStarted = true;
++    LOG_CMD_START("│   ├─ ⚙ 状态更新: m_gameStarted = true");
++
++    // 3. 发送倒计时结束包
++    broadcastPacket(createW3GSCountdownEndPacket(), 0);
++    LOG_CMD_START("│   ├─ 📡 广播指令: W3GS_COUNTDOWN_END (0x0B)");
++
++    // 4. 处理机器人隐身
++    QTimer::singleShot(300, this, [this](){
++        broadcastPacket(createW3GSPlayerLeftPacket(2, LEAVE_LOBBY), 0, false);
++        LOG_CMD_START("│   ├─ 👻 [幽灵模式] 已向全员广播机器人(PID:2)离开");
++    });
++
++    // 5. 重置剩余玩家的加载状态
++    LOG_CMD_START("│   └─ 🔄 初始化玩家加载状态:");
++
++    int waitCount = 0;
++
++    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
++        quint8 pid = it.key();
++        QString pName = it.value().name;
++
++        if (pid == m_botPid) {
++            it.value().isFinishedLoading = true;
++            LOG_CMD_START(QString("│   ├─ 🤖 [Bot] %1 (PID:%2) -> ✅ Auto Ready (无需等待)")
++                          .arg(pName).arg(pid));
++        } else {
++            it.value().isFinishedLoading = false;
++            waitCount++;
++            LOG_CMD_START(QString("│   ├─ 👤 [Player] %1 (PID:%2) -> ⏳ 等待加载...")
++                          .arg(pName).arg(pid));
++        }
++    }
++
++    LOG_CMD_START(QString("│   └─ 📊 统计: 共需等待 %1 名真实玩家").arg(waitCount));
++
++    setGameState(GAME_STATE_LOADING);
++    emit gameStarted(getClientIdsInRoom());
++}
++
++void Client::executeStartSequence(quint8 current, quint8 required, const QByteArray &whitelistData)
++{
++    MultiLangMsg startMsg;
++    startMsg.add("zh_CN", coloredGreenText("房主已发起启动指令，正在调起全员魔兽进程..."))
++            .add("en",    coloredGreenText("Host started the game. Launching all clients..."));
++    broadcastChatMessage(startMsg);
++    LOG_CMD_START("⚡ [启动通知] 发送启动信息给玩家...");
++
++    const bool wasAlreadyLaunching = m_isLaunching;
++    if (wasAlreadyLaunching) {
++        // 同房二次 /start（如玩家启动中 war3 退出后重开）：刷新 120s 启动保护窗口，避免旧倒计时提前到期
++        restartProtectionTick("executeStartSequence::relaunch");
++    } else {
++        setIsLaunching(true);
++    }
++    LOG_CMD_START("⚡ [设置状态] 设置状态为正在启动...");
++
++    const QHash<quint8, PlayerData> &players = getPlayers();
++
++    m_protectionClientIds.clear();
++
++    for (auto it = players.begin(); it != players.end(); ++it) {
++        const PlayerData &playerData = it.value();
++        if (playerData.pid != getBotPid() && !playerData.clientId.isEmpty()) {
++            m_protectionClientIds.insert(playerData.clientId);
++        }
++    }
++    LOG_CMD_START(QString("🛡 [保护机制] 已将 %1 名玩家加入启动保护名单。").arg(m_protectionClientIds.size()));
++
++    // 收集所有在魔兽外等待启动的平台玩家名单
++    QStringList waitingPlayers;
++    for (auto it = players.begin(); it != players.end(); ++it) {
++        if (it.key() == getBotPid()) continue;
++        const PlayerData &playerData = it.value();
++        if (playerData.joinSource == Launcher && !playerData.isRealConnection) {
++            QString pName = playerData.name.isEmpty() ? QString("PID:%1").arg(playerData.pid) : playerData.name;
++            waitingPlayers.append(pName);
++        }
++    }
++
++    bool everyoneIsReadyInGame = waitingPlayers.isEmpty();
++
++    if (everyoneIsReadyInGame) {
++        LOG_CMD_START("⚡ [状态检查] 检测到所有玩家已在魔兽内准备，直接开局！");
++        m_allPlayersEntered = true;
++        startGame();
++    }
++    else {
++        // 在此处明确打印出到底是哪些玩家在魔兽外待命
++        LOG_CMD_START(QString("🚀 [状态检查] 检测到 %1 位玩家在魔兽外等待启动: [%2]，正在通过网络进程唤起待命玩家...")
++                      .arg(waitingPlayers.size())
++                      .arg(waitingPlayers.join(", ")));
++
++        for (auto it = players.begin(); it != players.end(); ++it) {
++            const PlayerData &playerData = it.value();
++            if (playerData.pid == getBotPid() || playerData.clientId.isEmpty()) continue;
++
++            QString playerName = playerData.name.isEmpty() ? "空" : playerData.name;
++
++            if (playerData.joinSource == Launcher && !playerData.isRealConnection) {
++                LOG_CMD_START(QString("│   ├─ 🚀 [下发启动] 来源: 平台客户端 [待拉起 ⏳] | 模式: 1 (需拉起魔兽) | 玩家名称: %1 | 客户端: %2")
++                              .arg(playerName, playerData.clientId));
++                emit sendStartWar3(playerData.clientId, 1, ERR_OK, current, required, whitelistData);
++            } else if (playerData.joinSource == Launcher) {
++                // 多人房重开保护：已接管真实魔兽的队友不再下发 mode=1 避免重复拉起，直接放行
++                LOG_CMD_START(QString("│   ├─ ⚡ [下发就绪] 来源: 平台客户端 [已在魔兽内 ✅] | 模式: 2 (直接放行) | 玩家名称: %1 | 客户端: %2")
++                              .arg(playerName, playerData.clientId));
++                emit sendStartWar3(playerData.clientId, 2, ERR_OK, current, required, whitelistData);
++            } else {
++                LOG_CMD_START(QString("│   ├─ ⚡ [下发就绪] 来源: 魔兽客户端 | 模式: 2 (直接放行)   | 玩家名称: %1 | 客户端: %2")
++                              .arg(playerName, playerData.clientId));
++                emit sendStartWar3(playerData.clientId, 2, ERR_OK, current, required, whitelistData);
++            }
++        }
++
++        if (m_gameState != GAME_STATE_STARTING) {
++            setGameState(GAME_STATE_STARTING);
++            emit gameStarting(getClientIdsInRoom());
++        } else {
++            LOG_CMD_START("ℹ [重开启动] 房间已处于 GAME_STATE_STARTING，跳过重复状态广播（已定向重发 S_C_START_WAR3 并刷新保护计时）");
++        }
++    }
++}
++
++bool Client::isLaunching() const
++{
++    return m_isLaunching;
++}
++
++void Client::setIsLaunching(bool launching)
++{
++    if (m_isLaunching == launching) return;
++
++    m_isLaunching = launching;
++
++    LOG_CMD_START(QString("🚀 [设置状态] 是否正在启动: %1")
++                  .arg(launching ? "是" : "不是"));
++
++    if (launching) {
++        startProtectionTick("setIsLaunching");
++    } else {
++        stopProtectionTick("setIsLaunching");
++    }
++}
++
++void Client::setIsLocal(bool isLocal)
++{
++    m_isLocal = isLocal;
++}
++
++void Client::startProtectionTick(const QString &startFrom)
++{
++    if (m_protectionTickTimer && m_protectionTickTimer->isActive()) {
++        LOG_BOT_TIME(QString("ℹ 保护计时器已在运行中 (剩余: %2s)，跳过重复启动 | 来源: %3")
++                     .arg(m_protectionRemaining).arg(startFrom));
++        return;
++    }
++
++    m_protectionRemaining = m_configProtectionTime;
++
++    if (!m_protectionTickTimer) {
++        m_protectionTickTimer = new QTimer(this);
++        bool ok = connect(m_protectionTickTimer, &QTimer::timeout, this, &Client::onProtectionTick);
++        LOG_CMD_START(QString("🔗 [启动保护] 信号连接状态: %1").arg(ok ? "✅ 成功" : "❌ 失败"));
++    }
++
++    LOG_BOT_TIME(QString("🛡 [启动保护] 开启倒计时 | 来源: %1").arg(startFrom));
++    LOG_BOT_TIME(QString("│   ├─ ⏱ 保护时长: %1 秒").arg(m_configProtectionTime));
++
++    m_protectionTickTimer->start(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
++}
++
++void Client::restartProtectionTick(const QString &startFrom)
++{
++    const int prevRemaining = m_protectionRemaining;
++    m_protectionRemaining = m_configProtectionTime;
++
++    if (!m_protectionTickTimer) {
++        m_protectionTickTimer = new QTimer(this);
++        bool ok = connect(m_protectionTickTimer, &QTimer::timeout, this, &Client::onProtectionTick);
++        LOG_CMD_START(QString("🔗 [启动保护] 信号连接状态: %1").arg(ok ? "✅ 成功" : "❌ 失败"));
++    }
++
++    LOG_BOT_TIME(QString("🔄 [启动保护] 刷新保护倒计时: %1s -> %2s | 来源: %3")
++                 .arg(prevRemaining).arg(m_configProtectionTime).arg(startFrom));
++
++    m_protectionTickTimer->start(BotTimeouts::COUNTDOWN_TICK_INTERVAL_MS);
++}
++
++void Client::stopProtectionTick(const QString &stopFrom)
++{
++    if (m_protectionTickTimer && m_protectionTickTimer->isActive()) {
++        m_protectionTickTimer->stop();
++        LOG_BOT_TIME(QString("🛑 [停止保护] 倒计时已主动停止 | 来源: %1").arg(stopFrom));
++    }
++
++    m_protectionRemaining = 0;
++}
++
++quint8 Client::getProtectionRemaining() const
++{
++    QString logMsg = QString("🔍 [启动保护] 机器人: %1 | 剩余: %2s | 保护名单 (%3 人):")
++            .arg(m_protectionRemaining).arg(m_protectionClientIds.size());
++
++    if (m_protectionClientIds.isEmpty()) {
++        logMsg += "\n│   └─ (无)";
++    } else {
++        int index = 0;
++        int total = m_protectionClientIds.size();
++        for (const QString &clientId : m_protectionClientIds) {
++            index++;
++            bool isLast = (index == total);
++            logMsg += QString("\n   %1 %2")
++                    .arg(isLast ? "└─" : "├─", clientId);
++        }
++    }
++
++    LOG_BOT_TIME(logMsg);
++
++    return m_protectionRemaining;
++}
++
++void Client::setBotDisplayName(const QString &name)
++{
++    m_botDisplayName = name;
++}
++
++void Client::setBotFlag(bool isBot)
++{
++    m_isBot = isBot;
++}
++
++void Client::setSoloMode(bool enable)
++{
++    m_isSoloMode = enable;
++    LOG_INFO(QString("⚙ [Client] 已切换至 %1 逻辑").arg(enable ? "SOLO 阵营分配" : "普通顺序分配"));
++}
++
++void Client::setGameCreator(QString gameCreator)
++{
++    m_gameCreator = gameCreator;
++}
++
++void Client::setGameState(const GameState gameState, const QString &clientId)
++{
++    QString oldStateStr = Bot::gameStateToString(m_gameState);
++    QString newStateStr = Bot::gameStateToString(gameState);
++
++    LOG_GAME_STATE("┌────────────────────────────────────────────────────────");
++    LOG_GAME_STATE(QString("⚡ [游戏状态] 房间: [%1]").arg(m_gameCreateInfo.roomName.isEmpty() ? "未命名房间" : m_gameCreateInfo.roomName));
++    LOG_GAME_STATE(QString("│   ├─ 🔄 状态流转 : %1  ➡  %2").arg(oldStateStr, newStateStr));
++    LOG_GAME_STATE(QString("│   └─ 👤 触发来源 : ClientId [%1]").arg(clientId.isEmpty() ? "系统/环境触发" : clientId));
++    LOG_GAME_STATE("└────────────────────────────────────────────────────────");
++
++    m_gameState = gameState;
++
++    QStringList clientIds = getClientIdsInRoom();
++    QString roomName = m_gameCreateInfo.roomName;
++    QString hostName = m_gameCreateInfo.hostName;
++
++    emit gameStateChanged(gameState, clientIds, clientId, roomName, hostName);
++}
++
++void Client::changeGameCreateInfo(const GameCreateInfo &gameCreateInfo)
++{
++    // 1. 过滤：判断是不是发给自己
++    // 2. 同步游戏信息
++    m_gameCreateInfo = gameCreateInfo;
++}
++
++// ---------------------------------------------------------
++// 槽位初始化、名单与玩家查询
++// ---------------------------------------------------------
++
++void Client::broadcastSlotInfo(quint8 excludePid)
++{
++    QByteArray slotPacket = createW3GSSlotInfoPacket();
++
++    // 调用 broadcastPacket
++    broadcastPacket(slotPacket, excludePid);
++
++    QString excludeStr = (excludePid != 0) ? QString(" (排除 PID: %1)").arg(excludePid) : "";
++    LOG_CMD_JOIN(QString("📢 [广播状态] 槽位更新 (0x09)%1").arg(excludeStr));
++}
++
++void Client::initSlots(quint8 maxPlayers)
++{
++    LOG_SLOT_INFO(QString("┌─ 🧹 [槽位重置] 物理空间初始化: %1 槽位").arg(maxPlayers));
++
++    m_gameSlots.clear();
++    m_gameSlots.resize(maxPlayers);
++    m_players.clear();
++    m_maxPlayers = maxPlayers;
++
++    for (auto socket : qAsConst(m_playerSockets)) {
++        if (socket->state() == QAbstractSocket::ConnectedState) socket->disconnectFromHost();
++        socket->deleteLater();
++    }
++    m_playerSockets.clear();
++    m_playerBuffers.clear();
++
++    static const quint8 DOTA_COLORS[] = { 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 0, 6 };
++
++    for (quint8 i = 0; i < maxPlayers; ++i) {
++        GameSlot &slot = m_gameSlots[i];
++        slot = GameSlot();
++        slot.pid = 0;
++        slot.slotStatus = Open;
++        slot.computer = Human;
++        slot.downloadStatus = NotStarted;
++        slot.color = (i < sizeof(DOTA_COLORS)) ? DOTA_COLORS[i] : 0;
++        slot.handicap = 100;
++
++        // 默认队伍划分
++        if (i < 5) {
++            slot.team = (quint8)SlotTeam::Sentinel;
++            slot.race = (quint8)SlotRace::NightElf;
++        } else if (i < 10) {
++            slot.team = (quint8)SlotTeam::Scourge;
++            slot.race = (quint8)SlotRace::Undead;
++        } else {
++            slot.team = (quint8)SlotTeam::Observer;
++            slot.race = (quint8)SlotRace::Observer;
++        }
++
++        LOG_SLOT_INFO(QString("│   ├─ 🎰 Slot %1: Color=%2 | Team=%3 | Race=%4")
++                      .arg(i + 1, 2)
++                      .arg(slot.color, 2)
++                      .arg(slot.team == 12 ? "OBS(12)" : QString::number(slot.team))
++                      .arg(slot.race, 2));
++    }
++
++    initBotPlayerData();
++    LOG_SLOT_INFO("└─ ✅ 物理槽位重置完成 (含机器人 PID:2 注入)");
++}
++
++void Client::initSlotsFromMap(quint8 maxPlayers)
++{
++    if (!m_war3Map.isValid()) {
++        LOG_ERROR("❌ [地图槽位] 初始化失败: 地图对象无效");
++        return;
++    }
++
++    auto players = m_war3Map.getPlayers();
++    auto forces = m_war3Map.getForces();
++    int mapSlotCount = players.size();
++    if (mapSlotCount == 0) {
++        LOG_ERROR("⚠ [严重警告] 地图元数据解析出 0 个玩家位，请检查地图文件或解析算法！");
++        mapSlotCount = 10;
++    }
++    int finalSlotCount = (maxPlayers > mapSlotCount) ? maxPlayers : mapSlotCount;
++
++    LOG_SLOT_INFO("┌─ 🗺 [地图逻辑载入] 开始解析 w3i 元数据");
++    LOG_SLOT_INFO(QString("│   ├─ 📂 地图定义人数: %1 | 🎯 最终配置人数: %2").arg(mapSlotCount).arg(finalSlotCount));
++    LOG_SLOT_INFO(QString("│   ├─ 🕹 运行模式: %1 | 👓 裁判支持: %2")
++                  .arg(m_isSoloMode ? "SOLO (1v1)" : "NORMAL", m_enableObservers ? "开启 (Slot 11-12)" : "关闭"));
++
++    initSlots(finalSlotCount);
++    quint8 nextComputerPid = 4;
++
++    for (int i = 0; i < mapSlotCount; ++i) {
++        const W3iPlayer &w3iPlayer = players[i];
++        int teamId = 0;
++        for (int f = 0; f < forces.size(); ++f) {
++            if (forces[f].playerMasks & (1 << w3iPlayer.id)) {
++                teamId = f;
++                break;
++            }
++        }
++
++        GameSlot &gameSlot = m_gameSlots[i];
++        QString typeLog, raceLog;
++
++        if (m_isSoloMode) {
++            // 单挑模式
++            if (i == 0 || i == 5) {
++                gameSlot.slotStatus     = Open;
++                gameSlot.computer       = Human;
++                gameSlot.pid            = 0;
++                gameSlot.downloadStatus = NotStarted;
++                typeLog                 = "OPEN (Solo)";
++            } else if (i < 10) {
++                gameSlot.slotStatus     = Occupied;
++                gameSlot.computer       = Computer;
++                gameSlot.computerType   = Easy;
++                gameSlot.pid            = 0;
++                gameSlot.downloadStatus = NotStarted;
++                typeLog                 = "AI-COMPUTER";
++            } else {
++                gameSlot.slotStatus     = Close;
++                gameSlot.computer       = Human;
++                gameSlot.pid            = 0;
++                gameSlot.downloadStatus = NotStarted;
++                typeLog                 = "CLOSED (Solo)";
++            }
++        } else {
++            // 普通模式
++            if (w3iPlayer.type == 1) {
++                gameSlot.slotStatus     = Open;
++                gameSlot.pid            = 0;
++                typeLog                 = "HUMAN";
++            } else if (w3iPlayer.type == 2) {
++                if (nextComputerPid == m_botPid) nextComputerPid++;
++                quint8 compPid = nextComputerPid++;
++
++                gameSlot.slotStatus     = Occupied;
++                gameSlot.computer       = Computer;
++                gameSlot.computerType   = Normal;
++                gameSlot.pid            = compPid;
++                gameSlot.downloadStatus = Completed;
++                typeLog                 = "AI-NORMAL";
++
++                PlayerData compData;
++                compData.pid               = compPid;
++                compData.name              = "Computer";
++                compData.socket            = nullptr;
++                compData.isFinishedLoading = true;
++                compData.isReady           = true;
++                compData.isRealConnection  = true;
++                compData.extIp             = QHostAddress("0.0.0.0");
++                compData.intIp             = QHostAddress("0.0.0.0");
++                m_players.insert(compPid, compData);
++            } else {
++                gameSlot.slotStatus     = Close;
++                gameSlot.pid            = 0;
++                typeLog                 = "MAP-CLOSED";
++            }
++        }
++
++        // 种族映射
++        if (w3iPlayer.race == 1)      { gameSlot.race = 1; raceLog = "Human"; }
++        else if (w3iPlayer.race == 2) { gameSlot.race = 2; raceLog = "Orc"; }
++        else if (w3iPlayer.race == 3) { gameSlot.race = 8; raceLog = "Undead"; }
++        else if (w3iPlayer.race == 4) { gameSlot.race = 4; raceLog = "NightElf"; }
++        else                          { gameSlot.race = 32; raceLog = "Random"; }
++
++        gameSlot.team = teamId;
++
++        LOG_SLOT_INFO(QString("│   ├─ 🎰 Slot %1: [%2] Team=%3 | Race=%4")
++                      .arg(i + 1, 2).arg(typeLog, -16).arg(teamId).arg(raceLog));
++    }
++
++    // 处理超出 w3i 定义的扩展位 (Slot 11-12 裁判位)
++    if (finalSlotCount > mapSlotCount) {
++        LOG_SLOT_INFO(QString("│   ├─ 👓 裁判席处理: Slot %1 - %2").arg(mapSlotCount + 1).arg(finalSlotCount));
++        for (int i = mapSlotCount; i < finalSlotCount; ++i) {
++            GameSlot &gs = m_gameSlots[i];
++            gs.pid = 0;
++            // 依据 m_enableObservers 决定是 Open 还是 Close！
++            gs.slotStatus = m_enableObservers ? Open : Close;
++            gs.computer   = Human;
++            gs.team       = 12;     // Observer Team
++            gs.race       = 1 << 6; // Observer Race
++
++            LOG_SLOT_INFO(QString("│   │  └─ Slot %1: [%2] Team=12")
++                          .arg(i + 1)
++                          .arg(gs.slotStatus == Open ? "OBSERVER-OPEN" : "OBSERVER-CLOSED"));
++        }
++    }
++
++    // 统计总结
++    int h = 0, c = 0, o = 0;
++    for (const auto &s : qAsConst(m_gameSlots)) {
++        if (s.slotStatus == Open) {
++            if (s.team == 12) o++;
++            else h++;
++        } else if (s.slotStatus == Occupied && s.computer == Computer) {
++            c++;
++        }
++    }
++    LOG_SLOT_INFO(QString("└─ ✅ 解析完成: 真人位:%1 | 电脑位:%2 | 裁判位:%3").arg(h).arg(c).arg(o));
++}
++
++QByteArray Client::serializeSlotData() {
++    QByteArray data;
++    QDataStream ds(&data, QIODevice::WriteOnly);
++    ds.setByteOrder(QDataStream::LittleEndian);
++
++    ds << (quint8)m_gameSlots.size();
++
++    LOG_SLOT_INFO(QString("📤 [数据构建] 正在构建 SlotInfo (共 %1 槽位)").arg(m_gameSlots.size()));
++
++    for (int i = 0; i < m_gameSlots.size(); ++i) {
++        const auto &slot = m_gameSlots[i];
++        ds << slot.pid;
++        ds << slot.downloadStatus;
++        ds << slot.slotStatus;
++        ds << slot.computer;
++        ds << slot.team;
++        ds << slot.color;
++        ds << slot.race;
++        ds << slot.computerType;
++        ds << slot.handicap;
++
++        if (slot.slotStatus == Occupied || slot.pid != 0) {
++            LOG_SLOT_INFO(QString("│   ➔ Pack Slot %1: PID=%2 | Team=%3 | Status=%4")
++                          .arg(i + 1, 2)
++                          .arg(slot.pid)
++                          .arg(slot.team)
++                          .arg(slot.slotStatus == 2 ? "OCCUPIED" : "RESERVED"));
++        }
++    }
++    return data;
++}
++
++quint8 Client::getTotalSlots() const
++{
++    if (m_gameSlots.isEmpty()) {
++        LOG_SLOT_INFO("ℹ [槽位总数] 槽位列表为空，返回默认值: 10");
++        return 10;
++    }
++
++    quint8 total = (quint8)m_gameSlots.size();
++    LOG_SLOT_INFO(QString("📊 [槽位总数] 查询总槽位数: %1").arg(total));
++    return total;
++}
++
++quint8 Client::getMaxPlayers() const
++{
++    LOG_SLOT_INFO(QString("🚫 [槽位限制] 当前房间最大玩家限制: %1").arg(m_maxPlayers));
++    return m_maxPlayers;
++}
++
++QVector<GameSlot> Client::getGameSlots() const
++{
++    LOG_SLOT_INFO(QString("📂 [槽位信息] 获取槽位信息，当前数量: %1").arg(m_gameSlots.size()));
++    return m_gameSlots;
++}
++
++quint8 Client::getOccupiedSlots() const
++{
++    if (m_gameSlots.isEmpty()) {
++        LOG_SLOT_INFO("⚠ [槽位占用] 警告: 尝试计算占用槽位，但槽位列表为空 (返回 0)");
++        return 0;
++    }
++
++    quint8 count = 0;
++    for (const auto &slot : m_gameSlots) {
++        if (slot.slotStatus == Occupied && slot.pid != 0 && slot.pid != m_botPid) {
++            count++;
++        }
++    }
++
++    LOG_SLOT_INFO(QString("👥 [槽位占用] 当前真人占用槽位: %1 / 总计: %2 (Max: %3 | 已跳过Bot PID: %4)")
++                  .arg(count)
++                  .arg(m_gameSlots.size())
++                  .arg(m_maxPlayers)
++                  .arg(m_botPid));
++
++    return count;
++}
++
++void Client::swapSlots(int slot1, int slot2)
++{
++    // 1. 基础校验
++    if (!isConnected() || isGameUnderway()) return;
++
++    int maxSlots = m_gameSlots.size();
++
++    // 2. 转换索引 (用户输入 1-12 -> 数组索引 0-11)
++    int idx1 = slot1 - 1;
++    int idx2 = slot2 - 1;
++
++    // 3. 越界检查
++    if (idx1 < 0 || idx1 >= maxSlots || idx2 < 0 || idx2 >= maxSlots) {
++        LOG_SLOT_INFO(QString("⚠ [Swap] 索引越界: %1 <-> %2 (Max: %3)").arg(slot1).arg(slot2).arg(maxSlots));
++        return;
++    }
++
++    // 4. 保护检查 (防止交换 HostBot，PID 2)
++    if (m_gameSlots[idx1].pid == m_botPid || m_gameSlots[idx2].pid == m_botPid) {
++        return;
++    }
++
++    // 5. 获取引用
++    GameSlot &s1 = m_gameSlots[idx1];
++    GameSlot &s2 = m_gameSlots[idx2];
++
++    // [A] 交换玩家身份与状态 (PID, 下载状态, 槽位开关, 电脑设置)
++    std::swap(s1.pid,            s2.pid);            // 交换 PID
++    std::swap(s1.downloadStatus, s2.downloadStatus); // 交换下载进度
++    std::swap(s1.slotStatus,     s2.slotStatus);     // 交换开/关/占用状态
++    std::swap(s1.computer,       s2.computer);       // 交换电脑标志
++    std::swap(s1.computerType,   s2.computerType);   // 交换电脑难度
++    std::swap(s1.handicap,       s2.handicap);       // 交换生命值设定
++    // /hold 的保留跟着槽位状态一起换过去
++    {
++        const bool has1 = m_heldSlots.contains(idx1);
++        const bool has2 = m_heldSlots.contains(idx2);
++        const HeldSlot h1 = m_heldSlots.take(idx1);
++        const HeldSlot h2 = m_heldSlots.take(idx2);
++        if (has2) m_heldSlots.insert(idx1, h2);
++        if (has1) m_heldSlots.insert(idx2, h1);
++    }
++
++    // [B] 以下属性不要交换，保留在原槽位上：
++    // s1.team  vs s2.team   (队伍必须固定在槽位上)
++    // s1.color vs s2.color  (颜色通常固定在槽位上)
++    // s1.race  vs s2.race   (DotA中 1-5是暗夜, 6-10是不死，必须固定)
++
++    // 6. 打印日志
++    // s1.team 是 quint8，直接 arg() 会变成不可见字符或导致崩溃
++    LOG_SLOT_INFO(QString("🔄 [Slot] 交换完成: %1 (Team %2) <-> %3 (Team %4)")
++                  .arg(slot1)
++                  .arg((int)s1.team)
++                  .arg(slot2)
++                  .arg((int)s2.team));
++
++    // 7. 广播准备状态
++    syncPlayerReadyStates();
++
++    // 8. 广播槽位信息
++    broadcastSlotInfo();
++}
++
++int Client::getSlotIndexByPid(quint8 pid) const
++{
++    if (pid == 0) {
++        LOG_ROOM_FIND("🔍 [槽位查找] 传入的 PID 为 0 (非法 ID)");
++        return -1;
++    }
++
++    for (int i = 0; i < m_gameSlots.size(); ++i) {
++        if (m_gameSlots[i].pid == pid) {
++            return i;
++        }
++    }
++
++    LOG_ROOM_FIND(QString("🔍 [槽位查找] 未在物理槽位中找到 PID 为 %1 的槽位 (当前槽位总数: %2)")
++                      .arg(pid).arg(m_gameSlots.size()));
++    return -1;
++}
++
++quint8 Client::getHumanCount() const
++{
++    int count = 0;
++    for (const auto &slot : qAsConst(m_gameSlots)) {
++        if (slot.slotStatus == Occupied &&
++            slot.computer == Human &&
++            slot.pid != 0 &&
++            slot.pid != m_botPid &&
++            !isHeldPlaceholderPid(slot.pid)) // /hold 占位玩家不是真人
++        {
++            count++;
++        }
++    }
++
++    if (count == 0) {
++        LOG_ROOM_FIND("🔍 [真人统计] 当前房间真人玩家数量为 0");
++    }
++    return count;
++}
++
++quint8 Client::findFreePid() const
++{
++    for (quint8 pid = 1; pid <= m_maxPlayers + 1; ++pid) {
++        if (pid == m_botPid) continue;
++        if (m_players.contains(pid)) continue;
++        bool usedInSlot = false;
++        for (const auto &slot : m_gameSlots) {
++            if (slot.pid == pid) {
++                usedInSlot = true;
++                break;
++            }
++        }
++
++        if (!usedInSlot) {
++            return pid;
++        }
++    }
++
++    LOG_ROOM_FIND(QString("🔍 [分配失败] 可用 PID 池已耗尽 (MaxPlayers: %1, 当前玩家数: %2)")
++                      .arg(m_maxPlayers).arg(m_players.size()));
++    return 0;
++}
++
++quint8 Client::getPidBySocket(QTcpSocket *socket) const
++{
++    if (!socket) {
++        LOG_ROOM_FIND("🔍 [查找失败] 传入的 Socket 为空指针");
++        return 0;
++    }
++
++    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++        if (it.value().socket == socket) {
++            return it.key();
++        }
++    }
++
++    LOG_ROOM_FIND(QString("🔍 [查找失败] 未在房间内找到对应 Socket (0x%1) 的玩家，来源: %2:%3")
++                      .arg(reinterpret_cast<quintptr>(socket), 0, 16)
++                      .arg(socket->peerAddress().toString())
++                      .arg(socket->peerPort()));
++    return 0;
++}
++
++quint8 Client::getPidByClientId(const QString &clientId) const
++{
++    if (clientId.isEmpty()) {
++        LOG_ROOM_FIND("🔍 [查找失败] 传入的 ClientId 为空");
++        return 0;
++    }
++
++    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++        if (it.value().clientId == clientId) {
++            return it.key();
++        }
++    }
++
++    LOG_ROOM_FIND(QString("🔍 [查找失败] 房间 [%1] 内未找到 ClientId 为 [%2] 的玩家 (当前玩家数: %3)")
++                      .arg(m_gameCreateInfo.roomName, clientId).arg(m_players.size()));
++    return 0;
++}
++
++quint8 Client::getPidByUserName(const QString &userName) const
++{
++    if (userName.isEmpty()) {
++        LOG_ROOM_FIND("🔍 [查找失败] 传入的 UserName 为空");
++        return 0;
++    }
++
++    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++        if (it.value().name.compare(userName, Qt::CaseInsensitive) == 0) {
++            return it.key();
++        }
++    }
++
++    LOG_ROOM_FIND(QString("🔍 [查找失败] 房间 [%1] 内未找到用户名为 [%2] 的玩家")
++                      .arg(m_gameCreateInfo.roomName, userName));
++    return 0;
++}
++
++quint8 Client::getPidByClientIdAndUserName(const QString &clientId, const QString &userName) const
++{
++    if (clientId.isEmpty() && userName.isEmpty()) {
++        LOG_ROOM_FIND("🔍 [查找失败] 双条件检索参数均为空");
++        return 0;
++    }
++
++    // 1. 优先尝试双条件完全一致
++    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
++        const PlayerData &player = it.value();
++        if (!clientId.isEmpty() && !userName.isEmpty()) {
++            if (player.clientId == clientId && player.name.compare(userName, Qt::CaseInsensitive) == 0) {
++                return it.key();
++            }
++        }
++    }
++
++    // 2. 如果房间内某玩家的 ClientId 为空，但用户名完全匹配，依然视为同一人！
++    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
++        const PlayerData &player = it.value();
++        if (!userName.isEmpty() && player.name.compare(userName, Qt::CaseInsensitive) == 0) {
++            LOG_ROOM_FIND(QString("🔍 [降级匹配成功] 通过用户名锁定玩家: %1 (PID: %2)").arg(userName).arg(it.key()));
++            return it.key();
++        }
++    }
++
++    // 3. 再次降级：通过 ClientId 匹配
++    if (!clientId.isEmpty()) {
++        for (auto it = m_players.begin(); it != m_players.end(); ++it) {
++            if (it.value().clientId == clientId) {
++                return it.key();
++            }
++        }
++    }
++
++    return 0;
++}
++
++QStringList Client::getClientIdsInRoom() const
++{
++    LOG_INFO(QString("🔍 [成员查找] 目标房间: [%1]").arg(m_gameCreateInfo.roomName));
++    QSet<QString> clientIds;
++
++    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++        if (it.key() == m_botPid) continue; // 跳过机器人自身
++        const PlayerData &pd = it.value();
++        if (!pd.clientId.isEmpty()) {
++            clientIds.insert(pd.clientId);
++        }
++    }
++
++    QStringList result = clientIds.values();
++    if (result.isEmpty()) {
++        LOG_ROOM_FIND(QString("🔍 [成员查找] 房间 [%1] 内无任何在线有效 ClientId (当前玩家数: %2)")
++                          .arg(m_gameCreateInfo.roomName).arg(m_players.size()));
++    } else {
++        LOG_ROOM_FIND(QString("│   └─ ✅ 检索完成: 汇总 %1 个有效推送目标 -> [%2]")
++                     .arg(result.size()).arg(result.join(", ")));
++    }
++
++    return result;
++}
++
++QString Client::getUserNameBySocket(QTcpSocket *socket) const
++{
++    if (!socket) {
++        LOG_ROOM_FIND("🔍 [查找失败] 传入的 Socket 为空指针");
++        return QString();
++    }
++
++    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++        if (it.value().socket == socket) {
++            return it.value().name;
++        }
++    }
++
++    LOG_ROOM_FIND(QString("🔍 [查找失败] 未找到 Socket (0x%1) 对应的用户名 (来源: %2:%3)")
++                      .arg(reinterpret_cast<quintptr>(socket), 0, 16)
++                      .arg(socket->peerAddress().toString())
++                      .arg(socket->peerPort()));
++    return QString();
++}
++
++QString Client::getPlayerNameByPid(quint8 pid) const
++{
++    if (pid == 0) {
++        LOG_ROOM_FIND("🔍 [查找失败] 传入的 PID 为 0");
++        return QString("");
++    }
++
++    auto it = m_players.constFind(pid);
++    if (it != m_players.constEnd()) {
++        return it.value().name;
++    }
++
++    LOG_ROOM_FIND(QString("🔍 [查找失败] 房间 [%1] 内未找到 PID 为 %2 的玩家")
++                      .arg(m_gameCreateInfo.roomName).arg(pid));
++    return QString("");
++}
++
++QTextCodec* Client::getCodecBySocket(QTcpSocket *socket) const
++{
++    QTextCodec *defaultCodec = QTextCodec::codecForName("Windows-1252");
++
++    if (!socket) {
++        LOG_ROOM_FIND("🔍 [查找失败] 传入的 Socket 为空指针，返回默认 Windows-1252");
++        return defaultCodec;
++    }
++
++    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++        if (it.value().socket == socket) {
++            return it.value().codec ? it.value().codec : defaultCodec;
++        }
++    }
++
++    LOG_ROOM_FIND(QString("🔍 [查找失败] 未找到 Socket (0x%1) 对应的编解码器，回退至 Windows-1252")
++                      .arg(reinterpret_cast<quintptr>(socket), 0, 16));
++    return defaultCodec;
++}
++
++QString Client::getClientIdByPid(quint8 pid) const
++{
++    if (pid == 0) {
++        LOG_ROOM_FIND("🔍 [查找失败] 传入的 PID 为 0");
++        return QString();
++    }
++
++    auto it = m_players.constFind(pid);
++    if (it != m_players.constEnd()) {
++        return it.value().clientId;
++    }
++
++    LOG_ROOM_FIND(QString("🔍 [查找失败] 房间 [%1] 内未找到 PID 为 %2 的玩家客户端")
++                      .arg(m_gameCreateInfo.roomName).arg(pid));
++    return QString();
++}
++
++QTextCodec* Client::getCodecByPid(quint8 pid) const
++{
++    QTextCodec *defaultCodec = QTextCodec::codecForName("Windows-1252");
++
++    if (m_players.contains(pid)) {
++        QTextCodec *pCodec = m_players.value(pid).codec;
++        return pCodec ? pCodec : defaultCodec;
++    }
++
++    LOG_ROOM_FIND(QString("🔍 [查找失败] 未找到 PID %1 的编解码器，回退至 Windows-1252").arg(pid));
++    return defaultCodec;
++}
++
++quint8 Client::getHostPid() const
++{
++    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
++        if (it.value().isVisualHost) return it.key();
++    }
++
++    LOG_ROOM_FIND(QString("🔍 [查找失败] 房间 [%1] 当前没有标记为 isVisualHost 的玩家")
++                      .arg(m_gameCreateInfo.roomName));
++    return 0;
++}
++
++bool Client::isSlotOccupied(int slotIndex) const {
++    int idx = slotIndex - 1;
++    if (idx < 0 || idx >= m_gameSlots.size()) return false;
++    return m_gameSlots[idx].slotStatus == Occupied;
++}
++
++QString Client::getSlotInfoString() const
++{
++    // 格式化为 (占用/总数)
++    return QString("(%1/%2)").arg(getOccupiedSlots()).arg(getTotalSlots());
++}
++
++quint8 Client::getBotPid() const
++{
++    return m_botPid;
++}
++
++QString Client::getHostName() const
++{
++    return m_gameCreator;
++}
++
++bool Client::isSoloMode() const
++{
++    return m_isSoloMode;
++}
++
++bool Client::isGameUnderway() const
++{
++    return m_gameStarted || (m_gameStartCutdownTimer && m_gameStartCutdownTimer->isActive());
++}
++
++bool Client::isEveryoneReadyInGame() const
++{
++    const QHash<quint8, PlayerData> &players = getPlayers();
++    bool everyoneIsReadyInGame = true;
++
++    LOG_CMD_START("--------------------------------------------------");
++    LOG_CMD_START(QString("🔍 [就绪检查] 开始核对房间玩家的真实连接状态 (总人数: %1)...").arg(players.size()));
++
++    int index = 0;
++    int total = players.size();
++
++    for (auto it = players.constBegin(); it != players.constEnd(); ++it) {
++        index++;
++        bool isLast = (index == total);
++        QString prefix = isLast ? " └─ " : " ├─ ";
++
++        quint8 pid = it.key();
++        const PlayerData &player = it.value();
++        QString playerName = player.name.isEmpty() ? "空" : player.name;
++
++        // 1. 跳过 Bot 自身
++        if (pid == getBotPid()) {
++            LOG_CMD_START(QString("%1👤 [PID: %2] %3 - (机器人本体, 跳过核对)")
++                          .arg(prefix).arg(pid).arg(playerName));
++            continue;
++        }
++
++        // 2. 检查玩家状态
++        bool isPlayerReady = true;
++        QString statusDetail = "已就绪";
++
++        if (player.joinSource == Launcher) {
++            if (!player.isRealConnection) {
++                isPlayerReady = false;
++                everyoneIsReadyInGame = false;
++                statusDetail = "未建立真实连接";
++            } else {
++                statusDetail = "已建立真实连接";
++            }
++        } else {
++            statusDetail = QString("来源不是启动器 (%1), 默认放行").arg(joinSourceToString(player.joinSource));
++        }
++
++        // 3. 打印当前玩家节点
++        QString statusIcon = isPlayerReady ? "✅" : "❌";
++        LOG_CMD_START(QString("%1👤 [PID: %2] %3 - %4 %5")
++                      .arg(prefix).arg(pid).arg(playerName, statusIcon, statusDetail));
++    }
++
++    // 4. 打印最终结论
++    if (everyoneIsReadyInGame) {
++        LOG_CMD_START(" 📊 [检查结论] ✅ 所有玩家均已准备完毕，符合启动条件！");
++    } else {
++        LOG_CMD_START(" 📊 [检查结论] ❌ 存在未建立真实连接的玩家，拦截启动！");
++    }
++    LOG_CMD_START("--------------------------------------------------");
++
++    return everyoneIsReadyInGame;
++}
++
++bool Client::isStartSequenceLocked() const
++{
++    return !m_isLaunching || isGameUnderway();
++}
++
++bool Client::isLocal() const
++{
++    return m_isLocal;
++}
++
++bool Client::isHostJoined() const
++{
++    if (m_gameCreator.isEmpty()) {
++        return false;
++    }
++
++    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++        if (it.value().name.compare(m_gameCreator, Qt::CaseInsensitive) == 0) {
++            return true;
++        }
++    }
++    return false;
++}
++
++bool Client::isVisualHostSend(quint8 pid) const
++{
++    if (m_players.contains(pid)) {
++        return m_players[pid].isVisualHost;
++    }
++    return false;
++}
++
++bool Client::isMapCommand(const QString &message) const
++{
++    static const QStringList validCommands = {
++        "-ap", "-cm", "-rd", "-sd", "-ar", "-xl", "-apomnpdu", "-solo"
++    };
++
++    QString cmdLower = message.trimmed().toLower();
++
++    for (const QString &validCmd : validCommands) {
++        if (cmdLower.startsWith(validCmd)) {
++            LOG_CMD_MAP(QString("🔍 [指令校验] 匹配成功: [%1] | 规则: %2").arg(cmdLower, validCmd));
++            return true;
++        }
++    }
++
++    LOG_CMD_MAP(QString("🔍 [指令校验] 非地图指令/跳过匹配: [%1]").arg(cmdLower));
++    return false;
++}
++
++bool Client::isOwner(const QString &senderClientId) const
++{
++    bool isMatched = !m_gameCreateInfo.clientId.isEmpty() && (m_gameCreateInfo.clientId == senderClientId);
++
++    if (isMatched) {
++        LOG_INFO(QString("🛡 [鉴权成功] 确认 ClientId: [%1] 为 Bot-%2 的合法拥有者").arg(senderClientId).arg(m_gameCreateInfo.botId));
++    } else {
++        if (!m_gameCreateInfo.clientId.isEmpty()) {
++            LOG_WARNING(QString("🛡 [鉴权拒绝] 身份核对不一致 (Bot-%1)").arg(m_gameCreateInfo.botId));
++            LOG_INFO(QString("│   ├─ 🏠 所在房间: [%1]").arg(m_gameCreateInfo.roomName));
++            LOG_INFO(QString("│   ├─ 👑 记录主人: %1 (ClientId: %2)").arg(m_gameCreateInfo.hostName, m_gameCreateInfo.clientId));
++            LOG_INFO(QString("│   └─ 🚫 请求来源: %1").arg(senderClientId));
++        } else {
++            LOG_INFO(QString("🛡 [鉴权跳过] 房间当前暂无绑定的所有者 ClientId (Bot-%1)").arg(m_gameCreateInfo.botId));
++        }
++    }
++
++    return isMatched;
++}
++
++void Client::setMatchRoster(QStringList clientIds, QStringList userNames, QList<int> slotIndexes)
++{
++    m_matchRoster.clear();
++    const int count = qMin(clientIds.size(), slotIndexes.size());
++    for (int i = 0; i < count; ++i) {
++        MatchRosterLock lock;
++        lock.clientId = clientIds.at(i);
++        lock.userName = userNames.value(i);
++        lock.slot = slotIndexes.at(i);
++        m_matchRoster.append(lock);
++    }
++    m_matchRosterActive = !m_matchRoster.isEmpty();
++    LOG_CMD_JOIN(QString("匹配名单已锁定，共 %1 人").arg(m_matchRoster.size()));
++}
++
++void Client::clearMatchRoster()
++{
++    m_matchRoster.clear();
++    m_matchRosterActive = false;
++}
++
++int Client::matchSlotIndexFor(const QString &clientId, const QString &userName) const
++{
++    for (const MatchRosterLock &lock : m_matchRoster) {
++        if (!clientId.isEmpty() && lock.clientId.compare(clientId, Qt::CaseInsensitive) == 0) {
++            return lock.slot;
++        }
++    }
++    for (const MatchRosterLock &lock : m_matchRoster) {
++        if (!userName.isEmpty() && lock.userName.compare(userName, Qt::CaseInsensitive) == 0) {
++            return lock.slot;
++        }
++    }
++    return -1;
++}
++
++void Client::initBotPlayerData()
++{
++    PlayerData bot;
++    bot.pid                 = m_botPid;
++    bot.name                = m_botDisplayName;
++    bot.socket              = nullptr;
++    bot.isFinishedLoading   = true;
++    bot.isDownloadStart     = false;
++    bot.isReady             = true;
++    bot.language            = "en";
++    bot.extIp               = QHostAddress("0.0.0.0");
++    bot.intIp               = QHostAddress("0.0.0.0");
++
++    m_players.insert(bot.pid, bot);
++
++    LOG_INFO(QString("🤖 Host Bot 注册完成 (PID: 2) | 状态: 自动就绪 | 显示名: %1").arg(m_botDisplayName));
++}
++
++void Client::checkAllPlayersLoaded()
++{
++    if (m_gameTickTimer->isActive() || m_startLagFinishedTimer->isActive()) return;
++
++    bool allReady = true;
++
++    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
++        if (it.key() == m_botPid) continue;
++        if (!it.value().isFinishedLoading) {
++            allReady = false;
++            break;
++        }
++    }
++
++    if (allReady && m_players.size() > 1)
++    {
++        LOG_CMD_START("🏁 [全员就绪] 触发一次性同步广播...");
++
++        QList<quint8> targetPids;
++
++        for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++            quint8 pid = it.key();
++            if (pid != m_botPid) {
++                targetPids.append(pid);
++            }
++        }
++
++        for (quint8 pid : targetPids) {
++            QByteArray playerLoadedPacket = createW3GSPlayerLoadedPacket(pid);
++            broadcastPacket(playerLoadedPacket, 0);
++        }
++        m_gameStarted = true;
++        m_startLagFinishedTimer->start(m_gameStartLag);
++        LOG_CMD_START(QString("│   └─ ⏳ 动作: 启动 StartLag 缓冲计时器 (%1 ms)...").arg(m_gameStartLag));
++    }
++}
++
++ErrorCode Client::checkStartCondition(quint8 &current, quint8 &required, const QString &clientId, bool isRunningDebugMode)
++{
++    // 1. 状态检查
++    LOG_CMD_START("│   ├─ 🔍 检查游戏状态...");
++    if (m_gameStarted) {
++        LOG_CMD_START("│   └─ ❌ [条件检查-拦截] 游戏已经开始，忽略启动请求");
++        return ERR_UNKNOWN;
++    }
++
++    // 2. 权限检查
++    LOG_CMD_START(QString("│   ├─ 🛡 校验操作权限 (请求者: %1)...").arg(clientId));
++    if (!isOwner(clientId)) {
++        LOG_CMD_START("│   └─ ❌ [条件检查-拦截] 非房主操作，拒绝启动");
++        return ERR_PERMISSION_DENIED;
++    }
++
++    // 2b. /hold 保留的玩家还没来：阻止开始（调试模式也拦截；房主要么等人，要么 /unhold）
++    if (!m_heldSlots.isEmpty()) {
++        QStringList waiting;
++        QList<int> keys = m_heldSlots.keys();
++        std::sort(keys.begin(), keys.end());
++        for (int idx : qAsConst(keys)) {
++            waiting << QString("%1 (%2)").arg(m_heldSlots.value(idx).name).arg(idx + 1);
++        }
++        LOG_CMD_START(QString("│   └─ ❌ [条件检查-拦截] 保留的玩家尚未加入: %1").arg(waiting.join(", ")));
++        MultiLangMsg msg;
++        msg.add("zh_CN", QString("无法开始：仍在等待保留的玩家加入：%1。/unhold 玩家名 取消保留后再开始。").arg(waiting.join("、")))
++           .add("en", QString("Cannot start: still waiting for held players: %1. Use /unhold <name> to release.").arg(waiting.join(", ")));
++        broadcastChatMessage(msg);
++        return ERR_PLAYERS_NOT_READY;
++    }
++
++    // 3. 统计玩家槽位
++    LOG_CMD_START("│   ├─ 👥 正在统计玩家槽位分布与准备状态...");
++    int sentinelHumans = 0;
++    int scourgeHumans = 0;
++    bool allReady = true;
++    QStringList unreadyNames;
++
++    const QVector<GameSlot> &gameSlots = getGameSlots();
++    const QHash<quint8, PlayerData> &playerDataMap = getPlayers();
++
++    for (const GameSlot &slot : gameSlots) {
++        if (slot.slotStatus == Occupied && slot.computer == Human && slot.pid != 0 && slot.pid != getBotPid()) {
++            if (slot.team == 0) sentinelHumans++;
++            else if (slot.team == 1) scourgeHumans++;
++
++            if (playerDataMap.contains(slot.pid)) {
++                if (!playerDataMap[slot.pid].isReady) {
++                    allReady = false;
++                    unreadyNames << getColoredTextByState(slot.pid, playerDataMap[slot.pid].name, true);
++                }
++            }
++        }
++    }
++
++    current = sentinelHumans + scourgeHumans;
++
++    if (isRunningDebugMode) {
++        required = current;
++        LOG_CMD_START("⚠ [条件检查] 调试模式：跳过启动条件检查");
++        return ERR_OK;
++    }
++
++    QString mode = m_gameCreateInfo.gameMode.toLower();
++    LOG_CMD_START(QString("│   ├─ 📊 统计结果: 模式[%1], 近卫[%2]人, 天灾[%3]人, 总有效玩家[%4]人")
++                  .arg(mode).arg(sentinelHumans).arg(scourgeHumans).arg(current));
++
++    // 4. 人数判定
++    LOG_CMD_START("│   ├─ ⚖ 校验模式与人数要求...");
++    if (mode.contains("solo")) {
++        required = 2;
++        if (sentinelHumans < 1 || scourgeHumans < 1) {
++            LOG_CMD_START("│   └─ ❌ [条件检查-拦截] Solo模式需要对阵双方至少各有一人");
++            MultiLangMsg msg;
++            msg.add("zh_CN", "无法开始游戏。Solo模式需要对阵双方各就各位。")
++                    .add("en", "Cannot start. Solo mode requires one player on each side.");
++            broadcastChatMessage(msg);
++            return ERR_NOT_ENOUGH_PLAYERS;
++        }
++    } else {
++        required = getMaxPlayers();
++        if (current < required) {
++            LOG_CMD_START(QString("│   └─ ❌ [条件检查-拦截] 人数不足 (当前: %1, 所需: %2)").arg(current).arg(required));
++            MultiLangMsg msg;
++            msg.add("zh_CN", QString("无法开始。人数不足 (当前: %1, 所需: %2)").arg(current).arg(required))
++                    .add("en", QString("Cannot start. Not enough players (Current: %1, Req: %2)").arg(current).arg(required));
++            broadcastChatMessage(msg);
++            return ERR_NOT_ENOUGH_PLAYERS;
++        }
++    }
++
++    // 5. 准备状态判定
++    LOG_CMD_START("│   ✅ 人数条件达成，正在核实全员准备状态...");
++    if (!allReady) {
++        LOG_CMD_START(QString("│   └─ ❌ [条件检查-拦截] 存在未准备玩家: %1").arg(unreadyNames.join(", ")));
++        MultiLangMsg msg;
++        QString namesText = unreadyNames.join(", ");
++        msg.add("zh_CN", "无法开始，请等待以下玩家准备: " + namesText)
++                .add("en", "Cannot start. Waiting for: " + namesText);
++        broadcastChatMessage(msg);
++        return ERR_PLAYERS_NOT_READY;
++    }
++
++    LOG_CMD_START("│   └─ 🎉 [条件检查-通过] 所有前置条件校验完毕，允许启动");
++    return ERR_OK;
++}
++
++QByteArray Client::generatePlayerWhitelist()
++{
++    QStringList whitelistNames;
++    const auto &players = getPlayers();
++    for (auto it = players.constBegin(); it != players.constEnd(); ++it) {
++        if (it.key() != getBotPid() && !it.value().name.isEmpty()) {
++            whitelistNames << it.value().name;
++        }
++    }
++
++    m_playerWhitelist = whitelistNames;
++
++    QByteArray whitelistData = QJsonDocument(QJsonArray::fromStringList(whitelistNames)).toJson(QJsonDocument::Compact);
++
++    LOG_CMD_START(QString("│   ├─ 📋 步骤 2.2:共提取 %1 名玩家数据 | JSON: %2")
++                  .arg(whitelistNames.size())
++                  .arg(QString::fromUtf8(whitelistData)));
++
++    return whitelistData;
++}

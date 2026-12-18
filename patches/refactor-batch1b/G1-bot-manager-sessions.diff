@@ -1,0 +1,1859 @@
+diff --git a/src/botmanager.cpp b/src/botmanager.cpp
+index fa25643..197d95c 100644
+--- a/src/botmanager.cpp
++++ b/src/botmanager.cpp
+@@ -1336,293 +1336,6 @@ bool BotManager::addBotAndCreateGame(const QString &clientId, const QString &hos
+     return true;
+ }
+ 
+-QString BotManager::makeSessionKey(const QString &clientId, const QString &lowerUserName)
+-{
+-    if (!clientId.isEmpty()) {
+-        return clientId;
+-    }
+-    if (!lowerUserName.isEmpty()) {
+-        return QStringLiteral("@user:") + lowerUserName;
+-    }
+-    return QString();
+-}
+-
+-void BotManager::bindOwner(QPointer<Bot> bot, const QString &clientId, const QString &userName, const QString &roomName, const QString &where)
+-{
+-    if (!bot) return;
+-
+-    const QString lowerUser = userName.toLower();
+-    const QString lowerRoom = roomName.toLower();
+-    const QString key       = makeSessionKey(clientId, lowerUser);
+-    const quint16 gen       = bot->currentRoomGeneration();
+-
+-    LOG_BOT_FIND(QString("🔗 [会话绑定/房主] 来源: %1 | Bot-%2 (gen=%3) | 房主: %4 (CID: %5) | 房间: %6")
+-                     .arg(where).arg(bot->id).arg(gen)
+-                     .arg(userName.isEmpty() ? "<空>" : userName,
+-                          clientId.isEmpty() ? "<空>" : clientId,
+-                          roomName.isEmpty() ? "<空>" : roomName));
+-
+-    QWriteLocker locker(&m_botMapLock);
+-
+-    if (!key.isEmpty()) {
+-        // E-18 监控：同账号多端登录冲突检测（先告警，不静默覆盖旧 clientId 的会话）
+-        if (!lowerUser.isEmpty()) {
+-            auto itPrevKey = m_sessionByUser.constFind(lowerUser);
+-            if (itPrevKey != m_sessionByUser.constEnd() && itPrevKey.value() != key) {
+-                const PlayerSession prev = m_sessions.value(itPrevKey.value());
+-                if (prev.bot && (prev.bot != bot || prev.roomGeneration != gen)) {
+-                    LOG_WARNING(QString("⚠ [多端冲突/E-18] 账号 [%1] 已有活跃会话 (旧CID: %2 -> Bot-%3 gen=%4), 新房主绑定 (新CID: %5 -> Bot-%6 gen=%7) | 来源: %8")
+-                                    .arg(userName,
+-                                         prev.clientId.isEmpty() ? itPrevKey.value() : prev.clientId)
+-                                    .arg(prev.bot->id).arg(prev.roomGeneration)
+-                                    .arg(clientId.isEmpty() ? key : clientId)
+-                                    .arg(bot->id).arg(gen)
+-                                    .arg(where));
+-                }
+-            }
+-        }
+-
+-        // 若该 key 之前绑定了不同用户名，清理旧的用户名反向索引
+-        auto itOld = m_sessions.constFind(key);
+-        if (itOld != m_sessions.constEnd()) {
+-            const QString oldLower = itOld.value().userName.toLower();
+-            if (!oldLower.isEmpty() && oldLower != lowerUser && m_sessionByUser.value(oldLower) == key) {
+-                m_sessionByUser.remove(oldLower);
+-            }
+-        }
+-
+-        PlayerSession session;
+-        session.clientId       = clientId;
+-        session.userName       = userName;
+-        session.bot            = bot;
+-        session.roomGeneration = gen;
+-        session.role           = PlayerRole::Owner;
+-        m_sessions.insert(key, session);
+-
+-        if (!lowerUser.isEmpty()) {
+-            m_sessionByUser.insert(lowerUser, key);
+-        }
+-    }
+-
+-    if (!lowerRoom.isEmpty()) {
+-        m_roomNameToBot.insert(lowerRoom, bot);
+-    }
+-}
+-
+-void BotManager::bindMember(QPointer<Bot> bot, const QString &clientId, const QString &userName, const QString &where)
+-{
+-    if (!bot) return;
+-
+-    const QString lowerUser = userName.toLower();
+-    const QString key       = makeSessionKey(clientId, lowerUser);
+-    const quint16 gen       = bot->currentRoomGeneration();
+-    if (key.isEmpty()) return;
+-
+-    QWriteLocker locker(&m_botMapLock);
+-
+-    // E-18 监控：同账号多端登录冲突检测
+-    if (!lowerUser.isEmpty()) {
+-        auto itPrevKey = m_sessionByUser.constFind(lowerUser);
+-        if (itPrevKey != m_sessionByUser.constEnd() && itPrevKey.value() != key) {
+-            const PlayerSession prev = m_sessions.value(itPrevKey.value());
+-            if (prev.bot && (prev.bot != bot || prev.roomGeneration != gen)) {
+-                LOG_WARNING(QString("⚠ [多端冲突/E-18] 账号 [%1] 已有活跃会话 (旧CID: %2 -> Bot-%3 gen=%4), 新成员加入 (新CID: %5 -> Bot-%6 gen=%7) | 来源: %8")
+-                                .arg(userName,
+-                                     prev.clientId.isEmpty() ? itPrevKey.value() : prev.clientId)
+-                                .arg(prev.bot->id).arg(prev.roomGeneration)
+-                                .arg(clientId.isEmpty() ? key : clientId)
+-                                .arg(bot->id).arg(gen)
+-                                .arg(where));
+-            }
+-        }
+-    }
+-
+-    // 保留同一房间同一代数下的 Owner 角色，防止房主进房触发 playerJoined 时被降级为 Member
+-    PlayerRole resolvedRole = PlayerRole::Member;
+-    auto itOld = m_sessions.constFind(key);
+-    if (itOld != m_sessions.constEnd()) {
+-        if (itOld.value().bot == bot &&
+-            itOld.value().roomGeneration == gen &&
+-            itOld.value().role == PlayerRole::Owner) {
+-            resolvedRole = PlayerRole::Owner;
+-        }
+-        const QString oldLower = itOld.value().userName.toLower();
+-        if (!oldLower.isEmpty() && oldLower != lowerUser && m_sessionByUser.value(oldLower) == key) {
+-            m_sessionByUser.remove(oldLower);
+-        }
+-    }
+-
+-    PlayerSession session;
+-    session.clientId       = clientId;
+-    session.userName       = userName;
+-    session.bot            = bot;
+-    session.roomGeneration = gen;
+-    session.role           = resolvedRole;
+-    m_sessions.insert(key, session);
+-
+-    if (!lowerUser.isEmpty()) {
+-        m_sessionByUser.insert(lowerUser, key);
+-    }
+-}
+-
+-bool BotManager::unbindPlayer(const QString &clientId, const QString &userName, QPointer<Bot> expectedBot, quint16 expectedGen, const QString &where)
+-{
+-    const QString lowerUser = userName.toLower();
+-    bool removed = false;
+-
+-    QWriteLocker locker(&m_botMapLock);
+-
+-    auto tryEraseKey = [&](const QString &key) {
+-        if (key.isEmpty()) return;
+-        auto it = m_sessions.find(key);
+-        if (it == m_sessions.end()) return;
+-        const PlayerSession &sess = it.value();
+-        if (expectedBot && sess.bot != expectedBot) return;
+-        if (expectedGen != 0 && sess.roomGeneration != 0 && sess.roomGeneration != expectedGen) return;
+-
+-        const QString sessLower = sess.userName.toLower();
+-        if (!sessLower.isEmpty() && m_sessionByUser.value(sessLower) == key) {
+-            m_sessionByUser.remove(sessLower);
+-        }
+-        m_sessions.erase(it);
+-        removed = true;
+-    };
+-
+-    if (!clientId.isEmpty()) {
+-        tryEraseKey(clientId);
+-    }
+-    if (!lowerUser.isEmpty()) {
+-        const QString mappedKey = m_sessionByUser.value(lowerUser);
+-        if (!mappedKey.isEmpty()) {
+-            tryEraseKey(mappedKey);
+-        }
+-        tryEraseKey(makeSessionKey(QString(), lowerUser));
+-    }
+-
+-    if (removed) {
+-        LOG_BOT_FIND(QString("🧹 [会话解绑] 玩家: %1 | CID: %2 | 来源: %3")
+-                         .arg(userName.isEmpty() ? "<空>" : userName,
+-                              clientId.isEmpty() ? "<空>" : clientId,
+-                              where));
+-    }
+-    return removed;
+-}
+-
+-void BotManager::unbindRoom(QPointer<Bot> bot, quint16 expectedGen, const QString &roomName, const QString &where)
+-{
+-    if (!bot) return;
+-
+-    int removedSessions = 0;
+-    int removedRooms    = 0;
+-
+-    {
+-        QWriteLocker locker(&m_botMapLock);
+-
+-        auto itSess = m_sessions.begin();
+-        while (itSess != m_sessions.end()) {
+-            const PlayerSession &sess = itSess.value();
+-            const bool botMatch = (sess.bot == bot);
+-            const bool genMatch = (expectedGen == 0 || sess.roomGeneration == 0 || sess.roomGeneration == expectedGen);
+-            if (botMatch && genMatch) {
+-                const QString sessLower = sess.userName.toLower();
+-                if (!sessLower.isEmpty() && m_sessionByUser.value(sessLower) == itSess.key()) {
+-                    m_sessionByUser.remove(sessLower);
+-                }
+-                itSess = m_sessions.erase(itSess);
+-                ++removedSessions;
+-            } else {
+-                ++itSess;
+-            }
+-        }
+-
+-        // S-1：若 expectedGen 非 0 且不等于 Bot 当前房间代数，仅按代数清理旧会话，不动新房间的房名映射
+-        const bool shouldRemoveRoomNames = (expectedGen == 0 || expectedGen == bot->currentRoomGeneration());
+-        if (shouldRemoveRoomNames) {
+-            auto itRoom = m_roomNameToBot.begin();
+-            while (itRoom != m_roomNameToBot.end()) {
+-                if (itRoom.value() == bot) {
+-                    itRoom = m_roomNameToBot.erase(itRoom);
+-                    ++removedRooms;
+-                } else {
+-                    ++itRoom;
+-                }
+-            }
+-
+-            if (!roomName.isEmpty()) {
+-                const QString lowerRoom = roomName.toLower();
+-                auto itNamed = m_roomNameToBot.find(lowerRoom);
+-                if (itNamed != m_roomNameToBot.end() && itNamed.value() == bot) {
+-                    m_roomNameToBot.erase(itNamed);
+-                    ++removedRooms;
+-                }
+-            }
+-        }
+-    }
+-
+-    LOG_BOT_FIND(QString("🧹 [房间解绑] Bot-%1 (gen=%2) | 房间: %3 | 移除会话: %4 | 移除房名: %5 | 来源: %6")
+-                     .arg(bot->id).arg(expectedGen)
+-                     .arg(roomName.isEmpty() ? "<空>" : roomName)
+-                     .arg(removedSessions).arg(removedRooms).arg(where));
+-}
+-
+-void BotManager::renameRoom(QPointer<Bot> bot, const QString &oldRoomName, const QString &newRoomName)
+-{
+-    if (!bot) return;
+-    const QString oldRoomKey = oldRoomName.trimmed().toLower();
+-    const QString newRoomKey = newRoomName.trimmed().toLower();
+-
+-    QWriteLocker locker(&m_botMapLock);
+-    if (!oldRoomKey.isEmpty() && oldRoomKey != newRoomKey) {
+-        auto itOld = m_roomNameToBot.find(oldRoomKey);
+-        if (itOld != m_roomNameToBot.end() && itOld.value() == bot) {
+-            m_roomNameToBot.erase(itOld);
+-        }
+-    }
+-    if (!newRoomKey.isEmpty()) {
+-        m_roomNameToBot.insert(newRoomKey, bot);
+-    }
+-}
+-
+-void BotManager::clearAllSessions()
+-{
+-    QWriteLocker locker(&m_botMapLock);
+-    m_sessions.clear();
+-    m_sessionByUser.clear();
+-    m_roomNameToBot.clear();
+-}
+-
+-void BotManager::syncPlayerStateForRoom(const QString &clientId, QPointer<Bot> expectedBot, quint16 expectedGen,
+-                                        PlayerState newState, const QString &roomName,
+-                                        const QString &hostName, bool unlockCreating) const
+-{
+-    if (!NetManager::instance() || clientId.isEmpty()) {
+-        return;
+-    }
+-
+-    // 若玩家当前会话已迁移至其他房间/代数，禁止旧房间覆写其在 NetManager 中的状态
+-    if (expectedBot) {
+-        QReadLocker locker(&m_botMapLock);
+-        auto it = m_sessions.constFind(clientId);
+-        if (it != m_sessions.constEnd() && it.value().bot) {
+-            const bool sameBot = (it.value().bot == expectedBot);
+-            const bool sameGen = (expectedGen == 0 || it.value().roomGeneration == 0 || it.value().roomGeneration == expectedGen);
+-            if (!sameBot || !sameGen) {
+-                LOG_PLAYER_STATE(QString("⏭ [状态保护] 跳过旧房间覆盖玩家状态 | CID: %1 | 期望Bot-%2(gen=%3) != 当前Bot-%4(gen=%5)")
+-                                     .arg(clientId)
+-                                     .arg(expectedBot->id).arg(expectedGen)
+-                                     .arg(it.value().bot->id).arg(it.value().roomGeneration));
+-                return;
+-            }
+-        }
+-    }
+-
+-    if (unlockCreating) {
+-        NetManager::instance()->unlockPlayerCreating(clientId, newState);
+-    } else {
+-        NetManager::instance()->setPlayerState(clientId, newState, roomName, hostName);
+-    }
+-}
+-
+ Client *BotManager::getClientByRoomOrHost(const QString &roomName, const QString &hostName, bool &foundByRoom)
+ {
+     QReadLocker locker(&m_botMapLock);
+@@ -1673,627 +1386,6 @@ Client *BotManager::getClientByRoomOrHost(const QString &roomName, const QString
+     return nullptr;
+ }
+ 
+-void BotManager::setControlPort(const quint16 port)
+-{
+-    m_controlPort = port;
+-    emit controlPortChanged(port);
+-}
+-
+-bool BotManager::isRoomNameReserved(const QString &roomName, QPointer<Bot> exclude)
+-{
+-    const QString key = roomName.trimmed();
+-    if (key.isEmpty()) return false;
+-    if (isRoomExist(key)) return true;
+-
+-    // 在途：m_roomNameToBot 只在建房成功后才绑定，两条同名 /host 并发时第二条看不到第一条。
+-    // 这里补查主线程镜像里已派发但尚未确认的房名（意图在派发时就写入 Mirror）。
+-    const quint64 nowMs = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch());
+-    for (auto it = m_botMirrors.constBegin(); it != m_botMirrors.constEnd(); ++it) {
+-        const BotMirror &m = it.value();
+-        if (exclude && m.botPtr == exclude) continue;
+-        if (m.roomName.trimmed().compare(key, Qt::CaseInsensitive) != 0) continue;
+-        const PendingCommand cmd = m.livePendingCommand(nowMs);
+-        if (cmd == PendingCommand::CreateGame || cmd == PendingCommand::UpdateRoomSettings
+-            || m.state == Protocol::BotState::Creating || m.hasPendingTask) {
+-            LOG_CMD_HOST(QString("│   ├─ ⏳ 房名 [%1] 正由 Bot-%2 在途占用 (状态: %3)")
+-                             .arg(key).arg(m.botId).arg(Bot::botStateToString(m.state)));
+-            return true;
+-        }
+-    }
+-
+-    // 排队中（无空闲 Bot 时进入 m_pendingGameRequests）
+-    for (const PendingGameRequest &req : m_pendingGameRequests) {
+-        if (req.roomName.trimmed().compare(key, Qt::CaseInsensitive) == 0) {
+-            LOG_CMD_HOST(QString("│   ├─ ⏳ 房名 [%1] 已在建房排队中").arg(key));
+-            return true;
+-        }
+-    }
+-    return false;
+-}
+-
+-bool BotManager::isRoomExist(const QString &roomName)
+-{
+-    if (roomName.isEmpty()) return false;
+-
+-    QString lowerName = roomName.toLower();
+-    QPointer<Bot> bot = nullptr;
+-    {
+-        QReadLocker locker(&m_botMapLock);
+-        auto it = m_roomNameToBot.constFind(lowerName);
+-        if (it == m_roomNameToBot.constEnd()) {
+-            return false;
+-        }
+-        bot = it.value();
+-    }
+-    quint64 now = QDateTime::currentMSecsSinceEpoch();
+-
+-    const GhostRoomKind ghostKind = classifyGhostRoom(bot, lowerName, now);
+-    if (ghostKind != GhostRoomKind::None) {
+-        if (ghostKind == GhostRoomKind::StaleKey) {
+-            // S-2：Bot 仍持有有效新房间，仅清理陈旧房名键，不拆整房、不解锁房主状态
+-            QWriteLocker locker(&m_botMapLock);
+-            auto itStale = m_roomNameToBot.find(lowerName);
+-            if (itStale != m_roomNameToBot.end() && itStale.value() == bot) {
+-                m_roomNameToBot.erase(itStale);
+-            }
+-            LOG_BOT_CHECK(QString("   🧹 [延迟清理/仅陈旧键] 移除旧房名键 [%1]，保留 Bot-%2 当前房间 [%3]")
+-                              .arg(lowerName)
+-                              .arg(bot ? bot->id : 0)
+-                              .arg(bot ? mirrorForBot(bot).roomName : QStringLiteral("空")));
+-            return false;
+-        }
+-
+-        LOG_BOT_CHECK(QString("   🧹 [延迟清理] 发现房间名 [%1] 的映射已失效 (Bot状态: %2)，正在自动移除...")
+-                          .arg(lowerName, bot ? Bot::botStateToString(mirrorForBot(bot).state) : "空"));
+-
+-        // 同步注销该 Bot 关联的房间与会话索引
+-        if (bot) {
+-            unbindRoom(bot, 0, lowerName, "isRoomExist-GhostRoom");
+-            LOG_BOT_FIND(QString("   🧹 [映射移除] 发现房间名 [%1] 的映射已失效 (Bot状态: %2)，正在自动移除...")
+-                             .arg(lowerName, bot ? Bot::botStateToString(mirrorForBot(bot).state) : "空"));
+-        } else {
+-            QWriteLocker locker(&m_botMapLock);
+-            auto itNull = m_roomNameToBot.find(lowerName);
+-            if (itNull != m_roomNameToBot.end() && itNull.value().isNull()) {
+-                m_roomNameToBot.erase(itNull);
+-            }
+-        }
+-
+-        return false;
+-    }
+-
+-    return true;
+-}
+-
+-bool BotManager::isGhostBot(QPointer<Bot> bot, quint64 now) const
+-{
+-    // 1. 指针已析构/为空，必定是幽灵
+-    if (!bot) return true;
+-
+-    const BotMirror m = mirrorForBot(bot);
+-
+-    // 过渡态保护：主线程刚发出 CreateGame / Unhost / ResetGame 尚未收到工作线程确认快照时（15s 内），
+-    // 不误判为幽灵（防止重复发 resetGame/unbindRoom 或误把带意图房名的 Idle Bot 当脏数据）
+-    const PendingCommand liveCmd = m.livePendingCommand(now);
+-    if (liveCmd == PendingCommand::CreateGame
+-        || liveCmd == PendingCommand::Unhost
+-        || liveCmd == PendingCommand::ResetGame) {
+-        return false;
+-    }
+-
+-    // 2. 物理连接已断开，但依然存在于活跃/工作表中的幽灵
+-    if (m.state == BotState::Disconnected) {
+-        return true;
+-    }
+-
+-    // 3. 已经在 Idle（空闲）状态，但身上残留了旧房间/旧房主信息的脏数据幽灵
+-    if (m.state == BotState::Idle) {
+-        if (!m.ownerClientId.isEmpty() ||
+-            !m.roomName.isEmpty() ||
+-            !m.hostName.isEmpty())
+-        {
+-            return true;
+-        }
+-    }
+-
+-    // 4. Creating（创建中）超时幽灵（超过 15 秒仍未完成建房）
+-    if (m.state == BotState::Creating) {
+-        quint64 createStartTime = m.hasPendingTask ? m.pendingTaskRequestTime : m.createTime;
+-        const quint64 CREATING_TIMEOUT_MS = BotTimeouts::BOT_CREATING_STALE_TIMEOUT_MS;
+-
+-        if (createStartTime > 0 && now >= createStartTime && (now - createStartTime > CREATING_TIMEOUT_MS)) {
+-            return true;
+-        }
+-    }
+-
+-    // 5. Finishing（解散中）超时幽灵（超过 20 秒仍未完成清理）
+-    if (m.state == BotState::Finishing && !m.hasPendingTask) {
+-        const quint64 FINISHING_TIMEOUT_MS = BotTimeouts::BOT_FINISHING_STALE_TIMEOUT_MS;
+-        if (m.finishingStartTime > 0 && now >= m.finishingStartTime && (now - m.finishingStartTime > FINISHING_TIMEOUT_MS)) {
+-            return true;
+-        }
+-    }
+-
+-    return false;
+-}
+-
+-BotManager::GhostRoomKind BotManager::classifyGhostRoom(QPointer<Bot> bot, const QString &mappedName, quint64 now) const
+-{
+-    // 1. 宿主 Bot 已不存在，或者 Bot 本身已经判定为幽灵 Bot
+-    if (!bot || isGhostBot(bot, now)) {
+-        return GhostRoomKind::WholeRoom;
+-    }
+-
+-    const BotMirror m = mirrorForBot(bot);
+-    if (m.livePendingCommand(now) == PendingCommand::CreateGame) {
+-        return GhostRoomKind::None;
+-    }
+-
+-    // 2. Bot 不在任何正常业务的进行中状态
+-    if (!m.hasRoom()) {
+-        return GhostRoomKind::WholeRoom;
+-    }
+-
+-    // 3. 保护期判定：如果在 Creating 正常时间窗口内（未超时）且正在挂起任务，允许信息暂时为空
+-    if (m.state == BotState::Creating && m.hasPendingTask) {
+-        return GhostRoomKind::None;
+-    }
+-
+-    // 4. 关键信息缺失校验
+-    if (mirrorForBot(bot).ownerClientId.isEmpty() ||
+-        mirrorForBot(bot).hostName.isEmpty() ||
+-        mirrorForBot(bot).roomName.isEmpty())
+-    {
+-        return GhostRoomKind::WholeRoom;
+-    }
+-
+-    // 5. 校验映射键与实际绑定的房名是否一致（大小写不敏感）：Bot 房间仍有效，仅该映射键陈旧
+-    if (mirrorForBot(bot).roomName.compare(mappedName, Qt::CaseInsensitive) != 0) {
+-        return GhostRoomKind::StaleKey;
+-    }
+-
+-    return GhostRoomKind::None;
+-}
+-
+-bool BotManager::isGhostRoom(QPointer<Bot> bot, const QString &mappedName, quint64 now) const
+-{
+-    return classifyGhostRoom(bot, mappedName, now) != GhostRoomKind::None;
+-}
+-
+-void BotManager::cleanupGhostBots()
+-{
+-    quint64 now = QDateTime::currentMSecsSinceEpoch();
+-
+-    // A. 扫描所有机器人：清理 Disconnected 异常残留
+-    for (const QPointer<Bot> &bot : qAsConst(m_bots)) {
+-        if (!bot) continue;
+-
+-        if (mirrorForBot(bot).state == BotState::Disconnected) {
+-            unbindRoom(bot, 0, mirrorForBot(bot).roomName, "cleanupGhostBots-Disconnected");
+-            LOG_BOT_FIND(QString("🧹 [移除映射] Bot-%1 (状态: %2) 当前已经断开连接！")
+-                             .arg(bot->id).arg(Bot::botStateToString(mirrorForBot(bot).state)));
+-            if (!mirrorForBot(bot).ownerClientId.isEmpty() || !mirrorForBot(bot).roomName.isEmpty()) {
+-                emit resetGameCreateInfo(bot);
+-            }
+-        }
+-    }
+-
+-    // B. 扫描 BusyBots：清理 Creating / Finishing 超时死锁
+-    const auto busyCopy = m_busyBots;
+-    for (const QPointer<Bot> &bot : busyCopy) {
+-        if (!bot) continue;
+-
+-        if (!isGhostBot(bot, now)) {
+-            continue;
+-        }
+-
+-        // 走到这里说明该 Busy Bot 属于超时幽灵：
+-        LOG_BOT_CHECK(QString("👻 [幽灵清理] Bot-%1 (状态: %2) 触发超时解脱！")
+-                          .arg(bot->id).arg(Bot::botStateToString(mirrorForBot(bot).state)));
+-
+-        // 1. 如果是 Creating 挂起的申请人，下发建房超时错误包
+-        if (mirrorForBot(bot).state == BotState::Creating) {
+-            QString notifyClientId;
+-            if (mirrorForBot(bot).hasPendingTask) {
+-                notifyClientId = mirrorForBot(bot).pendingTaskClientId;
+-            } else {
+-                notifyClientId = mirrorForBot(bot).ownerClientId;
+-            }
+-            if (!notifyClientId.isEmpty() && NetManager::instance()) {
+-                NetManager::instance()->sendError(notifyClientId, ERR_TASK_TIMEOUT, 0,
+-                                                            makeErrorTraceTag(Flag_Unknown, "busy-bot-timeout"));
+-                NetManager::instance()->unlockPlayerCreating(notifyClientId, PlayerState::Lobby);
+-            }
+-        }
+-
+-        // 2. 解除全局映射并重置创建信息
+-        unbindRoom(bot, 0, mirrorForBot(bot).roomName, "cleanupGhostBots-BusyTimeout");
+-        LOG_BOT_FIND(QString("👻 [映射清理] Bot-%1 (状态: %2) 在当前繁忙池处于幽灵状态！")
+-                         .arg(bot->id).arg(Bot::botStateToString(mirrorForBot(bot).state)));
+-        emit resetGameCreateInfo(bot);
+-
+-        // 3. 强制重置游戏逻辑并踢回 Idle
+-        LOG_CMD_CANCEL("🤖 [BotManager] 幽灵 Bot 强制回收清理");
+-        emit resetGame(bot, false, "幽灵Bot超时强制重置", true);
+-        emit setIdle(bot);
+-    }
+-
+-    // C. 扫描 IdleBots：清理已空闲但残留旧数据的脏数据幽灵
+-    const auto idleCopy = m_idleBots;
+-    for (const QPointer<Bot> &bot : idleCopy) {
+-        if (!bot) continue;
+-
+-        if (isGhostBot(bot, now)) {
+-            LOG_BOT_CHECK(QString("🧹 [状态纠错] Bot-%1 已是 Idle 但残留房间映射 [%2]，清理残留数据。")
+-                              .arg(bot->id)
+-                              .arg(mirrorForBot(bot).roomName));
+-
+-            unbindRoom(bot, 0, mirrorForBot(bot).roomName, "cleanupGhostBots-IdleDirtyData");
+-            LOG_BOT_FIND(QString("👻 [映射清理] Bot-%1 (状态: %2) 在当前空闲池处于幽灵状态！")
+-                             .arg(bot->id).arg(Bot::botStateToString(mirrorForBot(bot).state)));
+-            emit resetGameCreateInfo(bot);
+-        }
+-    }
+-}
+-
+-void BotManager::cleanupGhostRooms()
+-{
+-    quint64 now = QDateTime::currentMSecsSinceEpoch();
+-    struct GhostRoomEntry {
+-        QString roomKey;
+-        QPointer<Bot> bot;
+-        GhostRoomKind kind;
+-    };
+-    QVector<GhostRoomEntry> ghosts;
+-    {
+-        QReadLocker locker(&m_botMapLock);
+-        for (auto it = m_roomNameToBot.constBegin(); it != m_roomNameToBot.constEnd(); ++it) {
+-            const GhostRoomKind kind = classifyGhostRoom(it.value(), it.key(), now);
+-            if (kind != GhostRoomKind::None) {
+-                ghosts.append({it.key(), it.value(), kind});
+-            }
+-        }
+-    }
+-
+-    int count = 0;
+-    for (const auto &entry : qAsConst(ghosts)) {
+-        const QString &roomKey = entry.roomKey;
+-        const QPointer<Bot> &bot = entry.bot;
+-        count++;
+-
+-        if (entry.kind == GhostRoomKind::StaleKey) {
+-            // S-2：仅映射键陈旧（Bot 仍处于有效房间中），只删除这一个旧键，不动会话也不解锁房主状态
+-            QWriteLocker locker(&m_botMapLock);
+-            auto itStale = m_roomNameToBot.find(roomKey);
+-            if (itStale != m_roomNameToBot.end() && itStale.value() == bot) {
+-                m_roomNameToBot.erase(itStale);
+-            }
+-            LOG_BOT_CHECK(QString("🧹 移除陈旧房名键: [%1] -> Bot: %2 (当前房名: [%3])")
+-                              .arg(roomKey,
+-                                   bot ? bot->userName : "Null",
+-                                   bot ? mirrorForBot(bot).roomName : "N/A"));
+-            continue;
+-        }
+-
+-        LOG_BOT_CHECK(QString("🧹 移除失效房名映射: [%1] -> Bot: %2 (状态: %3)")
+-                          .arg(roomKey,
+-                               bot ? bot->userName : "Null",
+-                               bot ? Bot::botStateToString(mirrorForBot(bot).state) : "N/A"));
+-
+-        if (bot) {
+-            unbindRoom(bot, 0, roomKey, "cleanupGhostRooms");
+-            LOG_BOT_FIND(QString("🧹 [移除映射] Key: %1 -> Bot: %2 (状态: %3)")
+-                             .arg(roomKey, bot->userName, Bot::botStateToString(mirrorForBot(bot).state)));
+-
+-            QString ghostHostId = mirrorForBot(bot).ownerClientId;
+-            if (!ghostHostId.isEmpty()) {
+-                syncPlayerStateForRoom(ghostHostId, bot, 0, PlayerState::Lobby, QString(), QString(), true);
+-            }
+-        } else {
+-            QWriteLocker locker(&m_botMapLock);
+-            auto itNull = m_roomNameToBot.find(roomKey);
+-            if (itNull != m_roomNameToBot.end() && itNull.value().isNull()) {
+-                m_roomNameToBot.erase(itNull);
+-            }
+-        }
+-    }
+-
+-    if (count > 0) {
+-        LOG_BOT_CHECK(QString("   ✅ 房间映射表整理完成，共移除 %1 条幽灵映射").arg(count));
+-    }
+-}
+-
+-QPointer<Bot> BotManager::cleanupUserGhostSession(const QString &clientId, const QString &userName, const quint8 flag)
+-{
+-    QPointer<Bot> existingBot = findBotByMemberClientId(clientId, false);
+-    if (!existingBot && !userName.isEmpty()) {
+-        existingBot = findBotByMemberUserName(userName, false);
+-    }
+-
+-    if (!checkBotClient(existingBot, "Cleanup User Ghost Session")) return nullptr;
+-
+-    // 1. 如果机器人正在启动、游戏中、或者正常在房间等待 (Waiting / Reserved)
+-    // 说明玩家就是在正规流程的房间里，绝对不是幽灵连接！不能清理！
+-    bool isInActiveRoom = (mirrorForBot(existingBot).state == BotState::Started ||
+-                           mirrorForBot(existingBot).state == BotState::Starting ||
+-                           mirrorForBot(existingBot).state == BotState::Waiting ||
+-                           mirrorForBot(existingBot).state == BotState::Reserved);
+-
+-    if (isInActiveRoom) {
+-        LOG_INFO(QString("ℹ [跳过清理] 玩家 %1 处于活跃房间中 (Bot-%2, 状态: %3)")
+-                     .arg(userName).arg(existingBot->id).arg(Bot::botStateToString(mirrorForBot(existingBot).state)));
+-        return existingBot;
+-    }
+-
+-    // 2. 只有当 Bot 自身处于异常/断开/未定义状态，且玩家客户端状态为 0 时，才判定为残留幽灵并回收
+-    if (flag == 0) {
+-        LOG_BOT_CHECK(QString("👻 [幽灵清理] 检测到玩家 %1 的残留孤儿会话 (Bot-%2, State:%3)，执行强制重置")
+-                          .arg(userName).arg(existingBot->id).arg(Bot::botStateToString(mirrorForBot(existingBot).state)));
+-        unbindPlayer(clientId, userName, existingBot, 0, "cleanupUserGhostSession");
+-
+-        if (existingBot->client) {
+-            LOG_CMD_LEAVE(QString("🔌 [触发断开] 来源: cleanupUserGhostSession"));
+-            LOG_CMD_LEAVE(QString("│   ├─ 🤖 目标机器人 : Bot-%1 (%2)").arg(existingBot->id).arg(existingBot->userName));
+-            LOG_CMD_LEAVE(QString("│   ├─ 👤 目标玩家名 : [%1]").arg(userName.isEmpty() ? "空" : userName));
+-            LOG_CMD_LEAVE(QString("│   ├─ 🆔 客户端ID   : [%1]").arg(clientId.isEmpty() ? "空" : clientId));
+-            LOG_CMD_LEAVE(QString("│   ├─ 📊 客户端状态 : %1").arg(flag));
+-            LOG_CMD_LEAVE(QString("│   └─ 🚀 执行动作   : 发射 disconnectPlayer 信号断开该玩家连接"));
+-
+-            dispatchToClient(existingBot->client, [clientId, userName](Client *c) {
+-                c->onClientDisconnectPlayer(clientId, 0, userName, Flag_GhostSession);
+-            });
+-        }
+-        return nullptr;
+-    }
+-
+-    return existingBot;
+-}
+-
+-QPointer<Bot> BotManager::findBotByRoomName(const QString &roomName, const bool onlyOccupied)
+-{
+-    // 1. 非空检查
+-    if (roomName.isEmpty()) {
+-        LOG_BOT_FIND("❌ [查找失败] 传入的房间名称为空字符串");
+-        return nullptr;
+-    }
+-
+-    QString lowerName = roomName.toLower();
+-    QReadLocker locker(&m_botMapLock);
+-
+-    QPointer<Bot> bot = m_roomNameToBot.value(lowerName, nullptr);
+-    if (bot) {
+-        quint64 now = QDateTime::currentMSecsSinceEpoch();
+-
+-        // 2. 幽灵房间过滤
+-        if (isGhostRoom(bot, lowerName, now)) {
+-            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但房间 [%2] 属于残留幽灵房间 (Bot状态: %3)")
+-                             .arg(bot->id)
+-                             .arg(roomName, Bot::botStateToString(mirrorForBot(bot).state)));
+-            return nullptr;
+-        }
+-
+-        // 3. 占用状态过滤
+-        bool occupied = mirrorForBot(bot).isOccupied();
+-        if (onlyOccupied && !occupied) {
+-            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1 (房间: [%2])，但处于非占用/空闲状态 (onlyOccupied=True)")
+-                             .arg(bot->id)
+-                             .arg(roomName));
+-            return nullptr;
+-        }
+-
+-        // 查找成功
+-        return bot;
+-    }
+-
+-    // 4. 未找到映射记录
+-    LOG_BOT_FIND(QString("❌ [查找失败] m_roomNameToBot 表中未找到房间 [%1] 的映射记录").arg(roomName));
+-    return nullptr;
+-}
+-
+-QPointer<Bot> BotManager::findBotByHostName(const QString &hostName, const bool onlyOccupied)
+-{
+-    // 1. 非空检查
+-    if (hostName.isEmpty()) {
+-        LOG_BOT_FIND("❌ [查找失败] 传入的房主名称为空字符串");
+-        return nullptr;
+-    }
+-
+-    const QString lowerName = hostName.toLower();
+-    QReadLocker locker(&m_botMapLock);
+-
+-    // 2. 查询玩家会话表（仅 Owner）
+-    const QString key = m_sessionByUser.value(lowerName);
+-    QPointer<Bot> bot = nullptr;
+-    if (!key.isEmpty()) {
+-        const PlayerSession sess = m_sessions.value(key);
+-        if (sess.role == PlayerRole::Owner) {
+-            bot = sess.bot;
+-        }
+-    }
+-
+-    if (bot) {
+-        bool occupied   = mirrorForBot(bot).isOccupied();
+-        bool stateValid = !onlyOccupied || occupied;
+-        bool nameSet    = !mirrorForBot(bot).roomName.isEmpty();
+-        bool hostSet    = !mirrorForBot(bot).hostName.isEmpty();
+-
+-        // 3. 元数据完整性校验
+-        if (!nameSet || !hostSet) {
+-            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但关键信息缺失 (roomName: [%2], hostName: [%3])")
+-                             .arg(bot->id).arg(mirrorForBot(bot).roomName, mirrorForBot(bot).hostName));
+-            return nullptr;
+-        }
+-
+-        if (!stateValid) {
+-            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但当前处于空闲状态被过滤 (onlyOccupied=True)")
+-                             .arg(bot->id));
+-            return nullptr;
+-        }
+-
+-        return bot;
+-    }
+-
+-    LOG_BOT_FIND(QString("❌ [查找失败] 会话表中未找到房主 [%1] 的映射记录").arg(hostName));
+-    return nullptr;
+-}
+-
+-QPointer<Bot> BotManager::getBotByBotUserName(const QString &userName, const bool onlyOccupied)
+-{
+-    // 1. 非空检查
+-    if (userName.isEmpty()) {
+-        LOG_BOT_FIND("❌ [查找失败] 传入的机器人账号为空字符串");
+-        return nullptr;
+-    }
+-
+-    // 2. 遍历全局机器池
+-    for (const QPointer<Bot> &bot : qAsConst(m_bots)) {
+-        if (!bot) continue;
+-
+-        // 机器人账号大小写不敏感匹配
+-        if (bot->userName.compare(userName, Qt::CaseInsensitive) == 0) {
+-            bool occupied   = mirrorForBot(bot).isOccupied();
+-            bool stateValid = !onlyOccupied || occupied;
+-
+-            if (!stateValid) {
+-                LOG_BOT_FIND(QString("❌ [查找失败] 找到 Bot-%1 (%2)，但处于非占用/空闲状态 (onlyOccupied=True)")
+-                                 .arg(bot->id).arg(bot->userName));
+-                return nullptr;
+-            }
+-
+-            return bot;
+-        }
+-    }
+-
+-    LOG_BOT_FIND(QString("❌ [查找失败] 全局机器池中未找到账号为 [%1] 的机器人实例").arg(userName));
+-    return nullptr;
+-}
+-
+-QPointer<Bot> BotManager::findBotByMemberClientId(const QString &clientId, const bool onlyOccupied)
+-{
+-    // 1. 空参数检查
+-    if (clientId.isEmpty()) {
+-        LOG_BOT_FIND("❌ [查找失败] 传入的 ClientId 为空字符串");
+-        return nullptr;
+-    }
+-
+-    QReadLocker locker(&m_botMapLock);
+-
+-    // 2. 从唯一权威会话表中查找（包含 Member 与 Owner）
+-    QPointer<Bot> bot = m_sessions.value(clientId).bot;
+-
+-    if (bot) {
+-        bool occupied = mirrorForBot(bot).isOccupied();
+-        if (onlyOccupied && !occupied) {
+-            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但当前处于非占用/空闲状态 (onlyOccupied=True)").arg(bot->id));
+-            return nullptr;
+-        }
+-        return bot;
+-    }
+-
+-    LOG_BOT_FIND(QString("❌ [查找失败] 会话表中未找到 ClientId 为 [%1] 的记录").arg(clientId));
+-    return nullptr;
+-}
+-
+-QPointer<Bot> BotManager::findBotByMemberUserName(const QString &userName, const bool onlyOccupied)
+-{
+-    // 1. 空参数检查
+-    if (userName.isEmpty()) {
+-        LOG_BOT_FIND("❌ [查找失败] 传入的 UserName 为空字符串");
+-        return nullptr;
+-    }
+-
+-    const QString lowerName = userName.toLower();
+-    QReadLocker locker(&m_botMapLock);
+-
+-    // 2. 通过用户名反向索引查权威会话表（包含 Member 与 Owner）
+-    const QString key = m_sessionByUser.value(lowerName);
+-    QPointer<Bot> bot = !key.isEmpty() ? m_sessions.value(key).bot : nullptr;
+-
+-    if (bot) {
+-        bool occupied = mirrorForBot(bot).isOccupied();
+-        if (onlyOccupied && !occupied) {
+-            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但当前处于非占用/空闲状态 (onlyOccupied=True)").arg(bot->id));
+-            return nullptr;
+-        }
+-        return bot;
+-    }
+-
+-    LOG_BOT_FIND(QString("❌ [查找失败] 会话表中未找到用户名 [%1] 的记录").arg(userName));
+-    return nullptr;
+-}
+-
+-QPointer<Bot> BotManager::findBotByOwnerClientId(const QString &clientId, const bool onlyOccupied)
+-{
+-    // 1. 空参数检查
+-    if (clientId.isEmpty()) {
+-        LOG_BOT_FIND("❌ [查找失败] 传入的 ClientId 为空字符串");
+-        return nullptr;
+-    }
+-
+-    QReadLocker locker(&m_botMapLock);
+-
+-    // 2. 从权威会话表中查找（仅 Owner）
+-    const PlayerSession sess = m_sessions.value(clientId);
+-    QPointer<Bot> bot = (sess.role == PlayerRole::Owner) ? sess.bot : nullptr;
+-    if (bot) {
+-        bool occupied = mirrorForBot(bot).isOccupied();
+-        if (onlyOccupied && !occupied) {
+-            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但处于非占用/空闲状态被过滤 (onlyOccupied=True)").arg(bot->id));
+-            return nullptr;
+-        }
+-        return bot;
+-    }
+-
+-    LOG_BOT_FIND(QString("❌ [查找失败] 会话表中未找到 ClientId 为 [%1] 的房主记录").arg(clientId));
+-    return nullptr;
+-}
+-
+-QPointer<Bot> BotManager::findBotByOwnerUserName(const QString &userName, const bool onlyOccupied)
+-{
+-    // 1. 空参数检查
+-    if (userName.isEmpty()) {
+-        LOG_BOT_FIND("❌ [查找失败] 传入的 UserName 为空字符串");
+-        return nullptr;
+-    }
+-
+-    const QString lowerName = userName.toLower();
+-    QReadLocker locker(&m_botMapLock);
+-
+-    // 2. 通过用户名反向索引查权威会话表（仅 Owner）
+-    const QString key = m_sessionByUser.value(lowerName);
+-    QPointer<Bot> bot = nullptr;
+-    if (!key.isEmpty()) {
+-        const PlayerSession sess = m_sessions.value(key);
+-        if (sess.role == PlayerRole::Owner) {
+-            bot = sess.bot;
+-        }
+-    }
+-    if (bot) {
+-        bool occupied = mirrorForBot(bot).isOccupied();
+-        if (onlyOccupied && !occupied) {
+-            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但处于非占用/空闲状态被过滤 (onlyOccupied=True)").arg(bot->id));
+-            return nullptr;
+-        }
+-        return bot;
+-    }
+-
+-    LOG_BOT_FIND(QString("❌ [查找失败] 会话表中未找到房主名 [%1] 的记录").arg(userName));
+-    return nullptr;
+-}
+-
+-QString BotManager::getClientIdFromSnapshot(const QString &roomName, const QString &userName)
+-{
+-    QString lowerRoom = roomName.toLower();
+-    if (!m_activeLaunchGames.contains(lowerRoom)) return "";
+-
+-    return m_activeLaunchGames[lowerRoom].userToClientIdMap.value(userName.toLower(), "");
+-}
+-
+-void BotManager::clearLaunchSnapshot(const QString &roomName)
+-{
+-    m_activeLaunchGames.remove(roomName.toLower());
+-}
+-
+ void BotManager::handleStartWar3(const QString &clientId, const QString &userName, const QString &roomName)
+ {
+     LOG_INFO(QString("🚀 [启动游戏] 路由转发 | ClientId: %1 | 房间: %2").arg(clientId, roomName));
+@@ -5676,4 +4768,4 @@ QString BotManager::commandFlagToString(quint8 flag)
+     case Flag_LaunchFailed:         return "Flag_LaunchFailed (启动保护异常: 游戏拉起失败)";
+     default:                        return QString("Flag_Custom(0x%1)").arg(flag, 2, 16, QChar('0')).toUpper();
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/src/botmanager_sessions.cpp b/src/botmanager_sessions.cpp
+new file mode 100644
+index 0000000..901222a
+--- /dev/null
++++ b/src/botmanager_sessions.cpp
+@@ -0,0 +1,920 @@
++#include "botmanager.h"
++
++// 会话绑定与解绑、房间占用、幽灵 Bot/房间治理，以及 Bot 与启动快照查询。
++// 从 botmanager.cpp 按职责原样拆出，逻辑与拆分前一致。
++
++// ---------------------------------------------------------
++// 会话绑定与解绑
++// ---------------------------------------------------------
++
++QString BotManager::makeSessionKey(const QString &clientId, const QString &lowerUserName)
++{
++    if (!clientId.isEmpty()) {
++        return clientId;
++    }
++    if (!lowerUserName.isEmpty()) {
++        return QStringLiteral("@user:") + lowerUserName;
++    }
++    return QString();
++}
++
++void BotManager::bindOwner(QPointer<Bot> bot, const QString &clientId, const QString &userName, const QString &roomName, const QString &where)
++{
++    if (!bot) return;
++
++    const QString lowerUser = userName.toLower();
++    const QString lowerRoom = roomName.toLower();
++    const QString key       = makeSessionKey(clientId, lowerUser);
++    const quint16 gen       = bot->currentRoomGeneration();
++
++    LOG_BOT_FIND(QString("🔗 [会话绑定/房主] 来源: %1 | Bot-%2 (gen=%3) | 房主: %4 (CID: %5) | 房间: %6")
++                     .arg(where).arg(bot->id).arg(gen)
++                     .arg(userName.isEmpty() ? "<空>" : userName,
++                          clientId.isEmpty() ? "<空>" : clientId,
++                          roomName.isEmpty() ? "<空>" : roomName));
++
++    QWriteLocker locker(&m_botMapLock);
++
++    if (!key.isEmpty()) {
++        // E-18 监控：同账号多端登录冲突检测（先告警，不静默覆盖旧 clientId 的会话）
++        if (!lowerUser.isEmpty()) {
++            auto itPrevKey = m_sessionByUser.constFind(lowerUser);
++            if (itPrevKey != m_sessionByUser.constEnd() && itPrevKey.value() != key) {
++                const PlayerSession prev = m_sessions.value(itPrevKey.value());
++                if (prev.bot && (prev.bot != bot || prev.roomGeneration != gen)) {
++                    LOG_WARNING(QString("⚠ [多端冲突/E-18] 账号 [%1] 已有活跃会话 (旧CID: %2 -> Bot-%3 gen=%4), 新房主绑定 (新CID: %5 -> Bot-%6 gen=%7) | 来源: %8")
++                                    .arg(userName,
++                                         prev.clientId.isEmpty() ? itPrevKey.value() : prev.clientId)
++                                    .arg(prev.bot->id).arg(prev.roomGeneration)
++                                    .arg(clientId.isEmpty() ? key : clientId)
++                                    .arg(bot->id).arg(gen)
++                                    .arg(where));
++                }
++            }
++        }
++
++        // 若该 key 之前绑定了不同用户名，清理旧的用户名反向索引
++        auto itOld = m_sessions.constFind(key);
++        if (itOld != m_sessions.constEnd()) {
++            const QString oldLower = itOld.value().userName.toLower();
++            if (!oldLower.isEmpty() && oldLower != lowerUser && m_sessionByUser.value(oldLower) == key) {
++                m_sessionByUser.remove(oldLower);
++            }
++        }
++
++        PlayerSession session;
++        session.clientId       = clientId;
++        session.userName       = userName;
++        session.bot            = bot;
++        session.roomGeneration = gen;
++        session.role           = PlayerRole::Owner;
++        m_sessions.insert(key, session);
++
++        if (!lowerUser.isEmpty()) {
++            m_sessionByUser.insert(lowerUser, key);
++        }
++    }
++
++    if (!lowerRoom.isEmpty()) {
++        m_roomNameToBot.insert(lowerRoom, bot);
++    }
++}
++
++void BotManager::bindMember(QPointer<Bot> bot, const QString &clientId, const QString &userName, const QString &where)
++{
++    if (!bot) return;
++
++    const QString lowerUser = userName.toLower();
++    const QString key       = makeSessionKey(clientId, lowerUser);
++    const quint16 gen       = bot->currentRoomGeneration();
++    if (key.isEmpty()) return;
++
++    QWriteLocker locker(&m_botMapLock);
++
++    // E-18 监控：同账号多端登录冲突检测
++    if (!lowerUser.isEmpty()) {
++        auto itPrevKey = m_sessionByUser.constFind(lowerUser);
++        if (itPrevKey != m_sessionByUser.constEnd() && itPrevKey.value() != key) {
++            const PlayerSession prev = m_sessions.value(itPrevKey.value());
++            if (prev.bot && (prev.bot != bot || prev.roomGeneration != gen)) {
++                LOG_WARNING(QString("⚠ [多端冲突/E-18] 账号 [%1] 已有活跃会话 (旧CID: %2 -> Bot-%3 gen=%4), 新成员加入 (新CID: %5 -> Bot-%6 gen=%7) | 来源: %8")
++                                .arg(userName,
++                                     prev.clientId.isEmpty() ? itPrevKey.value() : prev.clientId)
++                                .arg(prev.bot->id).arg(prev.roomGeneration)
++                                .arg(clientId.isEmpty() ? key : clientId)
++                                .arg(bot->id).arg(gen)
++                                .arg(where));
++            }
++        }
++    }
++
++    // 保留同一房间同一代数下的 Owner 角色，防止房主进房触发 playerJoined 时被降级为 Member
++    PlayerRole resolvedRole = PlayerRole::Member;
++    auto itOld = m_sessions.constFind(key);
++    if (itOld != m_sessions.constEnd()) {
++        if (itOld.value().bot == bot &&
++            itOld.value().roomGeneration == gen &&
++            itOld.value().role == PlayerRole::Owner) {
++            resolvedRole = PlayerRole::Owner;
++        }
++        const QString oldLower = itOld.value().userName.toLower();
++        if (!oldLower.isEmpty() && oldLower != lowerUser && m_sessionByUser.value(oldLower) == key) {
++            m_sessionByUser.remove(oldLower);
++        }
++    }
++
++    PlayerSession session;
++    session.clientId       = clientId;
++    session.userName       = userName;
++    session.bot            = bot;
++    session.roomGeneration = gen;
++    session.role           = resolvedRole;
++    m_sessions.insert(key, session);
++
++    if (!lowerUser.isEmpty()) {
++        m_sessionByUser.insert(lowerUser, key);
++    }
++}
++
++bool BotManager::unbindPlayer(const QString &clientId, const QString &userName, QPointer<Bot> expectedBot, quint16 expectedGen, const QString &where)
++{
++    const QString lowerUser = userName.toLower();
++    bool removed = false;
++
++    QWriteLocker locker(&m_botMapLock);
++
++    auto tryEraseKey = [&](const QString &key) {
++        if (key.isEmpty()) return;
++        auto it = m_sessions.find(key);
++        if (it == m_sessions.end()) return;
++        const PlayerSession &sess = it.value();
++        if (expectedBot && sess.bot != expectedBot) return;
++        if (expectedGen != 0 && sess.roomGeneration != 0 && sess.roomGeneration != expectedGen) return;
++
++        const QString sessLower = sess.userName.toLower();
++        if (!sessLower.isEmpty() && m_sessionByUser.value(sessLower) == key) {
++            m_sessionByUser.remove(sessLower);
++        }
++        m_sessions.erase(it);
++        removed = true;
++    };
++
++    if (!clientId.isEmpty()) {
++        tryEraseKey(clientId);
++    }
++    if (!lowerUser.isEmpty()) {
++        const QString mappedKey = m_sessionByUser.value(lowerUser);
++        if (!mappedKey.isEmpty()) {
++            tryEraseKey(mappedKey);
++        }
++        tryEraseKey(makeSessionKey(QString(), lowerUser));
++    }
++
++    if (removed) {
++        LOG_BOT_FIND(QString("🧹 [会话解绑] 玩家: %1 | CID: %2 | 来源: %3")
++                         .arg(userName.isEmpty() ? "<空>" : userName,
++                              clientId.isEmpty() ? "<空>" : clientId,
++                              where));
++    }
++    return removed;
++}
++
++void BotManager::unbindRoom(QPointer<Bot> bot, quint16 expectedGen, const QString &roomName, const QString &where)
++{
++    if (!bot) return;
++
++    int removedSessions = 0;
++    int removedRooms    = 0;
++
++    {
++        QWriteLocker locker(&m_botMapLock);
++
++        auto itSess = m_sessions.begin();
++        while (itSess != m_sessions.end()) {
++            const PlayerSession &sess = itSess.value();
++            const bool botMatch = (sess.bot == bot);
++            const bool genMatch = (expectedGen == 0 || sess.roomGeneration == 0 || sess.roomGeneration == expectedGen);
++            if (botMatch && genMatch) {
++                const QString sessLower = sess.userName.toLower();
++                if (!sessLower.isEmpty() && m_sessionByUser.value(sessLower) == itSess.key()) {
++                    m_sessionByUser.remove(sessLower);
++                }
++                itSess = m_sessions.erase(itSess);
++                ++removedSessions;
++            } else {
++                ++itSess;
++            }
++        }
++
++        // S-1：若 expectedGen 非 0 且不等于 Bot 当前房间代数，仅按代数清理旧会话，不动新房间的房名映射
++        const bool shouldRemoveRoomNames = (expectedGen == 0 || expectedGen == bot->currentRoomGeneration());
++        if (shouldRemoveRoomNames) {
++            auto itRoom = m_roomNameToBot.begin();
++            while (itRoom != m_roomNameToBot.end()) {
++                if (itRoom.value() == bot) {
++                    itRoom = m_roomNameToBot.erase(itRoom);
++                    ++removedRooms;
++                } else {
++                    ++itRoom;
++                }
++            }
++
++            if (!roomName.isEmpty()) {
++                const QString lowerRoom = roomName.toLower();
++                auto itNamed = m_roomNameToBot.find(lowerRoom);
++                if (itNamed != m_roomNameToBot.end() && itNamed.value() == bot) {
++                    m_roomNameToBot.erase(itNamed);
++                    ++removedRooms;
++                }
++            }
++        }
++    }
++
++    LOG_BOT_FIND(QString("🧹 [房间解绑] Bot-%1 (gen=%2) | 房间: %3 | 移除会话: %4 | 移除房名: %5 | 来源: %6")
++                     .arg(bot->id).arg(expectedGen)
++                     .arg(roomName.isEmpty() ? "<空>" : roomName)
++                     .arg(removedSessions).arg(removedRooms).arg(where));
++}
++
++void BotManager::renameRoom(QPointer<Bot> bot, const QString &oldRoomName, const QString &newRoomName)
++{
++    if (!bot) return;
++    const QString oldRoomKey = oldRoomName.trimmed().toLower();
++    const QString newRoomKey = newRoomName.trimmed().toLower();
++
++    QWriteLocker locker(&m_botMapLock);
++    if (!oldRoomKey.isEmpty() && oldRoomKey != newRoomKey) {
++        auto itOld = m_roomNameToBot.find(oldRoomKey);
++        if (itOld != m_roomNameToBot.end() && itOld.value() == bot) {
++            m_roomNameToBot.erase(itOld);
++        }
++    }
++    if (!newRoomKey.isEmpty()) {
++        m_roomNameToBot.insert(newRoomKey, bot);
++    }
++}
++
++void BotManager::clearAllSessions()
++{
++    QWriteLocker locker(&m_botMapLock);
++    m_sessions.clear();
++    m_sessionByUser.clear();
++    m_roomNameToBot.clear();
++}
++
++void BotManager::syncPlayerStateForRoom(const QString &clientId, QPointer<Bot> expectedBot, quint16 expectedGen,
++                                        PlayerState newState, const QString &roomName,
++                                        const QString &hostName, bool unlockCreating) const
++{
++    if (!NetManager::instance() || clientId.isEmpty()) {
++        return;
++    }
++
++    // 若玩家当前会话已迁移至其他房间/代数，禁止旧房间覆写其在 NetManager 中的状态
++    if (expectedBot) {
++        QReadLocker locker(&m_botMapLock);
++        auto it = m_sessions.constFind(clientId);
++        if (it != m_sessions.constEnd() && it.value().bot) {
++            const bool sameBot = (it.value().bot == expectedBot);
++            const bool sameGen = (expectedGen == 0 || it.value().roomGeneration == 0 || it.value().roomGeneration == expectedGen);
++            if (!sameBot || !sameGen) {
++                LOG_PLAYER_STATE(QString("⏭ [状态保护] 跳过旧房间覆盖玩家状态 | CID: %1 | 期望Bot-%2(gen=%3) != 当前Bot-%4(gen=%5)")
++                                     .arg(clientId)
++                                     .arg(expectedBot->id).arg(expectedGen)
++                                     .arg(it.value().bot->id).arg(it.value().roomGeneration));
++                return;
++            }
++        }
++    }
++
++    if (unlockCreating) {
++        NetManager::instance()->unlockPlayerCreating(clientId, newState);
++    } else {
++        NetManager::instance()->setPlayerState(clientId, newState, roomName, hostName);
++    }
++}
++
++// ---------------------------------------------------------
++// 占用、幽灵治理与 Bot 查询
++// ---------------------------------------------------------
++
++void BotManager::setControlPort(const quint16 port)
++{
++    m_controlPort = port;
++    emit controlPortChanged(port);
++}
++
++bool BotManager::isRoomNameReserved(const QString &roomName, QPointer<Bot> exclude)
++{
++    const QString key = roomName.trimmed();
++    if (key.isEmpty()) return false;
++    if (isRoomExist(key)) return true;
++
++    // 在途：m_roomNameToBot 只在建房成功后才绑定，两条同名 /host 并发时第二条看不到第一条。
++    // 这里补查主线程镜像里已派发但尚未确认的房名（意图在派发时就写入 Mirror）。
++    const quint64 nowMs = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch());
++    for (auto it = m_botMirrors.constBegin(); it != m_botMirrors.constEnd(); ++it) {
++        const BotMirror &m = it.value();
++        if (exclude && m.botPtr == exclude) continue;
++        if (m.roomName.trimmed().compare(key, Qt::CaseInsensitive) != 0) continue;
++        const PendingCommand cmd = m.livePendingCommand(nowMs);
++        if (cmd == PendingCommand::CreateGame || cmd == PendingCommand::UpdateRoomSettings
++            || m.state == Protocol::BotState::Creating || m.hasPendingTask) {
++            LOG_CMD_HOST(QString("│   ├─ ⏳ 房名 [%1] 正由 Bot-%2 在途占用 (状态: %3)")
++                             .arg(key).arg(m.botId).arg(Bot::botStateToString(m.state)));
++            return true;
++        }
++    }
++
++    // 排队中（无空闲 Bot 时进入 m_pendingGameRequests）
++    for (const PendingGameRequest &req : m_pendingGameRequests) {
++        if (req.roomName.trimmed().compare(key, Qt::CaseInsensitive) == 0) {
++            LOG_CMD_HOST(QString("│   ├─ ⏳ 房名 [%1] 已在建房排队中").arg(key));
++            return true;
++        }
++    }
++    return false;
++}
++
++bool BotManager::isRoomExist(const QString &roomName)
++{
++    if (roomName.isEmpty()) return false;
++
++    QString lowerName = roomName.toLower();
++    QPointer<Bot> bot = nullptr;
++    {
++        QReadLocker locker(&m_botMapLock);
++        auto it = m_roomNameToBot.constFind(lowerName);
++        if (it == m_roomNameToBot.constEnd()) {
++            return false;
++        }
++        bot = it.value();
++    }
++    quint64 now = QDateTime::currentMSecsSinceEpoch();
++
++    const GhostRoomKind ghostKind = classifyGhostRoom(bot, lowerName, now);
++    if (ghostKind != GhostRoomKind::None) {
++        if (ghostKind == GhostRoomKind::StaleKey) {
++            // S-2：Bot 仍持有有效新房间，仅清理陈旧房名键，不拆整房、不解锁房主状态
++            QWriteLocker locker(&m_botMapLock);
++            auto itStale = m_roomNameToBot.find(lowerName);
++            if (itStale != m_roomNameToBot.end() && itStale.value() == bot) {
++                m_roomNameToBot.erase(itStale);
++            }
++            LOG_BOT_CHECK(QString("   🧹 [延迟清理/仅陈旧键] 移除旧房名键 [%1]，保留 Bot-%2 当前房间 [%3]")
++                              .arg(lowerName)
++                              .arg(bot ? bot->id : 0)
++                              .arg(bot ? mirrorForBot(bot).roomName : QStringLiteral("空")));
++            return false;
++        }
++
++        LOG_BOT_CHECK(QString("   🧹 [延迟清理] 发现房间名 [%1] 的映射已失效 (Bot状态: %2)，正在自动移除...")
++                          .arg(lowerName, bot ? Bot::botStateToString(mirrorForBot(bot).state) : "空"));
++
++        // 同步注销该 Bot 关联的房间与会话索引
++        if (bot) {
++            unbindRoom(bot, 0, lowerName, "isRoomExist-GhostRoom");
++            LOG_BOT_FIND(QString("   🧹 [映射移除] 发现房间名 [%1] 的映射已失效 (Bot状态: %2)，正在自动移除...")
++                             .arg(lowerName, bot ? Bot::botStateToString(mirrorForBot(bot).state) : "空"));
++        } else {
++            QWriteLocker locker(&m_botMapLock);
++            auto itNull = m_roomNameToBot.find(lowerName);
++            if (itNull != m_roomNameToBot.end() && itNull.value().isNull()) {
++                m_roomNameToBot.erase(itNull);
++            }
++        }
++
++        return false;
++    }
++
++    return true;
++}
++
++bool BotManager::isGhostBot(QPointer<Bot> bot, quint64 now) const
++{
++    // 1. 指针已析构/为空，必定是幽灵
++    if (!bot) return true;
++
++    const BotMirror m = mirrorForBot(bot);
++
++    // 过渡态保护：主线程刚发出 CreateGame / Unhost / ResetGame 尚未收到工作线程确认快照时（15s 内），
++    // 不误判为幽灵（防止重复发 resetGame/unbindRoom 或误把带意图房名的 Idle Bot 当脏数据）
++    const PendingCommand liveCmd = m.livePendingCommand(now);
++    if (liveCmd == PendingCommand::CreateGame
++        || liveCmd == PendingCommand::Unhost
++        || liveCmd == PendingCommand::ResetGame) {
++        return false;
++    }
++
++    // 2. 物理连接已断开，但依然存在于活跃/工作表中的幽灵
++    if (m.state == BotState::Disconnected) {
++        return true;
++    }
++
++    // 3. 已经在 Idle（空闲）状态，但身上残留了旧房间/旧房主信息的脏数据幽灵
++    if (m.state == BotState::Idle) {
++        if (!m.ownerClientId.isEmpty() ||
++            !m.roomName.isEmpty() ||
++            !m.hostName.isEmpty())
++        {
++            return true;
++        }
++    }
++
++    // 4. Creating（创建中）超时幽灵（超过 15 秒仍未完成建房）
++    if (m.state == BotState::Creating) {
++        quint64 createStartTime = m.hasPendingTask ? m.pendingTaskRequestTime : m.createTime;
++        const quint64 CREATING_TIMEOUT_MS = BotTimeouts::BOT_CREATING_STALE_TIMEOUT_MS;
++
++        if (createStartTime > 0 && now >= createStartTime && (now - createStartTime > CREATING_TIMEOUT_MS)) {
++            return true;
++        }
++    }
++
++    // 5. Finishing（解散中）超时幽灵（超过 20 秒仍未完成清理）
++    if (m.state == BotState::Finishing && !m.hasPendingTask) {
++        const quint64 FINISHING_TIMEOUT_MS = BotTimeouts::BOT_FINISHING_STALE_TIMEOUT_MS;
++        if (m.finishingStartTime > 0 && now >= m.finishingStartTime && (now - m.finishingStartTime > FINISHING_TIMEOUT_MS)) {
++            return true;
++        }
++    }
++
++    return false;
++}
++
++BotManager::GhostRoomKind BotManager::classifyGhostRoom(QPointer<Bot> bot, const QString &mappedName, quint64 now) const
++{
++    // 1. 宿主 Bot 已不存在，或者 Bot 本身已经判定为幽灵 Bot
++    if (!bot || isGhostBot(bot, now)) {
++        return GhostRoomKind::WholeRoom;
++    }
++
++    const BotMirror m = mirrorForBot(bot);
++    if (m.livePendingCommand(now) == PendingCommand::CreateGame) {
++        return GhostRoomKind::None;
++    }
++
++    // 2. Bot 不在任何正常业务的进行中状态
++    if (!m.hasRoom()) {
++        return GhostRoomKind::WholeRoom;
++    }
++
++    // 3. 保护期判定：如果在 Creating 正常时间窗口内（未超时）且正在挂起任务，允许信息暂时为空
++    if (m.state == BotState::Creating && m.hasPendingTask) {
++        return GhostRoomKind::None;
++    }
++
++    // 4. 关键信息缺失校验
++    if (mirrorForBot(bot).ownerClientId.isEmpty() ||
++        mirrorForBot(bot).hostName.isEmpty() ||
++        mirrorForBot(bot).roomName.isEmpty())
++    {
++        return GhostRoomKind::WholeRoom;
++    }
++
++    // 5. 校验映射键与实际绑定的房名是否一致（大小写不敏感）：Bot 房间仍有效，仅该映射键陈旧
++    if (mirrorForBot(bot).roomName.compare(mappedName, Qt::CaseInsensitive) != 0) {
++        return GhostRoomKind::StaleKey;
++    }
++
++    return GhostRoomKind::None;
++}
++
++bool BotManager::isGhostRoom(QPointer<Bot> bot, const QString &mappedName, quint64 now) const
++{
++    return classifyGhostRoom(bot, mappedName, now) != GhostRoomKind::None;
++}
++
++void BotManager::cleanupGhostBots()
++{
++    quint64 now = QDateTime::currentMSecsSinceEpoch();
++
++    // A. 扫描所有机器人：清理 Disconnected 异常残留
++    for (const QPointer<Bot> &bot : qAsConst(m_bots)) {
++        if (!bot) continue;
++
++        if (mirrorForBot(bot).state == BotState::Disconnected) {
++            unbindRoom(bot, 0, mirrorForBot(bot).roomName, "cleanupGhostBots-Disconnected");
++            LOG_BOT_FIND(QString("🧹 [移除映射] Bot-%1 (状态: %2) 当前已经断开连接！")
++                             .arg(bot->id).arg(Bot::botStateToString(mirrorForBot(bot).state)));
++            if (!mirrorForBot(bot).ownerClientId.isEmpty() || !mirrorForBot(bot).roomName.isEmpty()) {
++                emit resetGameCreateInfo(bot);
++            }
++        }
++    }
++
++    // B. 扫描 BusyBots：清理 Creating / Finishing 超时死锁
++    const auto busyCopy = m_busyBots;
++    for (const QPointer<Bot> &bot : busyCopy) {
++        if (!bot) continue;
++
++        if (!isGhostBot(bot, now)) {
++            continue;
++        }
++
++        // 走到这里说明该 Busy Bot 属于超时幽灵：
++        LOG_BOT_CHECK(QString("👻 [幽灵清理] Bot-%1 (状态: %2) 触发超时解脱！")
++                          .arg(bot->id).arg(Bot::botStateToString(mirrorForBot(bot).state)));
++
++        // 1. 如果是 Creating 挂起的申请人，下发建房超时错误包
++        if (mirrorForBot(bot).state == BotState::Creating) {
++            QString notifyClientId;
++            if (mirrorForBot(bot).hasPendingTask) {
++                notifyClientId = mirrorForBot(bot).pendingTaskClientId;
++            } else {
++                notifyClientId = mirrorForBot(bot).ownerClientId;
++            }
++            if (!notifyClientId.isEmpty() && NetManager::instance()) {
++                NetManager::instance()->sendError(notifyClientId, ERR_TASK_TIMEOUT, 0,
++                                                            makeErrorTraceTag(Flag_Unknown, "busy-bot-timeout"));
++                NetManager::instance()->unlockPlayerCreating(notifyClientId, PlayerState::Lobby);
++            }
++        }
++
++        // 2. 解除全局映射并重置创建信息
++        unbindRoom(bot, 0, mirrorForBot(bot).roomName, "cleanupGhostBots-BusyTimeout");
++        LOG_BOT_FIND(QString("👻 [映射清理] Bot-%1 (状态: %2) 在当前繁忙池处于幽灵状态！")
++                         .arg(bot->id).arg(Bot::botStateToString(mirrorForBot(bot).state)));
++        emit resetGameCreateInfo(bot);
++
++        // 3. 强制重置游戏逻辑并踢回 Idle
++        LOG_CMD_CANCEL("🤖 [BotManager] 幽灵 Bot 强制回收清理");
++        emit resetGame(bot, false, "幽灵Bot超时强制重置", true);
++        emit setIdle(bot);
++    }
++
++    // C. 扫描 IdleBots：清理已空闲但残留旧数据的脏数据幽灵
++    const auto idleCopy = m_idleBots;
++    for (const QPointer<Bot> &bot : idleCopy) {
++        if (!bot) continue;
++
++        if (isGhostBot(bot, now)) {
++            LOG_BOT_CHECK(QString("🧹 [状态纠错] Bot-%1 已是 Idle 但残留房间映射 [%2]，清理残留数据。")
++                              .arg(bot->id)
++                              .arg(mirrorForBot(bot).roomName));
++
++            unbindRoom(bot, 0, mirrorForBot(bot).roomName, "cleanupGhostBots-IdleDirtyData");
++            LOG_BOT_FIND(QString("👻 [映射清理] Bot-%1 (状态: %2) 在当前空闲池处于幽灵状态！")
++                             .arg(bot->id).arg(Bot::botStateToString(mirrorForBot(bot).state)));
++            emit resetGameCreateInfo(bot);
++        }
++    }
++}
++
++void BotManager::cleanupGhostRooms()
++{
++    quint64 now = QDateTime::currentMSecsSinceEpoch();
++    struct GhostRoomEntry {
++        QString roomKey;
++        QPointer<Bot> bot;
++        GhostRoomKind kind;
++    };
++    QVector<GhostRoomEntry> ghosts;
++    {
++        QReadLocker locker(&m_botMapLock);
++        for (auto it = m_roomNameToBot.constBegin(); it != m_roomNameToBot.constEnd(); ++it) {
++            const GhostRoomKind kind = classifyGhostRoom(it.value(), it.key(), now);
++            if (kind != GhostRoomKind::None) {
++                ghosts.append({it.key(), it.value(), kind});
++            }
++        }
++    }
++
++    int count = 0;
++    for (const auto &entry : qAsConst(ghosts)) {
++        const QString &roomKey = entry.roomKey;
++        const QPointer<Bot> &bot = entry.bot;
++        count++;
++
++        if (entry.kind == GhostRoomKind::StaleKey) {
++            // S-2：仅映射键陈旧（Bot 仍处于有效房间中），只删除这一个旧键，不动会话也不解锁房主状态
++            QWriteLocker locker(&m_botMapLock);
++            auto itStale = m_roomNameToBot.find(roomKey);
++            if (itStale != m_roomNameToBot.end() && itStale.value() == bot) {
++                m_roomNameToBot.erase(itStale);
++            }
++            LOG_BOT_CHECK(QString("🧹 移除陈旧房名键: [%1] -> Bot: %2 (当前房名: [%3])")
++                              .arg(roomKey,
++                                   bot ? bot->userName : "Null",
++                                   bot ? mirrorForBot(bot).roomName : "N/A"));
++            continue;
++        }
++
++        LOG_BOT_CHECK(QString("🧹 移除失效房名映射: [%1] -> Bot: %2 (状态: %3)")
++                          .arg(roomKey,
++                               bot ? bot->userName : "Null",
++                               bot ? Bot::botStateToString(mirrorForBot(bot).state) : "N/A"));
++
++        if (bot) {
++            unbindRoom(bot, 0, roomKey, "cleanupGhostRooms");
++            LOG_BOT_FIND(QString("🧹 [移除映射] Key: %1 -> Bot: %2 (状态: %3)")
++                             .arg(roomKey, bot->userName, Bot::botStateToString(mirrorForBot(bot).state)));
++
++            QString ghostHostId = mirrorForBot(bot).ownerClientId;
++            if (!ghostHostId.isEmpty()) {
++                syncPlayerStateForRoom(ghostHostId, bot, 0, PlayerState::Lobby, QString(), QString(), true);
++            }
++        } else {
++            QWriteLocker locker(&m_botMapLock);
++            auto itNull = m_roomNameToBot.find(roomKey);
++            if (itNull != m_roomNameToBot.end() && itNull.value().isNull()) {
++                m_roomNameToBot.erase(itNull);
++            }
++        }
++    }
++
++    if (count > 0) {
++        LOG_BOT_CHECK(QString("   ✅ 房间映射表整理完成，共移除 %1 条幽灵映射").arg(count));
++    }
++}
++
++QPointer<Bot> BotManager::cleanupUserGhostSession(const QString &clientId, const QString &userName, const quint8 flag)
++{
++    QPointer<Bot> existingBot = findBotByMemberClientId(clientId, false);
++    if (!existingBot && !userName.isEmpty()) {
++        existingBot = findBotByMemberUserName(userName, false);
++    }
++
++    if (!checkBotClient(existingBot, "Cleanup User Ghost Session")) return nullptr;
++
++    // 1. 如果机器人正在启动、游戏中、或者正常在房间等待 (Waiting / Reserved)
++    // 说明玩家就是在正规流程的房间里，绝对不是幽灵连接！不能清理！
++    bool isInActiveRoom = (mirrorForBot(existingBot).state == BotState::Started ||
++                           mirrorForBot(existingBot).state == BotState::Starting ||
++                           mirrorForBot(existingBot).state == BotState::Waiting ||
++                           mirrorForBot(existingBot).state == BotState::Reserved);
++
++    if (isInActiveRoom) {
++        LOG_INFO(QString("ℹ [跳过清理] 玩家 %1 处于活跃房间中 (Bot-%2, 状态: %3)")
++                     .arg(userName).arg(existingBot->id).arg(Bot::botStateToString(mirrorForBot(existingBot).state)));
++        return existingBot;
++    }
++
++    // 2. 只有当 Bot 自身处于异常/断开/未定义状态，且玩家客户端状态为 0 时，才判定为残留幽灵并回收
++    if (flag == 0) {
++        LOG_BOT_CHECK(QString("👻 [幽灵清理] 检测到玩家 %1 的残留孤儿会话 (Bot-%2, State:%3)，执行强制重置")
++                          .arg(userName).arg(existingBot->id).arg(Bot::botStateToString(mirrorForBot(existingBot).state)));
++        unbindPlayer(clientId, userName, existingBot, 0, "cleanupUserGhostSession");
++
++        if (existingBot->client) {
++            LOG_CMD_LEAVE(QString("🔌 [触发断开] 来源: cleanupUserGhostSession"));
++            LOG_CMD_LEAVE(QString("│   ├─ 🤖 目标机器人 : Bot-%1 (%2)").arg(existingBot->id).arg(existingBot->userName));
++            LOG_CMD_LEAVE(QString("│   ├─ 👤 目标玩家名 : [%1]").arg(userName.isEmpty() ? "空" : userName));
++            LOG_CMD_LEAVE(QString("│   ├─ 🆔 客户端ID   : [%1]").arg(clientId.isEmpty() ? "空" : clientId));
++            LOG_CMD_LEAVE(QString("│   ├─ 📊 客户端状态 : %1").arg(flag));
++            LOG_CMD_LEAVE(QString("│   └─ 🚀 执行动作   : 发射 disconnectPlayer 信号断开该玩家连接"));
++
++            dispatchToClient(existingBot->client, [clientId, userName](Client *c) {
++                c->onClientDisconnectPlayer(clientId, 0, userName, Flag_GhostSession);
++            });
++        }
++        return nullptr;
++    }
++
++    return existingBot;
++}
++
++QPointer<Bot> BotManager::findBotByRoomName(const QString &roomName, const bool onlyOccupied)
++{
++    // 1. 非空检查
++    if (roomName.isEmpty()) {
++        LOG_BOT_FIND("❌ [查找失败] 传入的房间名称为空字符串");
++        return nullptr;
++    }
++
++    QString lowerName = roomName.toLower();
++    QReadLocker locker(&m_botMapLock);
++
++    QPointer<Bot> bot = m_roomNameToBot.value(lowerName, nullptr);
++    if (bot) {
++        quint64 now = QDateTime::currentMSecsSinceEpoch();
++
++        // 2. 幽灵房间过滤
++        if (isGhostRoom(bot, lowerName, now)) {
++            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但房间 [%2] 属于残留幽灵房间 (Bot状态: %3)")
++                             .arg(bot->id)
++                             .arg(roomName, Bot::botStateToString(mirrorForBot(bot).state)));
++            return nullptr;
++        }
++
++        // 3. 占用状态过滤
++        bool occupied = mirrorForBot(bot).isOccupied();
++        if (onlyOccupied && !occupied) {
++            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1 (房间: [%2])，但处于非占用/空闲状态 (onlyOccupied=True)")
++                             .arg(bot->id)
++                             .arg(roomName));
++            return nullptr;
++        }
++
++        // 查找成功
++        return bot;
++    }
++
++    // 4. 未找到映射记录
++    LOG_BOT_FIND(QString("❌ [查找失败] m_roomNameToBot 表中未找到房间 [%1] 的映射记录").arg(roomName));
++    return nullptr;
++}
++
++QPointer<Bot> BotManager::findBotByHostName(const QString &hostName, const bool onlyOccupied)
++{
++    // 1. 非空检查
++    if (hostName.isEmpty()) {
++        LOG_BOT_FIND("❌ [查找失败] 传入的房主名称为空字符串");
++        return nullptr;
++    }
++
++    const QString lowerName = hostName.toLower();
++    QReadLocker locker(&m_botMapLock);
++
++    // 2. 查询玩家会话表（仅 Owner）
++    const QString key = m_sessionByUser.value(lowerName);
++    QPointer<Bot> bot = nullptr;
++    if (!key.isEmpty()) {
++        const PlayerSession sess = m_sessions.value(key);
++        if (sess.role == PlayerRole::Owner) {
++            bot = sess.bot;
++        }
++    }
++
++    if (bot) {
++        bool occupied   = mirrorForBot(bot).isOccupied();
++        bool stateValid = !onlyOccupied || occupied;
++        bool nameSet    = !mirrorForBot(bot).roomName.isEmpty();
++        bool hostSet    = !mirrorForBot(bot).hostName.isEmpty();
++
++        // 3. 元数据完整性校验
++        if (!nameSet || !hostSet) {
++            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但关键信息缺失 (roomName: [%2], hostName: [%3])")
++                             .arg(bot->id).arg(mirrorForBot(bot).roomName, mirrorForBot(bot).hostName));
++            return nullptr;
++        }
++
++        if (!stateValid) {
++            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但当前处于空闲状态被过滤 (onlyOccupied=True)")
++                             .arg(bot->id));
++            return nullptr;
++        }
++
++        return bot;
++    }
++
++    LOG_BOT_FIND(QString("❌ [查找失败] 会话表中未找到房主 [%1] 的映射记录").arg(hostName));
++    return nullptr;
++}
++
++QPointer<Bot> BotManager::getBotByBotUserName(const QString &userName, const bool onlyOccupied)
++{
++    // 1. 非空检查
++    if (userName.isEmpty()) {
++        LOG_BOT_FIND("❌ [查找失败] 传入的机器人账号为空字符串");
++        return nullptr;
++    }
++
++    // 2. 遍历全局机器池
++    for (const QPointer<Bot> &bot : qAsConst(m_bots)) {
++        if (!bot) continue;
++
++        // 机器人账号大小写不敏感匹配
++        if (bot->userName.compare(userName, Qt::CaseInsensitive) == 0) {
++            bool occupied   = mirrorForBot(bot).isOccupied();
++            bool stateValid = !onlyOccupied || occupied;
++
++            if (!stateValid) {
++                LOG_BOT_FIND(QString("❌ [查找失败] 找到 Bot-%1 (%2)，但处于非占用/空闲状态 (onlyOccupied=True)")
++                                 .arg(bot->id).arg(bot->userName));
++                return nullptr;
++            }
++
++            return bot;
++        }
++    }
++
++    LOG_BOT_FIND(QString("❌ [查找失败] 全局机器池中未找到账号为 [%1] 的机器人实例").arg(userName));
++    return nullptr;
++}
++
++QPointer<Bot> BotManager::findBotByMemberClientId(const QString &clientId, const bool onlyOccupied)
++{
++    // 1. 空参数检查
++    if (clientId.isEmpty()) {
++        LOG_BOT_FIND("❌ [查找失败] 传入的 ClientId 为空字符串");
++        return nullptr;
++    }
++
++    QReadLocker locker(&m_botMapLock);
++
++    // 2. 从唯一权威会话表中查找（包含 Member 与 Owner）
++    QPointer<Bot> bot = m_sessions.value(clientId).bot;
++
++    if (bot) {
++        bool occupied = mirrorForBot(bot).isOccupied();
++        if (onlyOccupied && !occupied) {
++            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但当前处于非占用/空闲状态 (onlyOccupied=True)").arg(bot->id));
++            return nullptr;
++        }
++        return bot;
++    }
++
++    LOG_BOT_FIND(QString("❌ [查找失败] 会话表中未找到 ClientId 为 [%1] 的记录").arg(clientId));
++    return nullptr;
++}
++
++QPointer<Bot> BotManager::findBotByMemberUserName(const QString &userName, const bool onlyOccupied)
++{
++    // 1. 空参数检查
++    if (userName.isEmpty()) {
++        LOG_BOT_FIND("❌ [查找失败] 传入的 UserName 为空字符串");
++        return nullptr;
++    }
++
++    const QString lowerName = userName.toLower();
++    QReadLocker locker(&m_botMapLock);
++
++    // 2. 通过用户名反向索引查权威会话表（包含 Member 与 Owner）
++    const QString key = m_sessionByUser.value(lowerName);
++    QPointer<Bot> bot = !key.isEmpty() ? m_sessions.value(key).bot : nullptr;
++
++    if (bot) {
++        bool occupied = mirrorForBot(bot).isOccupied();
++        if (onlyOccupied && !occupied) {
++            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但当前处于非占用/空闲状态 (onlyOccupied=True)").arg(bot->id));
++            return nullptr;
++        }
++        return bot;
++    }
++
++    LOG_BOT_FIND(QString("❌ [查找失败] 会话表中未找到用户名 [%1] 的记录").arg(userName));
++    return nullptr;
++}
++
++QPointer<Bot> BotManager::findBotByOwnerClientId(const QString &clientId, const bool onlyOccupied)
++{
++    // 1. 空参数检查
++    if (clientId.isEmpty()) {
++        LOG_BOT_FIND("❌ [查找失败] 传入的 ClientId 为空字符串");
++        return nullptr;
++    }
++
++    QReadLocker locker(&m_botMapLock);
++
++    // 2. 从权威会话表中查找（仅 Owner）
++    const PlayerSession sess = m_sessions.value(clientId);
++    QPointer<Bot> bot = (sess.role == PlayerRole::Owner) ? sess.bot : nullptr;
++    if (bot) {
++        bool occupied = mirrorForBot(bot).isOccupied();
++        if (onlyOccupied && !occupied) {
++            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但处于非占用/空闲状态被过滤 (onlyOccupied=True)").arg(bot->id));
++            return nullptr;
++        }
++        return bot;
++    }
++
++    LOG_BOT_FIND(QString("❌ [查找失败] 会话表中未找到 ClientId 为 [%1] 的房主记录").arg(clientId));
++    return nullptr;
++}
++
++QPointer<Bot> BotManager::findBotByOwnerUserName(const QString &userName, const bool onlyOccupied)
++{
++    // 1. 空参数检查
++    if (userName.isEmpty()) {
++        LOG_BOT_FIND("❌ [查找失败] 传入的 UserName 为空字符串");
++        return nullptr;
++    }
++
++    const QString lowerName = userName.toLower();
++    QReadLocker locker(&m_botMapLock);
++
++    // 2. 通过用户名反向索引查权威会话表（仅 Owner）
++    const QString key = m_sessionByUser.value(lowerName);
++    QPointer<Bot> bot = nullptr;
++    if (!key.isEmpty()) {
++        const PlayerSession sess = m_sessions.value(key);
++        if (sess.role == PlayerRole::Owner) {
++            bot = sess.bot;
++        }
++    }
++    if (bot) {
++        bool occupied = mirrorForBot(bot).isOccupied();
++        if (onlyOccupied && !occupied) {
++            LOG_BOT_FIND(QString("❌ [查找失败] 命中 Bot-%1，但处于非占用/空闲状态被过滤 (onlyOccupied=True)").arg(bot->id));
++            return nullptr;
++        }
++        return bot;
++    }
++
++    LOG_BOT_FIND(QString("❌ [查找失败] 会话表中未找到房主名 [%1] 的记录").arg(userName));
++    return nullptr;
++}
++
++QString BotManager::getClientIdFromSnapshot(const QString &roomName, const QString &userName)
++{
++    QString lowerRoom = roomName.toLower();
++    if (!m_activeLaunchGames.contains(lowerRoom)) return "";
++
++    return m_activeLaunchGames[lowerRoom].userToClientIdMap.value(userName.toLower(), "");
++}
++
++void BotManager::clearLaunchSnapshot(const QString &roomName)
++{
++    m_activeLaunchGames.remove(roomName.toLower());
++}

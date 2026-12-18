@@ -1,0 +1,33 @@
+# 重构批次编号说明
+
+- 整理人：Claude（Opus 5.5，claude-opus-5-5）
+- 时间：2026-12-17
+- 用户原话：「grok-refactor-batch6f从6f 开始显然不合理，建议改为1a或者6a」
+- 结论：Gemini、Grok 各用一套编号。Gemini 沿用 `1 … 6f`；Grok 从 `1a` 起单独编号（`6a` 已被 Gemini 用过，不用）。文件名前缀 `gemini-` / `grok-` 区分两套；提交标题与正文写「Grok Batch 1a」，与任务文件后缀 `batch1a` 一致。
+
+## 旧号 → 新号
+
+| 旧号 | 新号 | 执行者 | 内容 | 任务文件 | 补丁目录 / 分析文档 |
+|---|---|---|---|---|---|
+| 6f | Grok Batch 1a | Grok | War3Bot `src/client.cpp` 按职责拆分 | `grok-refactor-batch1a.md` | `patches/refactor-batch1a/`、`analyses/refactor-batch1a-bot-client-split*.md` |
+| 6g | Grok Batch 1b | Grok | War3Bot `src/botmanager.cpp` 按职责拆分 | `grok-refactor-batch1b.md` | `patches/refactor-batch1b/`、`analyses/refactor-batch1b-bot-manager-split*.md` |
+| 6h | Grok Batch 1c | Grok | War3Bot `src/netmanager.cpp` 按职责拆分 | `grok-refactor-batch1c.md` | `patches/refactor-batch1c/`、`analyses/refactor-batch1c-bot-netmanager-split*.md` |
+| 6i | Grok Batch 1d | Grok | War3Bot `StatsPage.qml` 拆出 3 个子组件 | `grok-refactor-batch1d.md` | `patches/refactor-batch1d/`、`analyses/refactor-batch1d-bot-stats-qml-split*.md` |
+| 6k | Grok Batch 1e | Grok | War3Bot `MatchStatsProvider::loadMatch` 拆分 + 等价校验 | `grok-refactor-batch1e.md` | `patches/refactor-batch1e/`、`analyses/refactor-batch1e-loadmatch-split*.md` |
+| 6j | 6f | Gemini | War3Launcher `hooker/war3hook_lobby.cpp`、`war3hook_ui.cpp` 按钩子拆文件 | `gemini-refactor-batch6f.md` | `patches/refactor-batch6f/`、`analyses/refactor-batch6f-hook-lobby-ui-split*.md` |
+
+## 提交标题
+
+- War3Bot 已按新号改写提交标题（2026-12-17 强推，只改说明、代码不变）：`a769c5e` Grok Batch 1a、`69d6de2` 1b、`945481a` 1c、`c92dc1f` 1d、`98a2dc2` 1e。改写前的旧 ID 依次是 `d672594`、`7c736e5`、`7d1e3fc`、`3a3f813`、`0ec3688`。
+- War3Analysis 派发任务的提交标题也改成「Gemini Batch 6f、Grok Batch 1e」。
+- 补丁目录 `README.md` / `MOVE-CHECK.md` 里记录的原样命令输出（例如临时目录 `C:\War3Build\b6f`、`b6k`）保留旧号，那是当时实际跑过的路径。
+
+## 以后
+
+- Gemini 下一批是 `6g`；Grok 下一批是 `1f`。
+- 提交标题写「重构 Batch 6g：…」（Gemini）或「重构 Grok Batch 1f：…」（Grok）。
+
+## 更早的同名目录
+
+- `25d01c6`（12-13「清理：移除 refactor-batch6f~6k 补丁目录」）删过一套更早的 `patches/refactor-batch6f` … `6k`，内容与这里不同（如旧 6f = `F1-war3hook-lobby-split.diff`、旧 6h = `H1-matchstats-loadmatch-split.diff`）。
+- 现在的 `patches/refactor-batch6f/` 是 Gemini 新的 6f（`J1` / `J2` 两个补丁），查历史时按提交区分，不要和旧目录混淆。

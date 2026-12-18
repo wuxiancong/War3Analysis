@@ -1,0 +1,1243 @@
+diff --git a/src/client.cpp b/src/client.cpp
+index 1468330..055ef24 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -47,13 +47,6 @@
+ #include <limits>
+ #include <chrono>
+ 
+-const QString COLOR_YELLOW      = "|cffffff00";
+-const QString COLOR_GREEN       = "|cff00ff00";
+-const QString COLOR_BLUE        = "|cff0000ff";
+-const QString COLOR_RED         = "|cffff0000";
+-const QString COLOR_END         = "|r";
+-const quint32 FONT_SIZE         = 20;
+-
+ namespace {
+ constexpr int GAME_PING_INTERVAL_MS = BotTimeouts::GAME_PING_INTERVAL_MS;
+ constexpr qint64 GAME_PING_PROBE_TIMEOUT_MS = BotTimeouts::GAME_PING_PROBE_TIMEOUT_MS;
+@@ -857,111 +850,6 @@ void Client::handleW3GSPacket(QTcpSocket *socket, quint8 id, const QByteArray &p
+     }
+ }
+ 
+-void Client::handleChatCommand(quint8 senderPid, const QString &fullMsg)
+-{
+-    if (!m_players.contains(senderPid)) return;
+-    PlayerData &sender = m_players[senderPid];
+-
+-    // 1. 解析指令和参数
+-    QString trimmed = fullMsg.trimmed();
+-    QStringList parts = trimmed.split(" ", Qt::SkipEmptyParts);
+-    if (parts.isEmpty()) return;
+-
+-    QString cmd = parts[0].toLower();
+-    QString args = trimmed.mid(parts[0].length()).trimmed();
+-
+-    LOG_CMD_ALL(QString("⚡ [指令处理器] 来源: %1 | 指令: %2 | 参数: %3")
+-             .arg(sender.name, cmd, args));
+-
+-    // --- 分支 1: /ready ---
+-    if (cmd == "/ready" || cmd == "/unready" || cmd == "/swap") {
+-        if (isGameUnderway()) return;
+-    }
+-    if (cmd == "/ready") {
+-        if (!sender.isReady) {
+-            sender.isReady = true;
+-            sender.readyCountdown = 10;
+-            LOG_CMD_READY(QString("│   └─ ✅ 玩家 [%1] 已准备").arg(sender.name));
+-
+-            // 获取着色后的名字
+-            QString cName = coloredGreenText(sender.name);
+-
+-            MultiLangMsg msg;
+-            msg.add("zh_CN", QString("[%1] 已准备。").arg(cName))
+-                    .add("en", QString("[%1] is ready.").arg(cName));
+-
+-            broadcastChatMessage(msg);
+-            syncPlayerReadyStates();
+-        }
+-        return;
+-    }
+-
+-    // --- 分支 2: /unready ---
+-    else if (cmd == "/unready") {
+-        if (!sender.isVisualHost && BotManager::instance()->isRunningDebugMode()) {
+-            // 调试模式下非房主玩家总是自动准备（updateCountdowns），取消了下一秒也会被设回，直接说明
+-            MultiLangMsg msg;
+-            msg.add("zh_CN", QString("调试模式下所有玩家自动准备，不能取消准备。"))
+-                    .add("en", QString("Debug mode: all players are ready automatically; /unready is disabled."));
+-            sendChatMessage(msg, sender.pid);
+-            LOG_CMD_READY(QString("│   └─ ℹ [调试模式] 玩家 [%1] 输入 /unready：已提示不能取消").arg(sender.name));
+-            return;
+-        }
+-        if (sender.isReady && !sender.isVisualHost) {
+-            sender.isReady = false;
+-            sender.readyCountdown = 10;
+-            LOG_CMD_READY(QString("│   └─ 🔄 玩家 [%1] 取消准备").arg(sender.name));
+-
+-            QString cName = coloredRedText(sender.name);
+-            QString cReady = coloredReady();
+-
+-            MultiLangMsg msg;
+-            msg.add("zh_CN", QString("[%1] 取消了准备，请在 10 秒内输入 %2 重新准备。").arg(cName, cReady))
+-                    .add("en", QString("[%1] is no longer ready. Type %2 within 10s to ready up.").arg(cName, cReady));
+-
+-            broadcastChatMessage(msg);
+-            syncPlayerReadyStates();
+-        } else if (sender.isVisualHost) {
+-            LOG_INFO("│   └─ ⚠ 房主无需取消准备");
+-        }
+-        return;
+-    }
+-
+-    // --- 分支 3: /w 或 /whisper (房间内私聊转发) ---
+-    else if (cmd == "/w" || cmd == "/whisper") {
+-        if (parts.size() < 3) {
+-            LOG_INFO("│   └─ ❌ 私聊格式错误。用法: /w <玩家名> <内容>");
+-            return;
+-        }
+-
+-        QString targetName = parts[1];
+-        QString content = trimmed.mid(trimmed.indexOf(targetName) + targetName.length()).trimmed();
+-
+-        // 在房间内查找目标 PID
+-        quint8 targetPid = 0;
+-
+-        for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+-            if (it.value().name.compare(targetName, Qt::CaseInsensitive) == 0) {
+-                targetPid = it.key();
+-                break;
+-            }
+-        }
+-
+-        if (targetPid == 0 || !m_players.contains(targetPid)) return;
+-
+-        if (m_players[targetPid].socket) {
+-            LOG_INFO(QString("│   └─ 🔒 私聊转发: %1 -> %2").arg(sender.name, targetName));
+-
+-            QByteArray msgBytes = content.toUtf8();
+-            QByteArray pkt = createW3GSChatFromHostPacket(msgBytes, senderPid, targetPid, ChatFlag::Message);
+-            m_players[targetPid].socket->write(pkt);
+-            m_players[targetPid].socket->flush();
+-        } else {
+-            LOG_INFO(QString("│   └─ ❌ 找不到目标玩家: %1").arg(targetName));
+-        }
+-    }
+-}
+-
+ bool Client::disconnectPlayerByClientId(const QString &clientId)
+ {
+     if (clientId.isEmpty()) {
+@@ -2627,327 +2515,6 @@ void Client::setMaxDownloadSpeed(quint32 kbps)
+ // =========================================================
+ 
+ 
+-void Client::sendChatMessage(const MultiLangMsg &msg, quint8 targetPid, quint8 fromPid, quint32 scop)
+-{
+-    if (!m_players.contains(targetPid)) return;
+-
+-    if (fromPid == 0) {
+-        fromPid = m_botPid;
+-    }
+-
+-    PlayerData &playerData = m_players[targetPid];
+-    if (!playerData.socket || playerData.socket->state() != QAbstractSocket::ConnectedState) return;
+-    // 1. 获取该玩家对应语言的文本
+-    QString text = msg.get(playerData.language);
+-
+-    // 2. 转码
+-    QByteArray finalBytes = playerData.codec->fromUnicode(text);
+-    ChatFlag flag = (m_gameStarted || m_gameStartCutdownTimer->isActive()) ? ChatFlag::Scope : ChatFlag::Message;
+-
+-    // 3. 构造聊天包 (0x0F)
+-    // 参数：内容, 发送者PID(机器人), 接收者PID, 类型
+-    QByteArray chatPacket = createW3GSChatFromHostPacket(
+-                finalBytes,
+-                fromPid,
+-                targetPid,
+-                flag,
+-                scop);
+-
+-    playerData.socket->write(chatPacket);
+-    playerData.socket->flush();
+-}
+-
+-void Client::sendPrivateMessageToSelf(const MultiLangMsg &msg, quint8 slefPid)
+-{
+-    sendChatMessage(msg, slefPid, slefPid, SCOPE_DIRECTED);
+-}
+-
+-void Client::sendAccessDeniedMessage(quint8 targetPid, const QString &command)
+-{
+-    if (targetPid == 0) return;
+-
+-    if (!m_players.contains(targetPid)) {
+-        LOG_DEBUG(QString("│   └─ ⚠ [发送中止] 目标 PID %1 已不存在，无法发送指令 [%2] 的拒绝通知")
+-                  .arg(targetPid).arg(command));
+-        return;
+-    }
+-
+-    PlayerData &playerData = m_players[targetPid];
+-    LOG_INFO(QString("│   └─ 💬 [大厅私信] 权限拦截 -> 玩家: %1 (PID: %2) | 命令: %3")
+-             .arg(playerData.name).arg(targetPid).arg(command));
+-
+-    MultiLangMsg msg;
+-    QString formattedCmd = command.startsWith('/') ? command : ("/" + command);
+-
+-    // 中文消息
+-    msg.add("zh_CN", QString("%1[权限拒绝]%2 您没有权限执行 %3%4%5 指令。")
+-            .arg(COLOR_RED, COLOR_END, COLOR_GREEN, formattedCmd, COLOR_END));
+-
+-    // 英文消息
+-    msg.add("en",    QString("%1[Access Denied]%2 You don't have permission to execute %3%4%5.")
+-            .arg(COLOR_RED, COLOR_END, COLOR_GREEN, formattedCmd, COLOR_END));
+-
+-    sendChatMessage(msg, targetPid);
+-}
+-
+-void Client::sendStartConditionFailedMessage(quint8 targetPid, int current, int required)
+-{
+-    MultiLangMsg msg;
+-    QString tagCN = coloredRedText("[启动失败]");
+-    QString tagEN = coloredRedText("[Start Failed]");
+-
+-    if (current < required) {
+-        // 原因 A: 人数不足
+-        QString curStr = coloredRedText(QString::number(current));
+-        QString reqStr = coloredGreenText(QString::number(required));
+-
+-        msg.add("zh_CN", QString("%1 当前人数不足，无法开始游戏 (%2/%3)。").arg(tagCN, curStr, reqStr))
+-                .add("en",    QString("%1 Not enough players (%2/%3).").arg(tagEN, curStr, reqStr));
+-
+-        LOG_INFO(QString("🛑 [准入拦截] 人数不足: 当前 %1, 所需 %2").arg(current).arg(required));
+-    }
+-    else {
+-        // 原因 B: 有人没点准备
+-        QStringList unreadyNames;
+-
+-        for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+-            if (it.key() != m_botPid && !it.value().isReady) {
+-                unreadyNames << getColoredTextByState(it.key(), it.value().name, true);
+-            }
+-        }
+-
+-        if (!unreadyNames.isEmpty()) {
+-            QString namesText = unreadyNames.join(", ");
+-            msg.add("zh_CN", QString("%1 尚有玩家未准备就绪：%2").arg(tagCN, namesText))
+-                    .add("en",    QString("%1 Waiting for players to ready up: %2").arg(tagEN, namesText));
+-
+-            LOG_INFO(QString("🛑 [准入拦截] 尚有玩家未就绪: %1").arg(namesText));
+-        } else {
+-            msg.add("zh_CN", QString("%1 服务器校验未通过，请重试。").arg(tagCN))
+-                    .add("en",    QString("%1 Server validation failed, please try again.").arg(tagEN));
+-        }
+-    }
+-
+-    if (targetPid == 0) {
+-        broadcastChatMessage(msg);
+-    }
+-    else if (m_players.contains(targetPid)) {
+-        sendChatMessage(msg, targetPid);
+-    }
+-}
+-
+-void Client::relayPlayerMessage(quint8 senderPid, const QString &text, const QList<quint8> &targetPids, quint32 extraScope, bool isTranslate)
+-{
+-    ChatFlag currentFlag = (m_gameStarted || m_gameStartCutdownTimer->isActive()) ? ChatFlag::Scope : ChatFlag::Message;
+-    bool isToAll = targetPids.isEmpty();
+-
+-    QString scopeStr = isToAll ? "所有人 (All)" : QString("指定玩家 (%1人)").arg(targetPids.size());
+-    QString modeStr = (currentFlag == ChatFlag::Scope) ? "游戏内 (Scope/0x20)" : "大厅 (Message/0x10)";
+-
+-    LOG_INFO(QString("🔀 [聊天中继] 启动原生协议转发序列"));
+-    LOG_INFO(QString("│   ├─ 👤 发送者: PID %1").arg(senderPid));
+-    LOG_INFO(QString("│   ├─ 🎯 范围: %1").arg(scopeStr));
+-    LOG_INFO(QString("│   ├─ ⏱ 阶段: %1").arg(modeStr));
+-
+-    int forwardCount = 0;
+-
+-    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+-        quint8 receiverPid = it.key();
+-
+-        if (receiverPid == senderPid || receiverPid == m_botPid) continue;
+-        if (!isToAll && !targetPids.contains(receiverPid)) continue;
+-
+-        PlayerData &playerData = it.value();
+-        if (!playerData.socket || playerData.socket->state() != QAbstractSocket::ConnectedState) continue;
+-
+-        QByteArray finalBytes;
+-        if (isTranslate) {
+-            finalBytes = text.toUtf8();
+-
+-        } else {
+-            finalBytes = playerData.codec->fromUnicode(text);
+-        }
+-
+-        QByteArray chatPacket = createW3GSChatFromHostPacket(
+-                    finalBytes,
+-                    senderPid,
+-                    receiverPid,
+-                    currentFlag,
+-                    extraScope
+-                    );
+-
+-        playerData.socket->write(chatPacket);
+-        playerData.socket->flush();
+-        forwardCount++;
+-
+-        LOG_INFO(QString("│   ├─ ➡ 成功投递至: %1 (PID: %2)")
+-                 .arg(playerData.name)
+-                 .arg(receiverPid));
+-    }
+-
+-    LOG_INFO(QString("│   └─ ✅ 转发序列结束，共成功投递给 %1 名玩家").arg(forwardCount));
+-}
+-
+-quint8 Client::livingChatSenderPid() const
+-{
+-    auto alive = [this](quint8 pid) {
+-        if (pid == 0 || pid == m_botPid) return false;
+-        const auto it = m_players.constFind(pid);
+-        if (it == m_players.constEnd()) return false;
+-        const QTcpSocket *socket = it->socket;
+-        return socket && socket->state() == QAbstractSocket::ConnectedState;
+-    };
+-
+-    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-        if (it.value().isVisualHost && alive(it.key())) return it.key();
+-    }
+-    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
+-        if (alive(it.key())) return it.key();
+-    }
+-    return m_botPid;
+-}
+-
+-void Client::broadcastChatMessage(const MultiLangMsg &msg, quint8 fromPid, quint8 scop)
+-{
+-    if (fromPid == 0) {
+-        fromPid = m_botPid;
+-    }
+-
+-    const bool inGame = m_gameStarted || (m_gameStartCutdownTimer && m_gameStartCutdownTimer->isActive());
+-    if (inGame && fromPid == m_botPid) {
+-        const quint8 speaker = livingChatSenderPid();
+-        if (speaker != m_botPid) {
+-            LOG_INFO(QString("💬 [游戏内聊天] 机器人 PID %1 已离场，改用在局玩家 PID %2 发送").arg(m_botPid).arg(speaker));
+-            fromPid = speaker;
+-        }
+-    }
+-
+-    ChatFlag flag = inGame ? ChatFlag::Scope : ChatFlag::Message;
+-
+-    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+-        quint8 targetPid = it.key();
+-
+-        if (targetPid == m_botPid) continue;
+-
+-        PlayerData &playerData = it.value();
+-        QTcpSocket *socket = playerData.socket;
+-
+-        if (!socket || socket->state() != QAbstractSocket::ConnectedState) continue;
+-
+-        QString textToSend = msg.get(playerData.language);
+-
+-        QByteArray finalBytes = playerData.codec->fromUnicode(textToSend);
+-        QByteArray chatPacket = createW3GSChatFromHostPacket(
+-                    finalBytes,
+-                    fromPid,
+-                    targetPid,
+-                    flag,
+-                    scop);
+-
+-        socket->write(chatPacket);
+-        socket->flush();
+-    }
+-}
+-
+-void Client::broadcastWelcomeMessage(bool isCustomMessage)
+-{
+-    if (m_players.isEmpty()) {
+-        LOG_ERROR("❌ [欢迎消息] 广播失败: 房间内没有玩家");
+-        return;
+-    }
+-
+-    const QString zhText = "欢迎来到 CC 对战平台 — 祝您征途愉快，旗开得胜！";
+-    const QString enText = "Welcome to CC Battle Platform — Good luck and have fun!";
+-
+-    LOG_INFO(QString("📢 [系统消息] 下发全员欢迎辞 (%1)").arg(isCustomMessage ? "自定义UI" : "传统私聊"));
+-
+-    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+-        quint8 pid = it.key();
+-        const PlayerData &pd = it.value();
+-        if (pid == m_botPid) continue;
+-
+-        if (isCustomMessage) {
+-            if (pd.clientId.isEmpty()) continue;
+-            QString welcomeUI = (pd.language == "zh_CN") ? "✦ " + zhText : "✦ " + enText;
+-
+-            emit sendCustomUIMessage(pd.clientId, "WELCOME", welcomeUI,
+-                                     0xFFE2C215, 12000, EF_FADEIN | EF_FADEOUT, FONT_SIZE);
+-        }
+-        else {
+-            MultiLangMsg tradMsg;
+-            tradMsg.add("zh_CN", coloredGreenText(zhText));
+-            tradMsg.add("en",    coloredGreenText(enText));
+-            sendPrivateMessageToSelf(tradMsg, pid);
+-        }
+-    }
+-}
+-
+-void Client::broadcastLoadingTimes(bool isCustomMessage)
+-{
+-    if (m_players.isEmpty()) {
+-        LOG_ERROR("❌ [加载时间] 广播失败: 房间内没有玩家");
+-        return;
+-    }
+-
+-    // 1. 计算全场最值
+-    QString longestName, shortestName;
+-    double maxTime = -1.0, minTime = 999999.0;
+-
+-    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
+-        if (it.key() == m_botPid) continue;
+-        double seconds = it.value().loadDurationMs / 1000.0;
+-        if (seconds > maxTime) { maxTime = seconds; longestName = it.value().name; }
+-        if (seconds < minTime) { minTime = seconds; shortestName = it.value().name; }
+-    }
+-
+-    if (longestName.isEmpty()) return;
+-
+-    const QString fastT_zh = QString("载入最快为 %1 (%2s)").arg(shortestName).arg(minTime, 0, 'f', 1);
+-    const QString fastT_en = QString("Fastest loader is %1 (%2s)").arg(shortestName).arg(minTime, 0, 'f', 1);
+-    const QString slowT_zh = QString("载入最慢为 %1 (%2s)").arg(longestName).arg(maxTime, 0, 'f', 1);
+-    const QString slowT_en = QString("Slowest loader is %1 (%2s)").arg(longestName).arg(maxTime, 0, 'f', 1);
+-
+-    LOG_INFO(QString("📊 [广播加载] 下发加载报表 (%1)").arg(isCustomMessage ? "自定义UI" : "传统私聊"));
+-
+-    // 2. 循环下发消息
+-    for (auto itTarget = m_players.begin(); itTarget != m_players.end(); ++itTarget) {
+-        quint8 targetPid = itTarget.key();
+-        const PlayerData &targetData = itTarget.value();
+-        if (targetPid == m_botPid) continue;
+-
+-        double mySec = targetData.loadDurationMs / 1000.0;
+-        QString lang = targetData.language;
+-
+-        QString selfT_zh = QString("您的载入耗时为 %1s").arg(mySec, 0, 'f', 1);
+-        QString selfT_en = QString("Your loading time is %1s").arg(mySec, 0, 'f', 1);
+-
+-        if (isCustomMessage) {
+-            if (targetData.clientId.isEmpty()) continue;
+-
+-            QString uiSelf = (lang == "zh_CN") ? "⏰ " + selfT_zh : "⏰ " + selfT_en;
+-            QString uiFast = (lang == "zh_CN") ? "⏰ " + fastT_zh : "⏰ " + fastT_en;
+-            QString uiSlow = (lang == "zh_CN") ? "⏰ " + slowT_zh : "⏰ " + slowT_en;
+-
+-            emit sendCustomUIMessage(targetData.clientId, "LOAD_SELF", uiSelf, 0xFFFFFFFF, 10000, EF_FADEIN | EF_FADEOUT, FONT_SIZE);
+-            emit sendCustomUIMessage(targetData.clientId, "LOAD_FAST", uiFast, 0xFF00FF00, 10000, EF_FADEIN | EF_FADEOUT, FONT_SIZE);
+-            emit sendCustomUIMessage(targetData.clientId, "LOAD_SLOW", uiSlow, 0xFFFF3333, 10000, EF_BLINK | EF_FADEIN | EF_FADEOUT, FONT_SIZE);
+-        }
+-        else {
+-            QString pT = (lang == "zh_CN") ? "|cffffffff" + selfT_zh : "|cffffffff" + selfT_en;
+-            QString sT = (lang == "zh_CN") ? "|cff00ff00" + fastT_zh : "|cff00ff00" + fastT_en;
+-            QString lT = (lang == "zh_CN") ? "|cffff3333" + slowT_zh : "|cffff3333" + slowT_en;
+-
+-            MultiLangMsg pM; pM.add("zh_CN", pT).add("en", pT);
+-            MultiLangMsg sM; sM.add("zh_CN", sT).add("en", sT);
+-            MultiLangMsg lM; lM.add("zh_CN", lT).add("en", lT);
+-
+-            sendPrivateMessageToSelf(pM, targetPid);
+-            sendPrivateMessageToSelf(sM, targetPid);
+-            sendPrivateMessageToSelf(lM, targetPid);
+-        }
+-    }
+-}
+-
+ QString Client::gameVisibleName(const QString &accountName) const
+ {
+     const QString nick = DbManager::instance().shopNickname(accountName);
+@@ -3024,90 +2591,6 @@ void Client::broadcastPacket(const QByteArray &packet, quint8 pid, bool includeO
+     }
+ }
+ 
+-void Client::sendJoinRoomMessage(const QString &playerName)
+-{
+-    LOG_CMD_JOIN(QString("📢 [进房播报] 开始处理玩家进房消息: %1").arg(playerName));
+-
+-    int realPlayerCount = 0;
+-
+-    for(auto it = m_players.begin(); it != m_players.end(); ++it) {
+-        if (it.key() != m_botPid) realPlayerCount++;
+-    }
+-
+-    LOG_CMD_JOIN(QString("│   ├─ 📊 人数统计: 真实玩家 %1 / 总槽位 %2")
+-                 .arg(realPlayerCount).arg(getTotalSlots()));
+-
+-    QString suffix = "th";
+-    if (realPlayerCount % 100 < 11 || realPlayerCount % 100 > 13) {
+-        switch (realPlayerCount % 10) {
+-        case 1: suffix = "st"; break;
+-        case 2: suffix = "nd"; break;
+-        case 3: suffix = "rd"; break;
+-        default: suffix = "th"; break;
+-        }
+-    }
+-
+-    QString cName = coloredGreenText(playerName);
+-
+-    MultiLangMsg broadcastMsg;
+-    broadcastMsg.add("zh_CN", QString("玩家 [%1] 已加入房间 (%2/%3)。").arg(cName).arg(realPlayerCount).arg(getTotalSlots()))
+-            .add("en",    QString("Player [%1] joined (%2/%3).").arg(cName).arg(realPlayerCount).arg(getTotalSlots()));
+-
+-    broadcastChatMessage(broadcastMsg);
+-    LOG_CMD_JOIN("│   ├─ 📤 进房广播发送完成 (全体可见)");
+-
+-    quint8 pid = getPidByUserName(playerName);
+-    if (pid != 0) {
+-        LOG_CMD_JOIN(QString("│   ├─ 🎯 寻址成功: 目标 PID 为 %1，准备下发指令提示").arg(pid));
+-        QString readyCmd = coloredReady();
+-        QString unreadyCmd = coloredUnready();
+-
+-        MultiLangMsg privateMsg;
+-        if (BotManager::instance()->isRunningDebugMode()) {
+-            // 调试模式下非房主玩家自动准备（updateCountdowns），不提示 10 秒内 /ready
+-            privateMsg.add("zh_CN", QString("提示：调试模式，已自动为你准备，不需要输入 %1，等待房主开局即可。").arg(readyCmd))
+-                    .add("en",    QString("Hint: debug mode - you are ready automatically, no need to type %1. Waiting for the host to start.").arg(readyCmd));
+-        } else {
+-            privateMsg.add("zh_CN", QString("提示：请输入 %1 进行准备，输入 %2 取消。请在 10 秒内完成。").arg(readyCmd, unreadyCmd))
+-                    .add("en",    QString("Hint: Type %1 to ready up, %2 to cancel. 10s remaining.").arg(readyCmd, unreadyCmd));
+-        }
+-
+-        sendChatMessage(privateMsg, pid);
+-        LOG_CMD_JOIN("│   └─ ✉ 私聊指令提示 (准备/取消) 发送完成");
+-    } else {
+-        LOG_CMD_JOIN(QString("│   └─ ⚠ 异常: 无法通过名字 [%1] 获取 PID，跳过下发私聊指令提示").arg(playerName));
+-    }
+-}
+-
+-void Client::sendLeaveRoomMessage(const QString &playerName, const QString &newHostName)
+-{
+-    int realPlayerCount = 0;
+-
+-    for(auto it = m_players.begin(); it != m_players.end(); ++it) {
+-        if (it.key() != m_botPid) realPlayerCount++;
+-    }
+-
+-    // 第一条广播：离开
+-    MultiLangMsg msg1;
+-    msg1.add("zh_CN", QString("玩家 [%1] 离开了房间。").arg(coloredRedText(playerName)))
+-            .add("en", QString("Player [%1] has left the game.").arg(coloredRedText(playerName)));
+-    broadcastChatMessage(msg1);
+-
+-    // 第二条广播：更替房主
+-    if (!newHostName.isEmpty()) {
+-        MultiLangMsg msg2;
+-        msg2.add("zh_CN", QString("房主已更换为 [%1]。").arg(coloredRedText(newHostName)))
+-                .add("en", QString("Host left. [%1] is the new host.").arg(coloredRedText(newHostName)));
+-        broadcastChatMessage(msg2);
+-    }
+-
+-    // 第三条广播：人数
+-    MultiLangMsg msg3;
+-    msg3.add("zh_CN", QString("当前剩余 %1 个玩家。").arg(realPlayerCount))
+-            .add("en", QString("Remaining players: %1.").arg(realPlayerCount));
+-    broadcastChatMessage(msg3);
+-}
+-
+ void Client::sendHandshakeSequence(quint8 targetPid, QTcpSocket *socket)
+ {
+     if (!socket || socket->state() != QAbstractSocket::ConnectedState) return;
+@@ -5506,76 +4989,6 @@ PreJoinData Client::getClientIdByPreJoinName(const QString &userName)
+     return preJoinData;
+ }
+ 
+-QString Client::getColoredText(const QString &text, const QString &colorHex)
+-{
+-    if (text.isEmpty()) return text;
+-
+-    // 剥离可能已经存在的旧颜色标签，防止 |c...|r 嵌套导致颜色栈下溢出 r
+-    QString cleanText = text;
+-    cleanText.remove(QRegularExpression("\\|c[0-9a-fA-F]{8}", QRegularExpression::CaseInsensitiveOption));
+-    cleanText.remove(QRegularExpression("\\|r", QRegularExpression::CaseInsensitiveOption));
+-    return QString("|cff%1%2|r").arg(colorHex, cleanText);
+-}
+-
+-QString Client::getColoredTextBySystem(const QString &text)
+-{
+-    return getColoredText(text, "00ff00");
+-}
+-
+-QString Client::getColoredTextByState(const PlayerData &p, const QString &text, bool isPlayerName)
+-{
+-    if (isPlayerName && text.length() >= 15) return text;
+-
+-    // 状态判定逻辑
+-    QString color = (p.isVisualHost || p.isReady) ? "00ff00" : "ff0000"; // 绿 或 红
+-    return getColoredText(text, color);
+-}
+-
+-QString Client::getColoredTextByState(quint8 pid, const QString &text, bool isPlayerName)
+-{
+-    if (m_players.contains(pid)) {
+-        return getColoredTextByState(m_players[pid], text, isPlayerName);
+-    }
+-    return text;
+-}
+-
+-QString Client::coloredGreenText(const QString &name) { return getColoredText(name, "00ff00"); }
+-QString Client::coloredBlueText(const QString &name) { return getColoredText(name, "0000ff"); }
+-QString Client::coloredRedText(const QString &name) { return getColoredText(name, "ff0000"); }
+-QString Client::coloredReady() { return getColoredText("/ready", "00ff00"); }
+-QString Client::coloredUnready() { return getColoredText("/unready", "ff0000"); }
+-
+-QString Client::stripColorCode(const QString &text)
+-{
+-    if (text.isEmpty()) return text;
+-
+-    // 正则表达式说明：
+-    // \\|c[0-9a-fA-F]{8} : 匹配 |c 及其后 8 位十六进制颜色码 (例如 |cff00ff00)
+-    // |                  : 或者
+-    // \\|r               : 匹配结束符 |r
+-    static QRegularExpression colorRegex("\\|c[0-9a-fA-F]{8}|\\|r", QRegularExpression::CaseInsensitiveOption);
+-
+-    return QString(text).remove(colorRegex);
+-}
+-
+-QString Client::extractCommand(const QString &command)
+-{
+-    if (command.isEmpty()) return "";
+-
+-    QString name = command;
+-
+-    if (name.startsWith('/')) {
+-        name = name.mid(1);
+-    }
+-
+-    int spaceIdx = name.indexOf(' ');
+-    if (spaceIdx != -1) {
+-        name = name.left(spaceIdx);
+-    }
+-
+-    return name.left(7).toLower().trimmed();
+-}
+-
+ QString Client::socketErrorToString(QAbstractSocket::SocketError error, const QString &errorString) {
+     switch (error) {
+     case QAbstractSocket::RemoteHostClosedError:
+diff --git a/src/client_chat.cpp b/src/client_chat.cpp
+new file mode 100644
+index 0000000..8e71bc5
+--- /dev/null
++++ b/src/client_chat.cpp
+@@ -0,0 +1,611 @@
++#include "client.h"
++#include "botmanager.h"
++
++#include <QTextCodec>
++#include <QRegularExpression>
++
++// 房内聊天命令、消息转发、广播公告与文本着色。
++// 从 client.cpp 按职责原样拆出，逻辑与拆分前一致。
++
++const QString COLOR_YELLOW      = "|cffffff00";
++const QString COLOR_GREEN       = "|cff00ff00";
++const QString COLOR_BLUE        = "|cff0000ff";
++const QString COLOR_RED         = "|cffff0000";
++const QString COLOR_END         = "|r";
++const quint32 FONT_SIZE         = 20;
++
++// ---------------------------------------------------------
++// 聊天指令
++// ---------------------------------------------------------
++
++void Client::handleChatCommand(quint8 senderPid, const QString &fullMsg)
++{
++    if (!m_players.contains(senderPid)) return;
++    PlayerData &sender = m_players[senderPid];
++
++    // 1. 解析指令和参数
++    QString trimmed = fullMsg.trimmed();
++    QStringList parts = trimmed.split(" ", Qt::SkipEmptyParts);
++    if (parts.isEmpty()) return;
++
++    QString cmd = parts[0].toLower();
++    QString args = trimmed.mid(parts[0].length()).trimmed();
++
++    LOG_CMD_ALL(QString("⚡ [指令处理器] 来源: %1 | 指令: %2 | 参数: %3")
++             .arg(sender.name, cmd, args));
++
++    // --- 分支 1: /ready ---
++    if (cmd == "/ready" || cmd == "/unready" || cmd == "/swap") {
++        if (isGameUnderway()) return;
++    }
++    if (cmd == "/ready") {
++        if (!sender.isReady) {
++            sender.isReady = true;
++            sender.readyCountdown = 10;
++            LOG_CMD_READY(QString("│   └─ ✅ 玩家 [%1] 已准备").arg(sender.name));
++
++            // 获取着色后的名字
++            QString cName = coloredGreenText(sender.name);
++
++            MultiLangMsg msg;
++            msg.add("zh_CN", QString("[%1] 已准备。").arg(cName))
++                    .add("en", QString("[%1] is ready.").arg(cName));
++
++            broadcastChatMessage(msg);
++            syncPlayerReadyStates();
++        }
++        return;
++    }
++
++    // --- 分支 2: /unready ---
++    else if (cmd == "/unready") {
++        if (!sender.isVisualHost && BotManager::instance()->isRunningDebugMode()) {
++            // 调试模式下非房主玩家总是自动准备（updateCountdowns），取消了下一秒也会被设回，直接说明
++            MultiLangMsg msg;
++            msg.add("zh_CN", QString("调试模式下所有玩家自动准备，不能取消准备。"))
++                    .add("en", QString("Debug mode: all players are ready automatically; /unready is disabled."));
++            sendChatMessage(msg, sender.pid);
++            LOG_CMD_READY(QString("│   └─ ℹ [调试模式] 玩家 [%1] 输入 /unready：已提示不能取消").arg(sender.name));
++            return;
++        }
++        if (sender.isReady && !sender.isVisualHost) {
++            sender.isReady = false;
++            sender.readyCountdown = 10;
++            LOG_CMD_READY(QString("│   └─ 🔄 玩家 [%1] 取消准备").arg(sender.name));
++
++            QString cName = coloredRedText(sender.name);
++            QString cReady = coloredReady();
++
++            MultiLangMsg msg;
++            msg.add("zh_CN", QString("[%1] 取消了准备，请在 10 秒内输入 %2 重新准备。").arg(cName, cReady))
++                    .add("en", QString("[%1] is no longer ready. Type %2 within 10s to ready up.").arg(cName, cReady));
++
++            broadcastChatMessage(msg);
++            syncPlayerReadyStates();
++        } else if (sender.isVisualHost) {
++            LOG_INFO("│   └─ ⚠ 房主无需取消准备");
++        }
++        return;
++    }
++
++    // --- 分支 3: /w 或 /whisper (房间内私聊转发) ---
++    else if (cmd == "/w" || cmd == "/whisper") {
++        if (parts.size() < 3) {
++            LOG_INFO("│   └─ ❌ 私聊格式错误。用法: /w <玩家名> <内容>");
++            return;
++        }
++
++        QString targetName = parts[1];
++        QString content = trimmed.mid(trimmed.indexOf(targetName) + targetName.length()).trimmed();
++
++        // 在房间内查找目标 PID
++        quint8 targetPid = 0;
++
++        for (auto it = m_players.begin(); it != m_players.end(); ++it) {
++            if (it.value().name.compare(targetName, Qt::CaseInsensitive) == 0) {
++                targetPid = it.key();
++                break;
++            }
++        }
++
++        if (targetPid == 0 || !m_players.contains(targetPid)) return;
++
++        if (m_players[targetPid].socket) {
++            LOG_INFO(QString("│   └─ 🔒 私聊转发: %1 -> %2").arg(sender.name, targetName));
++
++            QByteArray msgBytes = content.toUtf8();
++            QByteArray pkt = createW3GSChatFromHostPacket(msgBytes, senderPid, targetPid, ChatFlag::Message);
++            m_players[targetPid].socket->write(pkt);
++            m_players[targetPid].socket->flush();
++        } else {
++            LOG_INFO(QString("│   └─ ❌ 找不到目标玩家: %1").arg(targetName));
++        }
++    }
++}
++
++// ---------------------------------------------------------
++// 聊天消息转发与广播
++// ---------------------------------------------------------
++
++void Client::sendChatMessage(const MultiLangMsg &msg, quint8 targetPid, quint8 fromPid, quint32 scop)
++{
++    if (!m_players.contains(targetPid)) return;
++
++    if (fromPid == 0) {
++        fromPid = m_botPid;
++    }
++
++    PlayerData &playerData = m_players[targetPid];
++    if (!playerData.socket || playerData.socket->state() != QAbstractSocket::ConnectedState) return;
++    // 1. 获取该玩家对应语言的文本
++    QString text = msg.get(playerData.language);
++
++    // 2. 转码
++    QByteArray finalBytes = playerData.codec->fromUnicode(text);
++    ChatFlag flag = (m_gameStarted || m_gameStartCutdownTimer->isActive()) ? ChatFlag::Scope : ChatFlag::Message;
++
++    // 3. 构造聊天包 (0x0F)
++    // 参数：内容, 发送者PID(机器人), 接收者PID, 类型
++    QByteArray chatPacket = createW3GSChatFromHostPacket(
++                finalBytes,
++                fromPid,
++                targetPid,
++                flag,
++                scop);
++
++    playerData.socket->write(chatPacket);
++    playerData.socket->flush();
++}
++
++void Client::sendPrivateMessageToSelf(const MultiLangMsg &msg, quint8 slefPid)
++{
++    sendChatMessage(msg, slefPid, slefPid, SCOPE_DIRECTED);
++}
++
++void Client::sendAccessDeniedMessage(quint8 targetPid, const QString &command)
++{
++    if (targetPid == 0) return;
++
++    if (!m_players.contains(targetPid)) {
++        LOG_DEBUG(QString("│   └─ ⚠ [发送中止] 目标 PID %1 已不存在，无法发送指令 [%2] 的拒绝通知")
++                  .arg(targetPid).arg(command));
++        return;
++    }
++
++    PlayerData &playerData = m_players[targetPid];
++    LOG_INFO(QString("│   └─ 💬 [大厅私信] 权限拦截 -> 玩家: %1 (PID: %2) | 命令: %3")
++             .arg(playerData.name).arg(targetPid).arg(command));
++
++    MultiLangMsg msg;
++    QString formattedCmd = command.startsWith('/') ? command : ("/" + command);
++
++    // 中文消息
++    msg.add("zh_CN", QString("%1[权限拒绝]%2 您没有权限执行 %3%4%5 指令。")
++            .arg(COLOR_RED, COLOR_END, COLOR_GREEN, formattedCmd, COLOR_END));
++
++    // 英文消息
++    msg.add("en",    QString("%1[Access Denied]%2 You don't have permission to execute %3%4%5.")
++            .arg(COLOR_RED, COLOR_END, COLOR_GREEN, formattedCmd, COLOR_END));
++
++    sendChatMessage(msg, targetPid);
++}
++
++void Client::sendStartConditionFailedMessage(quint8 targetPid, int current, int required)
++{
++    MultiLangMsg msg;
++    QString tagCN = coloredRedText("[启动失败]");
++    QString tagEN = coloredRedText("[Start Failed]");
++
++    if (current < required) {
++        // 原因 A: 人数不足
++        QString curStr = coloredRedText(QString::number(current));
++        QString reqStr = coloredGreenText(QString::number(required));
++
++        msg.add("zh_CN", QString("%1 当前人数不足，无法开始游戏 (%2/%3)。").arg(tagCN, curStr, reqStr))
++                .add("en",    QString("%1 Not enough players (%2/%3).").arg(tagEN, curStr, reqStr));
++
++        LOG_INFO(QString("🛑 [准入拦截] 人数不足: 当前 %1, 所需 %2").arg(current).arg(required));
++    }
++    else {
++        // 原因 B: 有人没点准备
++        QStringList unreadyNames;
++
++        for (auto it = m_players.begin(); it != m_players.end(); ++it) {
++            if (it.key() != m_botPid && !it.value().isReady) {
++                unreadyNames << getColoredTextByState(it.key(), it.value().name, true);
++            }
++        }
++
++        if (!unreadyNames.isEmpty()) {
++            QString namesText = unreadyNames.join(", ");
++            msg.add("zh_CN", QString("%1 尚有玩家未准备就绪：%2").arg(tagCN, namesText))
++                    .add("en",    QString("%1 Waiting for players to ready up: %2").arg(tagEN, namesText));
++
++            LOG_INFO(QString("🛑 [准入拦截] 尚有玩家未就绪: %1").arg(namesText));
++        } else {
++            msg.add("zh_CN", QString("%1 服务器校验未通过，请重试。").arg(tagCN))
++                    .add("en",    QString("%1 Server validation failed, please try again.").arg(tagEN));
++        }
++    }
++
++    if (targetPid == 0) {
++        broadcastChatMessage(msg);
++    }
++    else if (m_players.contains(targetPid)) {
++        sendChatMessage(msg, targetPid);
++    }
++}
++
++void Client::relayPlayerMessage(quint8 senderPid, const QString &text, const QList<quint8> &targetPids, quint32 extraScope, bool isTranslate)
++{
++    ChatFlag currentFlag = (m_gameStarted || m_gameStartCutdownTimer->isActive()) ? ChatFlag::Scope : ChatFlag::Message;
++    bool isToAll = targetPids.isEmpty();
++
++    QString scopeStr = isToAll ? "所有人 (All)" : QString("指定玩家 (%1人)").arg(targetPids.size());
++    QString modeStr = (currentFlag == ChatFlag::Scope) ? "游戏内 (Scope/0x20)" : "大厅 (Message/0x10)";
++
++    LOG_INFO(QString("🔀 [聊天中继] 启动原生协议转发序列"));
++    LOG_INFO(QString("│   ├─ 👤 发送者: PID %1").arg(senderPid));
++    LOG_INFO(QString("│   ├─ 🎯 范围: %1").arg(scopeStr));
++    LOG_INFO(QString("│   ├─ ⏱ 阶段: %1").arg(modeStr));
++
++    int forwardCount = 0;
++
++    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
++        quint8 receiverPid = it.key();
++
++        if (receiverPid == senderPid || receiverPid == m_botPid) continue;
++        if (!isToAll && !targetPids.contains(receiverPid)) continue;
++
++        PlayerData &playerData = it.value();
++        if (!playerData.socket || playerData.socket->state() != QAbstractSocket::ConnectedState) continue;
++
++        QByteArray finalBytes;
++        if (isTranslate) {
++            finalBytes = text.toUtf8();
++
++        } else {
++            finalBytes = playerData.codec->fromUnicode(text);
++        }
++
++        QByteArray chatPacket = createW3GSChatFromHostPacket(
++                    finalBytes,
++                    senderPid,
++                    receiverPid,
++                    currentFlag,
++                    extraScope
++                    );
++
++        playerData.socket->write(chatPacket);
++        playerData.socket->flush();
++        forwardCount++;
++
++        LOG_INFO(QString("│   ├─ ➡ 成功投递至: %1 (PID: %2)")
++                 .arg(playerData.name)
++                 .arg(receiverPid));
++    }
++
++    LOG_INFO(QString("│   └─ ✅ 转发序列结束，共成功投递给 %1 名玩家").arg(forwardCount));
++}
++
++quint8 Client::livingChatSenderPid() const
++{
++    auto alive = [this](quint8 pid) {
++        if (pid == 0 || pid == m_botPid) return false;
++        const auto it = m_players.constFind(pid);
++        if (it == m_players.constEnd()) return false;
++        const QTcpSocket *socket = it->socket;
++        return socket && socket->state() == QAbstractSocket::ConnectedState;
++    };
++
++    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++        if (it.value().isVisualHost && alive(it.key())) return it.key();
++    }
++    for (auto it = m_players.constBegin(); it != m_players.constEnd(); ++it) {
++        if (alive(it.key())) return it.key();
++    }
++    return m_botPid;
++}
++
++void Client::broadcastChatMessage(const MultiLangMsg &msg, quint8 fromPid, quint8 scop)
++{
++    if (fromPid == 0) {
++        fromPid = m_botPid;
++    }
++
++    const bool inGame = m_gameStarted || (m_gameStartCutdownTimer && m_gameStartCutdownTimer->isActive());
++    if (inGame && fromPid == m_botPid) {
++        const quint8 speaker = livingChatSenderPid();
++        if (speaker != m_botPid) {
++            LOG_INFO(QString("💬 [游戏内聊天] 机器人 PID %1 已离场，改用在局玩家 PID %2 发送").arg(m_botPid).arg(speaker));
++            fromPid = speaker;
++        }
++    }
++
++    ChatFlag flag = inGame ? ChatFlag::Scope : ChatFlag::Message;
++
++    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
++        quint8 targetPid = it.key();
++
++        if (targetPid == m_botPid) continue;
++
++        PlayerData &playerData = it.value();
++        QTcpSocket *socket = playerData.socket;
++
++        if (!socket || socket->state() != QAbstractSocket::ConnectedState) continue;
++
++        QString textToSend = msg.get(playerData.language);
++
++        QByteArray finalBytes = playerData.codec->fromUnicode(textToSend);
++        QByteArray chatPacket = createW3GSChatFromHostPacket(
++                    finalBytes,
++                    fromPid,
++                    targetPid,
++                    flag,
++                    scop);
++
++        socket->write(chatPacket);
++        socket->flush();
++    }
++}
++
++void Client::broadcastWelcomeMessage(bool isCustomMessage)
++{
++    if (m_players.isEmpty()) {
++        LOG_ERROR("❌ [欢迎消息] 广播失败: 房间内没有玩家");
++        return;
++    }
++
++    const QString zhText = "欢迎来到 CC 对战平台 — 祝您征途愉快，旗开得胜！";
++    const QString enText = "Welcome to CC Battle Platform — Good luck and have fun!";
++
++    LOG_INFO(QString("📢 [系统消息] 下发全员欢迎辞 (%1)").arg(isCustomMessage ? "自定义UI" : "传统私聊"));
++
++    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
++        quint8 pid = it.key();
++        const PlayerData &pd = it.value();
++        if (pid == m_botPid) continue;
++
++        if (isCustomMessage) {
++            if (pd.clientId.isEmpty()) continue;
++            QString welcomeUI = (pd.language == "zh_CN") ? "✦ " + zhText : "✦ " + enText;
++
++            emit sendCustomUIMessage(pd.clientId, "WELCOME", welcomeUI,
++                                     0xFFE2C215, 12000, EF_FADEIN | EF_FADEOUT, FONT_SIZE);
++        }
++        else {
++            MultiLangMsg tradMsg;
++            tradMsg.add("zh_CN", coloredGreenText(zhText));
++            tradMsg.add("en",    coloredGreenText(enText));
++            sendPrivateMessageToSelf(tradMsg, pid);
++        }
++    }
++}
++
++void Client::broadcastLoadingTimes(bool isCustomMessage)
++{
++    if (m_players.isEmpty()) {
++        LOG_ERROR("❌ [加载时间] 广播失败: 房间内没有玩家");
++        return;
++    }
++
++    // 1. 计算全场最值
++    QString longestName, shortestName;
++    double maxTime = -1.0, minTime = 999999.0;
++
++    for (auto it = m_players.begin(); it != m_players.end(); ++it) {
++        if (it.key() == m_botPid) continue;
++        double seconds = it.value().loadDurationMs / 1000.0;
++        if (seconds > maxTime) { maxTime = seconds; longestName = it.value().name; }
++        if (seconds < minTime) { minTime = seconds; shortestName = it.value().name; }
++    }
++
++    if (longestName.isEmpty()) return;
++
++    const QString fastT_zh = QString("载入最快为 %1 (%2s)").arg(shortestName).arg(minTime, 0, 'f', 1);
++    const QString fastT_en = QString("Fastest loader is %1 (%2s)").arg(shortestName).arg(minTime, 0, 'f', 1);
++    const QString slowT_zh = QString("载入最慢为 %1 (%2s)").arg(longestName).arg(maxTime, 0, 'f', 1);
++    const QString slowT_en = QString("Slowest loader is %1 (%2s)").arg(longestName).arg(maxTime, 0, 'f', 1);
++
++    LOG_INFO(QString("📊 [广播加载] 下发加载报表 (%1)").arg(isCustomMessage ? "自定义UI" : "传统私聊"));
++
++    // 2. 循环下发消息
++    for (auto itTarget = m_players.begin(); itTarget != m_players.end(); ++itTarget) {
++        quint8 targetPid = itTarget.key();
++        const PlayerData &targetData = itTarget.value();
++        if (targetPid == m_botPid) continue;
++
++        double mySec = targetData.loadDurationMs / 1000.0;
++        QString lang = targetData.language;
++
++        QString selfT_zh = QString("您的载入耗时为 %1s").arg(mySec, 0, 'f', 1);
++        QString selfT_en = QString("Your loading time is %1s").arg(mySec, 0, 'f', 1);
++
++        if (isCustomMessage) {
++            if (targetData.clientId.isEmpty()) continue;
++
++            QString uiSelf = (lang == "zh_CN") ? "⏰ " + selfT_zh : "⏰ " + selfT_en;
++            QString uiFast = (lang == "zh_CN") ? "⏰ " + fastT_zh : "⏰ " + fastT_en;
++            QString uiSlow = (lang == "zh_CN") ? "⏰ " + slowT_zh : "⏰ " + slowT_en;
++
++            emit sendCustomUIMessage(targetData.clientId, "LOAD_SELF", uiSelf, 0xFFFFFFFF, 10000, EF_FADEIN | EF_FADEOUT, FONT_SIZE);
++            emit sendCustomUIMessage(targetData.clientId, "LOAD_FAST", uiFast, 0xFF00FF00, 10000, EF_FADEIN | EF_FADEOUT, FONT_SIZE);
++            emit sendCustomUIMessage(targetData.clientId, "LOAD_SLOW", uiSlow, 0xFFFF3333, 10000, EF_BLINK | EF_FADEIN | EF_FADEOUT, FONT_SIZE);
++        }
++        else {
++            QString pT = (lang == "zh_CN") ? "|cffffffff" + selfT_zh : "|cffffffff" + selfT_en;
++            QString sT = (lang == "zh_CN") ? "|cff00ff00" + fastT_zh : "|cff00ff00" + fastT_en;
++            QString lT = (lang == "zh_CN") ? "|cffff3333" + slowT_zh : "|cffff3333" + slowT_en;
++
++            MultiLangMsg pM; pM.add("zh_CN", pT).add("en", pT);
++            MultiLangMsg sM; sM.add("zh_CN", sT).add("en", sT);
++            MultiLangMsg lM; lM.add("zh_CN", lT).add("en", lT);
++
++            sendPrivateMessageToSelf(pM, targetPid);
++            sendPrivateMessageToSelf(sM, targetPid);
++            sendPrivateMessageToSelf(lM, targetPid);
++        }
++    }
++}
++
++// ---------------------------------------------------------
++// 进房与离房公告
++// ---------------------------------------------------------
++
++void Client::sendJoinRoomMessage(const QString &playerName)
++{
++    LOG_CMD_JOIN(QString("📢 [进房播报] 开始处理玩家进房消息: %1").arg(playerName));
++
++    int realPlayerCount = 0;
++
++    for(auto it = m_players.begin(); it != m_players.end(); ++it) {
++        if (it.key() != m_botPid) realPlayerCount++;
++    }
++
++    LOG_CMD_JOIN(QString("│   ├─ 📊 人数统计: 真实玩家 %1 / 总槽位 %2")
++                 .arg(realPlayerCount).arg(getTotalSlots()));
++
++    QString suffix = "th";
++    if (realPlayerCount % 100 < 11 || realPlayerCount % 100 > 13) {
++        switch (realPlayerCount % 10) {
++        case 1: suffix = "st"; break;
++        case 2: suffix = "nd"; break;
++        case 3: suffix = "rd"; break;
++        default: suffix = "th"; break;
++        }
++    }
++
++    QString cName = coloredGreenText(playerName);
++
++    MultiLangMsg broadcastMsg;
++    broadcastMsg.add("zh_CN", QString("玩家 [%1] 已加入房间 (%2/%3)。").arg(cName).arg(realPlayerCount).arg(getTotalSlots()))
++            .add("en",    QString("Player [%1] joined (%2/%3).").arg(cName).arg(realPlayerCount).arg(getTotalSlots()));
++
++    broadcastChatMessage(broadcastMsg);
++    LOG_CMD_JOIN("│   ├─ 📤 进房广播发送完成 (全体可见)");
++
++    quint8 pid = getPidByUserName(playerName);
++    if (pid != 0) {
++        LOG_CMD_JOIN(QString("│   ├─ 🎯 寻址成功: 目标 PID 为 %1，准备下发指令提示").arg(pid));
++        QString readyCmd = coloredReady();
++        QString unreadyCmd = coloredUnready();
++
++        MultiLangMsg privateMsg;
++        if (BotManager::instance()->isRunningDebugMode()) {
++            // 调试模式下非房主玩家自动准备（updateCountdowns），不提示 10 秒内 /ready
++            privateMsg.add("zh_CN", QString("提示：调试模式，已自动为你准备，不需要输入 %1，等待房主开局即可。").arg(readyCmd))
++                    .add("en",    QString("Hint: debug mode - you are ready automatically, no need to type %1. Waiting for the host to start.").arg(readyCmd));
++        } else {
++            privateMsg.add("zh_CN", QString("提示：请输入 %1 进行准备，输入 %2 取消。请在 10 秒内完成。").arg(readyCmd, unreadyCmd))
++                    .add("en",    QString("Hint: Type %1 to ready up, %2 to cancel. 10s remaining.").arg(readyCmd, unreadyCmd));
++        }
++
++        sendChatMessage(privateMsg, pid);
++        LOG_CMD_JOIN("│   └─ ✉ 私聊指令提示 (准备/取消) 发送完成");
++    } else {
++        LOG_CMD_JOIN(QString("│   └─ ⚠ 异常: 无法通过名字 [%1] 获取 PID，跳过下发私聊指令提示").arg(playerName));
++    }
++}
++
++void Client::sendLeaveRoomMessage(const QString &playerName, const QString &newHostName)
++{
++    int realPlayerCount = 0;
++
++    for(auto it = m_players.begin(); it != m_players.end(); ++it) {
++        if (it.key() != m_botPid) realPlayerCount++;
++    }
++
++    // 第一条广播：离开
++    MultiLangMsg msg1;
++    msg1.add("zh_CN", QString("玩家 [%1] 离开了房间。").arg(coloredRedText(playerName)))
++            .add("en", QString("Player [%1] has left the game.").arg(coloredRedText(playerName)));
++    broadcastChatMessage(msg1);
++
++    // 第二条广播：更替房主
++    if (!newHostName.isEmpty()) {
++        MultiLangMsg msg2;
++        msg2.add("zh_CN", QString("房主已更换为 [%1]。").arg(coloredRedText(newHostName)))
++                .add("en", QString("Host left. [%1] is the new host.").arg(coloredRedText(newHostName)));
++        broadcastChatMessage(msg2);
++    }
++
++    // 第三条广播：人数
++    MultiLangMsg msg3;
++    msg3.add("zh_CN", QString("当前剩余 %1 个玩家。").arg(realPlayerCount))
++            .add("en", QString("Remaining players: %1.").arg(realPlayerCount));
++    broadcastChatMessage(msg3);
++}
++
++// ---------------------------------------------------------
++// 文本着色与命令提取
++// ---------------------------------------------------------
++
++QString Client::getColoredText(const QString &text, const QString &colorHex)
++{
++    if (text.isEmpty()) return text;
++
++    // 剥离可能已经存在的旧颜色标签，防止 |c...|r 嵌套导致颜色栈下溢出 r
++    QString cleanText = text;
++    cleanText.remove(QRegularExpression("\\|c[0-9a-fA-F]{8}", QRegularExpression::CaseInsensitiveOption));
++    cleanText.remove(QRegularExpression("\\|r", QRegularExpression::CaseInsensitiveOption));
++    return QString("|cff%1%2|r").arg(colorHex, cleanText);
++}
++
++QString Client::getColoredTextBySystem(const QString &text)
++{
++    return getColoredText(text, "00ff00");
++}
++
++QString Client::getColoredTextByState(const PlayerData &p, const QString &text, bool isPlayerName)
++{
++    if (isPlayerName && text.length() >= 15) return text;
++
++    // 状态判定逻辑
++    QString color = (p.isVisualHost || p.isReady) ? "00ff00" : "ff0000"; // 绿 或 红
++    return getColoredText(text, color);
++}
++
++QString Client::getColoredTextByState(quint8 pid, const QString &text, bool isPlayerName)
++{
++    if (m_players.contains(pid)) {
++        return getColoredTextByState(m_players[pid], text, isPlayerName);
++    }
++    return text;
++}
++
++QString Client::coloredGreenText(const QString &name) { return getColoredText(name, "00ff00"); }
++QString Client::coloredBlueText(const QString &name) { return getColoredText(name, "0000ff"); }
++QString Client::coloredRedText(const QString &name) { return getColoredText(name, "ff0000"); }
++QString Client::coloredReady() { return getColoredText("/ready", "00ff00"); }
++QString Client::coloredUnready() { return getColoredText("/unready", "ff0000"); }
++
++QString Client::stripColorCode(const QString &text)
++{
++    if (text.isEmpty()) return text;
++
++    // 正则表达式说明：
++    // \\|c[0-9a-fA-F]{8} : 匹配 |c 及其后 8 位十六进制颜色码 (例如 |cff00ff00)
++    // |                  : 或者
++    // \\|r               : 匹配结束符 |r
++    static QRegularExpression colorRegex("\\|c[0-9a-fA-F]{8}|\\|r", QRegularExpression::CaseInsensitiveOption);
++
++    return QString(text).remove(colorRegex);
++}
++
++QString Client::extractCommand(const QString &command)
++{
++    if (command.isEmpty()) return "";
++
++    QString name = command;
++
++    if (name.startsWith('/')) {
++        name = name.mid(1);
++    }
++
++    int spaceIdx = name.indexOf(' ');
++    if (spaceIdx != -1) {
++        name = name.left(spaceIdx);
++    }
++
++    return name.left(7).toLower().trimmed();
++}

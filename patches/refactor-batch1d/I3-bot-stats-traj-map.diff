@@ -1,0 +1,1264 @@
+diff --git a/components/StatsPage.qml b/components/StatsPage.qml
+index 5e6e2b5..9fe2c16 100644
+--- a/components/StatsPage.qml
++++ b/components/StatsPage.qml
+@@ -2784,615 +2784,4 @@ Item {
+         }
+     }
+ 
+-    component TrajMap: Rectangle {
+-        id: tm
+-        property var page
+-        property bool maxi: false
+-        property real zoom: 1
+-        property int viewMode: 1
+-        property int trajWindowIndex: 2
+-        onTrajWindowIndexChanged: repaint()
+-        signal maximizeRequested
+-        color: "#0b0f14"
+-        radius: 8
+-        border.color: clrBorder
+-        clip: true
+-        readonly property real topBarH: 42
+-        readonly property real botBarH: maxi ? 44 : 0
+-        readonly property real availW: Math.max(1, width)
+-        readonly property real availH: Math.max(1, height - topBarH - botBarH)
+-        readonly property real side: Math.max(1, Math.min(availW, availH))
+-
+-        function repaint() {
+-            traj.requestPaint();
+-        }
+-        function reset() {
+-            zoom = 1;
+-            mapLayer.x = (availW - side) / 2;
+-            mapLayer.y = (availH - side) / 2;
+-        }
+-        onAvailWChanged: reset()
+-        onAvailHChanged: reset()
+-        onSideChanged: {
+-            reset();
+-            traj.requestPaint();
+-        }
+-        onZoomChanged: traj.requestPaint()
+-        Component.onCompleted: reset()
+-        onVisibleChanged: {
+-            if (visible)
+-                traj.requestPaint();
+-        }
+-        Connections {
+-            target: tm.page
+-            function onCurSecChanged() {
+-                if (tm.visible)
+-                    traj.requestPaint();
+-            }
+-            function onMdChanged() {
+-                tm.reset();
+-                if (tm.visible)
+-                    traj.requestPaint();
+-            }
+-            function onSelPlayerChanged() {
+-                if (tm.visible)
+-                    traj.requestPaint();
+-            }
+-            function onRosterMdsChanged() {
+-                if (tm.visible)
+-                    traj.requestPaint();
+-            }
+-        }
+-
+-        Item {
+-            id: mapViewport
+-            anchors.top: mapHeaderBar.bottom
+-            anchors.left: parent.left
+-            anchors.right: parent.right
+-            anchors.bottom: tm.maxi ? mapMaxiFooter.top : parent.bottom
+-            clip: true
+-
+-            Item {
+-                id: mapLayer
+-                width: tm.side
+-                height: tm.side
+-                scale: tm.zoom
+-                transformOrigin: Item.TopLeft
+-                Image {
+-                    anchors.fill: parent
+-                    source: "qrc:/images/dota683_minimap.png"
+-                    smooth: true
+-                    mipmap: true
+-                    sourceSize: Qt.size(1024, 1024)
+-                }
+-                Canvas {
+-                    id: traj
+-                    anchors.fill: parent
+-                    onImageLoaded: requestPaint()
+-                    onPaint: {
+-                        var c = getContext("2d");
+-                        c.clearRect(0, 0, width, height);
+-                        var roster = page.rosterMds;
+-                        if (!roster || roster.length === 0)
+-                            return;
+-                        var bx = page.mmBox;
+-                        var inv = 1 / zoom;
+-                        function X(v) {
+-                            return (v - bx.x0) / (bx.x1 - bx.x0) * width;
+-                        }
+-                        function Y(v) {
+-                            return height - (v - bx.y0) / (bx.y1 - bx.y0) * height;
+-                        }
+-
+-                        // 绘制箭头辅助函数
+-                        function drawArrow(ctx, fx, fy, tx, ty, headLen, color) {
+-                            var dx = tx - fx;
+-                            var dy = ty - fy;
+-                            var len = Math.sqrt(dx * dx + dy * dy);
+-                            if (len < 6 * inv)
+-                                return;
+-                            var angle = Math.atan2(dy, dx);
+-                            var h = headLen * inv;
+-                            ctx.fillStyle = color;
+-                            ctx.beginPath();
+-                            ctx.moveTo(tx, ty);
+-                            ctx.lineTo(tx - h * Math.cos(angle - 0.42), ty - h * Math.sin(angle - 0.42));
+-                            ctx.lineTo(tx - h * Math.cos(angle + 0.42), ty - h * Math.sin(angle + 0.42));
+-                            ctx.closePath();
+-                            ctx.fill();
+-                        }
+-
+-                        function isFountainZone(fx, fy) {
+-                            return (fx < -5800 && fy < -5500) || (fx > 5500 && fy > 5200);
+-                        }
+-
+-                        function getTrajWindowConfig() {
+-                            // 0:全部, 1:最近5秒, 2:最近10秒(推荐默认), 3:最近15秒, 4:最近30秒, 5:最近60秒, 6:最近5条路径, 7:最近10条路径
+-                            switch (tm.trajWindowIndex) {
+-                            case 1:
+-                                return {
+-                                    sec: 5,
+-                                    count: 0
+-                                };
+-                            case 2:
+-                                return {
+-                                    sec: 10,
+-                                    count: 0
+-                                };
+-                            case 3:
+-                                return {
+-                                    sec: 15,
+-                                    count: 0
+-                                };
+-                            case 4:
+-                                return {
+-                                    sec: 30,
+-                                    count: 0
+-                                };
+-                            case 5:
+-                                return {
+-                                    sec: 60,
+-                                    count: 0
+-                                };
+-                            case 6:
+-                                return {
+-                                    sec: 0,
+-                                    count: 5
+-                                };
+-                            case 7:
+-                                return {
+-                                    sec: 0,
+-                                    count: 10
+-                                };
+-                            default:
+-                                return {
+-                                    sec: 0,
+-                                    count: 0
+-                                };
+-                            }
+-                        }
+-
+-                        function getRealMovement(mvList, maxTime) {
+-                            return page.getRealMovement(mvList, maxTime);
+-                        }
+-
+-                        var sec = page.curSec;
+-                        var tMax = sec * 1000;
+-                        var winCfg = getTrajWindowConfig();
+-                        var winSec = winCfg.sec;
+-                        var winCount = winCfg.count;
+-                        var tMin = (winSec > 0) ? Math.max(0, tMax - winSec * 1000) : 0;
+-
+-                        for (var p = 0; p < roster.length; ++p) {
+-                            var d = roster[p];
+-                            var isSel = p === page.selPlayer;
+-                            var mv = d.moves || [];
+-                            var heroPos = null;
+-
+-                            if (tm.viewMode === 0) {
+-                                // --- 模式 0: 🎯 鼠标指向与走位意图（带箭头连线与操作落点） ---
+-                                if (isSel && mv.length > 1) {
+-                                    // 仅在全部轨迹模式绘制全图淡色背景线，过滤模式下保持画面清爽
+-                                    if (winSec === 0 && winCount === 0) {
+-                                        c.lineWidth = 1 * inv;
+-                                        c.strokeStyle = "rgba(255,255,255,0.15)";
+-                                        c.beginPath();
+-                                        for (var i = 0; i < mv.length; ++i) {
+-                                            if (mv[i][4] === -1)
+-                                                continue;
+-                                            if (i === 0 || mv[i][4] >= 1)
+-                                                c.moveTo(X(mv[i][1]), Y(mv[i][2]));
+-                                            else
+-                                                c.lineTo(X(mv[i][1]), Y(mv[i][2]));
+-                                        }
+-                                        c.stroke();
+-                                    }
+-
+-                                    // 收集当前时间点前的有效移动点
+-                                    var validPts = [];
+-                                    for (var vi = 0; vi < mv.length; ++vi) {
+-                                        if (mv[vi][0] > tMax)
+-                                            break;
+-                                        if (mv[vi][4] === -1)
+-                                            continue;
+-                                        validPts.push(mv[vi]);
+-                                    }
+-
+-                                    // 根据时间段或条数窗口截取需要渲染的区间
+-                                    var startIdx = 0;
+-                                    if (winCount > 0) {
+-                                        startIdx = Math.max(0, validPts.length - winCount);
+-                                    } else if (winSec > 0) {
+-                                        for (var si = 0; si < validPts.length; ++si) {
+-                                            if (validPts[si][0] >= tMin) {
+-                                                startIdx = Math.max(0, si - 1);
+-                                                break;
+-                                            }
+-                                        }
+-                                    }
+-
+-                                    // 绘制时间窗口内的鼠标点击连线与指向箭头
+-                                    c.lineWidth = 2 * inv;
+-                                    var lx = 0, ly = 0, has = false;
+-                                    for (var j = startIdx; j < validPts.length; ++j) {
+-                                        var curPt = validPts[j];
+-                                        var curX = curPt[1], curY = curPt[2];
+-                                        var instant = curPt[4] >= 1; // 1物品瞬移 / 2技能瞬移 / 3复活回泉水
+-                                        var ageRange = (winSec > 0) ? (winSec * 1000) : 180000;
+-                                        var age = Math.max(0, Math.min(1, (tMax - curPt[0]) / Math.max(1, ageRange)));
+-                                        var segColor = instant ? "rgba(255,193,7,0.95)" : "rgba(255,193,7," + (1 - 0.6 * age).toFixed(3) + ")";
+-
+-                                        if (has) {
+-                                            if (instant) {
+-                                                // 瞬移点不连线，断开并单独标记
+-                                                c.stroke();
+-                                                c.beginPath();
+-                                                c.moveTo(X(curX), Y(curY));
+-                                            } else {
+-                                                c.strokeStyle = segColor;
+-                                                c.setLineDash([]);
+-                                                c.beginPath();
+-                                                c.moveTo(X(lx), Y(ly));
+-                                                c.lineTo(X(curX), Y(curY));
+-                                                c.stroke();
+-
+-                                                // 绘制走向箭头
+-                                                drawArrow(c, X(lx), Y(ly), X(curX), Y(curY), 7.5, segColor);
+-                                            }
+-                                        }
+-
+-                                        // 鼠标落点指示圆
+-                                        c.fillStyle = segColor;
+-                                        c.beginPath();
+-                                        c.arc(X(curX), Y(curY), (instant ? 4.5 : 2.5) * inv, 0, Math.PI * 2);
+-                                        c.fill();
+-
+-                                        lx = curX;
+-                                        ly = curY;
+-                                        has = true;
+-                                    }
+-                                }
+-                                heroPos = page.posAt(d, sec);
+-                            } else {
+-                                // --- 模式 1: 🚶 英雄真实物理轨迹（平滑位移推导，支持传送瞬间归位，杜绝瞬移与跨图爬行） ---
+-                                var sim = getRealMovement(mv, tMax);
+-                                heroPos = sim.curPos ? [0, sim.curPos[0], sim.curPos[1]] : page.posAt(d, sec);
+-
+-                                if (isSel && sim.path.length > 1) {
+-                                    // 根据时间窗口截取要绘制的真实物理轨迹点集合
+-                                    var displayPath = sim.path;
+-                                    if (winCount > 0) {
+-                                        displayPath = sim.path.slice(Math.max(0, sim.path.length - (winCount * 3 + 1)));
+-                                    } else if (winSec > 0) {
+-                                        var pathStart = 0;
+-                                        for (var pi = 0; pi < sim.path.length; ++pi) {
+-                                            var ptT = sim.path[pi].length > 4 ? sim.path[pi][4] : 0;
+-                                            if (ptT >= tMin) {
+-                                                pathStart = Math.max(0, pi - 1);
+-                                                break;
+-                                            }
+-                                        }
+-                                        displayPath = sim.path.slice(pathStart);
+-                                    }
+-
+-                                    if (displayPath.length > 1) {
+-                                        c.lineWidth = 2.5 * inv;
+-                                        c.strokeStyle = "#4CAF50";
+-                                        c.beginPath();
+-                                        for (var k = 0; k < displayPath.length; ++k) {
+-                                            var pt = displayPath[k];
+-                                            if (k === 0 || pt[2] === true)
+-                                                c.moveTo(X(pt[0]), Y(pt[1]));
+-                                            else
+-                                                c.lineTo(X(pt[0]), Y(pt[1]));
+-                                        }
+-                                        c.stroke();
+-                                    }
+-
+-                                    for (var tk = 0; tk < sim.path.length; ++tk) {
+-                                        var tpt = sim.path[tk];
+-                                        if (tpt[2] === true) {
+-                                            var tpKind = tpt.length > 3 ? tpt[3] : 1;
+-                                            c.fillStyle = tpKind === 1 ? "#FFC107" : (tpKind === 2 ? "#E040FB" : "#FF5252");
+-                                            c.beginPath();
+-                                            c.arc(X(tpt[0]), Y(tpt[1]), 4.0 * inv, 0, Math.PI * 2);
+-                                            c.fill();
+-                                        }
+-                                    }
+-
+-                                    // 若当前有目标点，从英雄当前真实位置向目标点击点拉出一根青色导向虚线与目标箭头
+-                                    if (sim.latestClick && sim.curPos) {
+-                                        var distToClick = Math.sqrt(Math.pow(sim.latestClick[0] - sim.curPos[0], 2) + Math.pow(sim.latestClick[1] - sim.curPos[1], 2));
+-                                        if (distToClick > 15) {
+-                                            c.lineWidth = 1.5 * inv;
+-                                            c.strokeStyle = "rgba(0,229,255,0.85)";
+-                                            c.setLineDash([4 * inv, 3 * inv]);
+-                                            c.beginPath();
+-                                            c.moveTo(X(sim.curPos[0]), Y(sim.curPos[1]));
+-                                            c.lineTo(X(sim.latestClick[0]), Y(sim.latestClick[1]));
+-                                            c.stroke();
+-                                            c.setLineDash([]);
+-                                            drawArrow(c, X(sim.curPos[0]), Y(sim.curPos[1]), X(sim.latestClick[0]), Y(sim.latestClick[1]), 8, "rgba(0,229,255,0.95)");
+-                                        }
+-                                    }
+-                                }
+-                            }
+-
+-                            if (!heroPos)
+-                                continue;
+-                            var cx = X(heroPos[1]), cy = Y(heroPos[2]);
+-                            var r = (isSel ? 13 : 9) * inv;
+-                            var url = d.heroIcon;
+-                            if (url && !isImageLoaded(url))
+-                                loadImage(url);
+-                            c.save();
+-                            c.beginPath();
+-                            c.arc(cx, cy, r, 0, Math.PI * 2);
+-                            c.closePath();
+-                            if (url && isImageLoaded(url)) {
+-                                c.clip();
+-                                c.drawImage(url, cx - r, cy - r, r * 2, r * 2);
+-                            } else {
+-                                c.fillStyle = isSel ? "#FFC107" : "#90A4AE";
+-                                c.fill();
+-                            }
+-                            c.restore();
+-                            c.lineWidth = (isSel ? 3 : 1.5) * inv;
+-                            c.strokeStyle = isSel ? "#FFEB3B" : "rgba(255,255,255,0.6)";
+-                            c.beginPath();
+-                            c.arc(cx, cy, r, 0, Math.PI * 2);
+-                            c.stroke();
+-                            if (isSel) {
+-                                c.lineWidth = 1.5 * inv;
+-                                c.strokeStyle = "rgba(255,235,59,0.55)";
+-                                c.beginPath();
+-                                c.arc(cx, cy, r + 5 * inv, 0, Math.PI * 2);
+-                                c.stroke();
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-
+-            MouseArea {
+-                anchors.fill: parent
+-                preventStealing: true
+-                hoverEnabled: false
+-                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.ArrowCursor
+-                property real lastX: 0
+-                property real lastY: 0
+-                onPressed: {
+-                    lastX = mouse.x;
+-                    lastY = mouse.y;
+-                }
+-                onPositionChanged: {
+-                    if (!pressed)
+-                        return;
+-                    mapLayer.x += mouse.x - lastX;
+-                    mapLayer.y += mouse.y - lastY;
+-                    lastX = mouse.x;
+-                    lastY = mouse.y;
+-                }
+-                onDoubleClicked: tm.maximizeRequested()
+-                onWheel: {
+-                    var z0 = tm.zoom;
+-                    var z1 = Math.max(1, Math.min(8, z0 * (wheel.angleDelta.y > 0 ? 1.2 : 1 / 1.2)));
+-                    mapLayer.x = wheel.x - (wheel.x - mapLayer.x) * z1 / z0;
+-                    mapLayer.y = wheel.y - (wheel.y - mapLayer.y) * z1 / z0;
+-                    tm.zoom = z1;
+-                }
+-            }
+-        } // end mapViewport
+-
+-        Rectangle {
+-            id: mapHeaderBar
+-            anchors.top: parent.top
+-            anchors.left: parent.left
+-            anchors.right: parent.right
+-            height: tm.topBarH
+-            color: "#121820"
+-            z: 2
+-
+-            Rectangle {
+-                anchors.bottom: parent.bottom
+-                anchors.left: parent.left
+-                anchors.right: parent.right
+-                height: 1
+-                color: clrBorder
+-            }
+-
+-            Row {
+-                id: mapToolsRow
+-                anchors.right: parent.right
+-                anchors.rightMargin: 8
+-                anchors.verticalCenter: parent.verticalCenter
+-                spacing: 6
+-                CusButton {
+-                    width: 32
+-                    height: 28
+-                    text: "+"
+-                    onClicked: tm.zoom = Math.min(8, tm.zoom * 1.25)
+-                }
+-                CusButton {
+-                    width: 32
+-                    height: 28
+-                    text: "-"
+-                    onClicked: tm.zoom = Math.max(1, tm.zoom / 1.25)
+-                }
+-                CusButton {
+-                    width: 40
+-                    height: 28
+-                    text: "1:1"
+-                    onClicked: tm.reset()
+-                }
+-                CusButton {
+-                    width: 40
+-                    height: 28
+-                    text: tm.maxi ? "✕" : "⛶"
+-                    onClicked: tm.maximizeRequested()
+-                }
+-            }
+-
+-            Row {
+-                anchors.left: parent.left
+-                anchors.leftMargin: 8
+-                anchors.right: mapToolsRow.left
+-                anchors.rightMargin: 8
+-                anchors.verticalCenter: parent.verticalCenter
+-                spacing: 6
+-                clip: true
+-
+-                CustomComboBoxComponent {
+-                    id: viewModeCombo
+-                    width: 132
+-                    height: 28
+-                    anchors.verticalCenter: parent.verticalCenter
+-                    placeholder: tm.viewMode === 0 ? qsTranslate("main", "🎯 鼠标指向") : qsTranslate("main", "🚶 真实轨迹")
+-                    currentIndex: tm.viewMode
+-                    model: [qsTranslate("main", "🎯 鼠标指向"), qsTranslate("main", "🚶 真实轨迹")]
+-                    textMain: clrTextMain
+-                    textDim: clrTextDim
+-                    accent: clrPrimary
+-                    borderColor: clrBorder
+-                    fontPx: rootWindow.scaledFontSize(11)
+-                    onActivated: {
+-                        tm.viewMode = index;
+-                        tm.repaint();
+-                    }
+-                    ToolTip.visible: hovered
+-                    ToolTip.delay: 300
+-                    ToolTip.text: tm.viewMode === 0 ? qsTranslate("main", "🎯 鼠标指向：显示右击地面的落点与走向箭头") : qsTranslate("main", "🚶 真实轨迹：按移速平滑计算物理走位，消除瞬移")
+-                }
+-
+-                // 路径时间窗口过滤下拉选择框：由 112px 扩展至 136px，充裕展示各选项文本
+-                CustomComboBoxComponent {
+-                    id: trajWindowCombo
+-                    width: 136
+-                    height: 28
+-                    anchors.verticalCenter: parent.verticalCenter
+-                    placeholder: qsTranslate("main", "最近 10 秒")
+-                    currentIndex: tm.trajWindowIndex
+-                    model: [qsTranslate("main", "全部轨迹"), qsTranslate("main", "最近 5 秒"), qsTranslate("main", "最近 10 秒"), qsTranslate("main", "最近 15 秒"), qsTranslate("main", "最近 30 秒"), qsTranslate("main", "最近 60 秒"), qsTranslate("main", "最近 5 条路径"), qsTranslate("main", "最近 10 条路径")]
+-                    textMain: clrTextMain
+-                    textDim: clrTextDim
+-                    accent: clrPrimary
+-                    borderColor: clrBorder
+-                    fontPx: rootWindow.scaledFontSize(11)
+-                    onActivated: {
+-                        tm.trajWindowIndex = index;
+-                        tm.repaint();
+-                    }
+-                    ToolTip.visible: hovered
+-                    ToolTip.delay: 300
+-                    ToolTip.text: qsTranslate("main", "选择显示时间窗口（如最近10秒/最近5条），避免过多历史折线遮挡画面")
+-                }
+-
+-                // 悬停提示小问号：暗色背景浮层，紧贴两组下拉框右侧
+-                Rectangle {
+-                    width: 24
+-                    height: 24
+-                    radius: 12
+-                    color: infoMa.containsMouse ? "#333333" : "#222222"
+-                    border.color: infoMa.containsMouse ? clrPrimary : clrBorder
+-                    border.width: 1
+-                    anchors.verticalCenter: parent.verticalCenter
+-
+-                    Text {
+-                        anchors.centerIn: parent
+-                        text: "?"
+-                        color: infoMa.containsMouse ? "white" : clrTextDim
+-                        font.pixelSize: rootWindow.scaledFontSize(12)
+-                        font.bold: true
+-                    }
+-
+-                    MouseArea {
+-                        id: infoMa
+-                        anchors.fill: parent
+-                        hoverEnabled: true
+-                        cursorShape: Qt.WhatsThisCursor
+-
+-                        ToolTip {
+-                            visible: infoMa.containsMouse
+-                            delay: 100
+-                            timeout: 8000
+-                            x: 0
+-                            y: parent.height + 6
+-                            width: Math.min(Math.max(280, rootWindow.width / 3), rootWindow.width * 0.45)
+-                            contentItem: Text {
+-                                text: tm.viewMode === 0 ? qsTranslate("main", "🎯 鼠标指向模式\n• 连线与黄色光点：显示玩家右键点击地面的物理坐标\n• 箭头：指示本次走位的走向与意图\n• 适合用于复盘选手的走位拉扯与有效点击") : qsTranslate("main", "🚶 真实轨迹模式\n• 绿色平滑曲线：按英雄真实移速（330码/秒）与时间差模拟推导连续走位\n• 瞬时位置：英雄头像停留在当下真实物理坐标，彻底消除瞬移\n• 青色虚线与箭头：指示当前正在向目标点击点行进")
+-                                color: "#E2E8F0"
+-                                font.pixelSize: rootWindow.scaledFontSize(11)
+-                                lineHeight: 1.25
+-                                wrapMode: Text.Wrap
+-                            }
+-                            background: Rectangle {
+-                                color: "#F214171F"
+-                                border.color: "#384252"
+-                                border.width: 1
+-                                radius: 6
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-        }
+-
+-        // 最大化时的播放控制，便于全屏观看轨迹随时间变化
+-        RowLayout {
+-            id: mapMaxiFooter
+-            visible: tm.maxi
+-            anchors.left: parent.left
+-            anchors.right: parent.right
+-            anchors.bottom: parent.bottom
+-            anchors.margins: 6
+-            height: 32
+-            spacing: 10
+-            CusButton {
+-                text: tm.page && tm.page.playing ? qsTranslate("main", "暂停") : qsTranslate("main", "播放")
+-                Layout.preferredWidth: 70
+-                Layout.preferredHeight: 30
+-                onClicked: {
+-                    if (!tm.page.playing && tm.page.curSec >= tm.page.md.seconds - 1)
+-                        tm.page.curSec = 0;
+-                    tm.page.playSec = tm.page.curSec;
+-                    tm.page.playing = !tm.page.playing;
+-                }
+-            }
+-
+-            CustomComboBoxComponent {
+-                Layout.preferredWidth: 80
+-                Layout.preferredHeight: 30
+-                placeholder: (tm.page ? tm.page.speed : 1) + "x"
+-                currentIndex: tm.page ? [1, 5, 10, 30, 60].indexOf(tm.page.speed) : 0
+-                model: ["1x", "5x", "10x", "30x", "60x"]
+-                textMain: clrTextMain
+-                textDim: clrTextDim
+-                accent: clrPrimary
+-                borderColor: clrBorder
+-                fontPx: rootWindow.scaledFontSize(11)
+-                onActivated: {
+-                    if (tm.page && index >= 0)
+-                        tm.page.speed = [1, 5, 10, 30, 60][index];
+-                }
+-            }
+-
+-            Text {
+-                text: tm.page ? tm.page.clock(tm.page.curSec) : ""
+-                color: clrPrimary
+-                font.family: "Consolas"
+-            }
+-
+-            Slider {
+-                Layout.fillWidth: true
+-                from: 0
+-                to: tm.page && tm.page.md ? Math.max(1, tm.page.md.seconds - 1) : 1
+-                value: tm.page ? tm.page.curSec : 0
+-                stepSize: 1
+-                onMoved: {
+-                    tm.page.curSec = Math.round(value);
+-                    tm.page.playSec = tm.page.curSec;
+-                }
+-            }
+-        }
+-    }
+ }
+diff --git a/components/stats/TrajMap.qml b/components/stats/TrajMap.qml
+new file mode 100644
+index 0000000..a3b5908
+--- /dev/null
++++ b/components/stats/TrajMap.qml
+@@ -0,0 +1,626 @@
++import QtQuick 2.15
++import QtQuick.Controls 2.15
++import QtQuick.Layouts 1.15
++import ".."
++
++// 对局轨迹小地图。
++// 从 StatsPage.qml 的内联组件原样拆出，宿主页通过 page 传入。
++
++Rectangle {
++    id: tm
++    property var page
++    // 外层颜色和窗口原来靠内联作用域看见。
++    // 拆出后改成根属性并绑到 page，page 为空时沿用 StatsPage 的初始值。
++    readonly property color clrBorder: page ? page.clrBorder : "#2D2D2D"
++    readonly property color clrPrimary: page ? page.clrPrimary : "#4CAF50"
++    readonly property color clrTextMain: page ? page.clrTextMain : "#EEEEEE"
++    readonly property color clrTextDim: page ? page.clrTextDim : "#999999"
++    property var rootWindow: page ? page.rootWindow : null
++    property bool maxi: false
++    property real zoom: 1
++    property int viewMode: 1
++    property int trajWindowIndex: 2
++    onTrajWindowIndexChanged: repaint()
++    signal maximizeRequested
++    color: "#0b0f14"
++    radius: 8
++    border.color: clrBorder
++    clip: true
++    readonly property real topBarH: 42
++    readonly property real botBarH: maxi ? 44 : 0
++    readonly property real availW: Math.max(1, width)
++    readonly property real availH: Math.max(1, height - topBarH - botBarH)
++    readonly property real side: Math.max(1, Math.min(availW, availH))
++
++    function repaint() {
++        traj.requestPaint();
++    }
++    function reset() {
++        zoom = 1;
++        mapLayer.x = (availW - side) / 2;
++        mapLayer.y = (availH - side) / 2;
++    }
++    onAvailWChanged: reset()
++    onAvailHChanged: reset()
++    onSideChanged: {
++        reset();
++        traj.requestPaint();
++    }
++    onZoomChanged: traj.requestPaint()
++    Component.onCompleted: reset()
++    onVisibleChanged: {
++        if (visible)
++            traj.requestPaint();
++    }
++    Connections {
++        target: tm.page
++        function onCurSecChanged() {
++            if (tm.visible)
++                traj.requestPaint();
++        }
++        function onMdChanged() {
++            tm.reset();
++            if (tm.visible)
++                traj.requestPaint();
++        }
++        function onSelPlayerChanged() {
++            if (tm.visible)
++                traj.requestPaint();
++        }
++        function onRosterMdsChanged() {
++            if (tm.visible)
++                traj.requestPaint();
++        }
++    }
++
++    Item {
++        id: mapViewport
++        anchors.top: mapHeaderBar.bottom
++        anchors.left: parent.left
++        anchors.right: parent.right
++        anchors.bottom: tm.maxi ? mapMaxiFooter.top : parent.bottom
++        clip: true
++
++        Item {
++            id: mapLayer
++            width: tm.side
++            height: tm.side
++            scale: tm.zoom
++            transformOrigin: Item.TopLeft
++            Image {
++                anchors.fill: parent
++                source: "qrc:/images/dota683_minimap.png"
++                smooth: true
++                mipmap: true
++                sourceSize: Qt.size(1024, 1024)
++            }
++            Canvas {
++                id: traj
++                anchors.fill: parent
++                onImageLoaded: requestPaint()
++                onPaint: {
++                    var c = getContext("2d");
++                    c.clearRect(0, 0, width, height);
++                    var roster = page.rosterMds;
++                    if (!roster || roster.length === 0)
++                        return;
++                    var bx = page.mmBox;
++                    var inv = 1 / zoom;
++                    function X(v) {
++                        return (v - bx.x0) / (bx.x1 - bx.x0) * width;
++                    }
++                    function Y(v) {
++                        return height - (v - bx.y0) / (bx.y1 - bx.y0) * height;
++                    }
++
++                    // 绘制箭头辅助函数
++                    function drawArrow(ctx, fx, fy, tx, ty, headLen, color) {
++                        var dx = tx - fx;
++                        var dy = ty - fy;
++                        var len = Math.sqrt(dx * dx + dy * dy);
++                        if (len < 6 * inv)
++                            return;
++                        var angle = Math.atan2(dy, dx);
++                        var h = headLen * inv;
++                        ctx.fillStyle = color;
++                        ctx.beginPath();
++                        ctx.moveTo(tx, ty);
++                        ctx.lineTo(tx - h * Math.cos(angle - 0.42), ty - h * Math.sin(angle - 0.42));
++                        ctx.lineTo(tx - h * Math.cos(angle + 0.42), ty - h * Math.sin(angle + 0.42));
++                        ctx.closePath();
++                        ctx.fill();
++                    }
++
++                    function isFountainZone(fx, fy) {
++                        return (fx < -5800 && fy < -5500) || (fx > 5500 && fy > 5200);
++                    }
++
++                    function getTrajWindowConfig() {
++                        // 0:全部, 1:最近5秒, 2:最近10秒(推荐默认), 3:最近15秒, 4:最近30秒, 5:最近60秒, 6:最近5条路径, 7:最近10条路径
++                        switch (tm.trajWindowIndex) {
++                        case 1:
++                            return {
++                                sec: 5,
++                                count: 0
++                            };
++                        case 2:
++                            return {
++                                sec: 10,
++                                count: 0
++                            };
++                        case 3:
++                            return {
++                                sec: 15,
++                                count: 0
++                            };
++                        case 4:
++                            return {
++                                sec: 30,
++                                count: 0
++                            };
++                        case 5:
++                            return {
++                                sec: 60,
++                                count: 0
++                            };
++                        case 6:
++                            return {
++                                sec: 0,
++                                count: 5
++                            };
++                        case 7:
++                            return {
++                                sec: 0,
++                                count: 10
++                            };
++                        default:
++                            return {
++                                sec: 0,
++                                count: 0
++                            };
++                        }
++                    }
++
++                    function getRealMovement(mvList, maxTime) {
++                        return page.getRealMovement(mvList, maxTime);
++                    }
++
++                    var sec = page.curSec;
++                    var tMax = sec * 1000;
++                    var winCfg = getTrajWindowConfig();
++                    var winSec = winCfg.sec;
++                    var winCount = winCfg.count;
++                    var tMin = (winSec > 0) ? Math.max(0, tMax - winSec * 1000) : 0;
++
++                    for (var p = 0; p < roster.length; ++p) {
++                        var d = roster[p];
++                        var isSel = p === page.selPlayer;
++                        var mv = d.moves || [];
++                        var heroPos = null;
++
++                        if (tm.viewMode === 0) {
++                            // --- 模式 0: 🎯 鼠标指向与走位意图（带箭头连线与操作落点） ---
++                            if (isSel && mv.length > 1) {
++                                // 仅在全部轨迹模式绘制全图淡色背景线，过滤模式下保持画面清爽
++                                if (winSec === 0 && winCount === 0) {
++                                    c.lineWidth = 1 * inv;
++                                    c.strokeStyle = "rgba(255,255,255,0.15)";
++                                    c.beginPath();
++                                    for (var i = 0; i < mv.length; ++i) {
++                                        if (mv[i][4] === -1)
++                                            continue;
++                                        if (i === 0 || mv[i][4] >= 1)
++                                            c.moveTo(X(mv[i][1]), Y(mv[i][2]));
++                                        else
++                                            c.lineTo(X(mv[i][1]), Y(mv[i][2]));
++                                    }
++                                    c.stroke();
++                                }
++
++                                // 收集当前时间点前的有效移动点
++                                var validPts = [];
++                                for (var vi = 0; vi < mv.length; ++vi) {
++                                    if (mv[vi][0] > tMax)
++                                        break;
++                                    if (mv[vi][4] === -1)
++                                        continue;
++                                    validPts.push(mv[vi]);
++                                }
++
++                                // 根据时间段或条数窗口截取需要渲染的区间
++                                var startIdx = 0;
++                                if (winCount > 0) {
++                                    startIdx = Math.max(0, validPts.length - winCount);
++                                } else if (winSec > 0) {
++                                    for (var si = 0; si < validPts.length; ++si) {
++                                        if (validPts[si][0] >= tMin) {
++                                            startIdx = Math.max(0, si - 1);
++                                            break;
++                                        }
++                                    }
++                                }
++
++                                // 绘制时间窗口内的鼠标点击连线与指向箭头
++                                c.lineWidth = 2 * inv;
++                                var lx = 0, ly = 0, has = false;
++                                for (var j = startIdx; j < validPts.length; ++j) {
++                                    var curPt = validPts[j];
++                                    var curX = curPt[1], curY = curPt[2];
++                                    var instant = curPt[4] >= 1; // 1物品瞬移 / 2技能瞬移 / 3复活回泉水
++                                    var ageRange = (winSec > 0) ? (winSec * 1000) : 180000;
++                                    var age = Math.max(0, Math.min(1, (tMax - curPt[0]) / Math.max(1, ageRange)));
++                                    var segColor = instant ? "rgba(255,193,7,0.95)" : "rgba(255,193,7," + (1 - 0.6 * age).toFixed(3) + ")";
++
++                                    if (has) {
++                                        if (instant) {
++                                            // 瞬移点不连线，断开并单独标记
++                                            c.stroke();
++                                            c.beginPath();
++                                            c.moveTo(X(curX), Y(curY));
++                                        } else {
++                                            c.strokeStyle = segColor;
++                                            c.setLineDash([]);
++                                            c.beginPath();
++                                            c.moveTo(X(lx), Y(ly));
++                                            c.lineTo(X(curX), Y(curY));
++                                            c.stroke();
++
++                                            // 绘制走向箭头
++                                            drawArrow(c, X(lx), Y(ly), X(curX), Y(curY), 7.5, segColor);
++                                        }
++                                    }
++
++                                    // 鼠标落点指示圆
++                                    c.fillStyle = segColor;
++                                    c.beginPath();
++                                    c.arc(X(curX), Y(curY), (instant ? 4.5 : 2.5) * inv, 0, Math.PI * 2);
++                                    c.fill();
++
++                                    lx = curX;
++                                    ly = curY;
++                                    has = true;
++                                }
++                            }
++                            heroPos = page.posAt(d, sec);
++                        } else {
++                            // --- 模式 1: 🚶 英雄真实物理轨迹（平滑位移推导，支持传送瞬间归位，杜绝瞬移与跨图爬行） ---
++                            var sim = getRealMovement(mv, tMax);
++                            heroPos = sim.curPos ? [0, sim.curPos[0], sim.curPos[1]] : page.posAt(d, sec);
++
++                            if (isSel && sim.path.length > 1) {
++                                // 根据时间窗口截取要绘制的真实物理轨迹点集合
++                                var displayPath = sim.path;
++                                if (winCount > 0) {
++                                    displayPath = sim.path.slice(Math.max(0, sim.path.length - (winCount * 3 + 1)));
++                                } else if (winSec > 0) {
++                                    var pathStart = 0;
++                                    for (var pi = 0; pi < sim.path.length; ++pi) {
++                                        var ptT = sim.path[pi].length > 4 ? sim.path[pi][4] : 0;
++                                        if (ptT >= tMin) {
++                                            pathStart = Math.max(0, pi - 1);
++                                            break;
++                                        }
++                                    }
++                                    displayPath = sim.path.slice(pathStart);
++                                }
++
++                                if (displayPath.length > 1) {
++                                    c.lineWidth = 2.5 * inv;
++                                    c.strokeStyle = "#4CAF50";
++                                    c.beginPath();
++                                    for (var k = 0; k < displayPath.length; ++k) {
++                                        var pt = displayPath[k];
++                                        if (k === 0 || pt[2] === true)
++                                            c.moveTo(X(pt[0]), Y(pt[1]));
++                                        else
++                                            c.lineTo(X(pt[0]), Y(pt[1]));
++                                    }
++                                    c.stroke();
++                                }
++
++                                for (var tk = 0; tk < sim.path.length; ++tk) {
++                                    var tpt = sim.path[tk];
++                                    if (tpt[2] === true) {
++                                        var tpKind = tpt.length > 3 ? tpt[3] : 1;
++                                        c.fillStyle = tpKind === 1 ? "#FFC107" : (tpKind === 2 ? "#E040FB" : "#FF5252");
++                                        c.beginPath();
++                                        c.arc(X(tpt[0]), Y(tpt[1]), 4.0 * inv, 0, Math.PI * 2);
++                                        c.fill();
++                                    }
++                                }
++
++                                // 若当前有目标点，从英雄当前真实位置向目标点击点拉出一根青色导向虚线与目标箭头
++                                if (sim.latestClick && sim.curPos) {
++                                    var distToClick = Math.sqrt(Math.pow(sim.latestClick[0] - sim.curPos[0], 2) + Math.pow(sim.latestClick[1] - sim.curPos[1], 2));
++                                    if (distToClick > 15) {
++                                        c.lineWidth = 1.5 * inv;
++                                        c.strokeStyle = "rgba(0,229,255,0.85)";
++                                        c.setLineDash([4 * inv, 3 * inv]);
++                                        c.beginPath();
++                                        c.moveTo(X(sim.curPos[0]), Y(sim.curPos[1]));
++                                        c.lineTo(X(sim.latestClick[0]), Y(sim.latestClick[1]));
++                                        c.stroke();
++                                        c.setLineDash([]);
++                                        drawArrow(c, X(sim.curPos[0]), Y(sim.curPos[1]), X(sim.latestClick[0]), Y(sim.latestClick[1]), 8, "rgba(0,229,255,0.95)");
++                                    }
++                                }
++                            }
++                        }
++
++                        if (!heroPos)
++                            continue;
++                        var cx = X(heroPos[1]), cy = Y(heroPos[2]);
++                        var r = (isSel ? 13 : 9) * inv;
++                        var url = d.heroIcon;
++                        if (url && !isImageLoaded(url))
++                            loadImage(url);
++                        c.save();
++                        c.beginPath();
++                        c.arc(cx, cy, r, 0, Math.PI * 2);
++                        c.closePath();
++                        if (url && isImageLoaded(url)) {
++                            c.clip();
++                            c.drawImage(url, cx - r, cy - r, r * 2, r * 2);
++                        } else {
++                            c.fillStyle = isSel ? "#FFC107" : "#90A4AE";
++                            c.fill();
++                        }
++                        c.restore();
++                        c.lineWidth = (isSel ? 3 : 1.5) * inv;
++                        c.strokeStyle = isSel ? "#FFEB3B" : "rgba(255,255,255,0.6)";
++                        c.beginPath();
++                        c.arc(cx, cy, r, 0, Math.PI * 2);
++                        c.stroke();
++                        if (isSel) {
++                            c.lineWidth = 1.5 * inv;
++                            c.strokeStyle = "rgba(255,235,59,0.55)";
++                            c.beginPath();
++                            c.arc(cx, cy, r + 5 * inv, 0, Math.PI * 2);
++                            c.stroke();
++                        }
++                    }
++                }
++            }
++        }
++
++        MouseArea {
++            anchors.fill: parent
++            preventStealing: true
++            hoverEnabled: false
++            cursorShape: pressed ? Qt.ClosedHandCursor : Qt.ArrowCursor
++            property real lastX: 0
++            property real lastY: 0
++            onPressed: {
++                lastX = mouse.x;
++                lastY = mouse.y;
++            }
++            onPositionChanged: {
++                if (!pressed)
++                    return;
++                mapLayer.x += mouse.x - lastX;
++                mapLayer.y += mouse.y - lastY;
++                lastX = mouse.x;
++                lastY = mouse.y;
++            }
++            onDoubleClicked: tm.maximizeRequested()
++            onWheel: {
++                var z0 = tm.zoom;
++                var z1 = Math.max(1, Math.min(8, z0 * (wheel.angleDelta.y > 0 ? 1.2 : 1 / 1.2)));
++                mapLayer.x = wheel.x - (wheel.x - mapLayer.x) * z1 / z0;
++                mapLayer.y = wheel.y - (wheel.y - mapLayer.y) * z1 / z0;
++                tm.zoom = z1;
++            }
++        }
++    } // end mapViewport
++
++    Rectangle {
++        id: mapHeaderBar
++        anchors.top: parent.top
++        anchors.left: parent.left
++        anchors.right: parent.right
++        height: tm.topBarH
++        color: "#121820"
++        z: 2
++
++        Rectangle {
++            anchors.bottom: parent.bottom
++            anchors.left: parent.left
++            anchors.right: parent.right
++            height: 1
++            color: clrBorder
++        }
++
++        Row {
++            id: mapToolsRow
++            anchors.right: parent.right
++            anchors.rightMargin: 8
++            anchors.verticalCenter: parent.verticalCenter
++            spacing: 6
++            CusButton {
++                width: 32
++                height: 28
++                text: "+"
++                onClicked: tm.zoom = Math.min(8, tm.zoom * 1.25)
++            }
++            CusButton {
++                width: 32
++                height: 28
++                text: "-"
++                onClicked: tm.zoom = Math.max(1, tm.zoom / 1.25)
++            }
++            CusButton {
++                width: 40
++                height: 28
++                text: "1:1"
++                onClicked: tm.reset()
++            }
++            CusButton {
++                width: 40
++                height: 28
++                text: tm.maxi ? "✕" : "⛶"
++                onClicked: tm.maximizeRequested()
++            }
++        }
++
++        Row {
++            anchors.left: parent.left
++            anchors.leftMargin: 8
++            anchors.right: mapToolsRow.left
++            anchors.rightMargin: 8
++            anchors.verticalCenter: parent.verticalCenter
++            spacing: 6
++            clip: true
++
++            CustomComboBoxComponent {
++                id: viewModeCombo
++                width: 132
++                height: 28
++                anchors.verticalCenter: parent.verticalCenter
++                placeholder: tm.viewMode === 0 ? qsTranslate("main", "🎯 鼠标指向") : qsTranslate("main", "🚶 真实轨迹")
++                currentIndex: tm.viewMode
++                model: [qsTranslate("main", "🎯 鼠标指向"), qsTranslate("main", "🚶 真实轨迹")]
++                textMain: clrTextMain
++                textDim: clrTextDim
++                accent: clrPrimary
++                borderColor: clrBorder
++                fontPx: rootWindow.scaledFontSize(11)
++                onActivated: {
++                    tm.viewMode = index;
++                    tm.repaint();
++                }
++                ToolTip.visible: hovered
++                ToolTip.delay: 300
++                ToolTip.text: tm.viewMode === 0 ? qsTranslate("main", "🎯 鼠标指向：显示右击地面的落点与走向箭头") : qsTranslate("main", "🚶 真实轨迹：按移速平滑计算物理走位，消除瞬移")
++            }
++
++            // 路径时间窗口过滤下拉选择框：由 112px 扩展至 136px，充裕展示各选项文本
++            CustomComboBoxComponent {
++                id: trajWindowCombo
++                width: 136
++                height: 28
++                anchors.verticalCenter: parent.verticalCenter
++                placeholder: qsTranslate("main", "最近 10 秒")
++                currentIndex: tm.trajWindowIndex
++                model: [qsTranslate("main", "全部轨迹"), qsTranslate("main", "最近 5 秒"), qsTranslate("main", "最近 10 秒"), qsTranslate("main", "最近 15 秒"), qsTranslate("main", "最近 30 秒"), qsTranslate("main", "最近 60 秒"), qsTranslate("main", "最近 5 条路径"), qsTranslate("main", "最近 10 条路径")]
++                textMain: clrTextMain
++                textDim: clrTextDim
++                accent: clrPrimary
++                borderColor: clrBorder
++                fontPx: rootWindow.scaledFontSize(11)
++                onActivated: {
++                    tm.trajWindowIndex = index;
++                    tm.repaint();
++                }
++                ToolTip.visible: hovered
++                ToolTip.delay: 300
++                ToolTip.text: qsTranslate("main", "选择显示时间窗口（如最近10秒/最近5条），避免过多历史折线遮挡画面")
++            }
++
++            // 悬停提示小问号：暗色背景浮层，紧贴两组下拉框右侧
++            Rectangle {
++                width: 24
++                height: 24
++                radius: 12
++                color: infoMa.containsMouse ? "#333333" : "#222222"
++                border.color: infoMa.containsMouse ? clrPrimary : clrBorder
++                border.width: 1
++                anchors.verticalCenter: parent.verticalCenter
++
++                Text {
++                    anchors.centerIn: parent
++                    text: "?"
++                    color: infoMa.containsMouse ? "white" : clrTextDim
++                    font.pixelSize: rootWindow.scaledFontSize(12)
++                    font.bold: true
++                }
++
++                MouseArea {
++                    id: infoMa
++                    anchors.fill: parent
++                    hoverEnabled: true
++                    cursorShape: Qt.WhatsThisCursor
++
++                    ToolTip {
++                        visible: infoMa.containsMouse
++                        delay: 100
++                        timeout: 8000
++                        x: 0
++                        y: parent.height + 6
++                        width: Math.min(Math.max(280, rootWindow.width / 3), rootWindow.width * 0.45)
++                        contentItem: Text {
++                            text: tm.viewMode === 0 ? qsTranslate("main", "🎯 鼠标指向模式\n• 连线与黄色光点：显示玩家右键点击地面的物理坐标\n• 箭头：指示本次走位的走向与意图\n• 适合用于复盘选手的走位拉扯与有效点击") : qsTranslate("main", "🚶 真实轨迹模式\n• 绿色平滑曲线：按英雄真实移速（330码/秒）与时间差模拟推导连续走位\n• 瞬时位置：英雄头像停留在当下真实物理坐标，彻底消除瞬移\n• 青色虚线与箭头：指示当前正在向目标点击点行进")
++                            color: "#E2E8F0"
++                            font.pixelSize: rootWindow.scaledFontSize(11)
++                            lineHeight: 1.25
++                            wrapMode: Text.Wrap
++                        }
++                        background: Rectangle {
++                            color: "#F214171F"
++                            border.color: "#384252"
++                            border.width: 1
++                            radius: 6
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    // 最大化时的播放控制，便于全屏观看轨迹随时间变化
++    RowLayout {
++        id: mapMaxiFooter
++        visible: tm.maxi
++        anchors.left: parent.left
++        anchors.right: parent.right
++        anchors.bottom: parent.bottom
++        anchors.margins: 6
++        height: 32
++        spacing: 10
++        CusButton {
++            text: tm.page && tm.page.playing ? qsTranslate("main", "暂停") : qsTranslate("main", "播放")
++            Layout.preferredWidth: 70
++            Layout.preferredHeight: 30
++            onClicked: {
++                if (!tm.page.playing && tm.page.curSec >= tm.page.md.seconds - 1)
++                    tm.page.curSec = 0;
++                tm.page.playSec = tm.page.curSec;
++                tm.page.playing = !tm.page.playing;
++            }
++        }
++
++        CustomComboBoxComponent {
++            Layout.preferredWidth: 80
++            Layout.preferredHeight: 30
++            placeholder: (tm.page ? tm.page.speed : 1) + "x"
++            currentIndex: tm.page ? [1, 5, 10, 30, 60].indexOf(tm.page.speed) : 0
++            model: ["1x", "5x", "10x", "30x", "60x"]
++            textMain: clrTextMain
++            textDim: clrTextDim
++            accent: clrPrimary
++            borderColor: clrBorder
++            fontPx: rootWindow.scaledFontSize(11)
++            onActivated: {
++                if (tm.page && index >= 0)
++                    tm.page.speed = [1, 5, 10, 30, 60][index];
++            }
++        }
++
++        Text {
++            text: tm.page ? tm.page.clock(tm.page.curSec) : ""
++            color: clrPrimary
++            font.family: "Consolas"
++        }
++
++        Slider {
++            Layout.fillWidth: true
++            from: 0
++            to: tm.page && tm.page.md ? Math.max(1, tm.page.md.seconds - 1) : 1
++            value: tm.page ? tm.page.curSec : 0
++            stepSize: 1
++            onMoved: {
++                tm.page.curSec = Math.round(value);
++                tm.page.playSec = tm.page.curSec;
++            }
++        }
++    }
++}
+diff --git a/resources.qrc b/resources.qrc
+index 90d0a4b..45e9329 100644
+--- a/resources.qrc
++++ b/resources.qrc
+@@ -11,6 +11,7 @@
+         <file>components/StatsPage.qml</file>
+         <file>components/stats/HeroSkillEquipPanel.qml</file>
+         <file>components/stats/PacketStreamPanel.qml</file>
++        <file>components/stats/TrajMap.qml</file>
+         <file>components/SettingsPage.qml</file>
+         <file>components/OverviewPage.qml</file>
+         <file>components/CusButton.qml</file>

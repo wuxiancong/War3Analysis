@@ -1,0 +1,1380 @@
+diff --git a/src/client.cpp b/src/client.cpp
+index 07cefaa..1468330 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -1820,676 +1820,6 @@ void Client::handlePlatformTcpPacket(const QByteArray &data, QTcpSocket *socket)
+         break;
+     }
+ }
+-// =========================================================
+-// 5. 认证与登录逻辑 (Hash, SRP, Register)
+-// =========================================================
+-
+-void Client::sendAuthInfo()
+-{
+-    QString localIpStr = getLocalPrimaryIPv4();
+-    quint32 localIp = localIpStr.isEmpty() ? 0 : ipToUint32(localIpStr);
+-
+-    // 1. 打印根节点
+-    LOG_INFO("📤 [Auth Info] 发送认证信息 (0x50)");
+-
+-    // 2. 打印关键参数分支
+-    LOG_INFO(QString("│   ├─ 🌍 汇报 IP: %1 (本地模式: %2)").arg(localIpStr, m_isLocal ? "是" : "否"));
+-
+-    // 硬编码的常量参数解释
+-    // Platform: IX86, Product: W3XP (冰封王座), Version: 26 (1.26)
+-    LOG_INFO("│   ├─ 🎮 客户端: W3XP (IX86) | Ver: 26");
+-
+-    // Locale: 2052 (zh-CN), Timezone: -480 (UTC+8)
+-    LOG_INFO("│   ├─ 🌏 区域: CHN (China) | LCID: 2052 | TZ: UTC+8");
+-
+-    QByteArray payload;
+-    QDataStream out(&payload, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    // Protocol ID
+-    out << (quint32)0;
+-
+-    // Platform ("IX86" reversed -> "68XI")
+-    out.writeRawData("68XI", 4);
+-
+-    // Product ("W3XP" reversed -> "PX3W")
+-    out.writeRawData("PX3W", 4);
+-
+-    // Version Byte
+-    out << (quint32)27;
+-
+-    // Language ("enUS" reversed -> "SUne")
+-    out.writeRawData("SUne", 4);
+-
+-    // Local IP
+-    out << localIp;
+-
+-    // Timezone Bias (UTC+8 = -480 min)
+-    out << (quint32)0xFFFFFE20;
+-
+-    // Locale ID & Language ID (2052 = zh-CN)
+-    out << (quint32)2052 << (quint32)2052;
+-
+-    // Country Abbr & Name
+-    out.writeRawData("CHN", 3); out.writeRawData("\0", 1);
+-    out.writeRawData("China", 5); out.writeRawData("\0", 1);
+-
+-    // 3. 闭环日志
+-    LOG_INFO("│   └─ 🚀 动作: 数据打包发送 -> 等待 Auth Check (0x51)");
+-
+-    sendPacket(SID_AUTH_INFO, payload);
+-}
+-
+-void Client::handleAuthInfo(const QByteArray &data)
+-{
+-    // 1. 打印根节点
+-    LOG_INFO(QString("🔍 [Auth Info] 处理认证挑战 (0x50) | 有效载荷长度: %1").arg(data.size()));
+-
+-    dumpPacket(data);
+-
+-    // 0x50 包必定大于等于 20 字节
+-    if (data.size() < 20) {
+-        LOG_CRITICAL("❌ [协议错误] 服务端返回的数据过短，无法解析 Token。");
+-        LOG_CRITICAL("👉 可能原因: 1. 服务器拒绝了你的 Version(26) 或 ProductID(W3XP); 2. 你的 IP 被服务器防火墙拉黑。");
+-        return;
+-    }
+-
+-    QDataStream in(data);
+-    in.setByteOrder(QDataStream::LittleEndian);
+-    quint32 udpToken; quint64 mpqFileTime;
+-    in >> m_logonType >> m_serverToken >> udpToken >> mpqFileTime;
+-    m_clientToken = QDateTime::currentMSecsSinceEpoch() & 0xFFFFFFFF;
+-
+-    int offset = 20;
+-    int strEnd = data.indexOf('\0', offset);
+-    QByteArray mpqFileName = data.mid(offset, strEnd - offset);
+-    offset = strEnd + 1;
+-    strEnd = data.indexOf('\0', offset);
+-    if (strEnd == -1) {
+-        if (offset < data.size()) {
+-            strEnd = data.size();
+-        } else {
+-            LOG_ERROR("│   └─ ❌ [错误] 无法找到 Formula String");
+-            return;
+-        }
+-    }
+-    QByteArray formulaString = data.mid(offset, strEnd - offset);
+-    int mpqNumber = extractMPQNumber(mpqFileName.constData());
+-
+-    // 2. 打印解析出的服务端参数
+-    LOG_INFO("│   ├─ 📥 [服务端参数]");
+-    LOG_INFO(QString("│   ├─ Logon Type:   %1").arg(m_logonType));
+-    LOG_INFO(QString("│   ├─ Server Token: 0x%1").arg(QString::number(m_serverToken, 16).toUpper()));
+-    LOG_INFO(QString("│   ├─ MPQ File:     %1").arg(QString(mpqFileName)));
+-    LOG_INFO(QString("│   └─ Formula:      %1").arg(QString(formulaString)));
+-
+-    // 3. 执行哈希计算
+-    unsigned long checkSum = 0;
+-    if (QFile::exists(m_war3ExePath)) {
+-        checkRevisionFlat(formulaString.constData(), m_war3ExePath.toUtf8().constData(),
+-                          m_stormDllPath.toUtf8().constData(), m_gameDllPath.toUtf8().constData(),
+-                          mpqNumber, &checkSum);
+-
+-        LOG_INFO("│   ├─ 🧮 [版本校验]");
+-        LOG_INFO(QString("│   ├─ Core Path: %1").arg(m_war3ExePath));
+-        LOG_INFO(QString("│   └─ Checksum:  0x%1").arg(QString::number(checkSum, 16).toUpper()));
+-    } else {
+-        LOG_CRITICAL(QString("│   └─ ❌ [严重错误] War3.exe 缺失: %1").arg(m_war3ExePath));
+-        return;
+-    }
+-
+-    // 4. 构造向服务端发送的 0x51 响应包
+-    QByteArray response;
+-    QDataStream out(&response, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-    quint32 exeVersion = 0x011a0001; // 1.26a 版本号
+-    out << m_clientToken << exeVersion << (quint32)checkSum << (quint32)1 << (quint32)0;
+-    out << (quint32)20 << (quint32)18 << (quint32)0 << (quint32)0;
+-    out.writeRawData(QByteArray(20, 0).data(), 20);
+-
+-    QString exeInfoString;
+-    QFileInfo fileInfo(m_war3ExePath);
+-    if (fileInfo.exists()) {
+-        exeInfoString = QString("%1 %2 %3").arg(fileInfo.fileName(), fileInfo.lastModified().toString("MM/dd/yy HH:mm:ss"), QString::number(fileInfo.size()));
+-        out.writeRawData(exeInfoString.toUtf8().constData(), exeInfoString.length());
+-        out << (quint8)0;
+-    } else {
+-        exeInfoString = "War3.exe 03/18/11 02:00:00 471040";
+-        out.writeRawData("War3.exe 03/18/11 02:00:00 471040\0", 38);
+-    }
+-    out.writeRawData(m_botUserName.toUtf8().constData(), m_botUserName.toUtf8().size());
+-    out << (quint8)0;
+-
+-    LOG_INFO("│   ├─ 📤 [构造响应]");
+-    LOG_INFO(QString("│   ├─ Client Token: 0x%1").arg(QString::number(m_clientToken, 16).toUpper()));
+-    LOG_INFO(QString("│   └─ Exe Info:     %1").arg(exeInfoString));
+-
+-    // 5. 发送 CheckSum 给服务器，等待服务器返回 0x51 结果
+-    sendPacket(SID_AUTH_CHECK, response);
+-
+-    // ⚠ 注意：这里绝对不能调 sendLoginRequest！要等服务器告诉你 CheckSum 对不对！
+-}
+-
+-void Client::handleAuthCheck(const QByteArray &data)
+-{
+-    LOG_INFO(QString("🔍 [Auth Check] 处理版本校验结果 (0x51) | 有效载荷长度: %1").arg(data.size()));
+-
+-    dumpPacket(data);
+-
+-    // 服务端返回的结果包通常只有 4~5 个字节
+-    if (data.size() < 4) {
+-        LOG_CRITICAL("❌ [协议错误] AuthCheck 结果包长度小于 4 字节。");
+-        return;
+-    }
+-
+-    QDataStream in(data);
+-    in.setByteOrder(QDataStream::LittleEndian);
+-
+-    quint32 result;
+-    in >> result;
+-
+-    LOG_INFO("│   ├─ 📥 [校验结果]");
+-
+-    // 判断服务端返回的结果码
+-    switch (result) {
+-    case 0x00:
+-        LOG_INFO("│   └─ ✅ [版本校验通过] 准备发起登录请求...");
+-        // 只有这里确实验证成功了，才发起真正的登录！
+-        sendLoginRequest(m_loginProtocol);
+-        break;
+-    case 0x01:
+-        LOG_ERROR("│   └─ ❌ [校验失败] 游戏版本过旧 (Old game version)");
+-        break;
+-    case 0x02:
+-        LOG_ERROR("│   └─ ❌ [校验失败] 游戏版本无效 (Invalid version)");
+-        break;
+-    case 0x100:
+-        LOG_ERROR("│   └─ ❌ [校验失败] 必须更新游戏 (Must upgrade)");
+-        break;
+-    case 0x101:
+-        LOG_ERROR("│   └─ ❌ [校验失败] CD-Key 无效 (Invalid CD key)");
+-        break;
+-    case 0x102:
+-        LOG_ERROR("│   └─ ❌ [校验失败] CD-Key 正在使用中 (CD key in use)");
+-        break;
+-    default:
+-        LOG_ERROR(QString("│   └─ ❌ [校验失败] 未知错误码: 0x%1").arg(result, 8, 16, QChar('0')));
+-        break;
+-    }
+-}
+-
+-void Client::sendLoginRequest(LoginProtocol protocol)
+-{
+-    // 1. 打印根节点
+-    LOG_INFO(QString("🔑 [登录请求] 发起身份验证 (Protocol: 0x%1)").arg(QString::number(protocol, 16).toUpper()));
+-
+-    if (protocol == Protocol_Old_0x29 || protocol == Protocol_Logon2_0x3A) {
+-        // === 旧版 DoubleHash 逻辑 ===
+-        LOG_INFO("│   ├─ 📜 算法: SRP (Secure Remote Password) [多线程模式]");
+-
+-        QString user = m_botUserName.trimmed();
+-        QString pass = m_botPassWord;
+-
+-        auto *watcher = new QFutureWatcher<QPair<BnetSRP3*, QByteArray>> (this);
+-
+-        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher]() {
+-            auto result = watcher->result();
+-            watcher->deleteLater();
+-            this->onSRPStep1Finished(result.first, result.second);
+-        });
+-
+-        // 在线程池中执行昂贵的数学运算
+-        QFuture<QPair<BnetSRP3*, QByteArray>> future = QtConcurrent::run([user, pass]() {
+-            BnetSRP3 *srp = new BnetSRP3(user, pass);
+-            BigInt A = srp->getClientSessionPublicKey();
+-            QByteArray A_bytes = A.toByteArray(32, 1, false);
+-            return qMakePair(srp, A_bytes);
+-        });
+-
+-        watcher->setFuture(future);
+-        LOG_INFO("│   └─ ⏳ [异步] 正在后台线程计算公钥 A...");
+-    }
+-    else if (protocol == Protocol_SRP_0x53) {
+-        // === 新版 SRP 逻辑 ===
+-        LOG_INFO("│   ├─ 📜 算法: SRP (Secure Remote Password)");
+-        LOG_INFO("│   ├─ 🔢 步骤: 1/2 (Client Hello)");
+-
+-        if (m_srp) delete m_srp;
+-        m_srp = new BnetSRP3(m_botUserName, m_botPassWord);
+-
+-        BigInt A = m_srp->getClientSessionPublicKey();
+-        QByteArray A_bytes = A.toByteArray(32, 1, false);
+-
+-        LOG_INFO("│   ├─ 🧮 计算: 生成客户端公钥 (A)");
+-
+-        QByteArray payload;
+-        QDataStream out(&payload, QIODevice::WriteOnly);
+-        out.setByteOrder(QDataStream::LittleEndian);
+-        out.writeRawData(A_bytes.constData(), 32);
+-        out.writeRawData(m_botUserName.trimmed().toUtf8().constData(), m_botUserName.length());
+-        out << (quint8)0;
+-
+-        LOG_INFO("│   └─ 🚀 动作: 发送公钥 A + 用户名 -> 等待 0x53");
+-        sendPacket(SID_AUTH_ACCOUNTLOGON, payload);
+-    }
+-}
+-
+-void Client::onSRPStep1Finished(BnetSRP3 *srp, const QByteArray &A_bytes)
+-{
+-    if (m_srp) delete m_srp;
+-    m_srp = srp;
+-
+-    QByteArray payload;
+-    QDataStream out(&payload, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-    out.writeRawData(A_bytes.constData(), 32);
+-    out.writeRawData(m_botUserName.trimmed().toUtf8().constData(), m_botUserName.length());
+-    out << (quint8)0;
+-
+-    LOG_INFO("│   └─ ✅ [计算完成] 正在通过 TCP 发送公钥 A...");
+-    sendPacket(SID_AUTH_ACCOUNTLOGON, payload);
+-}
+-
+-void Client::onSRPStep2Finished(const QByteArray &M1_bytes)
+-{
+-    QByteArray response;
+-    QDataStream out(&response, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-    out.writeRawData(M1_bytes.constData(), 20);
+-    out.writeRawData(QByteArray(20, 0).data(), 20);
+-
+-    LOG_INFO("│   └─ 🚀 [证明完成] 发送 M1 证明包 (0x54)");
+-    sendPacket(SID_AUTH_ACCOUNTLOGONPROOF, response);
+-}
+-
+-void Client::handleSRPLoginResponse(const QByteArray &data)
+-{
+-    if (data.size() < 68 || !m_srp) return;
+-
+-    QDataStream in(data);
+-    in.setByteOrder(QDataStream::LittleEndian);
+-    quint32 status;
+-    QByteArray saltBytes(32, 0);
+-    QByteArray serverKeyBytes(32, 0);
+-    in >> status;
+-    in.readRawData(saltBytes.data(), 32);
+-    in.readRawData(serverKeyBytes.data(), 32);
+-
+-    if (status != 0) {
+-        if (status == 0x01) {
+-            LOG_INFO("│   ├─ ⚠ 状态: 账号不存在 (Code 0x01)");
+-            LOG_INFO("│   └─ 🔄 动作: 触发自动注册流程 -> createAccount()");
+-            createAccount();
+-        } else if (status == 0x05) {
+-            LOG_ERROR("│   └─ ❌ 状态: 密码错误 (Code 0x05)");
+-        } else {
+-            LOG_ERROR(QString("│   └─ ❌ 状态: 登录拒绝 (Code 0x%1)").arg(QString::number(status, 16)));
+-        }
+-        return;
+-    }
+-
+-    LOG_INFO("🔐 [SRP 响应] 收到服务端公钥 B，启动后台计算 M1 证明...");
+-
+-    // 获取服务端参数
+-    BigInt B_val((const unsigned char*)serverKeyBytes.constData(), 32, 1, false);
+-    BigInt salt_val((const unsigned char*)saltBytes.constData(), 32, 4, false);
+-
+-    // 异步计算
+-    auto *watcher = new QFutureWatcher<QByteArray>(this);
+-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher]() {
+-        QByteArray M1_bytes = watcher->result();
+-        watcher->deleteLater();
+-        this->onSRPStep2Finished(M1_bytes);
+-    });
+-
+-    // 核心计算移入线程池
+-    QFuture<QByteArray> future = QtConcurrent::run([this, salt_val, B_val]() {
+-        // 因为 Lambda 捕获的 salt_val 和 B_val 是 const 的
+-        // 而 BnetSRP3 的函数签名需要非 const 引用，所以我们要拷贝一份
+-        BigInt local_salt = salt_val;
+-        BigInt local_B = B_val;
+-
+-        m_srp->setSalt(local_salt);
+-
+-        // 现在 local_B 是非 const 的，可以安全传递
+-        BigInt K = m_srp->getHashedClientSecret(local_B);
+-
+-        BigInt A = m_srp->getClientSessionPublicKey();
+-
+-        // 同样，local_B 和 K 都作为非 const 引用传递
+-        BigInt M1 = m_srp->getClientPasswordProof(A, local_B, K);
+-
+-        return M1.toByteArray(20, 1, false);
+-    });
+-
+-    watcher->setFuture(future);
+-}
+-
+-void Client::createAccount()
+-{
+-    // 1. 打印根节点
+-    LOG_INFO("📝 [账号注册] 发起注册请求 (0x52)");
+-
+-    if (m_botUserName.isEmpty() || m_botPassWord.isEmpty()) {
+-        LOG_ERROR("│   └─ ❌ [错误] 用户名或密码为空");
+-        return;
+-    }
+-
+-    LOG_INFO(QString("│   ├─ 👤 用户: %1").arg(m_botUserName));
+-
+-    // 生成随机 Salt 和 Verifier (模拟)
+-    QByteArray s_bytes(32, 0);
+-    for (int i = 0; i < 32; ++i) s_bytes[i] = (char)(QRandomGenerator::global()->generate() & 0xFF);
+-
+-    QByteArray v_bytes(32, 0); // 明文密码模式 (PVPGN常见配置)
+-    QByteArray passRaw = m_botPassWord.toLatin1();
+-    memcpy(v_bytes.data(), passRaw.constData(), qMin(passRaw.size(), 32));
+-
+-    LOG_INFO("│   ├─ 🎲 生成: Random Salt (32 bytes) & Password Hash");
+-
+-    QByteArray payload;
+-    QDataStream out(&payload, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-    out.writeRawData(s_bytes.constData(), 32);
+-    out.writeRawData(v_bytes.constData(), 32);
+-    out.writeRawData(m_botUserName.toLower().trimmed().toLatin1().constData(), m_botUserName.length());
+-    out << (quint8)0;
+-
+-    // 2. 闭环日志
+-    LOG_INFO("│   └─ 🚀 动作: 数据打包发送 -> 等待结果");
+-    sendPacket(SID_AUTH_ACCOUNTCREATE, payload);
+-}
+-
+-// =========================================================
+-// 6. 数据加密与算法
+-// =========================================================
+-
+-QByteArray Client::calculateBrokenSHA1(const QByteArray &data)
+-{
+-    t_hash hashOut;
+-    bnet_hash(&hashOut, data.size(), data.constData());
+-    QByteArray result;
+-    QDataStream ds(&result, QIODevice::WriteOnly);
+-    ds.setByteOrder(QDataStream::BigEndian);
+-    for(int i = 0; i < 5; i++) ds << hashOut[i];
+-    return result;
+-}
+-
+-QByteArray Client::calculateOldLogonProof(const QString &passWord, quint32 clientToken, quint32 serverToken)
+-{
+-    QByteArray passHashBE = calculateBrokenSHA1(passWord.toLatin1());
+-    QByteArray buffer;
+-    QDataStream ds(&buffer, QIODevice::WriteOnly);
+-    ds.setByteOrder(QDataStream::LittleEndian);
+-    ds << clientToken << serverToken;
+-    QDataStream dsReader(passHashBE);
+-    dsReader.setByteOrder(QDataStream::BigEndian);
+-    for(int i=0; i<5; i++) { quint32 val; dsReader >> val; ds << val; }
+-
+-    QByteArray finalHashBE = calculateBrokenSHA1(buffer);
+-    QByteArray proofToSend;
+-    QDataStream dsFinal(&proofToSend, QIODevice::WriteOnly);
+-    dsFinal.setByteOrder(QDataStream::LittleEndian);
+-    QDataStream dsFinalReader(finalHashBE);
+-    dsFinalReader.setByteOrder(QDataStream::BigEndian);
+-    for(int i=0; i<5; i++) { quint32 val; dsFinalReader >> val; dsFinal << val; }
+-    return proofToSend;
+-}
+-
+-// =========================================================
+-// 7. 聊天与频道管理
+-// =========================================================
+-
+-void Client::enterChat()
+-{
+-    // 树状日志
+-    LOG_NET_CHAT("🚪 [进入聊天] 发送 SID_ENTERCHAT (0x0A)");
+-    LOG_NET_CHAT("│   └─ 🚀 动作: 请求进入聊天室环境");
+-
+-    sendPacket(SID_ENTERCHAT, QByteArray(2, '\0'));
+-}
+-
+-void Client::requestChannelList()
+-{
+-    // 树状日志
+-    LOG_INFO("📜 [频道列表] 发起查询请求 (0x0B)");
+-    LOG_INFO("│   └─ 🚀 动作: 等待服务器返回列表...");
+-
+-    QByteArray payload;
+-    QDataStream out(&payload, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-    out << (quint32)0;
+-    sendPacket(SID_GETCHANNELLIST, payload);
+-}
+-
+-void Client::joinChannel(const QString &channelName) {
+-    if (channelName.isEmpty()) return;
+-
+-    // 树状日志
+-    LOG_INFO(QString("💬 [加入频道] 请求加入: %1").arg(channelName));
+-    LOG_INFO("│   ├─ 🚩 标志: First Join (0x01)");
+-    LOG_INFO("│   └─ 🚀 动作: 发送 SID_JOINCHANNEL (0x0C)");
+-
+-    QByteArray payload;
+-    QDataStream out(&payload, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-    out << (quint32)0x01; // First Join
+-    out.writeRawData(channelName.toUtf8().constData(), channelName.toUtf8().size());
+-    out << (quint8)0;
+-    sendPacket(SID_JOINCHANNEL, payload);
+-}
+-
+-void Client::joinRandomChannel()
+-{
+-    // 1. 打印根节点
+-    LOG_INFO(QString("🎲 [随机频道] Bot-%1 正在选择...").arg(m_botUserName));
+-
+-    QStringList channels = {"The Void", "Frozen Throne", "Chat", "USA-1", "Human Castle", "Op War3Bot"};
+-    QString source = "默认列表 (Default)";
+-
+-    // 2. 尝试从配置文件读取
+-    QString configPath = BotConfig::iniPath();
+-    if (QFile::exists(configPath)) {
+-        QString configChans = BotConfig::botsChannels(configPath);
+-
+-        if (!configChans.isEmpty()) {
+-            QStringList customList = configChans.split(",", Qt::SkipEmptyParts);
+-            if (!customList.isEmpty()) {
+-                channels = customList;
+-                source = "配置文件 (Config)";
+-            }
+-        }
+-    }
+-
+-    // 3. 打印候选池信息
+-    LOG_INFO(QString("│   ├─ 📚 候选池来源: %1").arg(source));
+-    LOG_INFO(QString("│   ├─ 📊 候选数量: %1 个").arg(channels.size()));
+-
+-    // 4. 随机选择并执行
+-    if (!channels.isEmpty()) {
+-        int index = QRandomGenerator::global()->bounded(channels.size());
+-        QString targetChannel = channels.at(index).trimmed();
+-
+-        LOG_INFO(QString("│   └─ 🎯 命中目标: %1 -> 执行 joinChannel").arg(targetChannel));
+-        joinChannel(targetChannel);
+-    } else {
+-        LOG_WARNING("│   └─ ⚠ [警告] 候选列表为空，无法加入");
+-    }
+-}
+-
+-// =========================================================
+-// 8. 房间列表获取
+-// =========================================================
+-
+-QVector<GameListInfo> Client::parseGameList(const char *buf, int len)
+-{
+-    QVector<GameListInfo> gameListInfo;
+-
+-    if (len < 4) {
+-        LOG_NET_LIST("  [错误] 数据包长度不足以读取游戏数量");
+-        return gameListInfo;
+-    }
+-
+-    // [Offset 4] (UINT32) 游戏数量（小端序）
+-    quint32 count = qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(buf));
+-    LOG_NET_LIST(QString("  游戏数量:     %1").arg(count));
+-
+-    if (count == 0) {
+-        // === 场景 A: 请求失败或无数据 ===
+-        // 修复 2：状态码紧随 count 之后，在 Offset 4
+-        if (len >= 8) {
+-            quint32 status = qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(buf + 4));
+-            QString statusStr = "未知错误";
+-            switch (status) {
+-            case 0x00: statusStr = "未找到/无匹配房间"; break;
+-            case 0x02: statusStr = "密码错误"; break;
+-            case 0x03: statusStr = "房间已满"; break;
+-            case 0x04: statusStr = "游戏已开始"; break;
+-            case 0x05: statusStr = "无效CDKey"; break;
+-            case 0x0A00: statusStr = "载入存档"; break;
+-            }
+-            LOG_NET_LIST(QString("  状态码:   0x%1 [%2]")
+-                         .arg(status, 8, 16, QChar('0'))
+-                         .arg(statusStr));
+-        }
+-        return gameListInfo;
+-    }
+-
+-    // === 场景 B: 游戏列表循环 ===
+-    int offset = 4; // 列表从 Offset 4 开始
+-
+-    for (quint32 i = 0; i < count; i++) {
+-        if (offset + 32 > len) {
+-            LOG_NET_LIST(QString("  [数据截断] 无法读取第 %1 个游戏").arg(i + 1));
+-            break;
+-        }
+-
+-        GameListInfo game;
+-        const uchar *p = reinterpret_cast<const uchar*>(buf + offset);
+-
+-        // --- 读取固定头部 (32 Bytes) ---
+-        game.settings    = qFromLittleEndian<quint32>(p + 0);
+-        game.languageId  = qFromLittleEndian<quint32>(p + 4);
+-        quint16 addrFamily = qFromLittleEndian<quint16>(p + 8);
+-
+-        // 端口转换：从网络大端序转为本地字节序
+-        quint16 rawPort  = qFromLittleEndian<quint16>(p + 10);
+-        game.port        = qFromBigEndian<quint16>(rawPort);
+-
+-        quint32 sinZero1 = qFromLittleEndian<quint32>(p + 16);
+-        quint32 sinZero2 = qFromLittleEndian<quint32>(p + 20);
+-        game.status      = qFromLittleEndian<quint32>(p + 24);
+-        game.elapsedTime = qFromLittleEndian<quint32>(p + 28);
+-
+-        if (addrFamily != 2 && sinZero1 != 0) {
+-            LOG_NET_LIST("  [数据异常] 检测到协议错位 (可能是粘包边界)，停止解析。");
+-            break;
+-        }
+-
+-        // 解析状态文本
+-        QString statusDesc;
+-        switch (game.status) {
+-        case 0x04: statusDesc = "公开(OPEN)"; break;
+-        case 0x06: statusDesc = "已满(FULL)"; break;
+-        case 0x0E: statusDesc = "已开始(STARTED)"; break;
+-        case 0x0C: statusDesc = "已结束(DONE)"; break;
+-        case 0x10: statusDesc = "公开(Public)"; break;
+-        case 0x11: statusDesc = "私有(Private)"; break;
+-        default:   statusDesc = QString("未知(0x%1)").arg(game.status, 0, 16); break;
+-        }
+-        game.statusDesc = statusDesc.toStdWString();
+-
+-        // 解析 IP 地址 (直接以 Byte 格式化字符串)
+-        QString ipStr = QString("%1.%2.%3.%4")
+-                .arg(p[12]).arg(p[13]).arg(p[14]).arg(p[15]);
+-        game.ipAddress = ipStr.toStdWString();
+-
+-        LOG_NET_LIST(QString("  [游戏 %1] 设置:0x%2 | 语言:0x%3 | 协议族:%4 | 端口:%5 | IP:%6 | Zero1:0x%7 | Zero2:0x%8 | 状态:0x%9(%10) | 耗时:%11s")
+-                     .arg(i + 1)
+-                     .arg(game.settings, 0, 16)
+-                     .arg(game.languageId, 0, 16)
+-                     .arg(addrFamily)
+-                     .arg(game.port)
+-                     .arg(ipStr)
+-                     .arg(sinZero1, 0, 16)
+-                     .arg(sinZero2, 0, 16)
+-                     .arg(game.status, 0, 16)
+-                     .arg(statusDesc)
+-                     .arg(game.elapsedTime));
+-
+-        offset += 32;
+-
+-        // 定义基于 QByteArray 的变长字符串读取 Lambda
+-        auto checkAndReadString = [&](const QString& label, std::wstring& outStr) -> bool {
+-            if (offset >= len) {
+-                LOG_NET_LIST(QString("    %1: [数据截断]").arg(label));
+-                return false;
+-            }
+-
+-            // 利用 QByteArray::fromRawData 进行零拷贝安全检索 \0
+-            QByteArray rawData = QByteArray::fromRawData(buf + offset, len - offset);
+-            int nullPos = rawData.indexOf('\0');
+-
+-            if (nullPos == -1) {
+-                QString qstr = QString::fromLocal8Bit(rawData);
+-                outStr = qstr.toStdWString();
+-                LOG_NET_LIST(QString("    %1: %2 [截断...]").arg(label, qstr));
+-                return false;
+-            }
+-
+-            QString qstr = QString::fromLocal8Bit(rawData.left(nullPos));
+-            outStr = qstr.toStdWString();
+-            LOG_NET_LIST(QString("    %1: %2").arg(label, qstr));
+-
+-            offset += (nullPos + 1);
+-            return true;
+-        };
+-
+-        // --- 读取变长字符串 ---
+-        if (!checkAndReadString("名称", game.gameName)) break;
+-        if (!checkAndReadString("密码", game.password)) break;
+-
+-        // 读取并解析 StatString
+-        if (offset >= len) break;
+-        QByteArray statRawData = QByteArray::fromRawData(buf + offset, len - offset);
+-        int statNullPos = statRawData.indexOf('\0');
+-
+-        if (statNullPos == -1) {
+-            LOG_NET_LIST("    StatString: [截断...]");
+-            break;
+-        }
+-
+-        QByteArray statBytes = statRawData.left(statNullPos);
+-        QString statStr = QString::fromLocal8Bit(statBytes);
+-        game.statStringRaw = statStr.toStdWString();
+-        LOG_NET_LIST(QString("    StatString(原始): %1").arg(statStr));
+-
+-        // 解析 StatString 内容
+-        if (statBytes.length() >= 9) {
+-            game.freeSlots = statBytes.at(0);
+-
+-            // 提取并反转 8 字节 Hex 主机计数
+-            QByteArray hostCounterHex = statBytes.mid(1, 8);
+-            std::reverse(hostCounterHex.begin(), hostCounterHex.end());
+-            game.hostCounter = hostCounterHex.toStdString();
+-
+-            LOG_NET_LIST(QString("    [数据解析] 空闲槽位: %1, 主机计数: 0x%2")
+-                         .arg(QChar(game.freeSlots))
+-                         .arg(QString::fromStdString(game.hostCounter)));
+-        } else if (!statBytes.isEmpty()) {
+-            game.freeSlots = statBytes.at(0);
+-            LOG_NET_LIST(QString("    [数据解析] 空闲槽位: %1 (数据不完整)").arg(QChar(game.freeSlots)));
+-        }
+-
+-        offset += (statNullPos + 1);
+-
+-        // 将当前解析好的游戏存入列表
+-        gameListInfo.append(game);
+-    }
+-
+-    return gameListInfo;
+-}
+-
+ // =========================================================
+ // 9. 房间主机逻辑
+ // =========================================================
+diff --git a/src/client_auth.cpp b/src/client_auth.cpp
+new file mode 100644
+index 0000000..9b5e6b6
+--- /dev/null
++++ b/src/client_auth.cpp
+@@ -0,0 +1,693 @@
++#include "client.h"
++#include "botconfig.h"
++#include "bnethash.h"
++#include "bnetsrp3.h"
++#include "bncsutil/checkrevision.h"
++
++#include <QFile>
++#include <QFileInfo>
++#include <QtEndian>
++#include <QDateTime>
++#include <QtConcurrent>
++#include <QFuture>
++#include <QFutureWatcher>
++#include <QRandomGenerator>
++#include <QIODevice>
++#include <QPair>
++
++#include <algorithm>
++#include <cstring>
++#include <string>
++
++// BNCS 认证、SRP3 登录、旧版 Hash、频道与房间列表。
++// 从 client.cpp 按职责原样拆出，逻辑与拆分前一致。
++
++// =========================================================
++// 5. 认证与登录逻辑 (Hash, SRP, Register)
++// =========================================================
++
++void Client::sendAuthInfo()
++{
++    QString localIpStr = getLocalPrimaryIPv4();
++    quint32 localIp = localIpStr.isEmpty() ? 0 : ipToUint32(localIpStr);
++
++    // 1. 打印根节点
++    LOG_INFO("📤 [Auth Info] 发送认证信息 (0x50)");
++
++    // 2. 打印关键参数分支
++    LOG_INFO(QString("│   ├─ 🌍 汇报 IP: %1 (本地模式: %2)").arg(localIpStr, m_isLocal ? "是" : "否"));
++
++    // 硬编码的常量参数解释
++    // Platform: IX86, Product: W3XP (冰封王座), Version: 26 (1.26)
++    LOG_INFO("│   ├─ 🎮 客户端: W3XP (IX86) | Ver: 26");
++
++    // Locale: 2052 (zh-CN), Timezone: -480 (UTC+8)
++    LOG_INFO("│   ├─ 🌏 区域: CHN (China) | LCID: 2052 | TZ: UTC+8");
++
++    QByteArray payload;
++    QDataStream out(&payload, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++
++    // Protocol ID
++    out << (quint32)0;
++
++    // Platform ("IX86" reversed -> "68XI")
++    out.writeRawData("68XI", 4);
++
++    // Product ("W3XP" reversed -> "PX3W")
++    out.writeRawData("PX3W", 4);
++
++    // Version Byte
++    out << (quint32)27;
++
++    // Language ("enUS" reversed -> "SUne")
++    out.writeRawData("SUne", 4);
++
++    // Local IP
++    out << localIp;
++
++    // Timezone Bias (UTC+8 = -480 min)
++    out << (quint32)0xFFFFFE20;
++
++    // Locale ID & Language ID (2052 = zh-CN)
++    out << (quint32)2052 << (quint32)2052;
++
++    // Country Abbr & Name
++    out.writeRawData("CHN", 3); out.writeRawData("\0", 1);
++    out.writeRawData("China", 5); out.writeRawData("\0", 1);
++
++    // 3. 闭环日志
++    LOG_INFO("│   └─ 🚀 动作: 数据打包发送 -> 等待 Auth Check (0x51)");
++
++    sendPacket(SID_AUTH_INFO, payload);
++}
++
++void Client::handleAuthInfo(const QByteArray &data)
++{
++    // 1. 打印根节点
++    LOG_INFO(QString("🔍 [Auth Info] 处理认证挑战 (0x50) | 有效载荷长度: %1").arg(data.size()));
++
++    dumpPacket(data);
++
++    // 0x50 包必定大于等于 20 字节
++    if (data.size() < 20) {
++        LOG_CRITICAL("❌ [协议错误] 服务端返回的数据过短，无法解析 Token。");
++        LOG_CRITICAL("👉 可能原因: 1. 服务器拒绝了你的 Version(26) 或 ProductID(W3XP); 2. 你的 IP 被服务器防火墙拉黑。");
++        return;
++    }
++
++    QDataStream in(data);
++    in.setByteOrder(QDataStream::LittleEndian);
++    quint32 udpToken; quint64 mpqFileTime;
++    in >> m_logonType >> m_serverToken >> udpToken >> mpqFileTime;
++    m_clientToken = QDateTime::currentMSecsSinceEpoch() & 0xFFFFFFFF;
++
++    int offset = 20;
++    int strEnd = data.indexOf('\0', offset);
++    QByteArray mpqFileName = data.mid(offset, strEnd - offset);
++    offset = strEnd + 1;
++    strEnd = data.indexOf('\0', offset);
++    if (strEnd == -1) {
++        if (offset < data.size()) {
++            strEnd = data.size();
++        } else {
++            LOG_ERROR("│   └─ ❌ [错误] 无法找到 Formula String");
++            return;
++        }
++    }
++    QByteArray formulaString = data.mid(offset, strEnd - offset);
++    int mpqNumber = extractMPQNumber(mpqFileName.constData());
++
++    // 2. 打印解析出的服务端参数
++    LOG_INFO("│   ├─ 📥 [服务端参数]");
++    LOG_INFO(QString("│   ├─ Logon Type:   %1").arg(m_logonType));
++    LOG_INFO(QString("│   ├─ Server Token: 0x%1").arg(QString::number(m_serverToken, 16).toUpper()));
++    LOG_INFO(QString("│   ├─ MPQ File:     %1").arg(QString(mpqFileName)));
++    LOG_INFO(QString("│   └─ Formula:      %1").arg(QString(formulaString)));
++
++    // 3. 执行哈希计算
++    unsigned long checkSum = 0;
++    if (QFile::exists(m_war3ExePath)) {
++        checkRevisionFlat(formulaString.constData(), m_war3ExePath.toUtf8().constData(),
++                          m_stormDllPath.toUtf8().constData(), m_gameDllPath.toUtf8().constData(),
++                          mpqNumber, &checkSum);
++
++        LOG_INFO("│   ├─ 🧮 [版本校验]");
++        LOG_INFO(QString("│   ├─ Core Path: %1").arg(m_war3ExePath));
++        LOG_INFO(QString("│   └─ Checksum:  0x%1").arg(QString::number(checkSum, 16).toUpper()));
++    } else {
++        LOG_CRITICAL(QString("│   └─ ❌ [严重错误] War3.exe 缺失: %1").arg(m_war3ExePath));
++        return;
++    }
++
++    // 4. 构造向服务端发送的 0x51 响应包
++    QByteArray response;
++    QDataStream out(&response, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++    quint32 exeVersion = 0x011a0001; // 1.26a 版本号
++    out << m_clientToken << exeVersion << (quint32)checkSum << (quint32)1 << (quint32)0;
++    out << (quint32)20 << (quint32)18 << (quint32)0 << (quint32)0;
++    out.writeRawData(QByteArray(20, 0).data(), 20);
++
++    QString exeInfoString;
++    QFileInfo fileInfo(m_war3ExePath);
++    if (fileInfo.exists()) {
++        exeInfoString = QString("%1 %2 %3").arg(fileInfo.fileName(), fileInfo.lastModified().toString("MM/dd/yy HH:mm:ss"), QString::number(fileInfo.size()));
++        out.writeRawData(exeInfoString.toUtf8().constData(), exeInfoString.length());
++        out << (quint8)0;
++    } else {
++        exeInfoString = "War3.exe 03/18/11 02:00:00 471040";
++        out.writeRawData("War3.exe 03/18/11 02:00:00 471040\0", 38);
++    }
++    out.writeRawData(m_botUserName.toUtf8().constData(), m_botUserName.toUtf8().size());
++    out << (quint8)0;
++
++    LOG_INFO("│   ├─ 📤 [构造响应]");
++    LOG_INFO(QString("│   ├─ Client Token: 0x%1").arg(QString::number(m_clientToken, 16).toUpper()));
++    LOG_INFO(QString("│   └─ Exe Info:     %1").arg(exeInfoString));
++
++    // 5. 发送 CheckSum 给服务器，等待服务器返回 0x51 结果
++    sendPacket(SID_AUTH_CHECK, response);
++
++    // ⚠ 注意：这里绝对不能调 sendLoginRequest！要等服务器告诉你 CheckSum 对不对！
++}
++
++void Client::handleAuthCheck(const QByteArray &data)
++{
++    LOG_INFO(QString("🔍 [Auth Check] 处理版本校验结果 (0x51) | 有效载荷长度: %1").arg(data.size()));
++
++    dumpPacket(data);
++
++    // 服务端返回的结果包通常只有 4~5 个字节
++    if (data.size() < 4) {
++        LOG_CRITICAL("❌ [协议错误] AuthCheck 结果包长度小于 4 字节。");
++        return;
++    }
++
++    QDataStream in(data);
++    in.setByteOrder(QDataStream::LittleEndian);
++
++    quint32 result;
++    in >> result;
++
++    LOG_INFO("│   ├─ 📥 [校验结果]");
++
++    // 判断服务端返回的结果码
++    switch (result) {
++    case 0x00:
++        LOG_INFO("│   └─ ✅ [版本校验通过] 准备发起登录请求...");
++        // 只有这里确实验证成功了，才发起真正的登录！
++        sendLoginRequest(m_loginProtocol);
++        break;
++    case 0x01:
++        LOG_ERROR("│   └─ ❌ [校验失败] 游戏版本过旧 (Old game version)");
++        break;
++    case 0x02:
++        LOG_ERROR("│   └─ ❌ [校验失败] 游戏版本无效 (Invalid version)");
++        break;
++    case 0x100:
++        LOG_ERROR("│   └─ ❌ [校验失败] 必须更新游戏 (Must upgrade)");
++        break;
++    case 0x101:
++        LOG_ERROR("│   └─ ❌ [校验失败] CD-Key 无效 (Invalid CD key)");
++        break;
++    case 0x102:
++        LOG_ERROR("│   └─ ❌ [校验失败] CD-Key 正在使用中 (CD key in use)");
++        break;
++    default:
++        LOG_ERROR(QString("│   └─ ❌ [校验失败] 未知错误码: 0x%1").arg(result, 8, 16, QChar('0')));
++        break;
++    }
++}
++
++void Client::sendLoginRequest(LoginProtocol protocol)
++{
++    // 1. 打印根节点
++    LOG_INFO(QString("🔑 [登录请求] 发起身份验证 (Protocol: 0x%1)").arg(QString::number(protocol, 16).toUpper()));
++
++    if (protocol == Protocol_Old_0x29 || protocol == Protocol_Logon2_0x3A) {
++        // === 旧版 DoubleHash 逻辑 ===
++        LOG_INFO("│   ├─ 📜 算法: SRP (Secure Remote Password) [多线程模式]");
++
++        QString user = m_botUserName.trimmed();
++        QString pass = m_botPassWord;
++
++        auto *watcher = new QFutureWatcher<QPair<BnetSRP3*, QByteArray>> (this);
++
++        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher]() {
++            auto result = watcher->result();
++            watcher->deleteLater();
++            this->onSRPStep1Finished(result.first, result.second);
++        });
++
++        // 在线程池中执行昂贵的数学运算
++        QFuture<QPair<BnetSRP3*, QByteArray>> future = QtConcurrent::run([user, pass]() {
++            BnetSRP3 *srp = new BnetSRP3(user, pass);
++            BigInt A = srp->getClientSessionPublicKey();
++            QByteArray A_bytes = A.toByteArray(32, 1, false);
++            return qMakePair(srp, A_bytes);
++        });
++
++        watcher->setFuture(future);
++        LOG_INFO("│   └─ ⏳ [异步] 正在后台线程计算公钥 A...");
++    }
++    else if (protocol == Protocol_SRP_0x53) {
++        // === 新版 SRP 逻辑 ===
++        LOG_INFO("│   ├─ 📜 算法: SRP (Secure Remote Password)");
++        LOG_INFO("│   ├─ 🔢 步骤: 1/2 (Client Hello)");
++
++        if (m_srp) delete m_srp;
++        m_srp = new BnetSRP3(m_botUserName, m_botPassWord);
++
++        BigInt A = m_srp->getClientSessionPublicKey();
++        QByteArray A_bytes = A.toByteArray(32, 1, false);
++
++        LOG_INFO("│   ├─ 🧮 计算: 生成客户端公钥 (A)");
++
++        QByteArray payload;
++        QDataStream out(&payload, QIODevice::WriteOnly);
++        out.setByteOrder(QDataStream::LittleEndian);
++        out.writeRawData(A_bytes.constData(), 32);
++        out.writeRawData(m_botUserName.trimmed().toUtf8().constData(), m_botUserName.length());
++        out << (quint8)0;
++
++        LOG_INFO("│   └─ 🚀 动作: 发送公钥 A + 用户名 -> 等待 0x53");
++        sendPacket(SID_AUTH_ACCOUNTLOGON, payload);
++    }
++}
++
++void Client::onSRPStep1Finished(BnetSRP3 *srp, const QByteArray &A_bytes)
++{
++    if (m_srp) delete m_srp;
++    m_srp = srp;
++
++    QByteArray payload;
++    QDataStream out(&payload, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++    out.writeRawData(A_bytes.constData(), 32);
++    out.writeRawData(m_botUserName.trimmed().toUtf8().constData(), m_botUserName.length());
++    out << (quint8)0;
++
++    LOG_INFO("│   └─ ✅ [计算完成] 正在通过 TCP 发送公钥 A...");
++    sendPacket(SID_AUTH_ACCOUNTLOGON, payload);
++}
++
++void Client::onSRPStep2Finished(const QByteArray &M1_bytes)
++{
++    QByteArray response;
++    QDataStream out(&response, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++    out.writeRawData(M1_bytes.constData(), 20);
++    out.writeRawData(QByteArray(20, 0).data(), 20);
++
++    LOG_INFO("│   └─ 🚀 [证明完成] 发送 M1 证明包 (0x54)");
++    sendPacket(SID_AUTH_ACCOUNTLOGONPROOF, response);
++}
++
++void Client::handleSRPLoginResponse(const QByteArray &data)
++{
++    if (data.size() < 68 || !m_srp) return;
++
++    QDataStream in(data);
++    in.setByteOrder(QDataStream::LittleEndian);
++    quint32 status;
++    QByteArray saltBytes(32, 0);
++    QByteArray serverKeyBytes(32, 0);
++    in >> status;
++    in.readRawData(saltBytes.data(), 32);
++    in.readRawData(serverKeyBytes.data(), 32);
++
++    if (status != 0) {
++        if (status == 0x01) {
++            LOG_INFO("│   ├─ ⚠ 状态: 账号不存在 (Code 0x01)");
++            LOG_INFO("│   └─ 🔄 动作: 触发自动注册流程 -> createAccount()");
++            createAccount();
++        } else if (status == 0x05) {
++            LOG_ERROR("│   └─ ❌ 状态: 密码错误 (Code 0x05)");
++        } else {
++            LOG_ERROR(QString("│   └─ ❌ 状态: 登录拒绝 (Code 0x%1)").arg(QString::number(status, 16)));
++        }
++        return;
++    }
++
++    LOG_INFO("🔐 [SRP 响应] 收到服务端公钥 B，启动后台计算 M1 证明...");
++
++    // 获取服务端参数
++    BigInt B_val((const unsigned char*)serverKeyBytes.constData(), 32, 1, false);
++    BigInt salt_val((const unsigned char*)saltBytes.constData(), 32, 4, false);
++
++    // 异步计算
++    auto *watcher = new QFutureWatcher<QByteArray>(this);
++    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher]() {
++        QByteArray M1_bytes = watcher->result();
++        watcher->deleteLater();
++        this->onSRPStep2Finished(M1_bytes);
++    });
++
++    // 核心计算移入线程池
++    QFuture<QByteArray> future = QtConcurrent::run([this, salt_val, B_val]() {
++        // 因为 Lambda 捕获的 salt_val 和 B_val 是 const 的
++        // 而 BnetSRP3 的函数签名需要非 const 引用，所以我们要拷贝一份
++        BigInt local_salt = salt_val;
++        BigInt local_B = B_val;
++
++        m_srp->setSalt(local_salt);
++
++        // 现在 local_B 是非 const 的，可以安全传递
++        BigInt K = m_srp->getHashedClientSecret(local_B);
++
++        BigInt A = m_srp->getClientSessionPublicKey();
++
++        // 同样，local_B 和 K 都作为非 const 引用传递
++        BigInt M1 = m_srp->getClientPasswordProof(A, local_B, K);
++
++        return M1.toByteArray(20, 1, false);
++    });
++
++    watcher->setFuture(future);
++}
++
++void Client::createAccount()
++{
++    // 1. 打印根节点
++    LOG_INFO("📝 [账号注册] 发起注册请求 (0x52)");
++
++    if (m_botUserName.isEmpty() || m_botPassWord.isEmpty()) {
++        LOG_ERROR("│   └─ ❌ [错误] 用户名或密码为空");
++        return;
++    }
++
++    LOG_INFO(QString("│   ├─ 👤 用户: %1").arg(m_botUserName));
++
++    // 生成随机 Salt 和 Verifier (模拟)
++    QByteArray s_bytes(32, 0);
++    for (int i = 0; i < 32; ++i) s_bytes[i] = (char)(QRandomGenerator::global()->generate() & 0xFF);
++
++    QByteArray v_bytes(32, 0); // 明文密码模式 (PVPGN常见配置)
++    QByteArray passRaw = m_botPassWord.toLatin1();
++    memcpy(v_bytes.data(), passRaw.constData(), qMin(passRaw.size(), 32));
++
++    LOG_INFO("│   ├─ 🎲 生成: Random Salt (32 bytes) & Password Hash");
++
++    QByteArray payload;
++    QDataStream out(&payload, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++    out.writeRawData(s_bytes.constData(), 32);
++    out.writeRawData(v_bytes.constData(), 32);
++    out.writeRawData(m_botUserName.toLower().trimmed().toLatin1().constData(), m_botUserName.length());
++    out << (quint8)0;
++
++    // 2. 闭环日志
++    LOG_INFO("│   └─ 🚀 动作: 数据打包发送 -> 等待结果");
++    sendPacket(SID_AUTH_ACCOUNTCREATE, payload);
++}
++
++// =========================================================
++// 6. 数据加密与算法
++// =========================================================
++
++QByteArray Client::calculateBrokenSHA1(const QByteArray &data)
++{
++    t_hash hashOut;
++    bnet_hash(&hashOut, data.size(), data.constData());
++    QByteArray result;
++    QDataStream ds(&result, QIODevice::WriteOnly);
++    ds.setByteOrder(QDataStream::BigEndian);
++    for(int i = 0; i < 5; i++) ds << hashOut[i];
++    return result;
++}
++
++QByteArray Client::calculateOldLogonProof(const QString &passWord, quint32 clientToken, quint32 serverToken)
++{
++    QByteArray passHashBE = calculateBrokenSHA1(passWord.toLatin1());
++    QByteArray buffer;
++    QDataStream ds(&buffer, QIODevice::WriteOnly);
++    ds.setByteOrder(QDataStream::LittleEndian);
++    ds << clientToken << serverToken;
++    QDataStream dsReader(passHashBE);
++    dsReader.setByteOrder(QDataStream::BigEndian);
++    for(int i=0; i<5; i++) { quint32 val; dsReader >> val; ds << val; }
++
++    QByteArray finalHashBE = calculateBrokenSHA1(buffer);
++    QByteArray proofToSend;
++    QDataStream dsFinal(&proofToSend, QIODevice::WriteOnly);
++    dsFinal.setByteOrder(QDataStream::LittleEndian);
++    QDataStream dsFinalReader(finalHashBE);
++    dsFinalReader.setByteOrder(QDataStream::BigEndian);
++    for(int i=0; i<5; i++) { quint32 val; dsFinalReader >> val; dsFinal << val; }
++    return proofToSend;
++}
++
++// =========================================================
++// 7. 聊天与频道管理
++// =========================================================
++
++void Client::enterChat()
++{
++    // 树状日志
++    LOG_NET_CHAT("🚪 [进入聊天] 发送 SID_ENTERCHAT (0x0A)");
++    LOG_NET_CHAT("│   └─ 🚀 动作: 请求进入聊天室环境");
++
++    sendPacket(SID_ENTERCHAT, QByteArray(2, '\0'));
++}
++
++void Client::requestChannelList()
++{
++    // 树状日志
++    LOG_INFO("📜 [频道列表] 发起查询请求 (0x0B)");
++    LOG_INFO("│   └─ 🚀 动作: 等待服务器返回列表...");
++
++    QByteArray payload;
++    QDataStream out(&payload, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++    out << (quint32)0;
++    sendPacket(SID_GETCHANNELLIST, payload);
++}
++
++void Client::joinChannel(const QString &channelName) {
++    if (channelName.isEmpty()) return;
++
++    // 树状日志
++    LOG_INFO(QString("💬 [加入频道] 请求加入: %1").arg(channelName));
++    LOG_INFO("│   ├─ 🚩 标志: First Join (0x01)");
++    LOG_INFO("│   └─ 🚀 动作: 发送 SID_JOINCHANNEL (0x0C)");
++
++    QByteArray payload;
++    QDataStream out(&payload, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++    out << (quint32)0x01; // First Join
++    out.writeRawData(channelName.toUtf8().constData(), channelName.toUtf8().size());
++    out << (quint8)0;
++    sendPacket(SID_JOINCHANNEL, payload);
++}
++
++void Client::joinRandomChannel()
++{
++    // 1. 打印根节点
++    LOG_INFO(QString("🎲 [随机频道] Bot-%1 正在选择...").arg(m_botUserName));
++
++    QStringList channels = {"The Void", "Frozen Throne", "Chat", "USA-1", "Human Castle", "Op War3Bot"};
++    QString source = "默认列表 (Default)";
++
++    // 2. 尝试从配置文件读取
++    QString configPath = BotConfig::iniPath();
++    if (QFile::exists(configPath)) {
++        QString configChans = BotConfig::botsChannels(configPath);
++
++        if (!configChans.isEmpty()) {
++            QStringList customList = configChans.split(",", Qt::SkipEmptyParts);
++            if (!customList.isEmpty()) {
++                channels = customList;
++                source = "配置文件 (Config)";
++            }
++        }
++    }
++
++    // 3. 打印候选池信息
++    LOG_INFO(QString("│   ├─ 📚 候选池来源: %1").arg(source));
++    LOG_INFO(QString("│   ├─ 📊 候选数量: %1 个").arg(channels.size()));
++
++    // 4. 随机选择并执行
++    if (!channels.isEmpty()) {
++        int index = QRandomGenerator::global()->bounded(channels.size());
++        QString targetChannel = channels.at(index).trimmed();
++
++        LOG_INFO(QString("│   └─ 🎯 命中目标: %1 -> 执行 joinChannel").arg(targetChannel));
++        joinChannel(targetChannel);
++    } else {
++        LOG_WARNING("│   └─ ⚠ [警告] 候选列表为空，无法加入");
++    }
++}
++
++// =========================================================
++// 8. 房间列表获取
++// =========================================================
++
++QVector<GameListInfo> Client::parseGameList(const char *buf, int len)
++{
++    QVector<GameListInfo> gameListInfo;
++
++    if (len < 4) {
++        LOG_NET_LIST("  [错误] 数据包长度不足以读取游戏数量");
++        return gameListInfo;
++    }
++
++    // [Offset 4] (UINT32) 游戏数量（小端序）
++    quint32 count = qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(buf));
++    LOG_NET_LIST(QString("  游戏数量:     %1").arg(count));
++
++    if (count == 0) {
++        // === 场景 A: 请求失败或无数据 ===
++        // 修复 2：状态码紧随 count 之后，在 Offset 4
++        if (len >= 8) {
++            quint32 status = qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(buf + 4));
++            QString statusStr = "未知错误";
++            switch (status) {
++            case 0x00: statusStr = "未找到/无匹配房间"; break;
++            case 0x02: statusStr = "密码错误"; break;
++            case 0x03: statusStr = "房间已满"; break;
++            case 0x04: statusStr = "游戏已开始"; break;
++            case 0x05: statusStr = "无效CDKey"; break;
++            case 0x0A00: statusStr = "载入存档"; break;
++            }
++            LOG_NET_LIST(QString("  状态码:   0x%1 [%2]")
++                         .arg(status, 8, 16, QChar('0'))
++                         .arg(statusStr));
++        }
++        return gameListInfo;
++    }
++
++    // === 场景 B: 游戏列表循环 ===
++    int offset = 4; // 列表从 Offset 4 开始
++
++    for (quint32 i = 0; i < count; i++) {
++        if (offset + 32 > len) {
++            LOG_NET_LIST(QString("  [数据截断] 无法读取第 %1 个游戏").arg(i + 1));
++            break;
++        }
++
++        GameListInfo game;
++        const uchar *p = reinterpret_cast<const uchar*>(buf + offset);
++
++        // --- 读取固定头部 (32 Bytes) ---
++        game.settings    = qFromLittleEndian<quint32>(p + 0);
++        game.languageId  = qFromLittleEndian<quint32>(p + 4);
++        quint16 addrFamily = qFromLittleEndian<quint16>(p + 8);
++
++        // 端口转换：从网络大端序转为本地字节序
++        quint16 rawPort  = qFromLittleEndian<quint16>(p + 10);
++        game.port        = qFromBigEndian<quint16>(rawPort);
++
++        quint32 sinZero1 = qFromLittleEndian<quint32>(p + 16);
++        quint32 sinZero2 = qFromLittleEndian<quint32>(p + 20);
++        game.status      = qFromLittleEndian<quint32>(p + 24);
++        game.elapsedTime = qFromLittleEndian<quint32>(p + 28);
++
++        if (addrFamily != 2 && sinZero1 != 0) {
++            LOG_NET_LIST("  [数据异常] 检测到协议错位 (可能是粘包边界)，停止解析。");
++            break;
++        }
++
++        // 解析状态文本
++        QString statusDesc;
++        switch (game.status) {
++        case 0x04: statusDesc = "公开(OPEN)"; break;
++        case 0x06: statusDesc = "已满(FULL)"; break;
++        case 0x0E: statusDesc = "已开始(STARTED)"; break;
++        case 0x0C: statusDesc = "已结束(DONE)"; break;
++        case 0x10: statusDesc = "公开(Public)"; break;
++        case 0x11: statusDesc = "私有(Private)"; break;
++        default:   statusDesc = QString("未知(0x%1)").arg(game.status, 0, 16); break;
++        }
++        game.statusDesc = statusDesc.toStdWString();
++
++        // 解析 IP 地址 (直接以 Byte 格式化字符串)
++        QString ipStr = QString("%1.%2.%3.%4")
++                .arg(p[12]).arg(p[13]).arg(p[14]).arg(p[15]);
++        game.ipAddress = ipStr.toStdWString();
++
++        LOG_NET_LIST(QString("  [游戏 %1] 设置:0x%2 | 语言:0x%3 | 协议族:%4 | 端口:%5 | IP:%6 | Zero1:0x%7 | Zero2:0x%8 | 状态:0x%9(%10) | 耗时:%11s")
++                     .arg(i + 1)
++                     .arg(game.settings, 0, 16)
++                     .arg(game.languageId, 0, 16)
++                     .arg(addrFamily)
++                     .arg(game.port)
++                     .arg(ipStr)
++                     .arg(sinZero1, 0, 16)
++                     .arg(sinZero2, 0, 16)
++                     .arg(game.status, 0, 16)
++                     .arg(statusDesc)
++                     .arg(game.elapsedTime));
++
++        offset += 32;
++
++        // 定义基于 QByteArray 的变长字符串读取 Lambda
++        auto checkAndReadString = [&](const QString& label, std::wstring& outStr) -> bool {
++            if (offset >= len) {
++                LOG_NET_LIST(QString("    %1: [数据截断]").arg(label));
++                return false;
++            }
++
++            // 利用 QByteArray::fromRawData 进行零拷贝安全检索 \0
++            QByteArray rawData = QByteArray::fromRawData(buf + offset, len - offset);
++            int nullPos = rawData.indexOf('\0');
++
++            if (nullPos == -1) {
++                QString qstr = QString::fromLocal8Bit(rawData);
++                outStr = qstr.toStdWString();
++                LOG_NET_LIST(QString("    %1: %2 [截断...]").arg(label, qstr));
++                return false;
++            }
++
++            QString qstr = QString::fromLocal8Bit(rawData.left(nullPos));
++            outStr = qstr.toStdWString();
++            LOG_NET_LIST(QString("    %1: %2").arg(label, qstr));
++
++            offset += (nullPos + 1);
++            return true;
++        };
++
++        // --- 读取变长字符串 ---
++        if (!checkAndReadString("名称", game.gameName)) break;
++        if (!checkAndReadString("密码", game.password)) break;
++
++        // 读取并解析 StatString
++        if (offset >= len) break;
++        QByteArray statRawData = QByteArray::fromRawData(buf + offset, len - offset);
++        int statNullPos = statRawData.indexOf('\0');
++
++        if (statNullPos == -1) {
++            LOG_NET_LIST("    StatString: [截断...]");
++            break;
++        }
++
++        QByteArray statBytes = statRawData.left(statNullPos);
++        QString statStr = QString::fromLocal8Bit(statBytes);
++        game.statStringRaw = statStr.toStdWString();
++        LOG_NET_LIST(QString("    StatString(原始): %1").arg(statStr));
++
++        // 解析 StatString 内容
++        if (statBytes.length() >= 9) {
++            game.freeSlots = statBytes.at(0);
++
++            // 提取并反转 8 字节 Hex 主机计数
++            QByteArray hostCounterHex = statBytes.mid(1, 8);
++            std::reverse(hostCounterHex.begin(), hostCounterHex.end());
++            game.hostCounter = hostCounterHex.toStdString();
++
++            LOG_NET_LIST(QString("    [数据解析] 空闲槽位: %1, 主机计数: 0x%2")
++                         .arg(QChar(game.freeSlots))
++                         .arg(QString::fromStdString(game.hostCounter)));
++        } else if (!statBytes.isEmpty()) {
++            game.freeSlots = statBytes.at(0);
++            LOG_NET_LIST(QString("    [数据解析] 空闲槽位: %1 (数据不完整)").arg(QChar(game.freeSlots)));
++        }
++
++        offset += (statNullPos + 1);
++
++        // 将当前解析好的游戏存入列表
++        gameListInfo.append(game);
++    }
++
++    return gameListInfo;
++}

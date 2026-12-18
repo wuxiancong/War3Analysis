@@ -1,0 +1,1559 @@
+diff --git a/src/netmanager.cpp b/src/netmanager.cpp
+index 67ae439..d47e682 100644
+--- a/src/netmanager.cpp
++++ b/src/netmanager.cpp
+@@ -1314,738 +1314,6 @@ void NetManager::onTcpDisconnected() {
+     socket->deleteLater();
+ }
+ 
+-bool NetManager::sendTcpPayload(const QString &clientId, PacketType type, const void *payload, quint64 payloadLen)
+-{
+-    if (clientId.isEmpty()) {
+-        return false;
+-    }
+-    QPointer<QTcpSocket> socket;
+-    quint32 sessionId = 0;
+-    {
+-        QReadLocker locker(&m_registerInfosLock);
+-        socket = m_tcpClients.value(clientId);
+-        if (m_registerInfos.contains(clientId)) {
+-            sessionId = m_registerInfos.value(clientId).sessionId;
+-        }
+-    }
+-    if (socket.isNull() || socket->state() != QAbstractSocket::ConnectedState) {
+-        return false;
+-    }
+-    return sendTcpPacket(socket.data(), type, payload, payloadLen, sessionId);
+-}
+-
+-bool NetManager::sendCustomUIMessage(const QString &clientId, const QString &id, const QString &text,
+-                                     quint32 color, quint32 duration, quint8 effects, int fontSize)
+-{
+-    SCCustomUIMessagePacket pkt;
+-    memset(&pkt, 0, sizeof(pkt));
+-
+-    strncpy(pkt.id, id.toUtf8().constData(), sizeof(pkt.id) - 1);
+-    strncpy(pkt.text, text.toUtf8().constData(), sizeof(pkt.text) - 1);
+-    pkt.color = color;
+-    pkt.duration = duration;
+-    pkt.effects = effects;
+-    pkt.fontSize = fontSize;
+-
+-    if (m_tcpClients.contains(clientId)) {
+-        QTcpSocket *socket = m_tcpClients[clientId];
+-        if (socket && socket->state() == QAbstractSocket::ConnectedState) {
+-            return sendTcpPacket(socket, S_C_CUSTOM_UI_MESSAGE, &pkt, sizeof(pkt));
+-        }
+-    }
+-    return false;
+-}
+-
+-bool NetManager::onNetSendCustomUIMessage(const QString &clientId, const QString &id, const QString &text, const quint32 color, const quint32 duration, const quint8 effects, const int fontSize)
+-{
+-    return sendCustomUIMessage(clientId, id, text, color, duration, effects, fontSize);
+-}
+-
+-bool NetManager::sendEnterRoomCommand(const QString &clientId, const QString &roomName, bool isServerCmd, quint32 roomId)
+-{
+-    if(isServerCmd){
+-        return true;
+-    }
+-
+-    // 1. 检查 TCP 连接是否存在
+-    if (!m_tcpClients.contains(clientId)) {
+-        LOG_ERROR("🛑 [指令发送失败]");
+-        LOG_ERROR(QString("│   ├─ 🎯 目标: %1").arg(clientId));
+-        LOG_ERROR("│   └─ ❌ 原因: 用户没有记录");
+-        return false;
+-    }
+-
+-    QPointer<QTcpSocket> socket = m_tcpClients.value(clientId);
+-
+-    if (socket.isNull()) {
+-        LOG_ERROR(QString("🛑 [发送失败] 目标 %1 已离线 (QPointer 为空)").arg(clientId));
+-        m_tcpClients.remove(clientId);
+-        return false;
+-    }
+-
+-    // 2. 检查 Socket 状态
+-    if (socket->state() != QAbstractSocket::ConnectedState) {
+-        m_tcpClients.remove(clientId);
+-        LOG_ERROR("🛑 [发送失败]");
+-        LOG_ERROR(QString("│   ├─ 🎯 目标: %1").arg(clientId));
+-        LOG_ERROR("│   └─ ❌ 原因: Socket 连接已断开");
+-        return false;
+-    }
+-
+-    // 3. 构造二进制 payload
+-    SCCommandPacket pkt;
+-    memset(&pkt, 0, sizeof(pkt));
+-
+-    strncpy(pkt.clientId, clientId.toUtf8().constData(), sizeof(pkt.clientId) - 1);
+-
+-    const char *cmd = "ENTER_ROOM";
+-    strncpy(pkt.command, cmd, sizeof(pkt.command) - 1);
+-
+-    strncpy(pkt.text, roomName.toUtf8().constData(), sizeof(pkt.text) - 1);
+-    pkt.roomId = roomId;
+-
+-    // 4. 发送
+-    bool ok = sendTcpPacket(socket, S_C_COMMAND, &pkt, sizeof(pkt));
+-
+-    // 5. 日志
+-    if (ok) {
+-        LOG_CMD_HOST("🚀 [进入房间]");
+-        LOG_CMD_HOST(QString("│   ├─ 👤 目标用户: %1").arg(clientId));
+-        LOG_CMD_HOST(QString("│   ├─ 🏠 房间名称: %1").arg(roomName));
+-        LOG_CMD_HOST("│   └─ ✅ 发送状态: 成功！房主将自动进入房间");
+-    }
+-    return ok;
+-}
+-
+-// void NetManager::sendUpdateProgress(const QStringList &clientIds, const QString &hostName, const QString &userName, const QString &roomName,
+-//                                     quint8 progress, quint16 stateCode, quint8 isError, quint8 protectionCountdown)
+-void NetManager::sendUpdateProgress(const QStringList &clientIds, const QString &userName, const QString &hostName, const QString &roomName,
+-                                    quint8 progress, quint16 stateCode, quint8 isError, quint8 protectionCountdown)
+-{
+-    LOG_PROGRESS(QString("🛰 [进度同步] 准备广播玩家 [%1] 的进度 %2% 至房间 [%3] (目标数: %4)")
+-                     .arg(userName).arg(progress).arg(roomName).arg(clientIds.size()));
+-
+-    // 1. 构造进度包
+-    SCUpdateProgressPacket pkt;
+-    memset(&pkt, 0, sizeof(pkt));
+-
+-    qstrncpy(pkt.userName, userName.toUtf8().constData(), sizeof(pkt.userName));
+-    qstrncpy(pkt.hostName, hostName.toUtf8().constData(), sizeof(pkt.hostName));
+-    qstrncpy(pkt.roomName, roomName.toUtf8().constData(), sizeof(pkt.roomName));
+-    pkt.progress = progress;
+-    pkt.stateCode = stateCode;
+-    pkt.isError = isError;
+-    pkt.protectionCountdown = protectionCountdown;
+-
+-    // 2. 遍历并执行物理发送
+-    int successCount = 0;
+-    for (const QString &clientId : clientIds) {
+-        qstrncpy(pkt.clientId, clientId.toUtf8().constData(), sizeof(pkt.clientId));
+-        if (m_tcpClients.contains(clientId)) {
+-            QTcpSocket *socket = m_tcpClients.value(clientId);
+-            if (socket && socket->state() == QAbstractSocket::ConnectedState) {
+-                if (sendTcpPacket(socket, S_C_UPDATE_PROGRESS, &pkt, sizeof(SCUpdateProgressPacket))) {
+-                    successCount++;
+-                }
+-            }
+-        }
+-    }
+-
+-    LOG_PROGRESS(QString("│   └─ ✅ [进度同步] 成功推送至 %1/%2 个成员").arg(successCount).arg(clientIds.size()));
+-}
+-
+-bool NetManager::sendMapAutoCommandToHost(const QString &hostClientId, const QString &mapCommand)
+-{
+-    LOG_CMD_MAP("--------------------------------------------------");
+-    LOG_CMD_MAP(QString("👑 [地图命令] 正在推送专有命令至房主终端: %1").arg(hostClientId));
+-    LOG_CMD_MAP(QString("│   ├─ 🗺 指令内容: [%1]").arg(mapCommand));
+-
+-    if (!m_tcpClients.contains(hostClientId)) {
+-        LOG_CMD_MAP(QString("│   └─ ❌ 发送中止: 在线列表中未找到房主 ClientId: %1").arg(hostClientId));
+-        LOG_CMD_MAP("--------------------------------------------------");
+-        return false;
+-    }
+-
+-    QPointer<QTcpSocket> socket = m_tcpClients.value(hostClientId);
+-    if (socket.isNull() || socket->state() != QAbstractSocket::ConnectedState) {
+-        LOG_CMD_MAP("│   └─ ❌ 发送中止: 房主 Socket 连接无效或未就绪");
+-        LOG_CMD_MAP("--------------------------------------------------");
+-        m_tcpClients.remove(hostClientId);
+-        return false;
+-    }
+-
+-    SCCommandPacket pkt;
+-    memset(&pkt, 0, sizeof(pkt));
+-
+-    qstrncpy(pkt.clientId, hostClientId.toUtf8().constData(), sizeof(pkt.clientId));
+-    qstrncpy(pkt.command, "MAP_CMD_TO_HOST", sizeof(pkt.command));
+-    qstrncpy(pkt.text, mapCommand.toUtf8().constData(), sizeof(pkt.text));
+-
+-    bool ok = sendTcpPacket(socket, S_C_COMMAND, &pkt, sizeof(pkt));
+-    if (ok) {
+-        LOG_CMD_MAP(QString("│   └─ ✅ 物理下发成功: [MAP_CMD_TO_HOST -> %1]").arg(mapCommand));
+-    } else {
+-        LOG_CMD_MAP("│   └─ ❌ 物理写入失败: sendTcpPacket 返回 false");
+-    }
+-    LOG_CMD_MAP("--------------------------------------------------");
+-    return ok;
+-}
+-
+-bool NetManager::sendMapAutoCommandToMember(const QString &clientId, const QString &mapCommand)
+-{
+-    LOG_CMD_MAP("--------------------------------------------------");
+-    LOG_CMD_MAP(QString("📡 [地图指令] 准备通过 TCP 推送自动命令至客户端: %1").arg(clientId));
+-    LOG_CMD_MAP(QString("│   ├─ 🗺 指令内容: [%1]").arg(mapCommand));
+-
+-    if (!m_tcpClients.contains(clientId)) {
+-        LOG_CMD_MAP(QString("│   └─ ❌ 发送中止: 在线路由表中找不到客户端: %1").arg(clientId));
+-        LOG_CMD_MAP("--------------------------------------------------");
+-        return false;
+-    }
+-
+-    QPointer<QTcpSocket> socket = m_tcpClients.value(clientId);
+-    if (socket.isNull() || socket->state() != QAbstractSocket::ConnectedState) {
+-        LOG_CMD_MAP("│   └─ ❌ 发送中止: Socket 指针失效或非连接状态");
+-        LOG_CMD_MAP("--------------------------------------------------");
+-        m_tcpClients.remove(clientId);
+-        return false;
+-    }
+-
+-    SCCommandPacket pkt;
+-    memset(&pkt, 0, sizeof(pkt));
+-    strncpy(pkt.clientId, clientId.toUtf8().constData(), sizeof(pkt.clientId) - 1);
+-    qstrncpy(pkt.command, "MAP_CMD", sizeof(pkt.command));
+-    strncpy(pkt.text, mapCommand.toUtf8().constData(), sizeof(pkt.text) - 1);
+-
+-    bool ok = sendTcpPacket(socket, S_C_COMMAND, &pkt, sizeof(pkt));
+-    if (ok) {
+-        LOG_CMD_MAP(QString("│   └─ ✅ 物理写入成功: [MAP_CMD:%1] 已推送到 TCP 发送队列").arg(mapCommand));
+-    } else {
+-        LOG_CMD_MAP("│   └─ ❌ 物理写入失败: sendTcpPacket 返回 false");
+-    }
+-    LOG_CMD_MAP("--------------------------------------------------");
+-    return ok;
+-}
+-
+-void NetManager::sendDesignatedActionReceived(quint8 actionId, quint32 interval, quint32 pid, const QString &playerName, const QString &data, const QStringList &clientIds)
+-{
+-    if (actionId == 0x60 || actionId == 0x6B) {
+-        LOG_CMD_MAP(QString("🛰 [地图动作] 动作: 0x%1 | 玩家: %2 (PID: %3) | 闭环间隔: %4 ms | 目标数: %5 | 内容: [%6]")
+-                        .arg(QString::number(actionId, 16).toUpper(), playerName)
+-                        .arg(interval)
+-                        .arg(clientIds.size())
+-                        .arg(data));
+-    }
+-
+-    SCDesignatedActionPacket pkt;
+-    memset(&pkt, 0, sizeof(pkt));
+-    pkt.actionId = actionId;
+-    pkt.interval = interval;
+-    pkt.pid = pid;
+-    qstrncpy(pkt.data, data.toUtf8().constData(), sizeof(pkt.data));
+-    qstrncpy(pkt.userName, playerName.toUtf8().constData(), sizeof(pkt.userName));
+-
+-    int successCount = 0;
+-    for (const QString &cid : clientIds) {
+-        if (m_tcpClients.contains(cid)) {
+-            QTcpSocket *socket = m_tcpClients.value(cid);
+-            if (socket && socket->state() == QAbstractSocket::ConnectedState) {
+-                if (sendTcpPacket(socket, S_C_DESIGNATED_ACTION, &pkt, sizeof(SCDesignatedActionPacket))) {
+-                    successCount++;
+-                }
+-            }
+-        }
+-    }
+-
+-    if (actionId == 0x60 || actionId == 0x6B) {
+-        LOG_CMD_MAP(QString("│   └─ ✅ 广播送达: %1/%2 个成员").arg(successCount).arg(clientIds.size()));
+-    }
+-}
+-
+-bool NetManager::sendReceivedMapCommand(const QString &hostClientId, const QString &receivedMapCommand)
+-{
+-    LOG_CMD_MAP(QString("🚀 [路障解除] 全员已对齐，指令房主 [%1] 补发 0x6B").arg(hostClientId));
+-    LOG_CMD_MAP(QString("│   ├─ 🗺 对应地图命令: [%1]").arg(receivedMapCommand));
+-
+-    if (!m_tcpClients.contains(hostClientId)) {
+-        LOG_CMD_MAP(QString("│   └─ ❌ [下发失败] 房主 %1 已离线").arg(hostClientId));
+-        return false;
+-    }
+-
+-    QTcpSocket *socket = m_tcpClients.value(hostClientId);
+-    if (!socket || socket->state() != QAbstractSocket::ConnectedState) {
+-        LOG_CMD_MAP("│   └─ ❌ [下发失败] 房主 Socket 连接异常");
+-        return false;
+-    }
+-
+-    SCSendSyncMapCommandPacket pkt;
+-    memset(&pkt, 0, sizeof(pkt));
+-    QByteArray utf8Mode = receivedMapCommand.toUtf8();
+-    qstrncpy(pkt.receivedMapCommand, utf8Mode.constData(), sizeof(pkt.receivedMapCommand));
+-
+-    if (sendTcpPacket(socket, S_C_MAPCOMMAND_ACTION, &pkt, sizeof(pkt))) {
+-        LOG_CMD_MAP(QString("│   └─ ✅ [路障释放] 已成功将 S_C_MAPCOMMAND_ACTION 发送给房主！模式: %1").arg(receivedMapCommand));
+-        return true;
+-    }
+-
+-    LOG_CMD_MAP("│   └─ ❌ 下发失败: sendTcpPacket 返回 false");
+-    return false;
+-}
+-
+-bool NetManager::onNetSendReceivedMapCommand(const QString &hostClientId, const QString &receivedMapCommand)
+-{
+-    return sendReceivedMapCommand(hostClientId, receivedMapCommand);
+-}
+-
+-QString NetManager::resolveReportServerName() const
+-{
+-    const QString configured = serverName().trimmed();
+-    const QString display = botDisplayName().trimmed();
+-    auto isGeneric = [](const QString &value) {
+-        const QString trimmed = value.trimmed();
+-        return trimmed.isEmpty()
+-               || trimmed.compare(QStringLiteral("Custom"), Qt::CaseInsensitive) == 0
+-               || trimmed.startsWith(QStringLiteral("自定义"), Qt::CaseInsensitive);
+-    };
+-
+-    // 与公网 CN1 对齐：优先 server_name=Test；缺省再用显示前缀 CC.Dota.Test
+-    if (!isGeneric(configured))
+-        return configured;
+-    if (!display.isEmpty())
+-        return display;
+-    return QStringLiteral("Test");
+-}
+-
+-// void NetManager::sendReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const BotState botState, const bool isLocal)
+-void NetManager::sendReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const BotState botState, const bool isLocal, const QString &serverName, quint32 roomId)
+-{
+-    const QString resolvedServerName = [&]() {
+-        const QString incoming = serverName.trimmed();
+-        auto isGeneric = [](const QString &value) {
+-            return value.isEmpty()
+-                   || value.compare(QStringLiteral("Custom"), Qt::CaseInsensitive) == 0
+-                   || value.startsWith(QStringLiteral("自定义"), Qt::CaseInsensitive);
+-        };
+-        return isGeneric(incoming) ? resolveReportServerName() : incoming;
+-    }();
+-
+-    // 1. 构造协议包
+-    SCReportBotInfoPacket pkt;
+-    memset(&pkt, 0, sizeof(pkt));
+-    qstrncpy(pkt.roomName, roomName.toUtf8().constData(), sizeof(pkt.roomName));
+-    qstrncpy(pkt.hostName, hostName.toUtf8().constData(), sizeof(pkt.hostName));
+-    qstrncpy(pkt.userName, userName.toUtf8().constData(), sizeof(pkt.userName));
+-    qstrncpy(pkt.address, address.toUtf8().constData(), sizeof(pkt.address));
+-    pkt.port = port;
+-    pkt.botState = botState;
+-    pkt.isLocal = isLocal;
+-    qstrncpy(pkt.serverName, resolvedServerName.toUtf8().constData(), sizeof(pkt.serverName));
+-    pkt.roomId = roomId;
+-
+-    // 2. 存入/更新本地底表缓存
+-    {
+-        QWriteLocker locker(&m_reportBotInfosLock);
+-        m_reportBotInfos.insert(userName, pkt);
+-    }
+-
+-    LOG_BOT_INFO(QString("📡 [机器信息] 更新机器人信息: %1 -> %2:%3 | 房间: %4 | 房主: %5 | 服务器: %6")
+-                     .arg(userName, address).arg(port)
+-                     .arg(roomName.isEmpty() ? "(空)" : roomName, hostName.isEmpty() ? "(空)" : hostName,
+-                          resolvedServerName.isEmpty() ? "(未配置)" : resolvedServerName));
+-
+-    // 3. 发给当前所有在线的 TCP 客户端
+-    for (auto it = m_tcpClients.begin(); it != m_tcpClients.end(); ++it) {
+-        QTcpSocket *socket = it.value();
+-        if (socket && socket->state() == QAbstractSocket::ConnectedState) {
+-            sendTcpPacket(socket, S_C_REPORT_BOT_INFO, &pkt, sizeof(pkt));
+-        }
+-    }
+-}
+-
+-void NetManager::onNetRequestReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const BotState botState, const bool isLocal, quint32 roomId)
+-{
+-    // sendReportBotInfo(roomName, hostName, userName, address, port, botState, isLocal);
+-    sendReportBotInfo(roomName, hostName, userName, address, port, botState, isLocal, resolveReportServerName(), roomId);
+-}
+-
+-void NetManager::sendAllReportBotInfos(const QString &clientId)
+-{
+-    if (!m_tcpClients.contains(clientId)) return;
+-    QTcpSocket *socket = m_tcpClients.value(clientId);
+-    if (!socket || socket->state() != QAbstractSocket::ConnectedState) return;
+-
+-    QReadLocker locker(&m_reportBotInfosLock);
+-    if (m_reportBotInfos.isEmpty()) return;
+-
+-    int total = m_reportBotInfos.size();
+-    LOG_BOT_INFO(QString("📦 [机器信息] 正在为新上线终端 [%1] 补发当前已就绪的 %2 个机器人...")
+-                     .arg(clientId).arg(total));
+-
+-    int index = 0;
+-    for (const auto &pkt : qAsConst(m_reportBotInfos)) {
+-        index++;
+-        bool isLast = (index == total);
+-        QString branch = isLast ? "│   └─ " : "│   ├─ ";
+-
+-        // 提取名称、地址与端口
+-        QString botName = QString::fromUtf8(pkt.userName);
+-        QString botAddr = QString::fromUtf8(pkt.address);
+-        quint16 botPort = pkt.port;
+-        BotState botState = pkt.botState;
+-
+-        // 执行发送
+-        bool ok = sendTcpPacket(socket, S_C_REPORT_BOT_INFO, &pkt, sizeof(pkt));
+-        LOG_BOT_INFO(QString("%1[%2/%3] 🤖 机器人: %4  状态: %5 | 🌐 物理端点: %6:%7 | 发送结果: %8")
+-                         .arg(branch)
+-                         .arg(index)
+-                         .arg(total)
+-                         .arg(botName, -16)
+-                         .arg(Bot::botStateToString(botState), botAddr)
+-                         .arg(botPort)
+-                         .arg(ok ? "✅ 成功" : "❌ 失败"));
+-    }
+-}
+-
+-bool NetManager::sendRetryCommand(QTcpSocket *socket)
+-{
+-    if (!socket || socket->state() != QAbstractSocket::ConnectedState) return false;
+-
+-    SCCommandPacket pkt;
+-    memset(&pkt, 0, sizeof(pkt));
+-
+-    // 指令: RETRY_HOST
+-    const char *cmd = "RETRY_HOST";
+-    strncpy(pkt.command, cmd, sizeof(pkt.command) - 1);
+-
+-    // 参数: 提示信息 (可选)
+-    const char *msg = "Need Auth";
+-    strncpy(pkt.text, msg, sizeof(pkt.text) - 1);
+-
+-    // 发送 S_C_COMMAND
+-    return sendTcpPacket(socket, S_C_COMMAND, &pkt, sizeof(pkt));
+-}
+-
+-bool NetManager::sendStartWar3(const QString &clientId, quint8 status, quint8 errorCode, quint8 current, quint8 required, const QByteArray &playerList)
+-{
+-    LOG_CMD_START(QString("[TCP 发送] -> Client: %1 | Status: %2 | Error: %3 | Players: %4/%5")
+-                      .arg(clientId).arg(status).arg(errorCode).arg(current).arg(required));
+-
+-    // 1. 构造正确的业务数据包
+-    SCStartWar3Packet pkt;
+-    pkt.status = status;
+-    pkt.errorCode = errorCode;
+-    pkt.current = current;
+-    pkt.required = required;
+-
+-    QByteArray fullPayload;
+-    fullPayload.append(reinterpret_cast<const char*>(&pkt), sizeof(pkt));
+-    fullPayload.append(playerList);
+-
+-    // 2. 逻辑分支 A: 优先尝试 TCP 发送
+-    if (m_tcpClients.contains(clientId)) {
+-        QTcpSocket *socket = m_tcpClients[clientId];
+-        if (socket && socket->state() == QAbstractSocket::ConnectedState) {
+-            bool ok = sendTcpPacket(socket, S_C_START_WAR3, fullPayload.constData(), fullPayload.size());
+-            if (ok) {
+-                LOG_CMD_START(QString("✅ [TCP 发送] 客户端: %1 | 状态: %2 | 人数: %3/%4")
+-                                  .arg(clientId).arg(status).arg(current).arg(required));
+-                return true;
+-            }
+-        }
+-    }
+-
+-    // 3. 逻辑分支 B: UDP 发送 (回退方案)
+-    QReadLocker locker(&m_registerInfosLock);
+-    if (m_registerInfos.contains(clientId)) {
+-        const RegisterInfo &info = m_registerInfos[clientId];
+-        QHostAddress targetAddr(info.publicIp);
+-        quint16 targetPort = static_cast<quint16>(info.publicPort);
+-        locker.unlock();
+-
+-        sendUdpPacket(targetAddr, targetPort, S_C_START_WAR3, fullPayload.constData(), fullPayload.size());
+-
+-        LOG_CMD_START(QString("✅ [UDP 回复] 客户端: %1:%2 | 状态: %3 | 人数: %4/%5")
+-                          .arg(targetAddr.toString()).arg(targetPort).arg(status).arg(current).arg(required));
+-        return true;
+-    }
+-
+-    LOG_ERROR(QString("❌ [发送失败] 找不到目标用户: %1").arg(clientId));
+-    return false;
+-}
+-
+-bool NetManager::onNetSendStartWar3(const QString &clientId, const quint8 status, const quint8 errorCode, const quint8 current, const quint8 required, const QByteArray &playerList)
+-{
+-    return sendStartWar3(clientId, status, errorCode, current, required, playerList);
+-}
+-
+-bool NetManager::sendMessageToClient(const QString &clientId, const PacketType type, const quint8 code, const quint64 data, const QString &tag, const bool isUdp, quint32 roomId)
+-{
+-    // 1. 构造协议包
+-    SCMessagePacket pkt;
+-    memset(&pkt, 0, sizeof(pkt));
+-    pkt.type = static_cast<quint8>(type);
+-    pkt.code = code;
+-    pkt.data = data;
+-    pkt.roomId = roomId;
+-
+-    if (!tag.isEmpty()) {
+-        QByteArray ba = tag.toUtf8();
+-        strncpy(pkt.tag, ba.constData(), sizeof(pkt.tag) - 1);
+-    }
+-
+-    QString codeStr;
+-    if (type == S_C_ERROR) {
+-        codeStr = errorCodeToString(code);
+-    } else if (type == S_C_MESSAGE) {
+-        codeStr = messageCodeToString(code);
+-    } else {
+-        codeStr = QString("%1").arg(code);
+-    }
+-
+-    // 2. 逻辑分支 A: 优先尝试 TCP 发送
+-    if (!isUdp) {
+-        if (m_tcpClients.contains(clientId)) {
+-            QTcpSocket *socket = m_tcpClients[clientId];
+-            if (socket && socket->state() == QAbstractSocket::ConnectedState) {
+-                bool ok = sendTcpPacket(socket, type, &pkt, sizeof(pkt));
+-                if (ok) {
+-                    LOG_NET_DATA(QString("🚫 [TCP 发送] -> %1 | Type: %2 | Code: %3 | Data: %4 | Tag: %5")
+-                                 .arg(clientId, packetTypeToString(type), codeStr).arg(data).arg(tag));
+-                    return true;
+-                }
+-            }
+-        }
+-    }
+-
+-    // 3. 逻辑分支 B: UDP 发送 (回退方案)
+-    QReadLocker locker(&m_registerInfosLock);
+-    if (m_registerInfos.contains(clientId)) {
+-        const RegisterInfo &info = m_registerInfos[clientId];
+-        QHostAddress targetAddr(info.publicIp);
+-        quint16 targetPort = static_cast<quint16>(info.publicPort);
+-        locker.unlock();
+-
+-        sendUdpPacket(targetAddr, targetPort, type, &pkt, sizeof(pkt));
+-
+-        LOG_NET_DATA(QString("🚫 [UDP 发送] -> %1 | Type: %2 | Code: %3 | Data: %4 | Tag: %5")
+-                     .arg(clientId, packetTypeToString(type), codeStr).arg(data).arg(tag));
+-        return true;
+-    }
+-
+-    LOG_ERROR(QString("❌ [发送失败] 找不到目标用户: %1").arg(clientId));
+-    return false;
+-}
+-
+-bool NetManager::sendError(const QString &clientId, const quint8 errorCode, const quint64 data, const QString &tag, const bool isUdp, quint32 roomId)
+-{
+-    return sendMessageToClient(clientId, S_C_ERROR, errorCode, data, tag, isUdp, roomId);
+-}
+-
+-bool NetManager::sendNotice(const QString &clientId, const quint8 messageCode, const quint64 data, const QString &tag, const bool isUdp, quint32 roomId)
+-{
+-    return sendMessageToClient(clientId, S_C_MESSAGE, messageCode, data, tag, isUdp, roomId);
+-}
+-bool NetManager::onNetSendMessageToClient(const QString &clientId, const PacketType type, const quint8 code, const quint64 data, const QString &flag, const bool isUdp, quint32 roomId)
+-{
+-    return sendMessageToClient(clientId, type, code, data, flag, isUdp, roomId);
+-}
+-
+-bool NetManager::sendToClient(const QString &clientId, const QByteArray &data)
+-{
+-    if (!m_tcpClients.contains(clientId)) {
+-        LOG_WARNING(QString("❌ 发送 TCP 失败: 找不到在线的 clientId %1").arg(clientId));
+-        return false;
+-    }
+-
+-    QTcpSocket *socket = m_tcpClients[clientId];
+-    if (socket->state() != QAbstractSocket::ConnectedState) {
+-        m_tcpClients.remove(clientId); // 清理死链接
+-        return false;
+-    }
+-
+-    qint64 written = socket->write(data);
+-    socket->flush();
+-
+-    LOG_NET_DATA(QString("🚀 TCP 发送 %1 字节 -> %2").arg(written).arg(clientId));
+-    return true;
+-}
+-
+-void NetManager::sendRoomPong(const QHostAddress &targetAddr, quint16 targetPort, quint64 probeId, quint8 current, quint8 max,
+-                              const QString &hostName, const QString &clientId)
+-{
+-    SCRoomPongPacket responsePacket;
+-    memset(&responsePacket, 0, sizeof(responsePacket));
+-
+-    // 赋值核心字段
+-    responsePacket.probeId = probeId;
+-    responsePacket.currentPlayers = current;
+-    responsePacket.maxPlayers     = max;
+-
+-    // 填充房主名
+-    QByteArray nameBytes = hostName.toUtf8();
+-    memcpy(responsePacket.targetHostName, nameBytes.constData(), qMin(nameBytes.size(), 31));
+-
+-    // 填充 ClientId
+-    QByteArray idBytes = clientId.toUtf8();
+-    memcpy(responsePacket.targetClientId, idBytes.constData(), qMin(idBytes.size(), 63));
+-
+-    LOG_ROOM_INFO("📤 [UDP] 下发房间信息响应包");
+-    LOG_ROOM_INFO(QString("│   ├─ 📍 目标: %1:%2").arg(targetAddr.toString()).arg(targetPort));
+-    LOG_ROOM_INFO(QString("│   ├─ 👤 房主: %1").arg(hostName.isEmpty() ? "N/A" : hostName));
+-    LOG_ROOM_INFO(QString("│   ├─ 🆔 ClientId: %1").arg(clientId.isEmpty() ? "N/A" : clientId));
+-    LOG_ROOM_INFO(QString("│   ├─ 🆔 探测 ID: %1").arg(probeId, 0, 16));
+-    LOG_ROOM_INFO(QString("│   ├─ 👥 当前人数:   %1").arg(current));
+-    LOG_ROOM_INFO(QString("│   └─ 📏 最大人数:   %1").arg(max));
+-
+-    sendUdpPacket(targetAddr, targetPort, S_C_ROOM_PONG, &responsePacket, sizeof(responsePacket));
+-}
+-
+-bool NetManager::sendGamePings(const QString &clientId, const QVariantMap &pings)
+-{
+-    QPointer<QTcpSocket> socket = m_tcpClients.value(clientId);
+-
+-    if (socket.isNull()) {
+-        LOG_WARNING(QString("   ⚠ [Ping下发中止] 客户端 %1 已断开").arg(clientId));
+-        m_tcpClients.remove(clientId);
+-        return false;
+-    }
+-
+-    QJsonDocument doc = QJsonDocument::fromVariant(pings);
+-    QByteArray payload = doc.toJson(QJsonDocument::Compact);
+-    if (payload.isEmpty()) payload = "{}";
+-
+-    if (socket->state() == QAbstractSocket::ConnectedState) {
+-        return sendTcpPacket(socket.data(), S_C_GAME_PING_LIST, payload.data(), payload.size());
+-    }
+-
+-    return false;
+-}
+-
+-void NetManager::sendRoomReadyStates(const QSet<QString> &clientIds, const QVariantMap &readyStates)
+-{
+-    QJsonDocument doc = QJsonDocument::fromVariant(readyStates);
+-    QByteArray payload = doc.toJson(QJsonDocument::Compact);
+-    if (payload.isEmpty()) payload = "{}";
+-
+-    int successCount = 0;
+-    int totalCount = clientIds.size();
+-
+-    LOG_NET_DATA(QString("🌐 [NetManager] 开始执行状态定向广播 | 目标总数: %1").arg(totalCount));
+-
+-    for (const QString &clientId : clientIds) {
+-        QPointer<QTcpSocket> socket = m_tcpClients.value(clientId);
+-
+-        // 1. 检查 Socket 是否存在于字典中或是否已被销毁
+-        if (socket.isNull()) {
+-            LOG_WARNING(QString("│   ├─ ❌ [失败] 目标: %1 -> 找不到 Socket (连接已销毁或 ClientId 无效)").arg(clientId));
+-            continue;
+-        }
+-
+-        // 2. 检查 Socket 的物理连接状态
+-        if (socket->state() != QAbstractSocket::ConnectedState) {
+-            LOG_WARNING(QString("│   ├─ ❌ [失败] 目标: %1 -> Socket 状态异常 (当前状态值: %2)").arg(clientId).arg(socket->state()));
+-            continue;
+-        }
+-
+-        // 3. 检查自定义属性类型
+-        int connType = socket->property("ConnType").toInt();
+-        if (connType != Tcp_Custom) {
+-            LOG_WARNING(QString("│   ├─ ❌ [失败] 目标: %1 -> ConnType 属性不符 (当前值: %2)").arg(clientId).arg(connType));
+-            continue;
+-        }
+-
+-        // 4. 执行底层发送
+-        if (sendTcpPacket(socket.data(), S_C_READY_LIST, payload.data(), payload.size())) {
+-            LOG_NET_DATA(QString("│   ✅ [成功] 目标: %1").arg(clientId));
+-            successCount++;
+-        } else {
+-            LOG_WARNING(QString("│   ├─ ❌ [失败] 目标: %1 -> sendTcpPacket 写入失败").arg(clientId));
+-        }
+-    }
+-
+-    // 总结报告
+-    if (successCount == totalCount) {
+-        LOG_NET_DATA(QString("📢 [定向广播总结] 完美送达: %1/%2").arg(successCount).arg(totalCount));
+-    } else {
+-        LOG_WARNING(QString("📢 [定向广播总结] 部分或全部失败: 成功 %1 个 / 总计 %2 个").arg(successCount).arg(totalCount));
+-    }
+-}
+-
+-void NetManager::sendUploadResult(QTcpSocket* socket, const QString& crc, const QString& fileName, bool success, UploadErrorCode reason)
+-{
+-    if (!socket || !m_udpSocket) return;
+-
+-    QString senderIp = cleanAddress(socket->peerAddress().toString());
+-    QHostAddress targetAddr;
+-    quint64 targetPort = 0;
+-    bool found = false;
+-    quint32 fallbackSessionId = socket->property("SessionId").toUInt(); // 获取 SessionID
+-
+-    QReadLocker locker(&m_registerInfosLock);
+-
+-    // 策略 1: 优先尝试通过 IP 匹配
+-    for (const auto &info : qAsConst(m_registerInfos)) {
+-        // 如果 SessionID 存在，优先匹配 SessionID (最准确)
+-        if (fallbackSessionId != 0 && info.sessionId == fallbackSessionId) {
+-            targetAddr = QHostAddress(info.publicIp);
+-            targetPort = info.publicPort;
+-            found = true;
+-            // 如果 IP 变了，顺便打印个日志
+-            if (info.publicIp != senderIp) {
+-                LOG_NET_DATA(QString("🔄 [TCP/UDP关联] IP不一致 (TCP:%1 vs UDP:%2)，使用 SessionID:%3 修正")
+-                             .arg(senderIp, info.publicIp).arg(fallbackSessionId));
+-            }
+-            break;
+-        }
+-
+-        // 如果没有 SessionID，才尝试 IP 匹配
+-        if (fallbackSessionId == 0 && info.publicIp == senderIp) {
+-            targetAddr = QHostAddress(info.publicIp);
+-            targetPort = info.publicPort;
+-            found = true;
+-            break;
+-        }
+-    }
+-
+-    // 策略 2: 如果遍历完还没找到
+-    if (!found && fallbackSessionId != 0) {
+-        // 尝试通过索引直接查找
+-        if (m_sessionIndex.contains(fallbackSessionId)) {
+-            QString clientId = m_sessionIndex.value(fallbackSessionId);
+-            if (m_registerInfos.contains(clientId)) {
+-                const RegisterInfo &info = m_registerInfos[clientId];
+-                targetAddr = QHostAddress(info.publicIp);
+-                targetPort = info.publicPort;
+-                found = true;
+-                LOG_NET_DATA(QString("✅ 通过索引找回用户: %1 (Session: %2)").arg(clientId).arg(fallbackSessionId));
+-            }
+-        }
+-    }
+-
+-    locker.unlock(); // 尽早解锁
+-
+-    if (!found) {
+-        LOG_WARNING(QString("⚠ 上传结束，无法找到 UDP 用户 (IP: %1, SessionID: %2)")
+-                        .arg(senderIp)
+-                        .arg(fallbackSessionId));
+-        return;
+-    }
+-
+-    SCUploadResultPacket pkt;
+-    memset(&pkt, 0, sizeof(pkt));
+-    strncpy(pkt.crcHex, crc.toUtf8().constData(), sizeof(pkt.crcHex) - 1);
+-    strncpy(pkt.fileName, fileName.toUtf8().constData(), sizeof(pkt.fileName) - 1);
+-    pkt.status = success ? 1 : 0;
+-    pkt.reason = static_cast<quint8>(reason);
+-
+-    sendUdpPacket(targetAddr, targetPort, S_C_UPLOADRESULT, &pkt, sizeof(pkt));
+-
+-    LOG_NET_DATA(QString("📤 发送上传回执 -> %1:%2 (Session: %5) | 文件: %3 | 结果: %4")
+-                 .arg(targetAddr.toString()).arg(targetPort)
+-                 .arg(fileName, success ? "成功" : "失败")
+-                 .arg(fallbackSessionId));
+-}
+-
+ // ==================== 玩家管理 ====================
+ 
+ bool NetManager::getPlayerInfoByClientId(const QString &clientId, PlayerInfo &playerInfo) const
+@@ -2714,32 +1982,6 @@ QString NetManager::errorCodeToString(quint8 code)
+     }
+ }
+ 
+-void NetManager::sendShopState(const QString &clientId, const QString &userName)
+-{
+-    if (clientId.isEmpty()) {
+-        return;
+-    }
+-    const int balance = DbManager::instance().coinBalance(userName);
+-    QString shopTag = DbManager::instance().shopNickname(userName);
+-    const QString country = DbManager::instance().shopCountry(userName);
+-    if (!country.isEmpty()) {
+-        shopTag += QLatin1Char('\n') + country;
+-    }
+-    sendNotice(clientId, MSG_SHOP_BALANCE, quint64(qMax(0, balance)), shopTag);
+-    const QVector<ShopStock> items = DbManager::instance().shopInventory(userName);
+-    for (const ShopStock &item : items) {
+-        const quint64 packed = (quint64(qMax(qint64(0), item.expiresAt)) << 32) | quint64(qMax(0, item.quantity));
+-        sendNotice(clientId, MSG_SHOP_ITEM, packed, item.itemId);
+-    }
+-    const QVector<ShopOrder> orders = DbManager::instance().shopOrders(userName);
+-    for (const ShopOrder &order : orders) {
+-        const quint64 packed = (quint64(qMax(qint64(0), order.createdAt)) << 32)
+-                | (quint64(qBound(0, order.quantity, 65535)) << 16)
+-                | quint64(qBound(0, order.price, 65535));
+-        sendNotice(clientId, MSG_SHOP_ORDER, packed, order.itemId);
+-    }
+-}
+-
+ QString NetManager::messageCodeToString(quint8 code)
+ {
+     switch (code) {
+diff --git a/src/netmanager_send.cpp b/src/netmanager_send.cpp
+new file mode 100644
+index 0000000..86477b1
+--- /dev/null
++++ b/src/netmanager_send.cpp
+@@ -0,0 +1,777 @@
++#include "netmanager.h"
++#include "dbmanager.h"
++#include "bot.h"
++#include "logger.h"
++
++#include <QJsonDocument>
++
++#include <cstring>
++
++// 业务出站消息封装与转发槽。
++// 从 netmanager.cpp 按职责原样拆出，逻辑与拆分前一致。
++
++// ---------------------------------------------------------
++// 业务出站消息
++// ---------------------------------------------------------
++
++bool NetManager::sendTcpPayload(const QString &clientId, PacketType type, const void *payload, quint64 payloadLen)
++{
++    if (clientId.isEmpty()) {
++        return false;
++    }
++    QPointer<QTcpSocket> socket;
++    quint32 sessionId = 0;
++    {
++        QReadLocker locker(&m_registerInfosLock);
++        socket = m_tcpClients.value(clientId);
++        if (m_registerInfos.contains(clientId)) {
++            sessionId = m_registerInfos.value(clientId).sessionId;
++        }
++    }
++    if (socket.isNull() || socket->state() != QAbstractSocket::ConnectedState) {
++        return false;
++    }
++    return sendTcpPacket(socket.data(), type, payload, payloadLen, sessionId);
++}
++
++bool NetManager::sendCustomUIMessage(const QString &clientId, const QString &id, const QString &text,
++                                     quint32 color, quint32 duration, quint8 effects, int fontSize)
++{
++    SCCustomUIMessagePacket pkt;
++    memset(&pkt, 0, sizeof(pkt));
++
++    strncpy(pkt.id, id.toUtf8().constData(), sizeof(pkt.id) - 1);
++    strncpy(pkt.text, text.toUtf8().constData(), sizeof(pkt.text) - 1);
++    pkt.color = color;
++    pkt.duration = duration;
++    pkt.effects = effects;
++    pkt.fontSize = fontSize;
++
++    if (m_tcpClients.contains(clientId)) {
++        QTcpSocket *socket = m_tcpClients[clientId];
++        if (socket && socket->state() == QAbstractSocket::ConnectedState) {
++            return sendTcpPacket(socket, S_C_CUSTOM_UI_MESSAGE, &pkt, sizeof(pkt));
++        }
++    }
++    return false;
++}
++
++bool NetManager::onNetSendCustomUIMessage(const QString &clientId, const QString &id, const QString &text, const quint32 color, const quint32 duration, const quint8 effects, const int fontSize)
++{
++    return sendCustomUIMessage(clientId, id, text, color, duration, effects, fontSize);
++}
++
++bool NetManager::sendEnterRoomCommand(const QString &clientId, const QString &roomName, bool isServerCmd, quint32 roomId)
++{
++    if(isServerCmd){
++        return true;
++    }
++
++    // 1. 检查 TCP 连接是否存在
++    if (!m_tcpClients.contains(clientId)) {
++        LOG_ERROR("🛑 [指令发送失败]");
++        LOG_ERROR(QString("│   ├─ 🎯 目标: %1").arg(clientId));
++        LOG_ERROR("│   └─ ❌ 原因: 用户没有记录");
++        return false;
++    }
++
++    QPointer<QTcpSocket> socket = m_tcpClients.value(clientId);
++
++    if (socket.isNull()) {
++        LOG_ERROR(QString("🛑 [发送失败] 目标 %1 已离线 (QPointer 为空)").arg(clientId));
++        m_tcpClients.remove(clientId);
++        return false;
++    }
++
++    // 2. 检查 Socket 状态
++    if (socket->state() != QAbstractSocket::ConnectedState) {
++        m_tcpClients.remove(clientId);
++        LOG_ERROR("🛑 [发送失败]");
++        LOG_ERROR(QString("│   ├─ 🎯 目标: %1").arg(clientId));
++        LOG_ERROR("│   └─ ❌ 原因: Socket 连接已断开");
++        return false;
++    }
++
++    // 3. 构造二进制 payload
++    SCCommandPacket pkt;
++    memset(&pkt, 0, sizeof(pkt));
++
++    strncpy(pkt.clientId, clientId.toUtf8().constData(), sizeof(pkt.clientId) - 1);
++
++    const char *cmd = "ENTER_ROOM";
++    strncpy(pkt.command, cmd, sizeof(pkt.command) - 1);
++
++    strncpy(pkt.text, roomName.toUtf8().constData(), sizeof(pkt.text) - 1);
++    pkt.roomId = roomId;
++
++    // 4. 发送
++    bool ok = sendTcpPacket(socket, S_C_COMMAND, &pkt, sizeof(pkt));
++
++    // 5. 日志
++    if (ok) {
++        LOG_CMD_HOST("🚀 [进入房间]");
++        LOG_CMD_HOST(QString("│   ├─ 👤 目标用户: %1").arg(clientId));
++        LOG_CMD_HOST(QString("│   ├─ 🏠 房间名称: %1").arg(roomName));
++        LOG_CMD_HOST("│   └─ ✅ 发送状态: 成功！房主将自动进入房间");
++    }
++    return ok;
++}
++
++// void NetManager::sendUpdateProgress(const QStringList &clientIds, const QString &hostName, const QString &userName, const QString &roomName,
++//                                     quint8 progress, quint16 stateCode, quint8 isError, quint8 protectionCountdown)
++void NetManager::sendUpdateProgress(const QStringList &clientIds, const QString &userName, const QString &hostName, const QString &roomName,
++                                    quint8 progress, quint16 stateCode, quint8 isError, quint8 protectionCountdown)
++{
++    LOG_PROGRESS(QString("🛰 [进度同步] 准备广播玩家 [%1] 的进度 %2% 至房间 [%3] (目标数: %4)")
++                     .arg(userName).arg(progress).arg(roomName).arg(clientIds.size()));
++
++    // 1. 构造进度包
++    SCUpdateProgressPacket pkt;
++    memset(&pkt, 0, sizeof(pkt));
++
++    qstrncpy(pkt.userName, userName.toUtf8().constData(), sizeof(pkt.userName));
++    qstrncpy(pkt.hostName, hostName.toUtf8().constData(), sizeof(pkt.hostName));
++    qstrncpy(pkt.roomName, roomName.toUtf8().constData(), sizeof(pkt.roomName));
++    pkt.progress = progress;
++    pkt.stateCode = stateCode;
++    pkt.isError = isError;
++    pkt.protectionCountdown = protectionCountdown;
++
++    // 2. 遍历并执行物理发送
++    int successCount = 0;
++    for (const QString &clientId : clientIds) {
++        qstrncpy(pkt.clientId, clientId.toUtf8().constData(), sizeof(pkt.clientId));
++        if (m_tcpClients.contains(clientId)) {
++            QTcpSocket *socket = m_tcpClients.value(clientId);
++            if (socket && socket->state() == QAbstractSocket::ConnectedState) {
++                if (sendTcpPacket(socket, S_C_UPDATE_PROGRESS, &pkt, sizeof(SCUpdateProgressPacket))) {
++                    successCount++;
++                }
++            }
++        }
++    }
++
++    LOG_PROGRESS(QString("│   └─ ✅ [进度同步] 成功推送至 %1/%2 个成员").arg(successCount).arg(clientIds.size()));
++}
++
++bool NetManager::sendMapAutoCommandToHost(const QString &hostClientId, const QString &mapCommand)
++{
++    LOG_CMD_MAP("--------------------------------------------------");
++    LOG_CMD_MAP(QString("👑 [地图命令] 正在推送专有命令至房主终端: %1").arg(hostClientId));
++    LOG_CMD_MAP(QString("│   ├─ 🗺 指令内容: [%1]").arg(mapCommand));
++
++    if (!m_tcpClients.contains(hostClientId)) {
++        LOG_CMD_MAP(QString("│   └─ ❌ 发送中止: 在线列表中未找到房主 ClientId: %1").arg(hostClientId));
++        LOG_CMD_MAP("--------------------------------------------------");
++        return false;
++    }
++
++    QPointer<QTcpSocket> socket = m_tcpClients.value(hostClientId);
++    if (socket.isNull() || socket->state() != QAbstractSocket::ConnectedState) {
++        LOG_CMD_MAP("│   └─ ❌ 发送中止: 房主 Socket 连接无效或未就绪");
++        LOG_CMD_MAP("--------------------------------------------------");
++        m_tcpClients.remove(hostClientId);
++        return false;
++    }
++
++    SCCommandPacket pkt;
++    memset(&pkt, 0, sizeof(pkt));
++
++    qstrncpy(pkt.clientId, hostClientId.toUtf8().constData(), sizeof(pkt.clientId));
++    qstrncpy(pkt.command, "MAP_CMD_TO_HOST", sizeof(pkt.command));
++    qstrncpy(pkt.text, mapCommand.toUtf8().constData(), sizeof(pkt.text));
++
++    bool ok = sendTcpPacket(socket, S_C_COMMAND, &pkt, sizeof(pkt));
++    if (ok) {
++        LOG_CMD_MAP(QString("│   └─ ✅ 物理下发成功: [MAP_CMD_TO_HOST -> %1]").arg(mapCommand));
++    } else {
++        LOG_CMD_MAP("│   └─ ❌ 物理写入失败: sendTcpPacket 返回 false");
++    }
++    LOG_CMD_MAP("--------------------------------------------------");
++    return ok;
++}
++
++bool NetManager::sendMapAutoCommandToMember(const QString &clientId, const QString &mapCommand)
++{
++    LOG_CMD_MAP("--------------------------------------------------");
++    LOG_CMD_MAP(QString("📡 [地图指令] 准备通过 TCP 推送自动命令至客户端: %1").arg(clientId));
++    LOG_CMD_MAP(QString("│   ├─ 🗺 指令内容: [%1]").arg(mapCommand));
++
++    if (!m_tcpClients.contains(clientId)) {
++        LOG_CMD_MAP(QString("│   └─ ❌ 发送中止: 在线路由表中找不到客户端: %1").arg(clientId));
++        LOG_CMD_MAP("--------------------------------------------------");
++        return false;
++    }
++
++    QPointer<QTcpSocket> socket = m_tcpClients.value(clientId);
++    if (socket.isNull() || socket->state() != QAbstractSocket::ConnectedState) {
++        LOG_CMD_MAP("│   └─ ❌ 发送中止: Socket 指针失效或非连接状态");
++        LOG_CMD_MAP("--------------------------------------------------");
++        m_tcpClients.remove(clientId);
++        return false;
++    }
++
++    SCCommandPacket pkt;
++    memset(&pkt, 0, sizeof(pkt));
++    strncpy(pkt.clientId, clientId.toUtf8().constData(), sizeof(pkt.clientId) - 1);
++    qstrncpy(pkt.command, "MAP_CMD", sizeof(pkt.command));
++    strncpy(pkt.text, mapCommand.toUtf8().constData(), sizeof(pkt.text) - 1);
++
++    bool ok = sendTcpPacket(socket, S_C_COMMAND, &pkt, sizeof(pkt));
++    if (ok) {
++        LOG_CMD_MAP(QString("│   └─ ✅ 物理写入成功: [MAP_CMD:%1] 已推送到 TCP 发送队列").arg(mapCommand));
++    } else {
++        LOG_CMD_MAP("│   └─ ❌ 物理写入失败: sendTcpPacket 返回 false");
++    }
++    LOG_CMD_MAP("--------------------------------------------------");
++    return ok;
++}
++
++void NetManager::sendDesignatedActionReceived(quint8 actionId, quint32 interval, quint32 pid, const QString &playerName, const QString &data, const QStringList &clientIds)
++{
++    if (actionId == 0x60 || actionId == 0x6B) {
++        LOG_CMD_MAP(QString("🛰 [地图动作] 动作: 0x%1 | 玩家: %2 (PID: %3) | 闭环间隔: %4 ms | 目标数: %5 | 内容: [%6]")
++                        .arg(QString::number(actionId, 16).toUpper(), playerName)
++                        .arg(interval)
++                        .arg(clientIds.size())
++                        .arg(data));
++    }
++
++    SCDesignatedActionPacket pkt;
++    memset(&pkt, 0, sizeof(pkt));
++    pkt.actionId = actionId;
++    pkt.interval = interval;
++    pkt.pid = pid;
++    qstrncpy(pkt.data, data.toUtf8().constData(), sizeof(pkt.data));
++    qstrncpy(pkt.userName, playerName.toUtf8().constData(), sizeof(pkt.userName));
++
++    int successCount = 0;
++    for (const QString &cid : clientIds) {
++        if (m_tcpClients.contains(cid)) {
++            QTcpSocket *socket = m_tcpClients.value(cid);
++            if (socket && socket->state() == QAbstractSocket::ConnectedState) {
++                if (sendTcpPacket(socket, S_C_DESIGNATED_ACTION, &pkt, sizeof(SCDesignatedActionPacket))) {
++                    successCount++;
++                }
++            }
++        }
++    }
++
++    if (actionId == 0x60 || actionId == 0x6B) {
++        LOG_CMD_MAP(QString("│   └─ ✅ 广播送达: %1/%2 个成员").arg(successCount).arg(clientIds.size()));
++    }
++}
++
++bool NetManager::sendReceivedMapCommand(const QString &hostClientId, const QString &receivedMapCommand)
++{
++    LOG_CMD_MAP(QString("🚀 [路障解除] 全员已对齐，指令房主 [%1] 补发 0x6B").arg(hostClientId));
++    LOG_CMD_MAP(QString("│   ├─ 🗺 对应地图命令: [%1]").arg(receivedMapCommand));
++
++    if (!m_tcpClients.contains(hostClientId)) {
++        LOG_CMD_MAP(QString("│   └─ ❌ [下发失败] 房主 %1 已离线").arg(hostClientId));
++        return false;
++    }
++
++    QTcpSocket *socket = m_tcpClients.value(hostClientId);
++    if (!socket || socket->state() != QAbstractSocket::ConnectedState) {
++        LOG_CMD_MAP("│   └─ ❌ [下发失败] 房主 Socket 连接异常");
++        return false;
++    }
++
++    SCSendSyncMapCommandPacket pkt;
++    memset(&pkt, 0, sizeof(pkt));
++    QByteArray utf8Mode = receivedMapCommand.toUtf8();
++    qstrncpy(pkt.receivedMapCommand, utf8Mode.constData(), sizeof(pkt.receivedMapCommand));
++
++    if (sendTcpPacket(socket, S_C_MAPCOMMAND_ACTION, &pkt, sizeof(pkt))) {
++        LOG_CMD_MAP(QString("│   └─ ✅ [路障释放] 已成功将 S_C_MAPCOMMAND_ACTION 发送给房主！模式: %1").arg(receivedMapCommand));
++        return true;
++    }
++
++    LOG_CMD_MAP("│   └─ ❌ 下发失败: sendTcpPacket 返回 false");
++    return false;
++}
++
++bool NetManager::onNetSendReceivedMapCommand(const QString &hostClientId, const QString &receivedMapCommand)
++{
++    return sendReceivedMapCommand(hostClientId, receivedMapCommand);
++}
++
++QString NetManager::resolveReportServerName() const
++{
++    const QString configured = serverName().trimmed();
++    const QString display = botDisplayName().trimmed();
++    auto isGeneric = [](const QString &value) {
++        const QString trimmed = value.trimmed();
++        return trimmed.isEmpty()
++               || trimmed.compare(QStringLiteral("Custom"), Qt::CaseInsensitive) == 0
++               || trimmed.startsWith(QStringLiteral("自定义"), Qt::CaseInsensitive);
++    };
++
++    // 与公网 CN1 对齐：优先 server_name=Test；缺省再用显示前缀 CC.Dota.Test
++    if (!isGeneric(configured))
++        return configured;
++    if (!display.isEmpty())
++        return display;
++    return QStringLiteral("Test");
++}
++
++// void NetManager::sendReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const BotState botState, const bool isLocal)
++void NetManager::sendReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const BotState botState, const bool isLocal, const QString &serverName, quint32 roomId)
++{
++    const QString resolvedServerName = [&]() {
++        const QString incoming = serverName.trimmed();
++        auto isGeneric = [](const QString &value) {
++            return value.isEmpty()
++                   || value.compare(QStringLiteral("Custom"), Qt::CaseInsensitive) == 0
++                   || value.startsWith(QStringLiteral("自定义"), Qt::CaseInsensitive);
++        };
++        return isGeneric(incoming) ? resolveReportServerName() : incoming;
++    }();
++
++    // 1. 构造协议包
++    SCReportBotInfoPacket pkt;
++    memset(&pkt, 0, sizeof(pkt));
++    qstrncpy(pkt.roomName, roomName.toUtf8().constData(), sizeof(pkt.roomName));
++    qstrncpy(pkt.hostName, hostName.toUtf8().constData(), sizeof(pkt.hostName));
++    qstrncpy(pkt.userName, userName.toUtf8().constData(), sizeof(pkt.userName));
++    qstrncpy(pkt.address, address.toUtf8().constData(), sizeof(pkt.address));
++    pkt.port = port;
++    pkt.botState = botState;
++    pkt.isLocal = isLocal;
++    qstrncpy(pkt.serverName, resolvedServerName.toUtf8().constData(), sizeof(pkt.serverName));
++    pkt.roomId = roomId;
++
++    // 2. 存入/更新本地底表缓存
++    {
++        QWriteLocker locker(&m_reportBotInfosLock);
++        m_reportBotInfos.insert(userName, pkt);
++    }
++
++    LOG_BOT_INFO(QString("📡 [机器信息] 更新机器人信息: %1 -> %2:%3 | 房间: %4 | 房主: %5 | 服务器: %6")
++                     .arg(userName, address).arg(port)
++                     .arg(roomName.isEmpty() ? "(空)" : roomName, hostName.isEmpty() ? "(空)" : hostName,
++                          resolvedServerName.isEmpty() ? "(未配置)" : resolvedServerName));
++
++    // 3. 发给当前所有在线的 TCP 客户端
++    for (auto it = m_tcpClients.begin(); it != m_tcpClients.end(); ++it) {
++        QTcpSocket *socket = it.value();
++        if (socket && socket->state() == QAbstractSocket::ConnectedState) {
++            sendTcpPacket(socket, S_C_REPORT_BOT_INFO, &pkt, sizeof(pkt));
++        }
++    }
++}
++
++void NetManager::onNetRequestReportBotInfo(const QString &roomName, const QString &hostName, const QString &userName, const QString &address, const quint16 port, const BotState botState, const bool isLocal, quint32 roomId)
++{
++    // sendReportBotInfo(roomName, hostName, userName, address, port, botState, isLocal);
++    sendReportBotInfo(roomName, hostName, userName, address, port, botState, isLocal, resolveReportServerName(), roomId);
++}
++
++void NetManager::sendAllReportBotInfos(const QString &clientId)
++{
++    if (!m_tcpClients.contains(clientId)) return;
++    QTcpSocket *socket = m_tcpClients.value(clientId);
++    if (!socket || socket->state() != QAbstractSocket::ConnectedState) return;
++
++    QReadLocker locker(&m_reportBotInfosLock);
++    if (m_reportBotInfos.isEmpty()) return;
++
++    int total = m_reportBotInfos.size();
++    LOG_BOT_INFO(QString("📦 [机器信息] 正在为新上线终端 [%1] 补发当前已就绪的 %2 个机器人...")
++                     .arg(clientId).arg(total));
++
++    int index = 0;
++    for (const auto &pkt : qAsConst(m_reportBotInfos)) {
++        index++;
++        bool isLast = (index == total);
++        QString branch = isLast ? "│   └─ " : "│   ├─ ";
++
++        // 提取名称、地址与端口
++        QString botName = QString::fromUtf8(pkt.userName);
++        QString botAddr = QString::fromUtf8(pkt.address);
++        quint16 botPort = pkt.port;
++        BotState botState = pkt.botState;
++
++        // 执行发送
++        bool ok = sendTcpPacket(socket, S_C_REPORT_BOT_INFO, &pkt, sizeof(pkt));
++        LOG_BOT_INFO(QString("%1[%2/%3] 🤖 机器人: %4  状态: %5 | 🌐 物理端点: %6:%7 | 发送结果: %8")
++                         .arg(branch)
++                         .arg(index)
++                         .arg(total)
++                         .arg(botName, -16)
++                         .arg(Bot::botStateToString(botState), botAddr)
++                         .arg(botPort)
++                         .arg(ok ? "✅ 成功" : "❌ 失败"));
++    }
++}
++
++bool NetManager::sendRetryCommand(QTcpSocket *socket)
++{
++    if (!socket || socket->state() != QAbstractSocket::ConnectedState) return false;
++
++    SCCommandPacket pkt;
++    memset(&pkt, 0, sizeof(pkt));
++
++    // 指令: RETRY_HOST
++    const char *cmd = "RETRY_HOST";
++    strncpy(pkt.command, cmd, sizeof(pkt.command) - 1);
++
++    // 参数: 提示信息 (可选)
++    const char *msg = "Need Auth";
++    strncpy(pkt.text, msg, sizeof(pkt.text) - 1);
++
++    // 发送 S_C_COMMAND
++    return sendTcpPacket(socket, S_C_COMMAND, &pkt, sizeof(pkt));
++}
++
++bool NetManager::sendStartWar3(const QString &clientId, quint8 status, quint8 errorCode, quint8 current, quint8 required, const QByteArray &playerList)
++{
++    LOG_CMD_START(QString("[TCP 发送] -> Client: %1 | Status: %2 | Error: %3 | Players: %4/%5")
++                      .arg(clientId).arg(status).arg(errorCode).arg(current).arg(required));
++
++    // 1. 构造正确的业务数据包
++    SCStartWar3Packet pkt;
++    pkt.status = status;
++    pkt.errorCode = errorCode;
++    pkt.current = current;
++    pkt.required = required;
++
++    QByteArray fullPayload;
++    fullPayload.append(reinterpret_cast<const char*>(&pkt), sizeof(pkt));
++    fullPayload.append(playerList);
++
++    // 2. 逻辑分支 A: 优先尝试 TCP 发送
++    if (m_tcpClients.contains(clientId)) {
++        QTcpSocket *socket = m_tcpClients[clientId];
++        if (socket && socket->state() == QAbstractSocket::ConnectedState) {
++            bool ok = sendTcpPacket(socket, S_C_START_WAR3, fullPayload.constData(), fullPayload.size());
++            if (ok) {
++                LOG_CMD_START(QString("✅ [TCP 发送] 客户端: %1 | 状态: %2 | 人数: %3/%4")
++                                  .arg(clientId).arg(status).arg(current).arg(required));
++                return true;
++            }
++        }
++    }
++
++    // 3. 逻辑分支 B: UDP 发送 (回退方案)
++    QReadLocker locker(&m_registerInfosLock);
++    if (m_registerInfos.contains(clientId)) {
++        const RegisterInfo &info = m_registerInfos[clientId];
++        QHostAddress targetAddr(info.publicIp);
++        quint16 targetPort = static_cast<quint16>(info.publicPort);
++        locker.unlock();
++
++        sendUdpPacket(targetAddr, targetPort, S_C_START_WAR3, fullPayload.constData(), fullPayload.size());
++
++        LOG_CMD_START(QString("✅ [UDP 回复] 客户端: %1:%2 | 状态: %3 | 人数: %4/%5")
++                          .arg(targetAddr.toString()).arg(targetPort).arg(status).arg(current).arg(required));
++        return true;
++    }
++
++    LOG_ERROR(QString("❌ [发送失败] 找不到目标用户: %1").arg(clientId));
++    return false;
++}
++
++bool NetManager::onNetSendStartWar3(const QString &clientId, const quint8 status, const quint8 errorCode, const quint8 current, const quint8 required, const QByteArray &playerList)
++{
++    return sendStartWar3(clientId, status, errorCode, current, required, playerList);
++}
++
++bool NetManager::sendMessageToClient(const QString &clientId, const PacketType type, const quint8 code, const quint64 data, const QString &tag, const bool isUdp, quint32 roomId)
++{
++    // 1. 构造协议包
++    SCMessagePacket pkt;
++    memset(&pkt, 0, sizeof(pkt));
++    pkt.type = static_cast<quint8>(type);
++    pkt.code = code;
++    pkt.data = data;
++    pkt.roomId = roomId;
++
++    if (!tag.isEmpty()) {
++        QByteArray ba = tag.toUtf8();
++        strncpy(pkt.tag, ba.constData(), sizeof(pkt.tag) - 1);
++    }
++
++    QString codeStr;
++    if (type == S_C_ERROR) {
++        codeStr = errorCodeToString(code);
++    } else if (type == S_C_MESSAGE) {
++        codeStr = messageCodeToString(code);
++    } else {
++        codeStr = QString("%1").arg(code);
++    }
++
++    // 2. 逻辑分支 A: 优先尝试 TCP 发送
++    if (!isUdp) {
++        if (m_tcpClients.contains(clientId)) {
++            QTcpSocket *socket = m_tcpClients[clientId];
++            if (socket && socket->state() == QAbstractSocket::ConnectedState) {
++                bool ok = sendTcpPacket(socket, type, &pkt, sizeof(pkt));
++                if (ok) {
++                    LOG_NET_DATA(QString("🚫 [TCP 发送] -> %1 | Type: %2 | Code: %3 | Data: %4 | Tag: %5")
++                                 .arg(clientId, packetTypeToString(type), codeStr).arg(data).arg(tag));
++                    return true;
++                }
++            }
++        }
++    }
++
++    // 3. 逻辑分支 B: UDP 发送 (回退方案)
++    QReadLocker locker(&m_registerInfosLock);
++    if (m_registerInfos.contains(clientId)) {
++        const RegisterInfo &info = m_registerInfos[clientId];
++        QHostAddress targetAddr(info.publicIp);
++        quint16 targetPort = static_cast<quint16>(info.publicPort);
++        locker.unlock();
++
++        sendUdpPacket(targetAddr, targetPort, type, &pkt, sizeof(pkt));
++
++        LOG_NET_DATA(QString("🚫 [UDP 发送] -> %1 | Type: %2 | Code: %3 | Data: %4 | Tag: %5")
++                     .arg(clientId, packetTypeToString(type), codeStr).arg(data).arg(tag));
++        return true;
++    }
++
++    LOG_ERROR(QString("❌ [发送失败] 找不到目标用户: %1").arg(clientId));
++    return false;
++}
++
++bool NetManager::sendError(const QString &clientId, const quint8 errorCode, const quint64 data, const QString &tag, const bool isUdp, quint32 roomId)
++{
++    return sendMessageToClient(clientId, S_C_ERROR, errorCode, data, tag, isUdp, roomId);
++}
++
++bool NetManager::sendNotice(const QString &clientId, const quint8 messageCode, const quint64 data, const QString &tag, const bool isUdp, quint32 roomId)
++{
++    return sendMessageToClient(clientId, S_C_MESSAGE, messageCode, data, tag, isUdp, roomId);
++}
++bool NetManager::onNetSendMessageToClient(const QString &clientId, const PacketType type, const quint8 code, const quint64 data, const QString &flag, const bool isUdp, quint32 roomId)
++{
++    return sendMessageToClient(clientId, type, code, data, flag, isUdp, roomId);
++}
++
++bool NetManager::sendToClient(const QString &clientId, const QByteArray &data)
++{
++    if (!m_tcpClients.contains(clientId)) {
++        LOG_WARNING(QString("❌ 发送 TCP 失败: 找不到在线的 clientId %1").arg(clientId));
++        return false;
++    }
++
++    QTcpSocket *socket = m_tcpClients[clientId];
++    if (socket->state() != QAbstractSocket::ConnectedState) {
++        m_tcpClients.remove(clientId); // 清理死链接
++        return false;
++    }
++
++    qint64 written = socket->write(data);
++    socket->flush();
++
++    LOG_NET_DATA(QString("🚀 TCP 发送 %1 字节 -> %2").arg(written).arg(clientId));
++    return true;
++}
++
++void NetManager::sendRoomPong(const QHostAddress &targetAddr, quint16 targetPort, quint64 probeId, quint8 current, quint8 max,
++                              const QString &hostName, const QString &clientId)
++{
++    SCRoomPongPacket responsePacket;
++    memset(&responsePacket, 0, sizeof(responsePacket));
++
++    // 赋值核心字段
++    responsePacket.probeId = probeId;
++    responsePacket.currentPlayers = current;
++    responsePacket.maxPlayers     = max;
++
++    // 填充房主名
++    QByteArray nameBytes = hostName.toUtf8();
++    memcpy(responsePacket.targetHostName, nameBytes.constData(), qMin(nameBytes.size(), 31));
++
++    // 填充 ClientId
++    QByteArray idBytes = clientId.toUtf8();
++    memcpy(responsePacket.targetClientId, idBytes.constData(), qMin(idBytes.size(), 63));
++
++    LOG_ROOM_INFO("📤 [UDP] 下发房间信息响应包");
++    LOG_ROOM_INFO(QString("│   ├─ 📍 目标: %1:%2").arg(targetAddr.toString()).arg(targetPort));
++    LOG_ROOM_INFO(QString("│   ├─ 👤 房主: %1").arg(hostName.isEmpty() ? "N/A" : hostName));
++    LOG_ROOM_INFO(QString("│   ├─ 🆔 ClientId: %1").arg(clientId.isEmpty() ? "N/A" : clientId));
++    LOG_ROOM_INFO(QString("│   ├─ 🆔 探测 ID: %1").arg(probeId, 0, 16));
++    LOG_ROOM_INFO(QString("│   ├─ 👥 当前人数:   %1").arg(current));
++    LOG_ROOM_INFO(QString("│   └─ 📏 最大人数:   %1").arg(max));
++
++    sendUdpPacket(targetAddr, targetPort, S_C_ROOM_PONG, &responsePacket, sizeof(responsePacket));
++}
++
++bool NetManager::sendGamePings(const QString &clientId, const QVariantMap &pings)
++{
++    QPointer<QTcpSocket> socket = m_tcpClients.value(clientId);
++
++    if (socket.isNull()) {
++        LOG_WARNING(QString("   ⚠ [Ping下发中止] 客户端 %1 已断开").arg(clientId));
++        m_tcpClients.remove(clientId);
++        return false;
++    }
++
++    QJsonDocument doc = QJsonDocument::fromVariant(pings);
++    QByteArray payload = doc.toJson(QJsonDocument::Compact);
++    if (payload.isEmpty()) payload = "{}";
++
++    if (socket->state() == QAbstractSocket::ConnectedState) {
++        return sendTcpPacket(socket.data(), S_C_GAME_PING_LIST, payload.data(), payload.size());
++    }
++
++    return false;
++}
++
++void NetManager::sendRoomReadyStates(const QSet<QString> &clientIds, const QVariantMap &readyStates)
++{
++    QJsonDocument doc = QJsonDocument::fromVariant(readyStates);
++    QByteArray payload = doc.toJson(QJsonDocument::Compact);
++    if (payload.isEmpty()) payload = "{}";
++
++    int successCount = 0;
++    int totalCount = clientIds.size();
++
++    LOG_NET_DATA(QString("🌐 [NetManager] 开始执行状态定向广播 | 目标总数: %1").arg(totalCount));
++
++    for (const QString &clientId : clientIds) {
++        QPointer<QTcpSocket> socket = m_tcpClients.value(clientId);
++
++        // 1. 检查 Socket 是否存在于字典中或是否已被销毁
++        if (socket.isNull()) {
++            LOG_WARNING(QString("│   ├─ ❌ [失败] 目标: %1 -> 找不到 Socket (连接已销毁或 ClientId 无效)").arg(clientId));
++            continue;
++        }
++
++        // 2. 检查 Socket 的物理连接状态
++        if (socket->state() != QAbstractSocket::ConnectedState) {
++            LOG_WARNING(QString("│   ├─ ❌ [失败] 目标: %1 -> Socket 状态异常 (当前状态值: %2)").arg(clientId).arg(socket->state()));
++            continue;
++        }
++
++        // 3. 检查自定义属性类型
++        int connType = socket->property("ConnType").toInt();
++        if (connType != Tcp_Custom) {
++            LOG_WARNING(QString("│   ├─ ❌ [失败] 目标: %1 -> ConnType 属性不符 (当前值: %2)").arg(clientId).arg(connType));
++            continue;
++        }
++
++        // 4. 执行底层发送
++        if (sendTcpPacket(socket.data(), S_C_READY_LIST, payload.data(), payload.size())) {
++            LOG_NET_DATA(QString("│   ✅ [成功] 目标: %1").arg(clientId));
++            successCount++;
++        } else {
++            LOG_WARNING(QString("│   ├─ ❌ [失败] 目标: %1 -> sendTcpPacket 写入失败").arg(clientId));
++        }
++    }
++
++    // 总结报告
++    if (successCount == totalCount) {
++        LOG_NET_DATA(QString("📢 [定向广播总结] 完美送达: %1/%2").arg(successCount).arg(totalCount));
++    } else {
++        LOG_WARNING(QString("📢 [定向广播总结] 部分或全部失败: 成功 %1 个 / 总计 %2 个").arg(successCount).arg(totalCount));
++    }
++}
++
++void NetManager::sendUploadResult(QTcpSocket* socket, const QString& crc, const QString& fileName, bool success, UploadErrorCode reason)
++{
++    if (!socket || !m_udpSocket) return;
++
++    QString senderIp = cleanAddress(socket->peerAddress().toString());
++    QHostAddress targetAddr;
++    quint64 targetPort = 0;
++    bool found = false;
++    quint32 fallbackSessionId = socket->property("SessionId").toUInt(); // 获取 SessionID
++
++    QReadLocker locker(&m_registerInfosLock);
++
++    // 策略 1: 优先尝试通过 IP 匹配
++    for (const auto &info : qAsConst(m_registerInfos)) {
++        // 如果 SessionID 存在，优先匹配 SessionID (最准确)
++        if (fallbackSessionId != 0 && info.sessionId == fallbackSessionId) {
++            targetAddr = QHostAddress(info.publicIp);
++            targetPort = info.publicPort;
++            found = true;
++            // 如果 IP 变了，顺便打印个日志
++            if (info.publicIp != senderIp) {
++                LOG_NET_DATA(QString("🔄 [TCP/UDP关联] IP不一致 (TCP:%1 vs UDP:%2)，使用 SessionID:%3 修正")
++                             .arg(senderIp, info.publicIp).arg(fallbackSessionId));
++            }
++            break;
++        }
++
++        // 如果没有 SessionID，才尝试 IP 匹配
++        if (fallbackSessionId == 0 && info.publicIp == senderIp) {
++            targetAddr = QHostAddress(info.publicIp);
++            targetPort = info.publicPort;
++            found = true;
++            break;
++        }
++    }
++
++    // 策略 2: 如果遍历完还没找到
++    if (!found && fallbackSessionId != 0) {
++        // 尝试通过索引直接查找
++        if (m_sessionIndex.contains(fallbackSessionId)) {
++            QString clientId = m_sessionIndex.value(fallbackSessionId);
++            if (m_registerInfos.contains(clientId)) {
++                const RegisterInfo &info = m_registerInfos[clientId];
++                targetAddr = QHostAddress(info.publicIp);
++                targetPort = info.publicPort;
++                found = true;
++                LOG_NET_DATA(QString("✅ 通过索引找回用户: %1 (Session: %2)").arg(clientId).arg(fallbackSessionId));
++            }
++        }
++    }
++
++    locker.unlock(); // 尽早解锁
++
++    if (!found) {
++        LOG_WARNING(QString("⚠ 上传结束，无法找到 UDP 用户 (IP: %1, SessionID: %2)")
++                        .arg(senderIp)
++                        .arg(fallbackSessionId));
++        return;
++    }
++
++    SCUploadResultPacket pkt;
++    memset(&pkt, 0, sizeof(pkt));
++    strncpy(pkt.crcHex, crc.toUtf8().constData(), sizeof(pkt.crcHex) - 1);
++    strncpy(pkt.fileName, fileName.toUtf8().constData(), sizeof(pkt.fileName) - 1);
++    pkt.status = success ? 1 : 0;
++    pkt.reason = static_cast<quint8>(reason);
++
++    sendUdpPacket(targetAddr, targetPort, S_C_UPLOADRESULT, &pkt, sizeof(pkt));
++
++    LOG_NET_DATA(QString("📤 发送上传回执 -> %1:%2 (Session: %5) | 文件: %3 | 结果: %4")
++                 .arg(targetAddr.toString()).arg(targetPort)
++                 .arg(fileName, success ? "成功" : "失败")
++                 .arg(fallbackSessionId));
++}
++
++// ---------------------------------------------------------
++// 商城状态下发
++// ---------------------------------------------------------
++
++void NetManager::sendShopState(const QString &clientId, const QString &userName)
++{
++    if (clientId.isEmpty()) {
++        return;
++    }
++    const int balance = DbManager::instance().coinBalance(userName);
++    QString shopTag = DbManager::instance().shopNickname(userName);
++    const QString country = DbManager::instance().shopCountry(userName);
++    if (!country.isEmpty()) {
++        shopTag += QLatin1Char('\n') + country;
++    }
++    sendNotice(clientId, MSG_SHOP_BALANCE, quint64(qMax(0, balance)), shopTag);
++    const QVector<ShopStock> items = DbManager::instance().shopInventory(userName);
++    for (const ShopStock &item : items) {
++        const quint64 packed = (quint64(qMax(qint64(0), item.expiresAt)) << 32) | quint64(qMax(0, item.quantity));
++        sendNotice(clientId, MSG_SHOP_ITEM, packed, item.itemId);
++    }
++    const QVector<ShopOrder> orders = DbManager::instance().shopOrders(userName);
++    for (const ShopOrder &order : orders) {
++        const quint64 packed = (quint64(qMax(qint64(0), order.createdAt)) << 32)
++                | (quint64(qBound(0, order.quantity, 65535)) << 16)
++                | quint64(qBound(0, order.price, 65535));
++        sendNotice(clientId, MSG_SHOP_ORDER, packed, order.itemId);
++    }
++}

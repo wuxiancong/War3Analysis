@@ -1,0 +1,1322 @@
+diff --git a/components/StatsPage.qml b/components/StatsPage.qml
+index 4ccc793..5e6e2b5 100644
+--- a/components/StatsPage.qml
++++ b/components/StatsPage.qml
+@@ -2784,646 +2784,6 @@ Item {
+         }
+     }
+ 
+-    component PacketStreamPanel: Rectangle {
+-        id: psp
+-        property var page
+-        property bool maxi: false
+-        property bool showStatsOverview: false
+-        property bool autoScrollToBottom: true
+-        signal maximizeRequested
+-        color: "#0F141C"
+-        radius: 8
+-        border.color: clrBorder
+-        border.width: 1
+-        clip: true
+-
+-        readonly property var filterLabels: [qsTranslate("main", "全部数据包"), qsTranslate("main", "⚡ 物品瞬移"), qsTranslate("main", "🌀 技能瞬移/位移"), qsTranslate("main", "📊 DotA与物品同步"), qsTranslate("main", "🎯 地面移动与技能")]
+-        readonly property var windowValues: [15, 30, 60, 120, 300, 0]
+-        readonly property var windowLabels: [qsTranslate("main", "最近 15s"), qsTranslate("main", "最近 30s"), qsTranslate("main", "最近 60s"), qsTranslate("main", "最近 120s"), qsTranslate("main", "最近 300s"), qsTranslate("main", "全部时间")]
+-        readonly property bool canJump: Boolean(psp.page && psp.page.canJumpTimeline)
+-        property string lastPktSig: ""
+-
+-        ListModel {
+-            id: pktListModel
+-        }
+-
+-        function resetScrollOnOpen() {
+-            lastPktSig = "";
+-            pktListView.contentY = 0;
+-            syncPacketModel();
+-            pktListView.contentY = 0;
+-        }
+-
+-        function scrollToBottom() {
+-            var exactH = pktListModel.count > 0 ? (pktListModel.count * 38 + (pktListModel.count - 1) * 4) : 0;
+-            var viewH = pktListView.height > 0 ? pktListView.height : Math.max(0, psp.height - 62);
+-            var maxY = Math.max(0, Math.max(pktColumn.height, exactH) - viewH);
+-            pktListView.contentY = maxY;
+-            psp.autoScrollToBottom = true;
+-        }
+-
+-        function scrollByWheel(wheel) {
+-            // 统一按确定性内容高度计算滚轮步进，避免 ListView 动态 originY 偏移导致上半部分空白
+-            var delta = wheel.angleDelta.y;
+-            if (delta !== 0) {
+-                var step = (delta > 0 ? -1 : 1) * 56;
+-                var exactH = pktListModel.count > 0 ? (pktListModel.count * 38 + (pktListModel.count - 1) * 4) : 0;
+-                var viewH = pktListView.height > 0 ? pktListView.height : Math.max(0, psp.height - 62);
+-                var maxY = Math.max(0, Math.max(pktColumn.height, exactH) - viewH);
+-                var targetY = Math.min(Math.max(0, pktListView.contentY + step), maxY);
+-                pktListView.contentY = targetY;
+-
+-                if (delta > 0) {
+-                    // 向上滚动查看历史包：自动解除吸底，保持原位，避免新数据包将其拉回底部
+-                    psp.autoScrollToBottom = false;
+-                } else if (targetY >= maxY - 10) {
+-                    // 滚到底部：自动恢复吸底模式（保持最新）
+-                    psp.autoScrollToBottom = true;
+-                }
+-
+-                wheel.accepted = true;
+-            } else {
+-                wheel.accepted = false;
+-            }
+-        }
+-
+-        function syncPacketModel() {
+-            if (!psp.page) {
+-                if (pktListModel.count > 0)
+-                    pktListModel.clear();
+-                lastPktSig = "";
+-                return;
+-            }
+-            if (!psp.visible) {
+-                return;
+-            }
+-            var pkts = psp.page.getRecentPackets();
+-            var sig = String(psp.page.pktFilter) + "|" + String(psp.page.pktWindowSec) + "|" + String(pkts.length) + "|" + (pkts.length > 0 ? (String(pkts[0].t) + "_" + String(pkts[pkts.length - 1].t) + "_" + String(pkts[pkts.length - 1].id)) : "0");
+-            if (sig === lastPktSig)
+-                return;
+-            lastPktSig = sig;
+-
+-            var keepY = pktListView.contentY;
+-            var minLen = Math.min(pktListModel.count, pkts.length);
+-            for (var i = 0; i < minLen; ++i) {
+-                var p = pkts[i];
+-                pktListModel.set(i, {
+-                    "t": Number(p.t || 0),
+-                    "sec": Number(p.sec || 0),
+-                    "timeText": String(p.timeText || ""),
+-                    "id": Number(p.id || 0),
+-                    "idHex": String(p.idHex || ""),
+-                    "name": String(p.name || ""),
+-                    "x": Number(p.x || 0),
+-                    "y": Number(p.y || 0),
+-                    "ext": String(p.ext || ""),
+-                    "orderCode": String(p.orderCode || ""),
+-                    "orderHex": String(p.orderHex || ""),
+-                    "isItemInstant": Boolean(p.isItemInstant),
+-                    "isSkillInstant": Boolean(p.isSkillInstant),
+-                    "isItemMovSlot": Boolean(p.isItemMovSlot),
+-                    "isItemMoveSlot": Boolean(p.isItemMoveSlot || p.isItemMovSlot),
+-                    "isBuyItem": Boolean(p.isBuyItem),
+-                    "isStop": Boolean(p.isStop),
+-                    "invSlot": Number(p.invSlot || 0),
+-                    "invHotkey": String(p.invHotkey || ""),
+-                    "desc": String(p.desc || "")
+-                });
+-            }
+-            for (var j = minLen; j < pkts.length; ++j) {
+-                var pj = pkts[j];
+-                pktListModel.append({
+-                    "t": Number(pj.t || 0),
+-                    "sec": Number(pj.sec || 0),
+-                    "timeText": String(pj.timeText || ""),
+-                    "id": Number(pj.id || 0),
+-                    "idHex": String(pj.idHex || ""),
+-                    "name": String(pj.name || ""),
+-                    "x": Number(pj.x || 0),
+-                    "y": Number(pj.y || 0),
+-                    "ext": String(pj.ext || ""),
+-                    "orderCode": String(pj.orderCode || ""),
+-                    "orderHex": String(pj.orderHex || ""),
+-                    "isItemInstant": Boolean(pj.isItemInstant),
+-                    "isSkillInstant": Boolean(pj.isSkillInstant),
+-                    "isItemMovSlot": Boolean(pj.isItemMovSlot),
+-                    "isItemMoveSlot": Boolean(pj.isItemMoveSlot || pj.isItemMovSlot),
+-                    "isBuyItem": Boolean(pj.isBuyItem),
+-                    "isStop": Boolean(pj.isStop),
+-                    "invSlot": Number(pj.invSlot || 0),
+-                    "invHotkey": String(pj.invHotkey || ""),
+-                    "desc": String(pj.desc || "")
+-                });
+-            }
+-            if (pktListModel.count > pkts.length) {
+-                pktListModel.remove(pkts.length, pktListModel.count - pkts.length);
+-            }
+-            var exactH = pkts.length > 0 ? (pkts.length * 38 + (pkts.length - 1) * 4) : 0;
+-            var viewH = pktListView.height > 0 ? pktListView.height : Math.max(0, psp.height - 62);
+-            var maxY = Math.max(0, exactH - viewH);
+-            if (psp.autoScrollToBottom) {
+-                pktListView.contentY = maxY;
+-            } else {
+-                pktListView.contentY = Math.min(Math.max(0, keepY), maxY);
+-            }
+-        }
+-
+-        Component.onCompleted: Qt.callLater(psp.syncPacketModel)
+-        onVisibleChanged: {
+-            if (visible)
+-                psp.syncPacketModel();
+-        }
+-
+-        Connections {
+-            target: psp.page
+-            function onCurSecChanged() {
+-                psp.syncPacketModel();
+-            }
+-            function onPktFilterChanged() {
+-                pktListView.contentY = 0;
+-                psp.lastPktSig = "";
+-                psp.syncPacketModel();
+-            }
+-            function onPktWindowSecChanged() {
+-                pktListView.contentY = 0;
+-                psp.lastPktSig = "";
+-                psp.syncPacketModel();
+-            }
+-            function onMdChanged() {
+-                psp.lastPktSig = "";
+-                psp.syncPacketModel();
+-            }
+-        }
+-
+-        ColumnLayout {
+-            anchors.fill: parent
+-            anchors.margins: 12
+-            spacing: 8
+-
+-            RowLayout {
+-                Layout.fillWidth: true
+-                Layout.fillHeight: false
+-                Layout.preferredHeight: 36
+-                Layout.maximumHeight: 36
+-                spacing: 8
+-
+-                Text {
+-                    text: qsTranslate("main", "📦 原始动作包流")
+-                    color: "white"
+-                    font.bold: true
+-                    font.pixelSize: rootWindow.scaledFontSize(14)
+-                }
+-
+-                Text {
+-                    color: clrPrimary
+-                    font.family: "Consolas"
+-                    font.bold: true
+-                    font.pixelSize: rootWindow.scaledFontSize(12)
+-                }
+-
+-                Item {
+-                    Layout.fillWidth: true
+-                }
+-
+-                CusButton {
+-                    Layout.preferredHeight: 30
+-                    Layout.preferredWidth: 145
+-                    text: psp.showStatsOverview ? qsTranslate("main", "▼ 收起动作指标") : qsTranslate("main", "▶ 展开动作指标")
+-                    onClicked: psp.showStatsOverview = !psp.showStatsOverview
+-                }
+-
+-                CustomComboBoxComponent {
+-                    Layout.fillWidth: false
+-                    Layout.preferredWidth: 215
+-                    Layout.preferredHeight: 30
+-                    Layout.minimumHeight: 30
+-                    implicitHeight: 30
+-                    model: psp.filterLabels
+-                    currentIndex: psp.page ? psp.page.pktFilter : 0
+-                    textMain: "white"
+-                    textDim: clrTextDim
+-                    accent: clrPrimary
+-                    borderColor: clrBorder
+-                    fontPx: rootWindow.scaledFontSize(12)
+-                    onActivated: {
+-                        if (psp.page)
+-                            psp.page.pktFilter = index;
+-                    }
+-                }
+-
+-                CusButton {
+-                    Layout.preferredWidth: 40
+-                    Layout.preferredHeight: 30
+-                    text: psp.maxi ? "✕" : "⛶"
+-                    onClicked: psp.maximizeRequested()
+-                }
+-            }
+-
+-            Rectangle {
+-                visible: psp.showStatsOverview
+-                Layout.fillWidth: true
+-                Layout.preferredHeight: Math.min(230, pspStatsCol.implicitHeight + 16)
+-                color: "#121924"
+-                radius: 6
+-                border.color: clrBorder
+-                border.width: 1
+-                clip: true
+-
+-                Flickable {
+-                    anchors.fill: parent
+-                    anchors.margins: 8
+-                    contentWidth: width
+-                    contentHeight: pspStatsCol.implicitHeight
+-                    boundsBehavior: Flickable.StopAtBounds
+-                    ScrollBar.vertical: ScrollBar {
+-                        policy: ScrollBar.AsNeeded
+-                    }
+-
+-                    ColumnLayout {
+-                        id: pspStatsCol
+-                        width: parent.width - 8
+-                        spacing: 5
+-
+-                        RowLayout {
+-                            Layout.fillWidth: true
+-                            Text {
+-                                text: qsTranslate("main", "📋 当前玩家动作包统计明细 — ") + (psp.page && psp.page.md ? (psp.page.md.player + " [" + (psp.page.md.heroName || psp.page.md.hero || "") + "]") : "")
+-                                color: "white"
+-                                font.bold: true
+-                                font.pixelSize: rootWindow.scaledFontSize(12)
+-                            }
+-                            Item {
+-                                Layout.fillWidth: true
+-                            }
+-                            Text {
+-                                text: qsTranslate("main", "随时间轴动态计算")
+-                                color: clrTextDim
+-                                font.pixelSize: rootWindow.scaledFontSize(11)
+-                            }
+-                        }
+-
+-                        Repeater {
+-                            model: [
+-                                {
+-                                    "name": qsTranslate("main", "击杀 / 死亡 / 助攻 (K / D / A)"),
+-                                    "cur": psp.page ? psp.page.kdaText() : "-",
+-                                    "tot": psp.page ? psp.page.kdaTotalOf(psp.page.md) : "-",
+-                                    "clr": clrPrimary
+-                                },
+-                                {
+-                                    "name": qsTranslate("main", "正补 / 反补 / 野怪 (CSK / CSD / NK)"),
+-                                    "cur": psp.page ? (psp.page.seriesVal("A") + " / " + psp.page.seriesVal("B") + " / " + psp.page.seriesVal("C")) : "-",
+-                                    "tot": psp.page ? psp.page.csTotalOf(psp.page.md) : "-",
+-                                    "clr": "#38BDF8"
+-                                },
+-                                {
+-                                    "name": qsTranslate("main", "摧毁防御塔"),
+-                                    "cur": psp.page ? psp.page.seriesVal("J") : "-",
+-                                    "tot": psp.page ? psp.page.seriesTotal("J") : "-",
+-                                    "clr": "#FBBF24"
+-                                },
+-                                {
+-                                    "name": qsTranslate("main", "当前 / 平均 / 峰值 APM"),
+-                                    "cur": psp.page ? psp.page.safeApmText() : "-",
+-                                    "tot": (psp.page && psp.page.md && psp.page.md.metrics ? (Number(psp.page.md.metrics.avgApm).toFixed(1) + " / " + Number(psp.page.md.metrics.peakApm).toFixed(0)) : "-"),
+-                                    "clr": "#34D399"
+-                                },
+-                                {
+-                                    "name": qsTranslate("main", "累计有效操作 (当前 / 总计)"),
+-                                    "cur": psp.page ? psp.page.safeCumText() : "-",
+-                                    "tot": (psp.page && psp.page.md && psp.page.md.metrics ? String(psp.page.md.metrics.effectiveActions) : "-"),
+-                                    "clr": "#E2E8F0"
+-                                },
+-                                {
+-                                    "name": qsTranslate("main", "累计步行距离 (当前 / 总计)"),
+-                                    "cur": psp.page ? (psp.page.distPair().split(" / ")[0] || "-") : "-",
+-                                    "tot": psp.page ? (psp.page.distPair().split(" / ")[1] || "-") : "-",
+-                                    "clr": "#E2E8F0"
+-                                },
+-                                {
+-                                    "name": qsTranslate("main", "物品瞬移细分 (跳刀闪烁 / TP回城与飞鞋)"),
+-                                    "cur": (psp.page && psp.page.md) ? String(psp.page.md.blinkDaggerCount || 0) + " 次跳刀" : "0",
+-                                    "tot": (psp.page && psp.page.md) ? String(psp.page.md.tpScrollCount || 0) + " 次TP" : "0",
+-                                    "clr": "#FDE047"
+-                                },
+-                                {
+-                                    "name": qsTranslate("main", "技能位移次数 / 死亡复活回泉水次数"),
+-                                    "cur": (psp.page && psp.page.md) ? String(psp.page.md.skillInstantCount || 0) + " 次技能位移" : "0",
+-                                    "tot": (psp.page && psp.page.md) ? String(psp.page.md.respawnCount || 0) + " 次复活回泉水" : "0",
+-                                    "clr": "#F0ABFC"
+-                                },
+-                                {
+-                                    "name": qsTranslate("main", "物品交互统计 (商店购买 / 获得PUI / 消耗或出售DRI)"),
+-                                    "cur": (psp.page && psp.page.md) ? ("购买 " + (psp.page.md.buyItemCount || 0) + " 次") : "0",
+-                                    "tot": (psp.page && psp.page.md) ? ("获得 " + (psp.page.md.puiSyncCount || 0) + " / 移除 " + (psp.page.md.driSyncCount || 0)) : "0",
+-                                    "clr": "#94A3B8"
+-                                }
+-                            ]
+-                            delegate: Rectangle {
+-                                Layout.fillWidth: true
+-                                Layout.preferredHeight: 28
+-                                radius: 3
+-                                color: index % 2 === 0 ? "#151F2B" : "#121922"
+-                                RowLayout {
+-                                    anchors.fill: parent
+-                                    anchors.leftMargin: 10
+-                                    anchors.rightMargin: 10
+-                                    Text {
+-                                        text: modelData.name
+-                                        color: "#CBD5E1"
+-                                        font.pixelSize: rootWindow.scaledFontSize(11)
+-                                        Layout.fillWidth: true
+-                                    }
+-                                    Text {
+-                                        text: qsTranslate("main", "当前: ") + modelData.cur
+-                                        color: modelData.clr
+-                                        font.family: "Consolas"
+-                                        font.bold: true
+-                                        font.pixelSize: rootWindow.scaledFontSize(11)
+-                                        Layout.preferredWidth: 160
+-                                    }
+-                                    Text {
+-                                        text: qsTranslate("main", "全场: ") + modelData.tot
+-                                        color: "white"
+-                                        font.family: "Consolas"
+-                                        font.bold: true
+-                                        font.pixelSize: rootWindow.scaledFontSize(11)
+-                                        Layout.preferredWidth: 160
+-                                    }
+-                                }
+-                            }
+-                        }
+-
+-                        Text {
+-                            visible: Boolean(psp.page && psp.page.teleportBreakdownList && psp.page.teleportBreakdownList().length > 0)
+-                            topPadding: 4
+-                            text: qsTranslate("main", "⚡ 瞬移与位移类型细分统计")
+-                            color: "white"
+-                            font.bold: true
+-                            font.pixelSize: rootWindow.scaledFontSize(11)
+-                        }
+-                        Repeater {
+-                            model: (psp.page && psp.page.teleportBreakdownList) ? psp.page.teleportBreakdownList() : []
+-                            delegate: Rectangle {
+-                                Layout.fillWidth: true
+-                                Layout.preferredHeight: 26
+-                                radius: 3
+-                                color: "#16202C"
+-                                RowLayout {
+-                                    anchors.fill: parent
+-                                    anchors.leftMargin: 10
+-                                    anchors.rightMargin: 10
+-                                    Text {
+-                                        text: modelData.name
+-                                        color: "#E2E8F0"
+-                                        font.pixelSize: rootWindow.scaledFontSize(11)
+-                                        Layout.fillWidth: true
+-                                    }
+-                                    Text {
+-                                        text: modelData.count + qsTranslate("main", " 次")
+-                                        color: "#FBBF24"
+-                                        font.family: "Consolas"
+-                                        font.bold: true
+-                                        font.pixelSize: rootWindow.scaledFontSize(11)
+-                                    }
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-
+-            Flickable {
+-                id: pktListView
+-                Layout.fillWidth: true
+-                Layout.fillHeight: true
+-                clip: true
+-                contentWidth: width
+-                contentHeight: pktColumn.height
+-                boundsBehavior: Flickable.StopAtBounds
+-                flickDeceleration: 3000
+-                maximumFlickVelocity: 2500
+-                ScrollBar.vertical: ScrollBar {
+-                    id: pktVBar
+-                    policy: ScrollBar.AsNeeded
+-                }
+-
+-                onMovementEnded: {
+-                    var exactH = pktListModel.count > 0 ? (pktListModel.count * 38 + (pktListModel.count - 1) * 4) : 0;
+-                    var viewH = height > 0 ? height : Math.max(0, psp.height - 62);
+-                    var maxY = Math.max(0, Math.max(pktColumn.height, exactH) - viewH);
+-                    if (contentY >= maxY - 10) {
+-                        psp.autoScrollToBottom = true;
+-                    } else {
+-                        psp.autoScrollToBottom = false;
+-                    }
+-                }
+-
+-                Rectangle {
+-                    id: scrollToBottomBtn
+-                    parent: pktListView
+-                    visible: !psp.autoScrollToBottom && pktListModel.count > 0
+-                    anchors.right: parent.right
+-                    anchors.rightMargin: 20
+-                    anchors.bottom: parent.bottom
+-                    anchors.bottomMargin: 16
+-                    width: 96
+-                    height: 30
+-                    radius: 15
+-                    color: scrollToBottomMa.containsMouse ? Qt.darker(clrPrimary, 1.2) : "#1E293B"
+-                    border.color: clrPrimary
+-                    border.width: 1.5
+-                    z: 99
+-
+-                    RowLayout {
+-                        anchors.centerIn: parent
+-                        spacing: 4
+-                        Text {
+-                            text: "↓"
+-                            color: "white"
+-                            font.bold: true
+-                            font.pixelSize: rootWindow.scaledFontSize(12)
+-                        }
+-                        Text {
+-                            text: qsTranslate("main", "回到底部")
+-                            color: "white"
+-                            font.pixelSize: rootWindow.scaledFontSize(11)
+-                            font.bold: true
+-                        }
+-                    }
+-
+-                    MouseArea {
+-                        id: scrollToBottomMa
+-                        anchors.fill: parent
+-                        hoverEnabled: true
+-                        cursorShape: Qt.PointingHandCursor
+-                        onClicked: psp.scrollToBottom()
+-                    }
+-                }
+-
+-                MouseArea {
+-                    parent: pktListView
+-                    anchors.fill: parent
+-                    acceptedButtons: Qt.NoButton
+-                    onWheel: psp.scrollByWheel(wheel)
+-                }
+-
+-                Text {
+-                    parent: pktListView
+-                    anchors.centerIn: parent
+-                    visible: pktListModel.count === 0
+-                    text: {
+-                        if (!psp.page)
+-                            return "";
+-                        if (psp.page.pktFilter === 1)
+-                            return qsTranslate("main", "当前时刻附近未检测到 物品瞬移\n(未使用背包格点地型物品：TP/跳刀/推推等)");
+-                        if (psp.page.pktFilter === 2)
+-                            return qsTranslate("main", "当前时刻附近未检测到 技能瞬移/位移\n(此期间无闪烁、跳跃、滚石、法球传送、钩爪或冲刺技能)");
+-                        if (psp.page.pktFilter === 3)
+-                            return qsTranslate("main", "当前时刻附近暂无 DotA 游戏事件与物品同步\n(此期间无击杀、推塔、购买或 PUI/DRI 物品同步)");
+-                        if (psp.page.pktFilter === 4)
+-                            return qsTranslate("main", "当前时刻附近暂无 地面移动与技能 指令");
+-                        return qsTranslate("main", "当前时刻附近暂无动作数据包\n(提示: 可拖动时间滑块查看其他时间点)");
+-                    }
+-                    color: "#64748B"
+-                    lineHeight: 1.3
+-                    horizontalAlignment: Text.AlignHCenter
+-                    font.pixelSize: rootWindow.scaledFontSize(12)
+-                }
+-
+-                Column {
+-                    id: pktColumn
+-                    x: 0
+-                    y: 0
+-                    width: pktListView.width
+-                    spacing: 4
+-
+-                    Repeater {
+-                        id: pktRepeater
+-                        model: pktListModel
+-                        delegate: Rectangle {
+-                            width: pktListView.width
+-                            height: 38
+-                            radius: 4
+-                            color: pktMa.containsMouse ? "#1E293B" : (model.isItemInstant ? "rgba(255, 193, 7, 0.14)" : (model.isSkillInstant ? "rgba(224, 64, 251, 0.13)" : (model.isItemMoveSlot ? "rgba(16, 185, 129, 0.10)" : (index % 2 === 0 ? "#131A24" : "#10161F"))))
+-                            border.color: model.isItemInstant ? "#FFC107" : (model.isSkillInstant ? "#E040FB" : (model.isItemMoveSlot ? "#10B981" : (pktMa.containsMouse ? "#475569" : "#1E293B")))
+-                            border.width: (model.isItemInstant || model.isSkillInstant || model.isItemMoveSlot) ? 1.5 : 1
+-
+-                            MouseArea {
+-                                id: pktMa
+-                                anchors.fill: parent
+-                                hoverEnabled: true
+-                                cursorShape: psp.canJump ? Qt.PointingHandCursor : Qt.ForbiddenCursor
+-                                onWheel: psp.scrollByWheel(wheel)
+-                                onClicked: {
+-                                    if (!psp.page || !psp.canJump)
+-                                        return;
+-                                    psp.page.curSec = model.sec;
+-                                    psp.page.playSec = psp.page.curSec;
+-                                }
+-                            }
+-
+-                            RowLayout {
+-                                anchors.fill: parent
+-                                anchors.leftMargin: 10
+-                                anchors.rightMargin: 10
+-                                spacing: 12
+-
+-                                Text {
+-                                    text: psp.page ? psp.page.fmt(model.sec - (psp.page.md ? psp.page.md.clockStartSec : 0)) : ""
+-                                    color: "#38BDF8"
+-                                    font.family: "Consolas"
+-                                    font.bold: true
+-                                    font.pixelSize: rootWindow.scaledFontSize(12)
+-                                    Layout.preferredWidth: 65
+-                                }
+-
+-                                Rectangle {
+-                                    Layout.preferredHeight: 22
+-                                    Layout.preferredWidth: pktIdTxt.implicitWidth + 12
+-                                    radius: 3
+-                                    color: model.isItemInstant ? "#422006" : (model.isSkillInstant ? "#3B0764" : (model.isItemMoveSlot ? "#052e1c" : (model.id === 0x6B ? "#311042" : (model.id >= 0x10 && model.id <= 0x12 ? "#1E293B" : "#18181B"))))
+-                                    border.color: model.isItemInstant ? "#F59E0B" : (model.isSkillInstant ? "#E040FB" : (model.isItemMoveSlot ? "#10B981" : (model.id === 0x6B ? "#A855F7" : "#475569")))
+-                                    border.width: 1
+-
+-                                    Text {
+-                                        id: pktIdTxt
+-                                        anchors.centerIn: parent
+-                                        text: model.idHex + " " + model.name
+-                                        color: model.isItemInstant ? "#FBBF24" : (model.isSkillInstant ? "#F0ABFC" : (model.isItemMoveSlot ? "#34D399" : (model.id === 0x6B ? "#D8B4FE" : "#E2E8F0")))
+-                                        font.pixelSize: rootWindow.scaledFontSize(11)
+-                                        font.bold: true
+-                                    }
+-                                }
+-
+-                                Rectangle {
+-                                    visible: Boolean(model.orderHex && model.orderHex.length > 0)
+-                                    Layout.preferredHeight: 22
+-                                    Layout.preferredWidth: orderTxt.implicitWidth + 10
+-                                    radius: 3
+-                                    color: "#0F281E"
+-                                    border.color: "#10B981"
+-                                    border.width: 1
+-                                    Text {
+-                                        id: orderTxt
+-                                        anchors.centerIn: parent
+-                                        text: {
+-                                            if (model.isItemInstant || (model.invSlot > 0 && !model.isItemMoveSlot))
+-                                                return "UseSlot" + (model.invSlot || "") + "(" + (model.invHotkey || "") + ")";
+-                                            if (model.isItemMoveSlot)
+-                                                return "MoveSlot" + (model.invSlot || "") + "(" + (model.invHotkey || "") + ")";
+-                                            if (model.orderCode && model.orderCode.length > 0)
+-                                                return "指令: " + model.orderCode;
+-                                            return model.orderHex || "";
+-                                        }
+-                                        color: "#34D399"
+-                                        font.family: "Consolas"
+-                                        font.bold: true
+-                                        font.pixelSize: rootWindow.scaledFontSize(11)
+-                                    }
+-                                }
+-
+-                                Text {
+-                                    visible: model.orderHex && model.orderHex.length > 0
+-                                    text: model.orderHex || ""
+-                                    color: "#64748B"
+-                                    font.family: "Consolas"
+-                                    font.pixelSize: rootWindow.scaledFontSize(11)
+-                                    Layout.preferredWidth: 90
+-                                }
+-
+-                                Text {
+-                                    visible: model.x !== 0 || model.y !== 0
+-                                    text: "坐标: (" + model.x + ", " + model.y + ")"
+-                                    color: "#94A3B8"
+-                                    font.family: "Consolas"
+-                                    font.pixelSize: rootWindow.scaledFontSize(11)
+-                                    Layout.preferredWidth: 160
+-                                }
+-
+-                                Text {
+-                                    Layout.fillWidth: true
+-                                    text: model.desc || ""
+-                                    color: model.isItemInstant ? "#FBBF24" : (model.isSkillInstant ? "#F0ABFC" : (model.isItemMoveSlot ? "#34D399" : "white"))
+-                                    font.bold: Boolean(model.isItemInstant || model.isSkillInstant || model.isItemMoveSlot)
+-                                    font.pixelSize: rootWindow.scaledFontSize(12)
+-                                    elide: Text.ElideRight
+-                                }
+-
+-                                Text {
+-                                    text: psp.canJump ? qsTranslate("main", "点击跳至该时间轴 ▶") : qsTranslate("main", "追随最新中 (禁用跳转)")
+-                                    color: psp.canJump ? "#38BDF8" : "#F59E0B"
+-                                    font.pixelSize: rootWindow.scaledFontSize(11)
+-                                    visible: pktMa.containsMouse
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-        }
+-    }
+-
+     component TrajMap: Rectangle {
+         id: tm
+         property var page
+diff --git a/components/stats/PacketStreamPanel.qml b/components/stats/PacketStreamPanel.qml
+new file mode 100644
+index 0000000..9cc7411
+--- /dev/null
++++ b/components/stats/PacketStreamPanel.qml
+@@ -0,0 +1,653 @@
++import QtQuick 2.15
++import QtQuick.Controls 2.15
++import QtQuick.Layouts 1.15
++import ".."
++
++// 数据包流面板。
++// 从 StatsPage.qml 的内联组件原样拆出，宿主页通过 page 传入。
++
++Rectangle {
++    id: psp
++    property var page
++    // 外层颜色和窗口原来靠内联作用域看见。
++    // 拆出后改成根属性并绑到 page，page 为空时沿用 StatsPage 的初始值。
++    readonly property color clrBorder: page ? page.clrBorder : "#2D2D2D"
++    readonly property color clrPrimary: page ? page.clrPrimary : "#4CAF50"
++    readonly property color clrTextDim: page ? page.clrTextDim : "#999999"
++    property var rootWindow: page ? page.rootWindow : null
++    property bool maxi: false
++    property bool showStatsOverview: false
++    property bool autoScrollToBottom: true
++    signal maximizeRequested
++    color: "#0F141C"
++    radius: 8
++    border.color: clrBorder
++    border.width: 1
++    clip: true
++
++    readonly property var filterLabels: [qsTranslate("main", "全部数据包"), qsTranslate("main", "⚡ 物品瞬移"), qsTranslate("main", "🌀 技能瞬移/位移"), qsTranslate("main", "📊 DotA与物品同步"), qsTranslate("main", "🎯 地面移动与技能")]
++    readonly property var windowValues: [15, 30, 60, 120, 300, 0]
++    readonly property var windowLabels: [qsTranslate("main", "最近 15s"), qsTranslate("main", "最近 30s"), qsTranslate("main", "最近 60s"), qsTranslate("main", "最近 120s"), qsTranslate("main", "最近 300s"), qsTranslate("main", "全部时间")]
++    readonly property bool canJump: Boolean(psp.page && psp.page.canJumpTimeline)
++    property string lastPktSig: ""
++
++    ListModel {
++        id: pktListModel
++    }
++
++    function resetScrollOnOpen() {
++        lastPktSig = "";
++        pktListView.contentY = 0;
++        syncPacketModel();
++        pktListView.contentY = 0;
++    }
++
++    function scrollToBottom() {
++        var exactH = pktListModel.count > 0 ? (pktListModel.count * 38 + (pktListModel.count - 1) * 4) : 0;
++        var viewH = pktListView.height > 0 ? pktListView.height : Math.max(0, psp.height - 62);
++        var maxY = Math.max(0, Math.max(pktColumn.height, exactH) - viewH);
++        pktListView.contentY = maxY;
++        psp.autoScrollToBottom = true;
++    }
++
++    function scrollByWheel(wheel) {
++        // 统一按确定性内容高度计算滚轮步进，避免 ListView 动态 originY 偏移导致上半部分空白
++        var delta = wheel.angleDelta.y;
++        if (delta !== 0) {
++            var step = (delta > 0 ? -1 : 1) * 56;
++            var exactH = pktListModel.count > 0 ? (pktListModel.count * 38 + (pktListModel.count - 1) * 4) : 0;
++            var viewH = pktListView.height > 0 ? pktListView.height : Math.max(0, psp.height - 62);
++            var maxY = Math.max(0, Math.max(pktColumn.height, exactH) - viewH);
++            var targetY = Math.min(Math.max(0, pktListView.contentY + step), maxY);
++            pktListView.contentY = targetY;
++
++            if (delta > 0) {
++                // 向上滚动查看历史包：自动解除吸底，保持原位，避免新数据包将其拉回底部
++                psp.autoScrollToBottom = false;
++            } else if (targetY >= maxY - 10) {
++                // 滚到底部：自动恢复吸底模式（保持最新）
++                psp.autoScrollToBottom = true;
++            }
++
++            wheel.accepted = true;
++        } else {
++            wheel.accepted = false;
++        }
++    }
++
++    function syncPacketModel() {
++        if (!psp.page) {
++            if (pktListModel.count > 0)
++                pktListModel.clear();
++            lastPktSig = "";
++            return;
++        }
++        if (!psp.visible) {
++            return;
++        }
++        var pkts = psp.page.getRecentPackets();
++        var sig = String(psp.page.pktFilter) + "|" + String(psp.page.pktWindowSec) + "|" + String(pkts.length) + "|" + (pkts.length > 0 ? (String(pkts[0].t) + "_" + String(pkts[pkts.length - 1].t) + "_" + String(pkts[pkts.length - 1].id)) : "0");
++        if (sig === lastPktSig)
++            return;
++        lastPktSig = sig;
++
++        var keepY = pktListView.contentY;
++        var minLen = Math.min(pktListModel.count, pkts.length);
++        for (var i = 0; i < minLen; ++i) {
++            var p = pkts[i];
++            pktListModel.set(i, {
++                "t": Number(p.t || 0),
++                "sec": Number(p.sec || 0),
++                "timeText": String(p.timeText || ""),
++                "id": Number(p.id || 0),
++                "idHex": String(p.idHex || ""),
++                "name": String(p.name || ""),
++                "x": Number(p.x || 0),
++                "y": Number(p.y || 0),
++                "ext": String(p.ext || ""),
++                "orderCode": String(p.orderCode || ""),
++                "orderHex": String(p.orderHex || ""),
++                "isItemInstant": Boolean(p.isItemInstant),
++                "isSkillInstant": Boolean(p.isSkillInstant),
++                "isItemMovSlot": Boolean(p.isItemMovSlot),
++                "isItemMoveSlot": Boolean(p.isItemMoveSlot || p.isItemMovSlot),
++                "isBuyItem": Boolean(p.isBuyItem),
++                "isStop": Boolean(p.isStop),
++                "invSlot": Number(p.invSlot || 0),
++                "invHotkey": String(p.invHotkey || ""),
++                "desc": String(p.desc || "")
++            });
++        }
++        for (var j = minLen; j < pkts.length; ++j) {
++            var pj = pkts[j];
++            pktListModel.append({
++                "t": Number(pj.t || 0),
++                "sec": Number(pj.sec || 0),
++                "timeText": String(pj.timeText || ""),
++                "id": Number(pj.id || 0),
++                "idHex": String(pj.idHex || ""),
++                "name": String(pj.name || ""),
++                "x": Number(pj.x || 0),
++                "y": Number(pj.y || 0),
++                "ext": String(pj.ext || ""),
++                "orderCode": String(pj.orderCode || ""),
++                "orderHex": String(pj.orderHex || ""),
++                "isItemInstant": Boolean(pj.isItemInstant),
++                "isSkillInstant": Boolean(pj.isSkillInstant),
++                "isItemMovSlot": Boolean(pj.isItemMovSlot),
++                "isItemMoveSlot": Boolean(pj.isItemMoveSlot || pj.isItemMovSlot),
++                "isBuyItem": Boolean(pj.isBuyItem),
++                "isStop": Boolean(pj.isStop),
++                "invSlot": Number(pj.invSlot || 0),
++                "invHotkey": String(pj.invHotkey || ""),
++                "desc": String(pj.desc || "")
++            });
++        }
++        if (pktListModel.count > pkts.length) {
++            pktListModel.remove(pkts.length, pktListModel.count - pkts.length);
++        }
++        var exactH = pkts.length > 0 ? (pkts.length * 38 + (pkts.length - 1) * 4) : 0;
++        var viewH = pktListView.height > 0 ? pktListView.height : Math.max(0, psp.height - 62);
++        var maxY = Math.max(0, exactH - viewH);
++        if (psp.autoScrollToBottom) {
++            pktListView.contentY = maxY;
++        } else {
++            pktListView.contentY = Math.min(Math.max(0, keepY), maxY);
++        }
++    }
++
++    Component.onCompleted: Qt.callLater(psp.syncPacketModel)
++    onVisibleChanged: {
++        if (visible)
++            psp.syncPacketModel();
++    }
++
++    Connections {
++        target: psp.page
++        function onCurSecChanged() {
++            psp.syncPacketModel();
++        }
++        function onPktFilterChanged() {
++            pktListView.contentY = 0;
++            psp.lastPktSig = "";
++            psp.syncPacketModel();
++        }
++        function onPktWindowSecChanged() {
++            pktListView.contentY = 0;
++            psp.lastPktSig = "";
++            psp.syncPacketModel();
++        }
++        function onMdChanged() {
++            psp.lastPktSig = "";
++            psp.syncPacketModel();
++        }
++    }
++
++    ColumnLayout {
++        anchors.fill: parent
++        anchors.margins: 12
++        spacing: 8
++
++        RowLayout {
++            Layout.fillWidth: true
++            Layout.fillHeight: false
++            Layout.preferredHeight: 36
++            Layout.maximumHeight: 36
++            spacing: 8
++
++            Text {
++                text: qsTranslate("main", "📦 原始动作包流")
++                color: "white"
++                font.bold: true
++                font.pixelSize: rootWindow.scaledFontSize(14)
++            }
++
++            Text {
++                color: clrPrimary
++                font.family: "Consolas"
++                font.bold: true
++                font.pixelSize: rootWindow.scaledFontSize(12)
++            }
++
++            Item {
++                Layout.fillWidth: true
++            }
++
++            CusButton {
++                Layout.preferredHeight: 30
++                Layout.preferredWidth: 145
++                text: psp.showStatsOverview ? qsTranslate("main", "▼ 收起动作指标") : qsTranslate("main", "▶ 展开动作指标")
++                onClicked: psp.showStatsOverview = !psp.showStatsOverview
++            }
++
++            CustomComboBoxComponent {
++                Layout.fillWidth: false
++                Layout.preferredWidth: 215
++                Layout.preferredHeight: 30
++                Layout.minimumHeight: 30
++                implicitHeight: 30
++                model: psp.filterLabels
++                currentIndex: psp.page ? psp.page.pktFilter : 0
++                textMain: "white"
++                textDim: clrTextDim
++                accent: clrPrimary
++                borderColor: clrBorder
++                fontPx: rootWindow.scaledFontSize(12)
++                onActivated: {
++                    if (psp.page)
++                        psp.page.pktFilter = index;
++                }
++            }
++
++            CusButton {
++                Layout.preferredWidth: 40
++                Layout.preferredHeight: 30
++                text: psp.maxi ? "✕" : "⛶"
++                onClicked: psp.maximizeRequested()
++            }
++        }
++
++        Rectangle {
++            visible: psp.showStatsOverview
++            Layout.fillWidth: true
++            Layout.preferredHeight: Math.min(230, pspStatsCol.implicitHeight + 16)
++            color: "#121924"
++            radius: 6
++            border.color: clrBorder
++            border.width: 1
++            clip: true
++
++            Flickable {
++                anchors.fill: parent
++                anchors.margins: 8
++                contentWidth: width
++                contentHeight: pspStatsCol.implicitHeight
++                boundsBehavior: Flickable.StopAtBounds
++                ScrollBar.vertical: ScrollBar {
++                    policy: ScrollBar.AsNeeded
++                }
++
++                ColumnLayout {
++                    id: pspStatsCol
++                    width: parent.width - 8
++                    spacing: 5
++
++                    RowLayout {
++                        Layout.fillWidth: true
++                        Text {
++                            text: qsTranslate("main", "📋 当前玩家动作包统计明细 — ") + (psp.page && psp.page.md ? (psp.page.md.player + " [" + (psp.page.md.heroName || psp.page.md.hero || "") + "]") : "")
++                            color: "white"
++                            font.bold: true
++                            font.pixelSize: rootWindow.scaledFontSize(12)
++                        }
++                        Item {
++                            Layout.fillWidth: true
++                        }
++                        Text {
++                            text: qsTranslate("main", "随时间轴动态计算")
++                            color: clrTextDim
++                            font.pixelSize: rootWindow.scaledFontSize(11)
++                        }
++                    }
++
++                    Repeater {
++                        model: [
++                            {
++                                "name": qsTranslate("main", "击杀 / 死亡 / 助攻 (K / D / A)"),
++                                "cur": psp.page ? psp.page.kdaText() : "-",
++                                "tot": psp.page ? psp.page.kdaTotalOf(psp.page.md) : "-",
++                                "clr": clrPrimary
++                            },
++                            {
++                                "name": qsTranslate("main", "正补 / 反补 / 野怪 (CSK / CSD / NK)"),
++                                "cur": psp.page ? (psp.page.seriesVal("A") + " / " + psp.page.seriesVal("B") + " / " + psp.page.seriesVal("C")) : "-",
++                                "tot": psp.page ? psp.page.csTotalOf(psp.page.md) : "-",
++                                "clr": "#38BDF8"
++                            },
++                            {
++                                "name": qsTranslate("main", "摧毁防御塔"),
++                                "cur": psp.page ? psp.page.seriesVal("J") : "-",
++                                "tot": psp.page ? psp.page.seriesTotal("J") : "-",
++                                "clr": "#FBBF24"
++                            },
++                            {
++                                "name": qsTranslate("main", "当前 / 平均 / 峰值 APM"),
++                                "cur": psp.page ? psp.page.safeApmText() : "-",
++                                "tot": (psp.page && psp.page.md && psp.page.md.metrics ? (Number(psp.page.md.metrics.avgApm).toFixed(1) + " / " + Number(psp.page.md.metrics.peakApm).toFixed(0)) : "-"),
++                                "clr": "#34D399"
++                            },
++                            {
++                                "name": qsTranslate("main", "累计有效操作 (当前 / 总计)"),
++                                "cur": psp.page ? psp.page.safeCumText() : "-",
++                                "tot": (psp.page && psp.page.md && psp.page.md.metrics ? String(psp.page.md.metrics.effectiveActions) : "-"),
++                                "clr": "#E2E8F0"
++                            },
++                            {
++                                "name": qsTranslate("main", "累计步行距离 (当前 / 总计)"),
++                                "cur": psp.page ? (psp.page.distPair().split(" / ")[0] || "-") : "-",
++                                "tot": psp.page ? (psp.page.distPair().split(" / ")[1] || "-") : "-",
++                                "clr": "#E2E8F0"
++                            },
++                            {
++                                "name": qsTranslate("main", "物品瞬移细分 (跳刀闪烁 / TP回城与飞鞋)"),
++                                "cur": (psp.page && psp.page.md) ? String(psp.page.md.blinkDaggerCount || 0) + " 次跳刀" : "0",
++                                "tot": (psp.page && psp.page.md) ? String(psp.page.md.tpScrollCount || 0) + " 次TP" : "0",
++                                "clr": "#FDE047"
++                            },
++                            {
++                                "name": qsTranslate("main", "技能位移次数 / 死亡复活回泉水次数"),
++                                "cur": (psp.page && psp.page.md) ? String(psp.page.md.skillInstantCount || 0) + " 次技能位移" : "0",
++                                "tot": (psp.page && psp.page.md) ? String(psp.page.md.respawnCount || 0) + " 次复活回泉水" : "0",
++                                "clr": "#F0ABFC"
++                            },
++                            {
++                                "name": qsTranslate("main", "物品交互统计 (商店购买 / 获得PUI / 消耗或出售DRI)"),
++                                "cur": (psp.page && psp.page.md) ? ("购买 " + (psp.page.md.buyItemCount || 0) + " 次") : "0",
++                                "tot": (psp.page && psp.page.md) ? ("获得 " + (psp.page.md.puiSyncCount || 0) + " / 移除 " + (psp.page.md.driSyncCount || 0)) : "0",
++                                "clr": "#94A3B8"
++                            }
++                        ]
++                        delegate: Rectangle {
++                            Layout.fillWidth: true
++                            Layout.preferredHeight: 28
++                            radius: 3
++                            color: index % 2 === 0 ? "#151F2B" : "#121922"
++                            RowLayout {
++                                anchors.fill: parent
++                                anchors.leftMargin: 10
++                                anchors.rightMargin: 10
++                                Text {
++                                    text: modelData.name
++                                    color: "#CBD5E1"
++                                    font.pixelSize: rootWindow.scaledFontSize(11)
++                                    Layout.fillWidth: true
++                                }
++                                Text {
++                                    text: qsTranslate("main", "当前: ") + modelData.cur
++                                    color: modelData.clr
++                                    font.family: "Consolas"
++                                    font.bold: true
++                                    font.pixelSize: rootWindow.scaledFontSize(11)
++                                    Layout.preferredWidth: 160
++                                }
++                                Text {
++                                    text: qsTranslate("main", "全场: ") + modelData.tot
++                                    color: "white"
++                                    font.family: "Consolas"
++                                    font.bold: true
++                                    font.pixelSize: rootWindow.scaledFontSize(11)
++                                    Layout.preferredWidth: 160
++                                }
++                            }
++                        }
++                    }
++
++                    Text {
++                        visible: Boolean(psp.page && psp.page.teleportBreakdownList && psp.page.teleportBreakdownList().length > 0)
++                        topPadding: 4
++                        text: qsTranslate("main", "⚡ 瞬移与位移类型细分统计")
++                        color: "white"
++                        font.bold: true
++                        font.pixelSize: rootWindow.scaledFontSize(11)
++                    }
++                    Repeater {
++                        model: (psp.page && psp.page.teleportBreakdownList) ? psp.page.teleportBreakdownList() : []
++                        delegate: Rectangle {
++                            Layout.fillWidth: true
++                            Layout.preferredHeight: 26
++                            radius: 3
++                            color: "#16202C"
++                            RowLayout {
++                                anchors.fill: parent
++                                anchors.leftMargin: 10
++                                anchors.rightMargin: 10
++                                Text {
++                                    text: modelData.name
++                                    color: "#E2E8F0"
++                                    font.pixelSize: rootWindow.scaledFontSize(11)
++                                    Layout.fillWidth: true
++                                }
++                                Text {
++                                    text: modelData.count + qsTranslate("main", " 次")
++                                    color: "#FBBF24"
++                                    font.family: "Consolas"
++                                    font.bold: true
++                                    font.pixelSize: rootWindow.scaledFontSize(11)
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++
++        Flickable {
++            id: pktListView
++            Layout.fillWidth: true
++            Layout.fillHeight: true
++            clip: true
++            contentWidth: width
++            contentHeight: pktColumn.height
++            boundsBehavior: Flickable.StopAtBounds
++            flickDeceleration: 3000
++            maximumFlickVelocity: 2500
++            ScrollBar.vertical: ScrollBar {
++                id: pktVBar
++                policy: ScrollBar.AsNeeded
++            }
++
++            onMovementEnded: {
++                var exactH = pktListModel.count > 0 ? (pktListModel.count * 38 + (pktListModel.count - 1) * 4) : 0;
++                var viewH = height > 0 ? height : Math.max(0, psp.height - 62);
++                var maxY = Math.max(0, Math.max(pktColumn.height, exactH) - viewH);
++                if (contentY >= maxY - 10) {
++                    psp.autoScrollToBottom = true;
++                } else {
++                    psp.autoScrollToBottom = false;
++                }
++            }
++
++            Rectangle {
++                id: scrollToBottomBtn
++                parent: pktListView
++                visible: !psp.autoScrollToBottom && pktListModel.count > 0
++                anchors.right: parent.right
++                anchors.rightMargin: 20
++                anchors.bottom: parent.bottom
++                anchors.bottomMargin: 16
++                width: 96
++                height: 30
++                radius: 15
++                color: scrollToBottomMa.containsMouse ? Qt.darker(clrPrimary, 1.2) : "#1E293B"
++                border.color: clrPrimary
++                border.width: 1.5
++                z: 99
++
++                RowLayout {
++                    anchors.centerIn: parent
++                    spacing: 4
++                    Text {
++                        text: "↓"
++                        color: "white"
++                        font.bold: true
++                        font.pixelSize: rootWindow.scaledFontSize(12)
++                    }
++                    Text {
++                        text: qsTranslate("main", "回到底部")
++                        color: "white"
++                        font.pixelSize: rootWindow.scaledFontSize(11)
++                        font.bold: true
++                    }
++                }
++
++                MouseArea {
++                    id: scrollToBottomMa
++                    anchors.fill: parent
++                    hoverEnabled: true
++                    cursorShape: Qt.PointingHandCursor
++                    onClicked: psp.scrollToBottom()
++                }
++            }
++
++            MouseArea {
++                parent: pktListView
++                anchors.fill: parent
++                acceptedButtons: Qt.NoButton
++                onWheel: psp.scrollByWheel(wheel)
++            }
++
++            Text {
++                parent: pktListView
++                anchors.centerIn: parent
++                visible: pktListModel.count === 0
++                text: {
++                    if (!psp.page)
++                        return "";
++                    if (psp.page.pktFilter === 1)
++                        return qsTranslate("main", "当前时刻附近未检测到 物品瞬移\n(未使用背包格点地型物品：TP/跳刀/推推等)");
++                    if (psp.page.pktFilter === 2)
++                        return qsTranslate("main", "当前时刻附近未检测到 技能瞬移/位移\n(此期间无闪烁、跳跃、滚石、法球传送、钩爪或冲刺技能)");
++                    if (psp.page.pktFilter === 3)
++                        return qsTranslate("main", "当前时刻附近暂无 DotA 游戏事件与物品同步\n(此期间无击杀、推塔、购买或 PUI/DRI 物品同步)");
++                    if (psp.page.pktFilter === 4)
++                        return qsTranslate("main", "当前时刻附近暂无 地面移动与技能 指令");
++                    return qsTranslate("main", "当前时刻附近暂无动作数据包\n(提示: 可拖动时间滑块查看其他时间点)");
++                }
++                color: "#64748B"
++                lineHeight: 1.3
++                horizontalAlignment: Text.AlignHCenter
++                font.pixelSize: rootWindow.scaledFontSize(12)
++            }
++
++            Column {
++                id: pktColumn
++                x: 0
++                y: 0
++                width: pktListView.width
++                spacing: 4
++
++                Repeater {
++                    id: pktRepeater
++                    model: pktListModel
++                    delegate: Rectangle {
++                        width: pktListView.width
++                        height: 38
++                        radius: 4
++                        color: pktMa.containsMouse ? "#1E293B" : (model.isItemInstant ? "rgba(255, 193, 7, 0.14)" : (model.isSkillInstant ? "rgba(224, 64, 251, 0.13)" : (model.isItemMoveSlot ? "rgba(16, 185, 129, 0.10)" : (index % 2 === 0 ? "#131A24" : "#10161F"))))
++                        border.color: model.isItemInstant ? "#FFC107" : (model.isSkillInstant ? "#E040FB" : (model.isItemMoveSlot ? "#10B981" : (pktMa.containsMouse ? "#475569" : "#1E293B")))
++                        border.width: (model.isItemInstant || model.isSkillInstant || model.isItemMoveSlot) ? 1.5 : 1
++
++                        MouseArea {
++                            id: pktMa
++                            anchors.fill: parent
++                            hoverEnabled: true
++                            cursorShape: psp.canJump ? Qt.PointingHandCursor : Qt.ForbiddenCursor
++                            onWheel: psp.scrollByWheel(wheel)
++                            onClicked: {
++                                if (!psp.page || !psp.canJump)
++                                    return;
++                                psp.page.curSec = model.sec;
++                                psp.page.playSec = psp.page.curSec;
++                            }
++                        }
++
++                        RowLayout {
++                            anchors.fill: parent
++                            anchors.leftMargin: 10
++                            anchors.rightMargin: 10
++                            spacing: 12
++
++                            Text {
++                                text: psp.page ? psp.page.fmt(model.sec - (psp.page.md ? psp.page.md.clockStartSec : 0)) : ""
++                                color: "#38BDF8"
++                                font.family: "Consolas"
++                                font.bold: true
++                                font.pixelSize: rootWindow.scaledFontSize(12)
++                                Layout.preferredWidth: 65
++                            }
++
++                            Rectangle {
++                                Layout.preferredHeight: 22
++                                Layout.preferredWidth: pktIdTxt.implicitWidth + 12
++                                radius: 3
++                                color: model.isItemInstant ? "#422006" : (model.isSkillInstant ? "#3B0764" : (model.isItemMoveSlot ? "#052e1c" : (model.id === 0x6B ? "#311042" : (model.id >= 0x10 && model.id <= 0x12 ? "#1E293B" : "#18181B"))))
++                                border.color: model.isItemInstant ? "#F59E0B" : (model.isSkillInstant ? "#E040FB" : (model.isItemMoveSlot ? "#10B981" : (model.id === 0x6B ? "#A855F7" : "#475569")))
++                                border.width: 1
++
++                                Text {
++                                    id: pktIdTxt
++                                    anchors.centerIn: parent
++                                    text: model.idHex + " " + model.name
++                                    color: model.isItemInstant ? "#FBBF24" : (model.isSkillInstant ? "#F0ABFC" : (model.isItemMoveSlot ? "#34D399" : (model.id === 0x6B ? "#D8B4FE" : "#E2E8F0")))
++                                    font.pixelSize: rootWindow.scaledFontSize(11)
++                                    font.bold: true
++                                }
++                            }
++
++                            Rectangle {
++                                visible: Boolean(model.orderHex && model.orderHex.length > 0)
++                                Layout.preferredHeight: 22
++                                Layout.preferredWidth: orderTxt.implicitWidth + 10
++                                radius: 3
++                                color: "#0F281E"
++                                border.color: "#10B981"
++                                border.width: 1
++                                Text {
++                                    id: orderTxt
++                                    anchors.centerIn: parent
++                                    text: {
++                                        if (model.isItemInstant || (model.invSlot > 0 && !model.isItemMoveSlot))
++                                            return "UseSlot" + (model.invSlot || "") + "(" + (model.invHotkey || "") + ")";
++                                        if (model.isItemMoveSlot)
++                                            return "MoveSlot" + (model.invSlot || "") + "(" + (model.invHotkey || "") + ")";
++                                        if (model.orderCode && model.orderCode.length > 0)
++                                            return "指令: " + model.orderCode;
++                                        return model.orderHex || "";
++                                    }
++                                    color: "#34D399"
++                                    font.family: "Consolas"
++                                    font.bold: true
++                                    font.pixelSize: rootWindow.scaledFontSize(11)
++                                }
++                            }
++
++                            Text {
++                                visible: model.orderHex && model.orderHex.length > 0
++                                text: model.orderHex || ""
++                                color: "#64748B"
++                                font.family: "Consolas"
++                                font.pixelSize: rootWindow.scaledFontSize(11)
++                                Layout.preferredWidth: 90
++                            }
++
++                            Text {
++                                visible: model.x !== 0 || model.y !== 0
++                                text: "坐标: (" + model.x + ", " + model.y + ")"
++                                color: "#94A3B8"
++                                font.family: "Consolas"
++                                font.pixelSize: rootWindow.scaledFontSize(11)
++                                Layout.preferredWidth: 160
++                            }
++
++                            Text {
++                                Layout.fillWidth: true
++                                text: model.desc || ""
++                                color: model.isItemInstant ? "#FBBF24" : (model.isSkillInstant ? "#F0ABFC" : (model.isItemMoveSlot ? "#34D399" : "white"))
++                                font.bold: Boolean(model.isItemInstant || model.isSkillInstant || model.isItemMoveSlot)
++                                font.pixelSize: rootWindow.scaledFontSize(12)
++                                elide: Text.ElideRight
++                            }
++
++                            Text {
++                                text: psp.canJump ? qsTranslate("main", "点击跳至该时间轴 ▶") : qsTranslate("main", "追随最新中 (禁用跳转)")
++                                color: psp.canJump ? "#38BDF8" : "#F59E0B"
++                                font.pixelSize: rootWindow.scaledFontSize(11)
++                                visible: pktMa.containsMouse
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/resources.qrc b/resources.qrc
+index 26fdacc..90d0a4b 100644
+--- a/resources.qrc
++++ b/resources.qrc
+@@ -10,6 +10,7 @@
+         <file>components/LogPage.qml</file>
+         <file>components/StatsPage.qml</file>
+         <file>components/stats/HeroSkillEquipPanel.qml</file>
++        <file>components/stats/PacketStreamPanel.qml</file>
+         <file>components/SettingsPage.qml</file>
+         <file>components/OverviewPage.qml</file>
+         <file>components/CusButton.qml</file>
