@@ -117,3 +117,11 @@
 分析文档：`analyses/refactor-batch1j-launcher-clientmanager-split.md` 1396，`analyses/refactor-batch1j-launcher-clientmanager-split-mindmap.md` 1088。
 
 校验摘要：基线实际 59 个 `ClientManager::` 定义和 2 个自由函数，拆分后数量不变，函数体差异 0，字符串字面量 466 条不变。`applyDirectConnectForLocalHost` 去掉 `static` 并声明在 `ClientManager_internal.h`。`ClientManager.h` 未改。MSVC 32-bit Release 编出 `War3Launcher.exe`，本批文件新增警告 0。五个动过的 `.cpp` 用 MinGW 编成 `.obj`，退出码 0。干净基线上 `git apply --check`、`git apply --cached --check` 和 `git apply` 都成功，重跑 `split_batch1j.py` 得到同一份 diff。实机清单在 `DESIGN.md`，留给审核人。
+
+## Claude 复核与合入（2026-12-18）
+
+- 复核：基线 `2411da0`，在 Gemini 6k 之后 `git apply --cached --check` 与 `git apply` 都通过。把 `applyDirectConnectForLocalHost` 定义行的 `static` 去掉后，61 个块（59 个成员函数 + 2 个自由函数）逐字节各在一个文件，守卫一致，470 条字符串不变，无 BOM、全 CRLF；`ClientManager.h` 未改；原文件末尾无换行，留在 `ClientManager_Rooms.cpp` 末尾；`split_batch1j.py` 重跑与交付补丁逐字节相同。
+- 小瑕疵（不影响）：每个新文件都带了原文件里被 `/* … */` 注释掉的 `ENABLE_PERFORMANCE_MONITOR` include 块（任务允许拿不准时全带 include）。
+- 编译：5 个文件 MSVC 单编与 MinGW 单编都 0 警告；MSVC 全量通过。
+- 实机：每次重连认证 `AUTH_INFO → AUTH_CHECK → ACCOUNTLOGON → LOGONPROOF → 认证成功` 走完；文件时间 / 图标数据检查无错误；`Test-RoomFlow` 6/6、`Test-RoomCommands` 25/25、`Test-ChatTranslateSend` 10/10（首跑 1 项首条翻译 5,452 ms 超过 5 s 门限，外部翻译服务延迟，重跑 0.9–1.5 s 通过）；退出 Launcher 无崩溃转储，线程按顺序停（IPC 最后）。
+- 合入：War3Launcher `1d562b3`。

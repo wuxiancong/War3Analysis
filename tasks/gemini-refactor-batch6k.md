@@ -123,3 +123,12 @@
     - MinGW 32-bit Release（`-j2`）全量构建 `War3Hook`（`hook.dll`）通过，0 error、5 个 BNCS `.cpp` 0 警告。
   - 补丁与重放校验 **PASS**：干净 `2411da0` 基线（`core.autocrlf=true`）上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0；`split_batch6k.py` 重放产物与交付补丁及全部 7 个文件逐字节完全一致。
 
+
+## Claude 复核与合入（2026-12-18）
+
+- 复核：基线 `2411da0`（CRLF、`core.autocrlf=true`）上 `git apply --cached --check` 与 `git apply` 都通过，与 Grok 1j 依次应用不冲突。把原文件 82 个被搬函数定义行的 `static` 去掉后，107 个块（106 个函数 + 分派器）逐字节各在一个文件，`ENABLED_LOG` 守卫一致（唯一差异是改写的第 1 行标题），1,185 条字符串不变，无 BOM、全 CRLF；`split_batch6k.py` 重放与交付补丁逐字节相同。
+- 任务书更正：搬走的是 82 个（106 − 24），不是 84，Gemini 已在完成说明里指出。
+- 编译：5 个文件用真实 MSVC 参数单编 0 警告；另加 `/GL-` 单编读符号表：保留文件引用 82 个 `logBNCS_*`，4 个新文件定义 26 + 18 + 16 + 22 = 82 个，一一对应。MSVC 全量通过，MinGW `War3Hook` 0 警告。
+- 实机：1.27 / 1.24.4 / 1.26 各 98 个钩子、0 失败（1.24.4 第一次 97 个，又是 `IX86ver1.dll` 等待超时，重跑 98）。登录、建房、聊天后 hook 协议日志出现的 13 种包名（`SID_AUTH_*`、`SID_ENTERCHAT`、`SID_GETADVLISTEX`、`SID_WARCRAFTGENERAL`、`SID_NEWS_INFO`、`SID_GETFILETIME` 等）与拆分前一致，覆盖保留、logon、realm、auth 四个文件。
+- 未覆盖：好友 / 战队包（`_social`）在这些流程里不出现；逐字段对比没做成（新日志复用了旧日志文件名，旧的完整样本不够），以函数体逐字节相同为准。
+- 合入：War3Launcher `7995c7a`。
