@@ -101,4 +101,26 @@
 
 ## 完成说明
 
-（待 Grok 填写）
+已完成。基线 War3Launcher `main@bfb0875`。主仓库未改、未提交、未推送。用户原有的 `hooker/`、`tester/` 未提交改动没有带进补丁。
+
+交付目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1h\`：
+
+- `H1-launcher-settingsmanager-split.diff` 322758
+- `tools/split_batch1h.py` 13334
+- `tools/verify_batch1h.py` 14907
+- `MOVE-CHECK.md` 3497
+- `DESIGN.md` 4171
+- `README.md` 6020
+
+分析文档：`analyses/refactor-batch1h-launcher-settingsmanager-split.md` 1287，`analyses/refactor-batch1h-launcher-settingsmanager-split-mindmap.md` 1189。
+
+校验摘要：基线实际 203 个 `SettingsManager::` 定义，拆分后仍是 203 个，函数体差异 0，字符串字面量 1781 条不变。`SettingsManager.h` 未改。MSVC 32-bit Release 编出 `War3Launcher.exe`，本批文件新增警告 0。八个动过的 `.cpp` 用 MinGW 编成 `.obj`，退出码 0。干净基线上 `git apply --check`、`git apply --cached --check` 和 `git apply` 都成功，重跑 `split_batch1h.py` 得到同一份 diff。实机清单在 `DESIGN.md`，留给审核人。
+
+## Claude 复核与合入（2026-12-18）
+
+- 复核：干净基线 `bfb0875` 上 `git apply --cached --check` 与 `git apply` 都通过，与 Gemini 6i 依次应用不冲突。205 个顶层块逐字节各在一个文件，原文件没有丢行，1784 条字符串不变，`ENABLE_TEST_HOOKS` 守卫不变，三对 `[REPLAY-SPEED-UNLOCK]` 标记各自成对；8 个文件用真实 MSVC 参数单编 0 警告；`split_batch1h.py` 重放与交付 diff 逐字节相同。
+- 编译：MSVC 全量 0 警告；MinGW 8 个文件单编 0 警告。
+- 实机：新增 RemoteControl `setting get/set`（War3Launcher `d22b8b9`）代替点界面。设置页 7 个子页读入正常；`lockHeroCamera`、`inventory_Enabled` 改动立即写进 GameConfig.ini；`keySchemeIndex` 0→1→0 后 `[KeyModify]` 段与之前一致；改过的值重启后读回，之后恢复；`Start-AiGame` 进局；Test-RoomFlow 6/6、Test-ChatTranslateSend 10/10。测试后 GameConfig.ini 与测试前备份一致（登录时密码密文会重写，属正常）。
+- 未覆盖：hook 读共享内存设置不写日志，没法从日志确认；单个改键是只读属性，界面走 QML 自己的保存流程，没测到。
+- 另发现（与本批无关）：Launcher 退出时偶发崩溃，`NetworkManager::resetConnectionState` 写已被 IPC 线程释放的共享内存（线程间竞争），另开任务处理。
+- 合入：War3Launcher `2251e4e`。
