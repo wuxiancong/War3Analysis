@@ -102,3 +102,40 @@
 - `war3hook_overlay_panels.cpp`、`war3hook_overlay_hud.cpp`：以后再排。
 - `war3hook_lobby.cpp`（最近一个月改动频繁）、`war3hook_ipc.cpp`、`war3hook_jass.cpp`：先不排。
 - `war3hook_ai*`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`：用户正在改，不排。
+
+## 完成说明
+
+- **状态**：已完成（2026-12-19，Gemini 4 Neon），主仓库 `D:\Qt\workspace\War3Launcher` 零改动、零提交、零推送，临时构建目录 `C:\War3Build\b6r*` 已全部清理。
+- **基线**：`War3Launcher main@1c151fa`（在 `core.autocrlf=true` 下生成 LF 补丁，`git apply` 与 `git apply --cached` 均零警告直接通过）。
+- **交付文件与精确字节数**：
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6r\R1-hook-overlay-widgets-split.diff`（100,229 字节，SHA-256 `31A8DCCB6F695475101FBA08C7D7011E66FF56C9981AD3E8A5D8AEA4DF20140E`）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6r\tools\split_batch6r.py`（8,726 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6r\tools\verify_batch6r.py`（15,394 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6r\MOVE-CHECK.md`（4,431 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6r\DESIGN.md`（4,069 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6r\README.md`（5,436 字节）
+  - `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6r-hook-overlay-widgets-split.md`（3,403 字节）
+  - `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6r-hook-overlay-widgets-split-mindmap.md`（1,076 字节）
+- **校验结果摘要**：
+  - `verify_batch6r.py` 全部 5 项门禁 **PASS**：
+    1. 行多重集 + 编码换行：`1,676 → 1,688`（-1 旧标题行，+13 新头注释/`#include`/空行/2 对 `#ifndef DISABLED_DRAW` & `#endif // DISABLED_DRAW`）；3 `.cpp` 全部 UTF-8 无 BOM + CRLF；
+    2. 定义完整度：27/27 顶层定义（25 非 `static` + 2 `static`）+ 1/1 `lerpColor` 局部声明逐字节一致；
+    3. `dumpbin /symbols`（`/GL-`）：非 COMDAT 外部定义符号基线 `25` == 3 个 obj 并集 `25`，`dup=0`、`missing=0`、`extra=0`；`uiHasCjk` 与 `drawComboText` 均仅在 `_choice` obj 中为 `Static`；
+    4. 逐行预处理守卫栈：1,676/1,676 行完全一致且 3/3 文件 `#if`/`#endif` 配平；
+    5. 字符串字面量多重集：170（77 unique）零差异。
+  - 编译校验全部 **PASS**：
+    - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`，`-j2`）全量编过 `War3Launcher` / `War3Hook` / `War3Load` / `War3Tester`，0 error、0 新增警告；
+    - MinGW 32-bit Release（`-j2`）全量编过 `War3Hook`（`hook.dll`），0 error、3 个 `war3hook_overlay_widgets*.cpp` 全部 0 警告。
+  - 补丁与重放校验 **PASS**：干净 `1c151fa` 基线（`core.autocrlf=true`）上 `git apply --check`、`git apply --cached --check`、`git apply` 均零警告返回 0；`split_batch6r.py` 重放 diff 与全部 4 个文件逐字节完全一致。
+
+
+## Claude 复核（2026-12-19）
+
+- 在 `1c151fa` 的干净副本上 `git apply --cached --check`、`git apply` 都通过。`CMakeLists.txt` 只在 `War3Hook` 块 `hooker/war3hook_overlay_widgets.cpp` 正下面加了 2 行，`_choice` 在 `_input` 前。
+- 守卫：3 个文件都是第 5 行 `#ifndef DISABLED_DRAW`、最后一行 `#endif // DISABLED_DRAW`（CRLF 结尾，后面没有空行），写法与原文件逐字节一致；新增的守卫行正好 2 对。
+- 落位：保留文件 9 个（Text、Switch、Slider、ProgressBar、裁剪区）；`_input` 7 个（键码转换、Input）；`_choice` 12 个，即 11 个定义（含 `uiHasCjk`、`drawComboText` 这两个 `static`）加上 `lerpColor` 那一行局部声明。与任务表一致。
+- 搬移：27 个块逐字节各在一个文件；丢失行只有第 1 行标题（改写）；守卫不一致 1 处（就是这行标题）；字符串 171 → 171；3 个文件无 BOM、CRLF。
+- 编译：MSVC `/GL-` 单编原文件与 3 个新文件 0 警告；外部定义符号 786 = 3 个新 obj 的并集，不缺不多，控件函数没有重复定义；`uiHasCjk` / `drawComboText` 只出现在 `_choice` 的 obj 里，仍是 `Static`。MinGW 单编 3 个文件 0 警告。
+- `split_batch6r.py` 在新的干净副本上重放，diff 与交付逐字节相同。扫描：没有密码、密钥或 IP。
+- 结论：可以合入，待实机。
+- 合入与实机（2026-12-19 09:05–09:20）：两份补丁一起应用，MSVC 全量 0 警告；MinGW 编 `hook.dll` 时 3 个 `war3hook_overlay_widgets*.cpp` 0 警告。同步后：1.27 = 98、1.26 = 97（两版都有已知的 `IX86ver1.dll` 超时）、1.24.4 = 98，0 失败，三轮 `War3Hook.log` 都没有中途轮转。`Start-AiGame -Hero cm` 进局，被动截图（PrintWindow）里叠加层的机器人按钮照常画出；与之前的截图比，按钮区域只有背后地形不同（镜头位置不一样）。**没有覆盖到的**：Switch / Slider / ComboBox / CheckBox 所在的面板要在游戏里点开，测试只用 RemoteControl、不操作 war3 窗口，所以这些面板没有画出来比对；这部分靠复核里的逐字节搬移和符号表对比。RoomFlow 6/6、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7；退出顺序 MON → DATA → NET → IPC，没有 dump，GameConfig 不变。

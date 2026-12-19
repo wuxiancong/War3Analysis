@@ -1,0 +1,2352 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 13ef8da..cffd62b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -414,6 +414,8 @@ add_library(War3Hook SHARED
+     hooker/war3hook_overlay_scan.cpp
+     hooker/war3hook_overlay_texture.cpp
+     hooker/war3hook_overlay_widgets.cpp
++    hooker/war3hook_overlay_widgets_choice.cpp
++    hooker/war3hook_overlay_widgets_input.cpp
+     hooker/war3hook_overlay_physics.cpp
+     hooker/war3hook_overlay_hud.cpp
+     hooker/war3hook_overlay_panels.cpp
+diff --git a/hooker/war3hook_overlay_widgets.cpp b/hooker/war3hook_overlay_widgets.cpp
+index 3da5ec3..0e93232 100644
+--- a/hooker/war3hook_overlay_widgets.cpp
++++ b/hooker/war3hook_overlay_widgets.cpp
+@@ -1,4 +1,4 @@
+-// war3hook_overlay_widgets.cpp —— D3D/OGL 叠加层控件原语（Text/Switch/Slider/ProgressBar/Input/ComboBox/CheckBox/RadioBtn/Label 与键码转换）
++// war3hook_overlay_widgets.cpp —— D3D/OGL 叠加层控件原语：Text/Switch/Slider/ProgressBar 与裁剪区
+ // 由 war3hook_overlay.cpp 按逻辑分节拆分；共享声明见 war3hook_internal.h
+ #include "war3hook_internal.h"
+ 
+@@ -523,1154 +523,4 @@ void endClip(void **vTablePtr)
+     }
+ }
+ 
+-std::wstring vkCodeToKeyText(WPARAM wParam)
+-{
+-    PERF_FUNCTION();
+-    if (wParam == 0) return L"";
+-
+-    // 1. 处理小键盘数字 (VK_NUMPAD0 - VK_NUMPAD9: 0x60 - 0x69)
+-    if (wParam >= VK_NUMPAD0 && wParam <= VK_NUMPAD9) {
+-        return L"Num" + std::to_wstring(wParam - VK_NUMPAD0);
+-    }
+-
+-    // 2. 处理 F1 - F12 (VK_F1 - VK_F12: 0x70 - 0x7B)
+-    if (wParam >= VK_F1 && wParam <= VK_F12) {
+-        return L"F" + std::to_wstring(wParam - VK_F1 + 1);
+-    }
+-
+-    // 3. 静态映射表: 处理特殊键位
+-    switch (wParam) {
+-    case VK_ADD:      return L"Num+";
+-    case VK_SUBTRACT: return L"Num-";
+-    case VK_MULTIPLY: return L"Num*";
+-    case VK_DIVIDE:   return L"Num/";
+-    case VK_DECIMAL:  return L"Num.";
+-    case VK_NUMLOCK:  return L"NumLock";
+-    case VK_SCROLL:   return L"ScrollLock";
+-    case VK_PAUSE:    return L"Pause";
+-    case VK_ESCAPE:   return L"Esc";
+-    case VK_BACK:     return L"Backspace";
+-    case VK_CAPITAL:  return L"Caps";
+-    case VK_SPACE:    return L"Space";
+-    case VK_LEFT:     return L"Left";
+-    case VK_UP:       return L"Up";
+-    case VK_RIGHT:    return L"Right";
+-    case VK_DOWN:     return L"Down";
+-    case VK_INSERT:   return L"Ins";
+-    case VK_DELETE:   return L"Del";
+-    case VK_HOME:     return L"Home";
+-    case VK_END:      return L"End";
+-    case VK_PRIOR:    return L"PgUp";
+-    case VK_NEXT:     return L"PgDn";
+-    case VK_CONTROL:  return L"Ctrl";
+-    case VK_MENU:     return L"Alt";
+-    case VK_SHIFT:    return L"Shift";
+-    case 0xC0:        return L"`";
+-    case 0xBB:        return L"=";
+-    case 0xBD:        return L"-";
+-    case 0xDB:        return L"[";
+-    case 0xDD:        return L"]";
+-    case 0xDC:        return L"\\";
+-    case 0xBA:        return L";";
+-    case 0xDE:        return L"'";
+-    case 0xBC:        return L",";
+-    case 0xBE:        return L".";
+-    case 0xBF:        return L"/";
+-    }
+-
+-    // 4. 处理字母 A-Z 和 主键盘数字 0-9
+-    if ((wParam >= 'A' && wParam <= 'Z') || (wParam >= '0' && wParam <= '9')) {
+-        return std::wstring(1, (wchar_t)wParam);
+-    }
+-
+-    return L"Unknown";
+-}
+-
+-uint32_t war3BaseKeyFromText(std::wstring text) {
+-    static const std::unordered_map<std::wstring, uint32_t> war3InternalMap = {
+-        {L"Num0", 0x101}, {L"Num1", 0x102}, {L"Num2", 0x103}, {L"Num3", 0x104},
+-        {L"Num4", 0x105}, {L"Num5", 0x106}, {L"Num6", 0x107}, {L"Num7", 0x108},
+-        {L"Num8", 0x109}, {L"Num9", 0x10A},
+-        {L"Num+", 0x10B}, {L"Num-", 0x10C}, {L"Num*", 0x10D}, {L"Num/", 0x10E}, {L"Num.", 0x10F},
+-        {L"NumLock", 0x20F},
+-        {L"F1", 0x300}, {L"F2", 0x301}, {L"F3", 0x302}, {L"F4", 0x303},
+-        {L"F5", 0x304}, {L"F6", 0x305}, {L"F7", 0x306}, {L"F8", 0x307},
+-        {L"F9", 0x308}, {L"F10", 0x309}, {L"F11", 0x30A}, {L"F12", 0x30B},
+-        {L"Ctrl", 0x001}, {L"Alt", 0x002}, {L"Shift", 0x003}, {L"Meta", 0x004},
+-        {L"Esc", 0x200}, {L"Escape", 0x200}, {L"Backspace", 0x202}, {L"Caps", 0x20E},
+-        {L"CapsLock", 0x20E},
+-        {L"ScrollLock", 0x210}, {L"Pause", 0x211}, {L"Space", 0x20},
+-        {L"Left", 0x204}, {L"Up", 0x205}, {L"Right", 0x206}, {L"Down", 0x207},
+-        {L"Ins", 0x208}, {L"Insert", 0x208}, {L"Del", 0x209}, {L"Delete", 0x209},
+-        {L"Home", 0x20A}, {L"End", 0x20B},
+-        {L"PgUp", 0x20C}, {L"PageUp", 0x20C}, {L"PgDn", 0x20D}, {L"PageDown", 0x20D},
+-        {L"`", 0x100}, {L"=", 0x110}, {L"-", 0x111}, {L"[", 0x112}, {L"]", 0x113},
+-        {L"\\", 0x114}, {L";", 0x115}, {L"'", 0x116}, {L",", 0x117}, {L".", 0x118}, {L"/", 0x119}
+-    };
+-
+-    auto it = war3InternalMap.find(text);
+-    if (it != war3InternalMap.end())
+-        return it->second;
+-
+-    if (text.length() == 1) {
+-        wchar_t ch = towupper(text[0]);
+-        return (uint32_t)ch;
+-    }
+-    return 0;
+-}
+-
+-std::wstring war3BaseKeyToText(uint32_t code) {
+-    if (code == 0) return L"";
+-
+-    if (code >= 0x101 && code <= 0x10A)
+-        return L"Num" + std::to_wstring(code - 0x101);
+-    if (code >= 0x300 && code <= 0x30B)
+-        return L"F" + std::to_wstring(code - 0x300 + 1);
+-
+-    switch (code) {
+-    case 0x10B: return L"Num+";      case 0x10C: return L"Num-";
+-    case 0x10D: return L"Num*";      case 0x10E: return L"Num/";
+-    case 0x10F: return L"Num.";      case 0x20F: return L"NumLock";
+-    case 0x001: return L"Ctrl";      case 0x002: return L"Alt";
+-    case 0x003: return L"Shift";     case 0x004: return L"Meta";
+-    case 0x200: return L"Esc";       case 0x202: return L"Backspace";
+-    case 0x20E: return L"Caps";      case 0x210: return L"ScrollLock";
+-    case 0x211: return L"Pause";     case 0x20:  return L"Space";
+-    case 0x204: return L"Left";      case 0x205: return L"Up";
+-    case 0x206: return L"Right";     case 0x207: return L"Down";
+-    case 0x208: return L"Ins";       case 0x209: return L"Del";
+-    case 0x20A: return L"Home";      case 0x20B: return L"End";
+-    case 0x20C: return L"PgUp";      case 0x20D: return L"PgDn";
+-    case 0x100: return L"`";         case 0x110: return L"=";
+-    case 0x111: return L"-";         case 0x112: return L"[";
+-    case 0x113: return L"]";         case 0x114: return L"\\";
+-    case 0x115: return L";";         case 0x116: return L"'";
+-    case 0x117: return L",";         case 0x118: return L".";
+-    case 0x119: return L"/";
+-    }
+-
+-    if ((code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9'))
+-        return std::wstring(1, (wchar_t)code);
+-    return L"Unknown";
+-}
+-
+-uint32_t keyTextToWar3Code(std::wstring text)
+-{
+-    PERF_FUNCTION();
+-    text.erase(0, text.find_first_not_of(L" "));
+-    if (!text.empty())
+-        text.erase(text.find_last_not_of(L" ") + 1);
+-    if (text.empty()) return 0;
+-
+-    // 从左剥离修饰键，避免误伤 L"Num+"
+-    uint32_t mods = 0;
+-    auto startsWithIgnoreCase = [](const std::wstring &s, const std::wstring &prefix) -> bool {
+-        if (s.size() < prefix.size()) return false;
+-        for (size_t i = 0; i < prefix.size(); ++i) {
+-            if (towlower(s[i]) != towlower(prefix[i]))
+-                return false;
+-        }
+-        return true;
+-    };
+-    auto peel = [&](const std::wstring &name, uint32_t flag) -> bool {
+-        std::wstring prefix = name + L"+";
+-        if (startsWithIgnoreCase(text, prefix)) {
+-            mods |= flag;
+-            text = text.substr(prefix.size());
+-            return true;
+-        }
+-        return false;
+-    };
+-
+-    bool peeled = true;
+-    while (peeled) {
+-        peeled = false;
+-        peeled = peel(L"Ctrl", WAR3_KEY_MOD_CTRL) || peeled;
+-        peeled = peel(L"Shift", WAR3_KEY_MOD_SHIFT) || peeled;
+-        peeled = peel(L"Alt", WAR3_KEY_MOD_ALT) || peeled;
+-        peeled = peel(L"Meta", WAR3_KEY_MOD_META) || peeled;
+-    }
+-
+-    uint32_t base = war3BaseKeyFromText(text);
+-    if (base == 0 && mods == 0)
+-        return 0;
+-    if (mods == 0)
+-        return base;
+-    return (base & WAR3_KEY_CODE_MASK) | mods;
+-}
+-
+-std::wstring war3CodeToKeyText(uint32_t code)
+-{
+-    PERF_FUNCTION();
+-    if (code == 0) return L"";
+-
+-    const uint32_t mods = code & WAR3_KEY_MOD_MASK;
+-    const uint32_t base = code & WAR3_KEY_CODE_MASK;
+-    std::wstring baseText = war3BaseKeyToText(base);
+-
+-    std::wstring result;
+-    auto appendPart = [&](const std::wstring &part) {
+-        if (part.empty() || part == L"Unknown") return;
+-        if (!result.empty()) result += L"+";
+-        result += part;
+-    };
+-
+-    if (mods & WAR3_KEY_MOD_CTRL)  appendPart(L"Ctrl");
+-    if (mods & WAR3_KEY_MOD_SHIFT) appendPart(L"Shift");
+-    if (mods & WAR3_KEY_MOD_ALT)   appendPart(L"Alt");
+-    if (mods & WAR3_KEY_MOD_META)  appendPart(L"Meta");
+-
+-    if (!baseText.empty() && baseText != L"Unknown") {
+-        bool dup = false;
+-        if (!result.empty()) {
+-            size_t pos = result.find_last_of(L'+');
+-            std::wstring last = (pos == std::wstring::npos) ? result : result.substr(pos + 1);
+-            dup = (last == baseText);
+-        }
+-        if (!dup)
+-            appendPart(baseText);
+-    }
+-
+-    return result.empty() ? baseText : result;
+-}
+-
+-InputColors getInputPreset(InputStyle style)
+-{
+-    PERF_FUNCTION();
+-    switch (style) {
+-    case INPUT_IOS:         return { 0xFFFFFFFF, 0xFFD1D1D1, 0xFF007AFF, 0xFF000000 };
+-    case INPUT_MODERN_DARK: return { 0xFF1E1E1E, 0xFF3E3E42, 0xFF007ACC, 0xFFF1F1F1 };
+-    case INPUT_WARCRAFT:
+-    default:                return { UI_COLOR_INPUT_BG, UI_COLOR_INPUT_BORDER, UI_COLOR_INPUT_FOCUS, UI_COLOR_INPUT_TEXT };
+-    }
+-}
+-
+-void processAndDrawInput(void **vTablePtr, const std::wstring &panelName, const std::wstring &name,
+-                         int index, float x, float y, float w, float h, bool enableHover,
+-                         float hoverIntensity, bool enableInput,
+-                         InputStyle style, bool isRounded)
+-{
+-    PERF_FUNCTION();
+-    UIState &inputState = g_uiMap[name];
+-    PanelState &panelState = g_panelMap[panelName];
+-    InputColors colors = getInputPreset(style);
+-
+-    // 1. 时间计算
+-    DWORD now = GetTickCount();
+-    float dt = (inputState.lastTick == 0) ? 0.016f : (now - inputState.lastTick) / 1000.0f;
+-    inputState.lastTick = now;
+-
+-    // 2. 输入判定
+-    POINT pt; GetCursorPos(&pt);
+-    if (g_hWnd) ScreenToClient(g_hWnd, &pt);
+-    else ScreenToClient(GetActiveWindow(), &pt);
+-    bool isBlocked = isMouseBlocked(panelState, pt);
+-    bool isOver = (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h);
+-    bool isLeftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
+-
+-    // 获取并更新鼠标上一次的状态
+-    bool wasLeftDown = inputState.lastLeftDown;
+-    inputState.lastLeftDown = isLeftDown;
+-
+-    // 3. 焦点逻辑
+-    if (enableInput) {
+-        if (!isBlocked) {
+-            // A. 鼠标点击切换索引
+-            if (isOver && isLeftDown && !wasLeftDown) {
+-                panelState.currentIndex = index;
+-                panelState.currentCtrlType = CTRL_INPUT;
+-                inputState.cursorPos = (int)inputState.text.length();
+-            }
+-        }
+-
+-        // B. 焦点强制同步
+-        bool currentlyFocused = (panelState.currentIndex == index);
+-
+-        if (currentlyFocused) {
+-            g_activeInputName = name;
+-            inputState.isFocused = true;
+-            panelState.currentCtrlType = CTRL_INPUT;
+-        } else {
+-            inputState.isFocused = false;
+-            if (g_activeInputName == name) {
+-                g_activeInputName = L"";
+-            }
+-        }
+-    } else {
+-        inputState.isFocused = false;
+-        if (g_activeInputName == name) g_activeInputName = L"";
+-    }
+-
+-    // 4. 动画目标设定
+-    float targetScale = 1.0f;
+-    float animationSpeed = 3.0f;
+-
+-    if (enableHover && isOver && !isBlocked) {
+-        targetScale = 1.0f + hoverIntensity;
+-        animationSpeed = 5.0f;
+-    }
+-
+-    // 平滑缩放插值
+-    if (inputState.animScale < 0.01f) inputState.animScale = 1.0f;
+-    inputState.animScale = moveTowards(inputState.animScale, targetScale, dt * animationSpeed);
+-
+-    if (inputState.colorLerpFactor > 0.0f) {
+-        inputState.colorLerpFactor = moveTowards(inputState.colorLerpFactor, 0.0f, dt * 4.0f);
+-    }
+-
+-    // 5. 核心坐标计算
+-    float fW = w, fH = h;
+-    float drawW = fW * inputState.animScale;
+-    float drawH = fH * inputState.animScale;
+-    float offsetX = (fW - drawW) / 2.0f;
+-    float offsetY = (fH - drawH) / 2.0f;
+-
+-    float snapX = x + offsetX;
+-    float snapY = y + offsetY;
+-    float snapW = drawW;
+-    float snapH = drawH;
+-    float radius = isRounded ? 4.0f * inputState.animScale : 0;
+-
+-    // 6. 渲染: 焦点呼吸高亮
+-    if (inputState.isFocused) {
+-        float pulse = sinf(now * 0.005f) * 0.5f + 2.0f;
+-        DWORD alpha = (DWORD)(150 + sinf(now * 0.005f) * 50);
+-        DWORD pulseColor = (colors.borderFocus & 0x00FFFFFF) | (alpha << 24);
+-
+-        drawRoundedUIRect(vTablePtr, snapX - pulse, snapY - pulse,
+-                          snapW + pulse * 2.0f, snapH + pulse * 2.0f,
+-                          radius + pulse, pulseColor, nullptr, CORNER_ALL);
+-    }
+-
+-    // 7. 颜色处理
+-    DWORD borderCol = inputState.isFocused ? colors.borderFocus : colors.borderNormal;
+-    if (inputState.colorLerpFactor > 1.0f) {
+-        borderCol = 0xFFFF0000;
+-    }
+-    DWORD bgCol = colors.bg;
+-
+-    if (!enableInput) {
+-        borderCol = lerpColor(borderCol, 0xFF444444, 0.5f);
+-        bgCol = lerpColor(bgCol, 0xFF222222, 0.5f);
+-    }
+-
+-    // 8. 渲染: 背景与边框
+-    drawRoundedUIRect(vTablePtr, snapX, snapY, snapW, snapH, radius, borderCol, nullptr, CORNER_ALL);
+-    drawRoundedUIRect(vTablePtr, snapX + 1.5f, snapY + 1.5f, snapW - 3.0f, snapH - 3.0f,
+-                      (radius > 1.5f ? radius - 1.0f : 0), bgCol, nullptr, CORNER_ALL);
+-
+-    // 9. 文字测量与滚动
+-    const float margin = 8.0f;
+-    float areaW = fW - margin * 2.0f;
+-    if (areaW < 1.0f) areaW = 1.0f;
+-
+-    int currentFontSize = (int)(inputState.fontSize * inputState.animScale);
+-
+-    bool textChanged = (inputState.text != inputState.lastText);
+-    bool fontChanged = (currentFontSize != inputState.lastFontSize);
+-
+-    if (textChanged || fontChanged) {
+-        inputState.charWidths.clear();
+-        inputState.textWidth = 0.0f;
+-
+-        float lastTotalW = 0.0f;
+-        for (size_t i = 1; i <= inputState.text.length(); ++i) {
+-            std::wstring prefix = inputState.text.substr(0, i);
+-            SIZE sz = measureText(vTablePtr, prefix, inputState.fontName, currentFontSize, inputState.fontStyle, colors.text);
+-
+-            float currentTotalW = sz.cx;
+-            inputState.charWidths.push_back(currentTotalW - lastTotalW);
+-            lastTotalW = currentTotalW;
+-        }
+-        inputState.textWidth = lastTotalW;
+-        inputState.lastText = inputState.text;
+-        inputState.lastFontSize = currentFontSize;
+-    }
+-
+-    // 10. 计算光标位置
+-    float cursorOffsetW = 0.0f;
+-    if (inputState.cursorPos > 0 && inputState.cursorPos <= (int)inputState.text.length()) {
+-        SIZE szCursor = measureText(vTablePtr, inputState.text.substr(0, inputState.cursorPos),
+-                                    inputState.fontName, currentFontSize, inputState.fontStyle, colors.text);
+-        cursorOffsetW = szCursor.cx;
+-    }
+-
+-    // 滚动逻辑
+-    if (cursorOffsetW - inputState.scrollOffset > areaW)
+-        inputState.scrollOffset = cursorOffsetW - areaW;
+-    else if (cursorOffsetW - inputState.scrollOffset < 0)
+-        inputState.scrollOffset = cursorOffsetW;
+-
+-    // 11. 渲染文字
+-    beginClip(vTablePtr, snapX + margin, snapY, areaW, snapH);
+-
+-    float renderX = snapX + margin - inputState.scrollOffset;
+-
+-    if (inputState.textWidth <= areaW / inputState.animScale) {
+-        inputState.scrollOffset = 0;
+-        renderX = snapX + margin;
+-        if (inputState.textAlign & ALIGN_H_CENTER) renderX += (areaW - inputState.textWidth) / 2.0f;
+-        else if (inputState.textAlign & ALIGN_RIGHT) renderX += (areaW - inputState.textWidth);
+-    }
+-
+-    // 渲染文本
+-    drawUIText(vTablePtr, inputState.text, renderX, snapY, inputState.textWidth + 10.0f, snapH, colors.text,
+-               inputState.animScale, ALIGN_LEFT, 0, 0, inputState.fontName, inputState.fontSize, inputState.fontStyle);
+-
+-    // 12. 渲染光标
+-    if (inputState.isFocused && (now / 500) % 2 == 0) {
+-        float cx = renderX + cursorOffsetW;
+-        float curH = snapH * 0.6f;
+-        drawUIRect(vTablePtr, cx, snapY + (snapH - curH) / 2.0f, 1.5f * inputState.animScale, curH, 0xFFFFFFFF, SHAPE_RECT, nullptr);
+-    }
+-
+-    endClip(vTablePtr);
+-}
+-
+-ComboColors getComboPreset(ColorStyle style)
+-{
+-    PERF_FUNCTION();
+-    switch (style) {
+-    case STYLE_IOS:         return { 0xFFFFFFFF, 0xFFE5E5E5, 0xFF000000, 0xFFE5E5E5, 0xFF007AFF };
+-    case STYLE_DIABLO:      return { 0xFF1A0A0A, 0xFF4A1010, 0xFFD4AF37, 0xFF3D0A0A, 0xFFFF6600 };
+-    case STYLE_MODERN_DARK: return { 0xFF1E1E1E, 0xFF3E3E42, 0xFFF1F1F1, 0xFF094771, 0xFF00A2FF };
+-    case STYLE_WARCRAFT:
+-    default:                return { UI_COLOR_COMBO_BG, UI_COLOR_COMBO_BORDER, UI_COLOR_COMBO_TEXT, UI_COLOR_COMBO_HIGHLIGHT, UI_COLOR_COMBO_FOCUS };
+-    }
+-}
+-
+-// 下拉框文字字体：含中文时用微软雅黑（2026-11-27 用户：ComboBox「任务」文字偏上、顶部被裁）。
+-// Arial 没有中文字形，GDI+ 按 Arial 的行高量尺寸、却用回退字体画中文，回退字形比 Arial 高 → 贴图顶部裁掉、文字偏上。
+-static bool uiHasCjk(const std::wstring &t) { for (wchar_t ch : t) if (ch >= 0x2E80) return true; return false; }
+-// 2026-11-27 用户：ComboBox 字体模糊 → 文字固定 1:1 不随悬停放大（框照样动画），颜色往白色提亮 45%，中文用雅黑粗体
+-DWORD lerpColor(DWORD from, DWORD to, float t);
+-static void drawComboText(void **vt, const std::wstring &t, float x, float y, float w, float h, DWORD color, float /*scale*/, int align)
+-{
+-    const DWORD c = lerpColor(color, 0xFFFFFFFF, 0.45f);
+-    if (uiHasCjk(t)) drawUIText(vt, t, x, y, w, h, c, 1.0f, align, 0, 0, L"Microsoft YaHei", 15, 1);
+-    else drawUIText(vt, t, x, y, w, h, c, 1.0f, align, 0, 0);
+-}
+-
+-int processAndDrawComboBox(void **vTablePtr, const std::wstring &panelName, const std::wstring &name, int index, float x, float y, float w, float h,
+-                           const std::vector<std::wstring> &items, bool enableHover, Direction direction, TextAlignment textAlign,float hoverIntensity,
+-                           bool enableOpen, ColorStyle style, bool isRounded, DWORD customBg, DWORD customBorder, DWORD customText, DWORD customHigh, DWORD customFocus)
+-{
+-    PERF_FUNCTION();
+-    UIState &comboBoxState = g_uiMap[name];
+-    PanelState &panelState = g_panelMap[panelName];
+-    if (items.empty()) return -1;
+-
+-    // 1. 时间步长与呼吸频率
+-    DWORD now = GetTickCount();
+-    float dt = (comboBoxState.lastTick == 0) ? 0.016f : (now - comboBoxState.lastTick) / 1000.0f;
+-    comboBoxState.lastTick = now;
+-
+-    // 2. 获取颜色配置
+-    ComboColors colors = (style == STYLE_CUSTOM) ?
+-                ComboColors{ customBg, 0xFF7D6B54, customText, customHigh, customFocus } : getComboPreset(style);
+-
+-    // 3. 交互判定
+-    POINT pt; GetCursorPos(&pt);
+-    if (g_hWnd) ScreenToClient(g_hWnd, &pt);
+-    else ScreenToClient(GetActiveWindow(), &pt);
+-    bool isOverMain = (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h);
+-    bool isLeftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
+-    bool isEnterDown = (GetAsyncKeyState(VK_RETURN) & 0x8000);
+-    bool isFocused = (panelState.currentIndex == index);
+-
+-    comboBoxState.isClickedNow = (isLeftDown && !comboBoxState.lastLeftDown);
+-
+-    // 4. 动画状态机
+-    float targetScale = 1.0f;
+-    float animSpeed = 4.0f;
+-    if (comboBoxState.isOpen) {
+-        targetScale = 1.0f;
+-        animSpeed = 10.0f;
+-    } else if (enableHover && isOverMain) {
+-        targetScale = 1.0f + hoverIntensity;
+-        animSpeed = 6.0f;
+-    }
+-    if (comboBoxState.animScale < 0.01f) comboBoxState.animScale = 1.0f;
+-    comboBoxState.animScale = moveTowards(comboBoxState.animScale, targetScale, dt * animSpeed);
+-
+-    float targetHoverVal = (isOverMain && enableHover) ? 1.0f : 0.0f;
+-    comboBoxState.hoverValue = moveTowards(comboBoxState.hoverValue, targetHoverVal, dt * 8.0f);
+-
+-    float targetOpen = comboBoxState.isOpen ? 1.0f : 0.0f;
+-    comboBoxState.animTimer = moveTowards(comboBoxState.animTimer, targetOpen, dt * 10.0f);
+-
+-    float totalListH = (float)items.size() * h;
+-    float currentListH = totalListH * comboBoxState.animTimer;
+-
+-    // 5. 设置遮挡区域
+-    if (comboBoxState.animTimer > 0.01f) {
+-        panelState.isOverlayOpen = true;
+-        panelState.overlayRect.left = x;
+-        panelState.overlayRect.top = y;
+-        panelState.overlayRect.right = x + w;
+-        panelState.overlayRect.bottom = y + h;
+-        switch (direction) {
+-        case DIR_DOWN: panelState.overlayRect.bottom = (int)(y + h + currentListH + 5); break;
+-        case DIR_UP:   panelState.overlayRect.top = (int)(y - currentListH - 5); break;
+-        case DIR_LEFT: panelState.overlayRect.left = (int)(x - w - 5); break;
+-        case DIR_RIGHT :panelState.overlayRect.right = (int)(x + w + w + 5); break;
+-        }
+-    } else {
+-        panelState.isOverlayOpen = false;
+-    }
+-
+-    // 6. 点击与键盘交互逻辑
+-    if (enableOpen) {
+-        if (isOverMain && comboBoxState.isClickedNow) {
+-            comboBoxState.isOpen = !comboBoxState.isOpen;
+-            panelState.currentIndex = index;
+-            panelState.currentCtrlType = CTRL_COMBOBOX;
+-            if (comboBoxState.isOpen) comboBoxState.hoverIdx = comboBoxState.selectedIdx;
+-            comboBoxState.isClickedNow = false;
+-        }
+-
+-        if (isFocused) {
+-            if (isEnterDown && !comboBoxState.lastEnterDown) {
+-                if (comboBoxState.isOpen) {
+-                    comboBoxState.selectedIdx = comboBoxState.hoverIdx;
+-                    comboBoxState.isOpen = false;
+-                } else {
+-                    comboBoxState.isOpen = true;
+-                    comboBoxState.hoverIdx = comboBoxState.selectedIdx;
+-                }
+-                panelState.enterPressed = false;
+-            }
+-
+-            bool keyUp = (GetAsyncKeyState(VK_UP) & 0x8000);
+-            bool keyDown = (GetAsyncKeyState(VK_DOWN) & 0x8000);
+-
+-            if (keyUp && !comboBoxState.lastUp) {
+-                if (comboBoxState.isOpen) {
+-                    if (comboBoxState.hoverIdx > 0) comboBoxState.hoverIdx--;
+-                } else {
+-                    if (comboBoxState.selectedIdx > 0) comboBoxState.selectedIdx--;
+-                }
+-            }
+-            if (keyDown && !comboBoxState.lastDown) {
+-                if (comboBoxState.isOpen) {
+-                    if (comboBoxState.hoverIdx < (int)items.size() - 1) comboBoxState.hoverIdx++;
+-                } else {
+-                    if (comboBoxState.selectedIdx < (int)items.size() - 1) comboBoxState.selectedIdx++;
+-                }
+-            }
+-
+-            comboBoxState.lastUp = keyUp;
+-            comboBoxState.lastDown = keyDown;
+-        }
+-    }
+-
+-    if (!comboBoxState.isOpen) {
+-        comboBoxState.lastLeftDown = isLeftDown;
+-    }
+-    comboBoxState.lastEnterDown = isEnterDown;
+-
+-    // 7. 绘图坐标计算 (整体中心缩放)
+-    float fW = (float)w, fH = (float)h;
+-    float drawW = fW * comboBoxState.animScale;
+-    float drawH = fH * comboBoxState.animScale;
+-    float snapX = (float)x + (fW - drawW) / 2.0f;
+-    float snapY = (float)y + (fH - drawH) / 2.0f;
+-    float r = isRounded ? 4.0f * comboBoxState.animScale : 0.0f;
+-
+-    // 8. 渲染焦点高亮 (呼吸金边)
+-    if (isFocused) {
+-        float pulse = sinf(now * 0.005f) * 0.5f + 2.0f;
+-        DWORD alpha = (DWORD)(150 + sinf(now * 0.005f) * 50);
+-        DWORD pulseColor = (colors.focus & 0x00FFFFFF) | (alpha << 24);
+-        drawRoundedUIRect(vTablePtr, snapX - pulse, snapY - pulse, drawW + pulse * 2.0f, drawH + pulse * 2.0f, r + pulse, pulseColor, nullptr, CORNER_ALL);
+-    }
+-
+-    // 9. 文字与箭头位置
+-    float textX, arrowX, textAlignW;
+-    float padding = 8.0f * comboBoxState.animScale;
+-    float arrowAreaW = 22.0f * comboBoxState.animScale;
+-
+-    if (textAlign & ALIGN_RIGHT) {
+-        arrowX = snapX + 4.0f;
+-        textX = snapX + 24.0f;
+-        textAlignW = drawW - 28.0f;
+-    } else {
+-        textX = snapX + padding;
+-        arrowX = snapX + drawW - arrowAreaW - 4.0f;
+-        textAlignW = drawW - (textX - snapX) - arrowAreaW + 10.0f;
+-    }
+-
+-    // 渲染背景
+-    DWORD currentBg = enableOpen ? lerpColor(colors.bg, colors.highlight, comboBoxState.hoverValue * 0.35f) : UI_COLOR_DISABLED_BG;
+-    drawRoundedUIRect(vTablePtr, snapX, snapY, drawW, drawH, isRounded ? 4.0f : 0, currentBg, nullptr, CORNER_ALL);
+-    drawRoundedUIRect(vTablePtr, snapX, snapY, drawW, drawH, isRounded ? 4.0f : 0, colors.border, nullptr, CORNER_ALL);
+-
+-    // 渲染选中文字
+-    if (comboBoxState.selectedIdx >= 0 && comboBoxState.selectedIdx < (int)items.size()) {
+-        drawComboText(vTablePtr, items[comboBoxState.selectedIdx], textX, snapY, textAlignW + 5.0f, drawH,   // +5 防止精度裁剪
+-                      colors.text, comboBoxState.animScale, textAlign | ALIGN_V_CENTER);
+-    }
+-
+-    // 渲染箭头 (符号根据弹出方向变化)
+-    std::wstring arrowSym = L"▼";
+-    if (comboBoxState.isOpen) arrowSym = (direction == DIR_UP) ? L"▲" : (direction == DIR_LEFT ? L"◀" : (direction == DIR_RIGHT ? L"▶" : L"▲"));
+-    drawUIText(vTablePtr, arrowSym, arrowX, snapY, arrowAreaW, drawH, colors.text, 0.8f * comboBoxState.animScale, ALIGN_CENTER, 0, 0);
+-
+-    return comboBoxState.selectedIdx;
+-}
+-
+-void drawComboBoxDropdown(void **vTablePtr, const std::wstring &name, float x, float y, float w, float h, const std::vector<std::wstring> &items,
+-                          Direction direction, TextAlignment textAlign, ColorStyle style)
+-{
+-    PERF_FUNCTION();
+-    UIState &dropDownState = g_uiMap[name];
+-
+-    POINT pt; GetCursorPos(&pt);
+-    if (g_hWnd) ScreenToClient(g_hWnd, &pt);
+-    else ScreenToClient(GetActiveWindow(), &pt);
+-    bool isLeftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
+-
+-    if (dropDownState.animTimer <= 0.001f) {
+-        dropDownState.lastLeftDown = isLeftDown;
+-        return;
+-    }
+-
+-    ComboColors colors = getComboPreset(style);
+-    float fx = x, fy = y, fw = w, fh = h;
+-    float totalListH = items.size() * fh;
+-    float animH = totalListH * dropDownState.animTimer;
+-
+-    // 1. 计算裁剪区和背景的起点
+-    float clipX = fx, clipY = fy;
+-
+-    switch (direction) {
+-    case DIR_DOWN:  clipY = fy + fh + 2.0f; break;
+-    case DIR_UP:    clipY = fy - animH - 2.0f; break;
+-    case DIR_LEFT:  clipX = fx - fw - 2.0f; break;
+-    case DIR_RIGHT : clipX = fx + fw + 2.0f; break;
+-    }
+-
+-    // 2. 开启裁剪
+-    beginClip(vTablePtr, clipX, clipY, fw, animH);
+-
+-    // 3. 绘制列表背景
+-    drawRoundedUIRect(vTablePtr, clipX, clipY, fw, animH, 4.0f, colors.bg, nullptr, CORNER_ALL);
+-    drawRoundedUIRect(vTablePtr, clipX, clipY, fw, animH, 4.0f, colors.border, nullptr, CORNER_ALL);
+-
+-    // 4. 渲染选项
+-    for (int i = 0; i < (int)items.size(); ++i) {
+-        float iy = clipY + (i * fh);
+-        bool isOverItem = (pt.x >= clipX && pt.x <= clipX + fw && pt.y >= iy && pt.y <= iy + fh);
+-
+-        if (dropDownState.isOpen && isOverItem) {
+-            dropDownState.hoverIdx = i;
+-            if (dropDownState.isClickedNow) {
+-                dropDownState.selectedIdx = i;
+-                dropDownState.isOpen = false;
+-                dropDownState.isClickedNow = false;
+-            }
+-        }
+-
+-        // 渲染高亮
+-        if (dropDownState.selectedIdx == i || dropDownState.hoverIdx == i) {
+-            DWORD highCol = (dropDownState.selectedIdx == i) ? colors.highlight : (colors.highlight & 0x40FFFFFF);
+-            drawUIRect(vTablePtr, clipX + 1, iy + 1, fw - 2, fh - 2, highCol, SHAPE_RECT, nullptr);
+-        }
+-
+-        // 渲染文字
+-        float textPadding = 10.0f;
+-        drawComboText(vTablePtr, items[i], clipX + textPadding, iy, fw - (textPadding * 2), fh,
+-                      (dropDownState.selectedIdx == i ? 0xFFFFFFFF : colors.text), 1.0f, textAlign | ALIGN_V_CENTER);
+-    }
+-
+-    endClip(vTablePtr);
+-    dropDownState.lastLeftDown = isLeftDown;
+-}
+-
+-CheckBoxColors getCheckBoxPreset(ColorStyle style)
+-{
+-    PERF_FUNCTION();
+-    switch (style) {
+-    case STYLE_IOS:         return { 0xFFFFFFFF, 0xFFE5E5E5, 0xFF000000, 0xFFE5E5E5, 0xFF007AFF };
+-    case STYLE_DIABLO:      return { 0xFF1A0A0A, 0xFF4A1010, 0xFFD4AF37, 0xFF3D0A0A, 0xFFFF6600 };
+-    case STYLE_MODERN_DARK: return { 0xFF1E1E1E, 0xFF3E3E42, 0xFFF1F1F1, 0xFF094771, 0xFF00A2FF };
+-    case STYLE_WARCRAFT:
+-    default:                return { UI_COLOR_CHECKBOX_BG, UI_COLOR_CHECKBOX_BORDER, UI_COLOR_CHECKBOX_TEXT, UI_COLOR_CHECKBOX_HIGHLIGHT, UI_COLOR_CHECKBOX_FOCUS };
+-    }
+-}
+-
+-bool processAndDrawCheckBox(void **vTablePtr, const std::wstring &panelName, const std::wstring &name, int index, float x, float y, float w, float h,
+-                            const std::wstring &text, bool enableHover, bool enableClick, float hoverIntensity, float clickIntensity,
+-                            bool enableToggle, Direction boxPos, TextAlignment textAlign, ColorStyle style, bool isRounded,
+-                            DWORD customBg, DWORD customBorder, DWORD customText, DWORD customHigh, DWORD customFocus)
+-{
+-    PERF_FUNCTION();
+-    UIState &checkState = g_uiMap[name];
+-    PanelState &panelState = g_panelMap[panelName];
+-
+-    // 1. 时间步长计算
+-    DWORD now = GetTickCount();
+-    float dt = (checkState.lastTick == 0) ? 0.016f : (now - checkState.lastTick) / 1000.0f;
+-    checkState.lastTick = now;
+-
+-    // 2. 获取颜色配置
+-    CheckBoxColors colors = (style == STYLE_CUSTOM) ?
+-                CheckBoxColors{ customBg, customBorder, customText, customHigh, customFocus } : getCheckBoxPreset(style);
+-
+-    // 3. 交互判定
+-    POINT pt; GetCursorPos(&pt);
+-    if (g_hWnd) ScreenToClient(g_hWnd, &pt);
+-    else ScreenToClient(GetActiveWindow(), &pt);
+-    bool isBlocked = isMouseBlocked(panelState, pt);
+-    bool isOver = !isBlocked && (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h);
+-    bool isFocused = (panelState.currentIndex == index);
+-    bool isLeftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
+-    bool isEnterDown = (GetAsyncKeyState(VK_RETURN) & 0x8000);
+-    bool lastLeftDown = checkState.lastLeftDown;
+-
+-    // 4. 状态机逻辑
+-    if (enableToggle && !isBlocked) {
+-        if (isOver) {
+-            if (isLeftDown) {
+-                if (!lastLeftDown) {
+-                    checkState.isChecked = true;
+-                    panelState.currentIndex = index;
+-                }
+-            } else {
+-                if (checkState.isChecked) {
+-                    checkState.isOn = !checkState.isOn;
+-                }
+-                checkState.isChecked = false;
+-            }
+-        } else {
+-            if (!isLeftDown) {
+-                checkState.isChecked = false;
+-            }
+-        }
+-
+-        if (isFocused && isEnterDown && !checkState.lastEnterDown) {
+-            checkState.isOn = !checkState.isOn;
+-        }
+-    } else {
+-        checkState.isChecked = false;
+-    }
+-
+-    checkState.lastLeftDown = isLeftDown;
+-    checkState.lastEnterDown = isEnterDown;
+-
+-    // 5. 动画目标设定
+-    float targetScale = 1.0f;
+-    float animSpeed = 4.0f;
+-
+-    if (enableClick && checkState.isChecked) {
+-        targetScale = 1.0f - clickIntensity; // 点击缩小
+-        animSpeed = 12.0f;
+-    } else if (enableHover && isOver) {
+-        targetScale = 1.0f + hoverIntensity; // 悬停放大
+-        animSpeed = 5.0f;
+-    }
+-
+-    if (checkState.animScale < 0.01f) checkState.animScale = 1.0f;
+-    checkState.animScale = moveTowards(checkState.animScale, targetScale, dt * animSpeed);
+-
+-    // 勾选标记的动画 (0.0 <-> 1.0)
+-    checkState.value = moveTowards(checkState.value, checkState.isOn ? 1.0f : 0.0f, dt * 12.0f);
+-
+-    // 6. 核心坐标计算
+-    float fW = w, fH = h;
+-    float drawW = fW * checkState.animScale;
+-    float drawH = fH * checkState.animScale;
+-    float snapX = x + (fW - drawW) / 2.0f;
+-    float snapY = y + (fH - drawH) / 2.0f;
+-
+-    // 7. 渲染: 焦点呼吸金边
+-    if (isFocused) {
+-        float pulse = sinf(now * 0.005f) * 0.5f + 2.0f;
+-        DWORD alpha = (DWORD)(150 + sinf(now * 0.005f) * 50);
+-        DWORD pulseColor = (colors.focus & 0x00FFFFFF) | (alpha << 24);
+-        float r = isRounded ? (4.0f * checkState.animScale) : 0.0f;
+-
+-        drawRoundedUIRect(vTablePtr, snapX - pulse, snapY - pulse, drawW + pulse * 2.0f, drawH + pulse * 2.0f,
+-                          r + pulse, pulseColor, nullptr, CORNER_ALL);
+-    }
+-
+-    // 8. 布局计算: 方框(Box)与文字(Text)
+-    float boxSize = drawH * 0.65f;
+-    float boxX, textX, textAlignW;
+-    int curTextAlign;
+-
+-    if (boxPos == DIR_RIGHT ) {
+-        boxX = snapX + drawW - boxSize - 4.0f;
+-        textX = snapX + 4.0f;
+-        textAlignW = drawW - boxSize - 12.0f;
+-        curTextAlign = (int)textAlign | ALIGN_RIGHT | ALIGN_V_CENTER;
+-    } else {
+-        boxX = snapX + 4.0f;
+-        textX = snapX + boxSize + 12.0f;
+-        textAlignW = drawW - boxSize - 16.0f;
+-        curTextAlign = (int)textAlign | ALIGN_LEFT | ALIGN_V_CENTER;
+-    }
+-
+-    // 9. 渲染方框背景与边框
+-    DWORD boxBg = enableToggle ? UI_COLOR_INPUT_BG : UI_COLOR_DISABLED_BG;
+-    float boxR = isRounded ? 3.0f : 0.0f;
+-
+-    // 渲染背景
+-    drawRoundedUIRect(vTablePtr, boxX, snapY + (drawH - boxSize) / 2.0f, boxSize, boxSize, boxR, boxBg, nullptr, CORNER_ALL);
+-    // 渲染边框
+-    drawRoundedUIRect(vTablePtr, boxX, snapY + (drawH - boxSize) / 2.0f, boxSize, boxSize, boxR, colors.border, nullptr, CORNER_ALL);
+-
+-    // 10. 渲染勾选标记
+-    if (checkState.value > 0.001f) {
+-        float markPadding = boxSize * 0.25f;
+-        float markSize = (boxSize - markPadding * 2.0f) * checkState.value;
+-        float mx = boxX + (boxSize - markSize) / 2.0f;
+-        float my = snapY + (drawH - markSize) / 2.0f;
+-
+-        DWORD markColor = multiplyAlpha(colors.highlight, checkState.value);
+-        drawRoundedUIRect(vTablePtr, mx, my, markSize, markSize, isRounded ? 1.0f : 0, markColor, nullptr, CORNER_ALL);
+-    }
+-
+-    // 11. 渲染文字
+-    DWORD textColor = enableToggle ? colors.text : UI_COLOR_DISABLED_TEXT;
+-    drawUIText(vTablePtr, text, textX, snapY, textAlignW + 5.0f, drawH,
+-               textColor, checkState.animScale, curTextAlign, 0, 0);
+-
+-    return checkState.isOn;
+-}
+-
+-int processAndDrawCheckBoxGroup(void **vTablePtr, const std::wstring &panelName, const std::wstring &name,int startIndex, float x, float y, float w, float h,
+-                                const std::vector<std::wstring> &items, bool enableHover, bool enableClick, float spacing, GroupLayout layout,
+-                                float hoverIntensity, float clickIntensity, bool enableToggle, Direction boxPos, TextAlignment textAlign,
+-                                ColorStyle style, bool isRounded, DWORD customBg, DWORD customBorder, DWORD customText, DWORD customHigh, DWORD customFocus)
+-{
+-    PERF_FUNCTION();
+-    PanelState &panelState = g_panelMap[panelName];
+-    int selectedCount = 0;
+-    CheckBoxColors colors = (style == STYLE_CUSTOM) ?
+-                CheckBoxColors{ customBg, customBorder, customText, customHigh, customFocus } : getCheckBoxPreset(style);
+-
+-    for (int i = 0; i < (int)items.size(); ++i) {
+-        std::wstring subName = name + L"_" + std::to_wstring(i);
+-        UIState &checkState = g_uiMap[subName];
+-        int currentIndex = startIndex + i;
+-
+-        // 根据布局模式计算 X 和 Y
+-        float curX, curY;
+-        if (layout == LAYOUT_HORIZONTAL) {
+-            curX = x + (i * (w + spacing));
+-            curY = y;
+-        } else {
+-            curX = x;
+-            curY = y + (i * (h + spacing));
+-        }
+-
+-        DWORD now = GetTickCount();
+-        float dt = (checkState.lastTick == 0) ? 0.016f : (now - checkState.lastTick) / 1000.0f;
+-        checkState.lastTick = now;
+-
+-        POINT pt; GetCursorPos(&pt);
+-        if (g_hWnd) ScreenToClient(g_hWnd, &pt);
+-        else ScreenToClient(GetActiveWindow(), &pt);
+-        bool isBlocked = isMouseBlocked(panelState, pt);
+-
+-        // 判定区域使用计算出的 curX, curY
+-        bool isOver = !isBlocked && (pt.x >= curX && pt.x <= curX + w && pt.y >= curY && pt.y <= curY + h);
+-
+-        bool isLeftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
+-        bool wasLeftDown = checkState.lastLeftDown;
+-        checkState.lastLeftDown = isLeftDown;
+-        bool isFocused = (panelState.currentIndex == currentIndex);
+-        bool isEnterDown = (GetAsyncKeyState(VK_RETURN) & 0x8000);
+-
+-        if (enableToggle && !isBlocked) {
+-            if (isOver) {
+-                if (isLeftDown) {
+-                    if (!wasLeftDown) { checkState.isChecked = true; panelState.currentIndex = currentIndex; }
+-                } else if (checkState.isChecked) {
+-                    checkState.isOn = !checkState.isOn;
+-                    checkState.isChecked = false;
+-                }
+-            } else if (!isLeftDown) checkState.isChecked = false;
+-
+-            if (isFocused && isEnterDown && !checkState.lastEnterDown) checkState.isOn = !checkState.isOn;
+-        }
+-        checkState.lastEnterDown = isEnterDown;
+-
+-        // 动画处理
+-        float targetScale = 1.0f;
+-        if (enableClick && checkState.isChecked) targetScale = 1.0f - clickIntensity;
+-        else if (enableHover && isOver) targetScale = 1.0f + hoverIntensity;
+-
+-        if (checkState.animScale < 0.01f) checkState.animScale = 1.0f;
+-        checkState.animScale = moveTowards(checkState.animScale, targetScale, dt * 6.0f);
+-        checkState.value = moveTowards(checkState.value, checkState.isOn ? 1.0f : 0.0f, dt * 10.0f);
+-
+-        // 渲染坐标计算
+-        float drawW = w * checkState.animScale;
+-        float drawH = h * checkState.animScale;
+-        float snapX = curX + (w - drawW) / 2.0f;
+-        float snapY = curY + (h - drawH) / 2.0f;
+-
+-        // 渲染: 焦点金边
+-        if (isFocused) {
+-            float pulse = sinf(now * 0.005f) * 0.5f + 2.0f;
+-            DWORD alpha = (DWORD)(150 + sinf(now * 0.005f) * 50);
+-            DWORD pulseColor = (colors.focus & 0x00FFFFFF) | (alpha << 24);
+-            drawRoundedUIRect(vTablePtr, snapX - pulse, snapY - pulse, drawW + pulse * 2.0f, drawH + pulse * 2.0f, (isRounded?4.0f:0) + pulse, pulseColor, nullptr, CORNER_ALL);
+-        }
+-
+-        // 布局计算 (内部文字和框)
+-        float boxSize = drawH * 0.65f;
+-        float boxX, textX, textAlignW;
+-        if (boxPos == DIR_RIGHT) {
+-            boxX = snapX + drawW - boxSize - 4.0f;
+-            textX = snapX + 4.0f;
+-            textAlignW = drawW - boxSize - 12.0f;
+-        } else {
+-            boxX = snapX + 4.0f;
+-            textX = snapX + boxSize + 12.0f;
+-            textAlignW = drawW - boxSize - 16.0f;
+-        }
+-
+-        // 渲染外框
+-        float boxR = isRounded ? 3.0f : 0;
+-        float realBoxY = snapY + (drawH - boxSize) / 2.0f;
+-        drawRoundedUIRect(vTablePtr, boxX, realBoxY, boxSize, boxSize, boxR, UI_COLOR_INPUT_BG, nullptr, CORNER_ALL);
+-        drawRoundedUIRect(vTablePtr, boxX, realBoxY, boxSize, boxSize, boxR, colors.border, nullptr, CORNER_ALL);
+-
+-        // 渲染勾选标记
+-        if (checkState.value > 0.001f) {
+-            float markSize = (boxSize * 0.5f) * checkState.value;
+-            DWORD markColor = multiplyAlpha(colors.highlight, checkState.value);
+-            drawRoundedUIRect(vTablePtr, boxX + (boxSize - markSize)/2.0f, realBoxY + (boxSize - markSize)/2.0f, markSize, markSize, isRounded?1.0f:0, markColor, nullptr, 0xF);
+-        }
+-
+-        // 渲染文字
+-        drawUIText(vTablePtr, items[i], textX, snapY, textAlignW + 5.0f, drawH, (enableToggle?colors.text:UI_COLOR_DISABLED_TEXT), checkState.animScale, textAlign | ALIGN_V_CENTER, 0, 0);
+-
+-        if (checkState.isOn) selectedCount++;
+-    }
+-
+-    if (panelState.controlsCount < startIndex + (int)items.size()) panelState.controlsCount = startIndex + (int)items.size();
+-    return selectedCount;
+-}
+-
+-RadioBtnColors getRadioBtnPreset(ColorStyle style)
+-{
+-    PERF_FUNCTION();
+-    switch (style) {
+-    case STYLE_IOS:         return { 0xFFFFFFFF, 0xFFE5E5E5, 0xFF000000, 0xFFE5E5E5, 0xFF007AFF };
+-    case STYLE_DIABLO:      return { 0xFF1A0A0A, 0xFF4A1010, 0xFFD4AF37, 0xFF3D0A0A, 0xFFFF6600 };
+-    case STYLE_MODERN_DARK: return { 0xFF1E1E1E, 0xFF3E3E42, 0xFFF1F1F1, 0xFF094771, 0xFF00A2FF };
+-    case STYLE_WARCRAFT:
+-    default:
+-        return { UI_COLOR_RADIOBTN_BG, UI_COLOR_RADIOBTN_BORDER, UI_COLOR_RADIOBTN_TEXT, UI_COLOR_MAIN_GOLD, UI_COLOR_RADIOBTN_FOCUS };
+-    }
+-}
+-
+-bool processAndDrawRadioBtn(void **vTablePtr, const std::wstring &panelName, const std::wstring &name, const std::wstring &ownGroup,
+-                            int index, float x, float y, float w, float h, const std::wstring &text,
+-                            bool enableHover, bool enableClick, float hoverIntensity, float clickIntensity,
+-                            bool enableToggle, Direction boxPos, TextAlignment textAlign, ColorStyle style, bool isRounded,
+-                            DWORD customBg, DWORD customBorder, DWORD customText, DWORD customHigh, DWORD customFocus)
+-{
+-    PERF_FUNCTION();
+-    UIState &radioState = g_uiMap[name];
+-    PanelState &panelState = g_panelMap[panelName];
+-
+-    // 1. 时间步长
+-    DWORD now = GetTickCount();
+-    float dt = (radioState.lastTick == 0) ? 0.016f : (now - radioState.lastTick) / 1000.0f;
+-    radioState.lastTick = now;
+-
+-    // 2. 颜色配置
+-    RadioBtnColors colors = (style == STYLE_CUSTOM) ?
+-                RadioBtnColors{ customBg, customBorder, customText, customHigh, customFocus } : getRadioBtnPreset(style);
+-
+-    // 3. 交互判定
+-    POINT pt; GetCursorPos(&pt);
+-    if (g_hWnd) ScreenToClient(g_hWnd, &pt);
+-    else ScreenToClient(GetActiveWindow(), &pt);
+-    bool isBlocked = isMouseBlocked(panelState, pt);
+-    bool isOver = !isBlocked && (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h);
+-    bool isFocused = (panelState.currentIndex == index);
+-    bool isLeftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
+-    bool isEnterDown = (GetAsyncKeyState(VK_RETURN) & 0x8000);
+-    bool wasLeftDown = radioState.lastLeftDown;
+-
+-    // 4. 状态机逻辑
+-    if (enableToggle && !isBlocked) {
+-        if (isOver) {
+-            if (isLeftDown) {
+-                if (!wasLeftDown) {
+-                    radioState.isChecked = true;
+-                    panelState.currentIndex = index;
+-                }
+-            } else {
+-                if (radioState.isChecked && !ownGroup.empty()) {
+-                    g_radioGroupMap[ownGroup] = name;
+-                }
+-                radioState.isChecked = false;
+-            }
+-        } else if (!isLeftDown) {
+-            radioState.isChecked = false;
+-        }
+-
+-        if (isFocused && isEnterDown && !radioState.lastEnterDown && !ownGroup.empty()) {
+-            g_radioGroupMap[ownGroup] = name;
+-        }
+-    } else {
+-        radioState.isChecked = false;
+-    }
+-
+-    // 同步组状态: 如果组里选中的是我，那我就是 ON
+-    if (!ownGroup.empty()) {
+-        radioState.isOn = (g_radioGroupMap[ownGroup] == name);
+-    }
+-
+-    radioState.lastLeftDown = isLeftDown;
+-    radioState.lastEnterDown = isEnterDown;
+-
+-    // 5. 动画目标设定
+-    float targetScale = 1.0f;
+-    float animSpeed = 4.0f;
+-
+-    if (enableClick && radioState.isChecked) {
+-        targetScale = 1.0f - clickIntensity;
+-        animSpeed = 12.0f;
+-    } else if (enableHover && isOver) {
+-        targetScale = 1.0f + hoverIntensity;
+-        animSpeed = 5.0f;
+-    }
+-
+-    if (radioState.animScale < 0.01f) radioState.animScale = 1.0f;
+-    radioState.animScale = moveTowards(radioState.animScale, targetScale, dt * animSpeed);
+-    radioState.value = moveTowards(radioState.value, radioState.isOn ? 1.0f : 0.0f, dt * 12.0f);
+-
+-    // 6. 核心坐标计算
+-    float baseW = w;
+-    float baseH = h;
+-
+-    // 只有在渲染方框时才应用缩放，文字的 X 坐标保持静态偏移
+-    float drawBoxSize = (baseH * 0.65f) * radioState.animScale;
+-    float staticBoxSize = baseH * 0.65f;
+-
+-    // 7. 布局计算
+-    float boxX, textX, textAlignW;
+-    int curTextAlign;
+-
+-    if (boxPos == DIR_RIGHT) {
+-        boxX = x + baseW - staticBoxSize - 4.0f;
+-        textX = x + 4.0f;
+-        textAlignW = baseW - staticBoxSize - 12.0f;
+-        curTextAlign = textAlign | ALIGN_RIGHT | ALIGN_V_CENTER;
+-    } else {
+-        boxX = x + 4.0f;
+-        textX = x + staticBoxSize + 12.0f;
+-        textAlignW = baseW - staticBoxSize - 16.0f;
+-        curTextAlign = textAlign | ALIGN_LEFT | ALIGN_V_CENTER;
+-    }
+-
+-    // 8. 渲染焦点金边
+-    float boxCenterY = y + baseH / 2.0f;
+-    float boxCenterX = boxX + staticBoxSize / 2.0f;
+-
+-    if (isFocused) {
+-        float pulse = sinf(now * 0.005f) * 0.5f + 2.0f;
+-        DWORD alpha = (DWORD)(150 + sinf(now * 0.005f) * 50);
+-        DWORD pulseColor = (colors.focus & 0x00FFFFFF) | (alpha << 24);
+-        drawRoundedUIRect(vTablePtr, boxCenterX - (drawBoxSize/2.0f) - pulse, boxCenterY - (drawBoxSize/2.0f) - pulse,
+-                          drawBoxSize + pulse * 2.0f, drawBoxSize + pulse * 2.0f,
+-                          (isRounded ? drawBoxSize/2.0f : 3.0f) + pulse, pulseColor, nullptr, CORNER_ALL);
+-    }
+-
+-    // 9. 渲染外框
+-    DWORD boxBg = enableToggle ? UI_COLOR_INPUT_BG : UI_COLOR_DISABLED_BG;
+-    DWORD currentBorder = lerpColor(colors.border, colors.highlight, radioState.value);
+-
+-    drawRoundedUIRect(vTablePtr, boxCenterX - (drawBoxSize/2.0f), boxCenterY - (drawBoxSize/2.0f),
+-                      drawBoxSize, drawBoxSize, isRounded ? drawBoxSize/2.0f : 3.0f, boxBg, nullptr, CORNER_ALL);
+-    drawRoundedUIRect(vTablePtr, boxCenterX - (drawBoxSize/2.0f), boxCenterY - (drawBoxSize/2.0f),
+-                      drawBoxSize, drawBoxSize, isRounded ? drawBoxSize/2.0f : 3.0f, currentBorder, nullptr, CORNER_ALL);
+-
+-    // 10. 渲染内部标记
+-    if (radioState.value > 0.001f) {
+-        float markSize = (staticBoxSize * 0.5f) * radioState.value;
+-        DWORD markColor = multiplyAlpha(colors.highlight, radioState.value);
+-        drawRoundedUIRect(vTablePtr, boxCenterX - (markSize/2.0f), boxCenterY - (markSize/2.0f),
+-                          markSize, markSize, isRounded ? markSize/2.0f : 1.5f, markColor, nullptr, CORNER_ALL);
+-    }
+-
+-    // 11. 渲染文字
+-    DWORD textColor = radioState.isOn ? colors.highlight : (enableToggle ? colors.text : UI_COLOR_DISABLED_TEXT);
+-    drawUIText(vTablePtr, text, textX, y, textAlignW + 5.0f, baseH,
+-               textColor, radioState.animScale, curTextAlign, 0, 0);
+-
+-    return radioState.isOn;
+-}
+-
+-int processAndDrawLabel(void **vTablePtr, const std::wstring &panelName, const std::wstring &name,
+-                        float x, float y, float w, float h, const std::wstring &text, bool enableHover,
+-                        float hoverIntensity, bool hasBackground, bool hasBorder, CornerRadii radii,
+-                        TextAlignment textAlign, ColorStyle style, DWORD customBg, DWORD customBorder, DWORD customText)
+-{
+-    PERF_FUNCTION();
+-    UIState &labelState = g_uiMap[name];
+-    PanelState &panelState = g_panelMap[panelName];
+-
+-    // 1. 时间步长计算
+-    DWORD now = GetTickCount();
+-    float dt = (labelState.lastTick == 0) ? 0.016f : (now - labelState.lastTick) / 1000.0f;
+-    labelState.lastTick = now;
+-
+-    // 2. 颜色配置
+-    DWORD bgColor = (style == STYLE_CUSTOM) ? customBg : UI_COLOR_PANEL_BG;
+-    DWORD borderColor = (style == STYLE_CUSTOM) ? customBorder : UI_COLOR_MUTED_GOLD;
+-    DWORD textColor = (style == STYLE_CUSTOM) ? customText : UI_COLOR_LIGHT_GOLD;
+-
+-    // 3. 交互判定
+-    POINT pt; GetCursorPos(&pt);
+-    HWND workHwnd = g_hWnd ? g_hWnd : GetActiveWindow();
+-    ScreenToClient(workHwnd, &pt);
+-
+-    bool isBlocked = isMouseBlocked(panelState, pt);
+-    bool isOver = !isBlocked && (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h);
+-
+-    // 4. 动画逻辑
+-    float targetScale = 1.0f;
+-    if (enableHover && isOver) {
+-        targetScale = 1.0f + hoverIntensity;
+-    }
+-
+-    if (labelState.animScale < 0.01f) labelState.animScale = 1.0f;
+-
+-    // 设定动画速度
+-    float animSpeed = (isOver && enableHover) ? 12.0f : 8.0f;
+-    labelState.animScale = moveTowards(labelState.animScale, targetScale, dt * animSpeed);
+-
+-    // 计算缩放后的实际渲染区域
+-    float dW = w * labelState.animScale;
+-    float dH = h * labelState.animScale;
+-    float drawX = x + (w - dW) * 0.5f;
+-    float drawY = y + (h - dH) * 0.5f;
+-
+-    // 5. 渲染背景
+-    if (hasBackground) {
+-        drawRoundedUIRect(vTablePtr, drawX, drawY, dW, dH, radii, bgColor, nullptr, CORNER_ALL);
+-    }
+-
+-    // 6. 渲染边框
+-    if (hasBorder) {
+-        drawRoundedUIRect(vTablePtr, drawX, drawY, dW, dH, radii, borderColor, nullptr, CORNER_ALL);
+-    }
+-
+-    // 7. 渲染文字
+-    drawUIText(vTablePtr, text, drawX, drawY, dW, dH,
+-               textColor, labelState.animScale, textAlign, 0, 0,
+-               labelState.fontName, labelState.fontSize, labelState.fontStyle);
+-
+-    return isOver ? 1 : 0;
+-}
+-
+ #endif // DISABLED_DRAW
+diff --git a/hooker/war3hook_overlay_widgets_choice.cpp b/hooker/war3hook_overlay_widgets_choice.cpp
+new file mode 100644
+index 0000000..ea8551e
+--- /dev/null
++++ b/hooker/war3hook_overlay_widgets_choice.cpp
+@@ -0,0 +1,752 @@
++// war3hook_overlay_widgets_choice.cpp —— D3D/OGL 叠加层控件原语：ComboBox/CheckBox/CheckBoxGroup/RadioBtn/Label
++// 由 war3hook_overlay_widgets.cpp 按控件类别拆分；共享声明见 war3hook_internal.h
++#include "war3hook_internal.h"
++
++#ifndef DISABLED_DRAW
++ComboColors getComboPreset(ColorStyle style)
++{
++    PERF_FUNCTION();
++    switch (style) {
++    case STYLE_IOS:         return { 0xFFFFFFFF, 0xFFE5E5E5, 0xFF000000, 0xFFE5E5E5, 0xFF007AFF };
++    case STYLE_DIABLO:      return { 0xFF1A0A0A, 0xFF4A1010, 0xFFD4AF37, 0xFF3D0A0A, 0xFFFF6600 };
++    case STYLE_MODERN_DARK: return { 0xFF1E1E1E, 0xFF3E3E42, 0xFFF1F1F1, 0xFF094771, 0xFF00A2FF };
++    case STYLE_WARCRAFT:
++    default:                return { UI_COLOR_COMBO_BG, UI_COLOR_COMBO_BORDER, UI_COLOR_COMBO_TEXT, UI_COLOR_COMBO_HIGHLIGHT, UI_COLOR_COMBO_FOCUS };
++    }
++}
++
++// 下拉框文字字体：含中文时用微软雅黑（2026-11-27 用户：ComboBox「任务」文字偏上、顶部被裁）。
++// Arial 没有中文字形，GDI+ 按 Arial 的行高量尺寸、却用回退字体画中文，回退字形比 Arial 高 → 贴图顶部裁掉、文字偏上。
++static bool uiHasCjk(const std::wstring &t) { for (wchar_t ch : t) if (ch >= 0x2E80) return true; return false; }
++// 2026-11-27 用户：ComboBox 字体模糊 → 文字固定 1:1 不随悬停放大（框照样动画），颜色往白色提亮 45%，中文用雅黑粗体
++DWORD lerpColor(DWORD from, DWORD to, float t);
++static void drawComboText(void **vt, const std::wstring &t, float x, float y, float w, float h, DWORD color, float /*scale*/, int align)
++{
++    const DWORD c = lerpColor(color, 0xFFFFFFFF, 0.45f);
++    if (uiHasCjk(t)) drawUIText(vt, t, x, y, w, h, c, 1.0f, align, 0, 0, L"Microsoft YaHei", 15, 1);
++    else drawUIText(vt, t, x, y, w, h, c, 1.0f, align, 0, 0);
++}
++
++int processAndDrawComboBox(void **vTablePtr, const std::wstring &panelName, const std::wstring &name, int index, float x, float y, float w, float h,
++                           const std::vector<std::wstring> &items, bool enableHover, Direction direction, TextAlignment textAlign,float hoverIntensity,
++                           bool enableOpen, ColorStyle style, bool isRounded, DWORD customBg, DWORD customBorder, DWORD customText, DWORD customHigh, DWORD customFocus)
++{
++    PERF_FUNCTION();
++    UIState &comboBoxState = g_uiMap[name];
++    PanelState &panelState = g_panelMap[panelName];
++    if (items.empty()) return -1;
++
++    // 1. 时间步长与呼吸频率
++    DWORD now = GetTickCount();
++    float dt = (comboBoxState.lastTick == 0) ? 0.016f : (now - comboBoxState.lastTick) / 1000.0f;
++    comboBoxState.lastTick = now;
++
++    // 2. 获取颜色配置
++    ComboColors colors = (style == STYLE_CUSTOM) ?
++                ComboColors{ customBg, 0xFF7D6B54, customText, customHigh, customFocus } : getComboPreset(style);
++
++    // 3. 交互判定
++    POINT pt; GetCursorPos(&pt);
++    if (g_hWnd) ScreenToClient(g_hWnd, &pt);
++    else ScreenToClient(GetActiveWindow(), &pt);
++    bool isOverMain = (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h);
++    bool isLeftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
++    bool isEnterDown = (GetAsyncKeyState(VK_RETURN) & 0x8000);
++    bool isFocused = (panelState.currentIndex == index);
++
++    comboBoxState.isClickedNow = (isLeftDown && !comboBoxState.lastLeftDown);
++
++    // 4. 动画状态机
++    float targetScale = 1.0f;
++    float animSpeed = 4.0f;
++    if (comboBoxState.isOpen) {
++        targetScale = 1.0f;
++        animSpeed = 10.0f;
++    } else if (enableHover && isOverMain) {
++        targetScale = 1.0f + hoverIntensity;
++        animSpeed = 6.0f;
++    }
++    if (comboBoxState.animScale < 0.01f) comboBoxState.animScale = 1.0f;
++    comboBoxState.animScale = moveTowards(comboBoxState.animScale, targetScale, dt * animSpeed);
++
++    float targetHoverVal = (isOverMain && enableHover) ? 1.0f : 0.0f;
++    comboBoxState.hoverValue = moveTowards(comboBoxState.hoverValue, targetHoverVal, dt * 8.0f);
++
++    float targetOpen = comboBoxState.isOpen ? 1.0f : 0.0f;
++    comboBoxState.animTimer = moveTowards(comboBoxState.animTimer, targetOpen, dt * 10.0f);
++
++    float totalListH = (float)items.size() * h;
++    float currentListH = totalListH * comboBoxState.animTimer;
++
++    // 5. 设置遮挡区域
++    if (comboBoxState.animTimer > 0.01f) {
++        panelState.isOverlayOpen = true;
++        panelState.overlayRect.left = x;
++        panelState.overlayRect.top = y;
++        panelState.overlayRect.right = x + w;
++        panelState.overlayRect.bottom = y + h;
++        switch (direction) {
++        case DIR_DOWN: panelState.overlayRect.bottom = (int)(y + h + currentListH + 5); break;
++        case DIR_UP:   panelState.overlayRect.top = (int)(y - currentListH - 5); break;
++        case DIR_LEFT: panelState.overlayRect.left = (int)(x - w - 5); break;
++        case DIR_RIGHT :panelState.overlayRect.right = (int)(x + w + w + 5); break;
++        }
++    } else {
++        panelState.isOverlayOpen = false;
++    }
++
++    // 6. 点击与键盘交互逻辑
++    if (enableOpen) {
++        if (isOverMain && comboBoxState.isClickedNow) {
++            comboBoxState.isOpen = !comboBoxState.isOpen;
++            panelState.currentIndex = index;
++            panelState.currentCtrlType = CTRL_COMBOBOX;
++            if (comboBoxState.isOpen) comboBoxState.hoverIdx = comboBoxState.selectedIdx;
++            comboBoxState.isClickedNow = false;
++        }
++
++        if (isFocused) {
++            if (isEnterDown && !comboBoxState.lastEnterDown) {
++                if (comboBoxState.isOpen) {
++                    comboBoxState.selectedIdx = comboBoxState.hoverIdx;
++                    comboBoxState.isOpen = false;
++                } else {
++                    comboBoxState.isOpen = true;
++                    comboBoxState.hoverIdx = comboBoxState.selectedIdx;
++                }
++                panelState.enterPressed = false;
++            }
++
++            bool keyUp = (GetAsyncKeyState(VK_UP) & 0x8000);
++            bool keyDown = (GetAsyncKeyState(VK_DOWN) & 0x8000);
++
++            if (keyUp && !comboBoxState.lastUp) {
++                if (comboBoxState.isOpen) {
++                    if (comboBoxState.hoverIdx > 0) comboBoxState.hoverIdx--;
++                } else {
++                    if (comboBoxState.selectedIdx > 0) comboBoxState.selectedIdx--;
++                }
++            }
++            if (keyDown && !comboBoxState.lastDown) {
++                if (comboBoxState.isOpen) {
++                    if (comboBoxState.hoverIdx < (int)items.size() - 1) comboBoxState.hoverIdx++;
++                } else {
++                    if (comboBoxState.selectedIdx < (int)items.size() - 1) comboBoxState.selectedIdx++;
++                }
++            }
++
++            comboBoxState.lastUp = keyUp;
++            comboBoxState.lastDown = keyDown;
++        }
++    }
++
++    if (!comboBoxState.isOpen) {
++        comboBoxState.lastLeftDown = isLeftDown;
++    }
++    comboBoxState.lastEnterDown = isEnterDown;
++
++    // 7. 绘图坐标计算 (整体中心缩放)
++    float fW = (float)w, fH = (float)h;
++    float drawW = fW * comboBoxState.animScale;
++    float drawH = fH * comboBoxState.animScale;
++    float snapX = (float)x + (fW - drawW) / 2.0f;
++    float snapY = (float)y + (fH - drawH) / 2.0f;
++    float r = isRounded ? 4.0f * comboBoxState.animScale : 0.0f;
++
++    // 8. 渲染焦点高亮 (呼吸金边)
++    if (isFocused) {
++        float pulse = sinf(now * 0.005f) * 0.5f + 2.0f;
++        DWORD alpha = (DWORD)(150 + sinf(now * 0.005f) * 50);
++        DWORD pulseColor = (colors.focus & 0x00FFFFFF) | (alpha << 24);
++        drawRoundedUIRect(vTablePtr, snapX - pulse, snapY - pulse, drawW + pulse * 2.0f, drawH + pulse * 2.0f, r + pulse, pulseColor, nullptr, CORNER_ALL);
++    }
++
++    // 9. 文字与箭头位置
++    float textX, arrowX, textAlignW;
++    float padding = 8.0f * comboBoxState.animScale;
++    float arrowAreaW = 22.0f * comboBoxState.animScale;
++
++    if (textAlign & ALIGN_RIGHT) {
++        arrowX = snapX + 4.0f;
++        textX = snapX + 24.0f;
++        textAlignW = drawW - 28.0f;
++    } else {
++        textX = snapX + padding;
++        arrowX = snapX + drawW - arrowAreaW - 4.0f;
++        textAlignW = drawW - (textX - snapX) - arrowAreaW + 10.0f;
++    }
++
++    // 渲染背景
++    DWORD currentBg = enableOpen ? lerpColor(colors.bg, colors.highlight, comboBoxState.hoverValue * 0.35f) : UI_COLOR_DISABLED_BG;
++    drawRoundedUIRect(vTablePtr, snapX, snapY, drawW, drawH, isRounded ? 4.0f : 0, currentBg, nullptr, CORNER_ALL);
++    drawRoundedUIRect(vTablePtr, snapX, snapY, drawW, drawH, isRounded ? 4.0f : 0, colors.border, nullptr, CORNER_ALL);
++
++    // 渲染选中文字
++    if (comboBoxState.selectedIdx >= 0 && comboBoxState.selectedIdx < (int)items.size()) {
++        drawComboText(vTablePtr, items[comboBoxState.selectedIdx], textX, snapY, textAlignW + 5.0f, drawH,   // +5 防止精度裁剪
++                      colors.text, comboBoxState.animScale, textAlign | ALIGN_V_CENTER);
++    }
++
++    // 渲染箭头 (符号根据弹出方向变化)
++    std::wstring arrowSym = L"▼";
++    if (comboBoxState.isOpen) arrowSym = (direction == DIR_UP) ? L"▲" : (direction == DIR_LEFT ? L"◀" : (direction == DIR_RIGHT ? L"▶" : L"▲"));
++    drawUIText(vTablePtr, arrowSym, arrowX, snapY, arrowAreaW, drawH, colors.text, 0.8f * comboBoxState.animScale, ALIGN_CENTER, 0, 0);
++
++    return comboBoxState.selectedIdx;
++}
++
++void drawComboBoxDropdown(void **vTablePtr, const std::wstring &name, float x, float y, float w, float h, const std::vector<std::wstring> &items,
++                          Direction direction, TextAlignment textAlign, ColorStyle style)
++{
++    PERF_FUNCTION();
++    UIState &dropDownState = g_uiMap[name];
++
++    POINT pt; GetCursorPos(&pt);
++    if (g_hWnd) ScreenToClient(g_hWnd, &pt);
++    else ScreenToClient(GetActiveWindow(), &pt);
++    bool isLeftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
++
++    if (dropDownState.animTimer <= 0.001f) {
++        dropDownState.lastLeftDown = isLeftDown;
++        return;
++    }
++
++    ComboColors colors = getComboPreset(style);
++    float fx = x, fy = y, fw = w, fh = h;
++    float totalListH = items.size() * fh;
++    float animH = totalListH * dropDownState.animTimer;
++
++    // 1. 计算裁剪区和背景的起点
++    float clipX = fx, clipY = fy;
++
++    switch (direction) {
++    case DIR_DOWN:  clipY = fy + fh + 2.0f; break;
++    case DIR_UP:    clipY = fy - animH - 2.0f; break;
++    case DIR_LEFT:  clipX = fx - fw - 2.0f; break;
++    case DIR_RIGHT : clipX = fx + fw + 2.0f; break;
++    }
++
++    // 2. 开启裁剪
++    beginClip(vTablePtr, clipX, clipY, fw, animH);
++
++    // 3. 绘制列表背景
++    drawRoundedUIRect(vTablePtr, clipX, clipY, fw, animH, 4.0f, colors.bg, nullptr, CORNER_ALL);
++    drawRoundedUIRect(vTablePtr, clipX, clipY, fw, animH, 4.0f, colors.border, nullptr, CORNER_ALL);
++
++    // 4. 渲染选项
++    for (int i = 0; i < (int)items.size(); ++i) {
++        float iy = clipY + (i * fh);
++        bool isOverItem = (pt.x >= clipX && pt.x <= clipX + fw && pt.y >= iy && pt.y <= iy + fh);
++
++        if (dropDownState.isOpen && isOverItem) {
++            dropDownState.hoverIdx = i;
++            if (dropDownState.isClickedNow) {
++                dropDownState.selectedIdx = i;
++                dropDownState.isOpen = false;
++                dropDownState.isClickedNow = false;
++            }
++        }
++
++        // 渲染高亮
++        if (dropDownState.selectedIdx == i || dropDownState.hoverIdx == i) {
++            DWORD highCol = (dropDownState.selectedIdx == i) ? colors.highlight : (colors.highlight & 0x40FFFFFF);
++            drawUIRect(vTablePtr, clipX + 1, iy + 1, fw - 2, fh - 2, highCol, SHAPE_RECT, nullptr);
++        }
++
++        // 渲染文字
++        float textPadding = 10.0f;
++        drawComboText(vTablePtr, items[i], clipX + textPadding, iy, fw - (textPadding * 2), fh,
++                      (dropDownState.selectedIdx == i ? 0xFFFFFFFF : colors.text), 1.0f, textAlign | ALIGN_V_CENTER);
++    }
++
++    endClip(vTablePtr);
++    dropDownState.lastLeftDown = isLeftDown;
++}
++
++CheckBoxColors getCheckBoxPreset(ColorStyle style)
++{
++    PERF_FUNCTION();
++    switch (style) {
++    case STYLE_IOS:         return { 0xFFFFFFFF, 0xFFE5E5E5, 0xFF000000, 0xFFE5E5E5, 0xFF007AFF };
++    case STYLE_DIABLO:      return { 0xFF1A0A0A, 0xFF4A1010, 0xFFD4AF37, 0xFF3D0A0A, 0xFFFF6600 };
++    case STYLE_MODERN_DARK: return { 0xFF1E1E1E, 0xFF3E3E42, 0xFFF1F1F1, 0xFF094771, 0xFF00A2FF };
++    case STYLE_WARCRAFT:
++    default:                return { UI_COLOR_CHECKBOX_BG, UI_COLOR_CHECKBOX_BORDER, UI_COLOR_CHECKBOX_TEXT, UI_COLOR_CHECKBOX_HIGHLIGHT, UI_COLOR_CHECKBOX_FOCUS };
++    }
++}
++
++bool processAndDrawCheckBox(void **vTablePtr, const std::wstring &panelName, const std::wstring &name, int index, float x, float y, float w, float h,
++                            const std::wstring &text, bool enableHover, bool enableClick, float hoverIntensity, float clickIntensity,
++                            bool enableToggle, Direction boxPos, TextAlignment textAlign, ColorStyle style, bool isRounded,
++                            DWORD customBg, DWORD customBorder, DWORD customText, DWORD customHigh, DWORD customFocus)
++{
++    PERF_FUNCTION();
++    UIState &checkState = g_uiMap[name];
++    PanelState &panelState = g_panelMap[panelName];
++
++    // 1. 时间步长计算
++    DWORD now = GetTickCount();
++    float dt = (checkState.lastTick == 0) ? 0.016f : (now - checkState.lastTick) / 1000.0f;
++    checkState.lastTick = now;
++
++    // 2. 获取颜色配置
++    CheckBoxColors colors = (style == STYLE_CUSTOM) ?
++                CheckBoxColors{ customBg, customBorder, customText, customHigh, customFocus } : getCheckBoxPreset(style);
++
++    // 3. 交互判定
++    POINT pt; GetCursorPos(&pt);
++    if (g_hWnd) ScreenToClient(g_hWnd, &pt);
++    else ScreenToClient(GetActiveWindow(), &pt);
++    bool isBlocked = isMouseBlocked(panelState, pt);
++    bool isOver = !isBlocked && (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h);
++    bool isFocused = (panelState.currentIndex == index);
++    bool isLeftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
++    bool isEnterDown = (GetAsyncKeyState(VK_RETURN) & 0x8000);
++    bool lastLeftDown = checkState.lastLeftDown;
++
++    // 4. 状态机逻辑
++    if (enableToggle && !isBlocked) {
++        if (isOver) {
++            if (isLeftDown) {
++                if (!lastLeftDown) {
++                    checkState.isChecked = true;
++                    panelState.currentIndex = index;
++                }
++            } else {
++                if (checkState.isChecked) {
++                    checkState.isOn = !checkState.isOn;
++                }
++                checkState.isChecked = false;
++            }
++        } else {
++            if (!isLeftDown) {
++                checkState.isChecked = false;
++            }
++        }
++
++        if (isFocused && isEnterDown && !checkState.lastEnterDown) {
++            checkState.isOn = !checkState.isOn;
++        }
++    } else {
++        checkState.isChecked = false;
++    }
++
++    checkState.lastLeftDown = isLeftDown;
++    checkState.lastEnterDown = isEnterDown;
++
++    // 5. 动画目标设定
++    float targetScale = 1.0f;
++    float animSpeed = 4.0f;
++
++    if (enableClick && checkState.isChecked) {
++        targetScale = 1.0f - clickIntensity; // 点击缩小
++        animSpeed = 12.0f;
++    } else if (enableHover && isOver) {
++        targetScale = 1.0f + hoverIntensity; // 悬停放大
++        animSpeed = 5.0f;
++    }
++
++    if (checkState.animScale < 0.01f) checkState.animScale = 1.0f;
++    checkState.animScale = moveTowards(checkState.animScale, targetScale, dt * animSpeed);
++
++    // 勾选标记的动画 (0.0 <-> 1.0)
++    checkState.value = moveTowards(checkState.value, checkState.isOn ? 1.0f : 0.0f, dt * 12.0f);
++
++    // 6. 核心坐标计算
++    float fW = w, fH = h;
++    float drawW = fW * checkState.animScale;
++    float drawH = fH * checkState.animScale;
++    float snapX = x + (fW - drawW) / 2.0f;
++    float snapY = y + (fH - drawH) / 2.0f;
++
++    // 7. 渲染: 焦点呼吸金边
++    if (isFocused) {
++        float pulse = sinf(now * 0.005f) * 0.5f + 2.0f;
++        DWORD alpha = (DWORD)(150 + sinf(now * 0.005f) * 50);
++        DWORD pulseColor = (colors.focus & 0x00FFFFFF) | (alpha << 24);
++        float r = isRounded ? (4.0f * checkState.animScale) : 0.0f;
++
++        drawRoundedUIRect(vTablePtr, snapX - pulse, snapY - pulse, drawW + pulse * 2.0f, drawH + pulse * 2.0f,
++                          r + pulse, pulseColor, nullptr, CORNER_ALL);
++    }
++
++    // 8. 布局计算: 方框(Box)与文字(Text)
++    float boxSize = drawH * 0.65f;
++    float boxX, textX, textAlignW;
++    int curTextAlign;
++
++    if (boxPos == DIR_RIGHT ) {
++        boxX = snapX + drawW - boxSize - 4.0f;
++        textX = snapX + 4.0f;
++        textAlignW = drawW - boxSize - 12.0f;
++        curTextAlign = (int)textAlign | ALIGN_RIGHT | ALIGN_V_CENTER;
++    } else {
++        boxX = snapX + 4.0f;
++        textX = snapX + boxSize + 12.0f;
++        textAlignW = drawW - boxSize - 16.0f;
++        curTextAlign = (int)textAlign | ALIGN_LEFT | ALIGN_V_CENTER;
++    }
++
++    // 9. 渲染方框背景与边框
++    DWORD boxBg = enableToggle ? UI_COLOR_INPUT_BG : UI_COLOR_DISABLED_BG;
++    float boxR = isRounded ? 3.0f : 0.0f;
++
++    // 渲染背景
++    drawRoundedUIRect(vTablePtr, boxX, snapY + (drawH - boxSize) / 2.0f, boxSize, boxSize, boxR, boxBg, nullptr, CORNER_ALL);
++    // 渲染边框
++    drawRoundedUIRect(vTablePtr, boxX, snapY + (drawH - boxSize) / 2.0f, boxSize, boxSize, boxR, colors.border, nullptr, CORNER_ALL);
++
++    // 10. 渲染勾选标记
++    if (checkState.value > 0.001f) {
++        float markPadding = boxSize * 0.25f;
++        float markSize = (boxSize - markPadding * 2.0f) * checkState.value;
++        float mx = boxX + (boxSize - markSize) / 2.0f;
++        float my = snapY + (drawH - markSize) / 2.0f;
++
++        DWORD markColor = multiplyAlpha(colors.highlight, checkState.value);
++        drawRoundedUIRect(vTablePtr, mx, my, markSize, markSize, isRounded ? 1.0f : 0, markColor, nullptr, CORNER_ALL);
++    }
++
++    // 11. 渲染文字
++    DWORD textColor = enableToggle ? colors.text : UI_COLOR_DISABLED_TEXT;
++    drawUIText(vTablePtr, text, textX, snapY, textAlignW + 5.0f, drawH,
++               textColor, checkState.animScale, curTextAlign, 0, 0);
++
++    return checkState.isOn;
++}
++
++int processAndDrawCheckBoxGroup(void **vTablePtr, const std::wstring &panelName, const std::wstring &name,int startIndex, float x, float y, float w, float h,
++                                const std::vector<std::wstring> &items, bool enableHover, bool enableClick, float spacing, GroupLayout layout,
++                                float hoverIntensity, float clickIntensity, bool enableToggle, Direction boxPos, TextAlignment textAlign,
++                                ColorStyle style, bool isRounded, DWORD customBg, DWORD customBorder, DWORD customText, DWORD customHigh, DWORD customFocus)
++{
++    PERF_FUNCTION();
++    PanelState &panelState = g_panelMap[panelName];
++    int selectedCount = 0;
++    CheckBoxColors colors = (style == STYLE_CUSTOM) ?
++                CheckBoxColors{ customBg, customBorder, customText, customHigh, customFocus } : getCheckBoxPreset(style);
++
++    for (int i = 0; i < (int)items.size(); ++i) {
++        std::wstring subName = name + L"_" + std::to_wstring(i);
++        UIState &checkState = g_uiMap[subName];
++        int currentIndex = startIndex + i;
++
++        // 根据布局模式计算 X 和 Y
++        float curX, curY;
++        if (layout == LAYOUT_HORIZONTAL) {
++            curX = x + (i * (w + spacing));
++            curY = y;
++        } else {
++            curX = x;
++            curY = y + (i * (h + spacing));
++        }
++
++        DWORD now = GetTickCount();
++        float dt = (checkState.lastTick == 0) ? 0.016f : (now - checkState.lastTick) / 1000.0f;
++        checkState.lastTick = now;
++
++        POINT pt; GetCursorPos(&pt);
++        if (g_hWnd) ScreenToClient(g_hWnd, &pt);
++        else ScreenToClient(GetActiveWindow(), &pt);
++        bool isBlocked = isMouseBlocked(panelState, pt);
++
++        // 判定区域使用计算出的 curX, curY
++        bool isOver = !isBlocked && (pt.x >= curX && pt.x <= curX + w && pt.y >= curY && pt.y <= curY + h);
++
++        bool isLeftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
++        bool wasLeftDown = checkState.lastLeftDown;
++        checkState.lastLeftDown = isLeftDown;
++        bool isFocused = (panelState.currentIndex == currentIndex);
++        bool isEnterDown = (GetAsyncKeyState(VK_RETURN) & 0x8000);
++
++        if (enableToggle && !isBlocked) {
++            if (isOver) {
++                if (isLeftDown) {
++                    if (!wasLeftDown) { checkState.isChecked = true; panelState.currentIndex = currentIndex; }
++                } else if (checkState.isChecked) {
++                    checkState.isOn = !checkState.isOn;
++                    checkState.isChecked = false;
++                }
++            } else if (!isLeftDown) checkState.isChecked = false;
++
++            if (isFocused && isEnterDown && !checkState.lastEnterDown) checkState.isOn = !checkState.isOn;
++        }
++        checkState.lastEnterDown = isEnterDown;
++
++        // 动画处理
++        float targetScale = 1.0f;
++        if (enableClick && checkState.isChecked) targetScale = 1.0f - clickIntensity;
++        else if (enableHover && isOver) targetScale = 1.0f + hoverIntensity;
++
++        if (checkState.animScale < 0.01f) checkState.animScale = 1.0f;
++        checkState.animScale = moveTowards(checkState.animScale, targetScale, dt * 6.0f);
++        checkState.value = moveTowards(checkState.value, checkState.isOn ? 1.0f : 0.0f, dt * 10.0f);
++
++        // 渲染坐标计算
++        float drawW = w * checkState.animScale;
++        float drawH = h * checkState.animScale;
++        float snapX = curX + (w - drawW) / 2.0f;
++        float snapY = curY + (h - drawH) / 2.0f;
++
++        // 渲染: 焦点金边
++        if (isFocused) {
++            float pulse = sinf(now * 0.005f) * 0.5f + 2.0f;
++            DWORD alpha = (DWORD)(150 + sinf(now * 0.005f) * 50);
++            DWORD pulseColor = (colors.focus & 0x00FFFFFF) | (alpha << 24);
++            drawRoundedUIRect(vTablePtr, snapX - pulse, snapY - pulse, drawW + pulse * 2.0f, drawH + pulse * 2.0f, (isRounded?4.0f:0) + pulse, pulseColor, nullptr, CORNER_ALL);
++        }
++
++        // 布局计算 (内部文字和框)
++        float boxSize = drawH * 0.65f;
++        float boxX, textX, textAlignW;
++        if (boxPos == DIR_RIGHT) {
++            boxX = snapX + drawW - boxSize - 4.0f;
++            textX = snapX + 4.0f;
++            textAlignW = drawW - boxSize - 12.0f;
++        } else {
++            boxX = snapX + 4.0f;
++            textX = snapX + boxSize + 12.0f;
++            textAlignW = drawW - boxSize - 16.0f;
++        }
++
++        // 渲染外框
++        float boxR = isRounded ? 3.0f : 0;
++        float realBoxY = snapY + (drawH - boxSize) / 2.0f;
++        drawRoundedUIRect(vTablePtr, boxX, realBoxY, boxSize, boxSize, boxR, UI_COLOR_INPUT_BG, nullptr, CORNER_ALL);
++        drawRoundedUIRect(vTablePtr, boxX, realBoxY, boxSize, boxSize, boxR, colors.border, nullptr, CORNER_ALL);
++
++        // 渲染勾选标记
++        if (checkState.value > 0.001f) {
++            float markSize = (boxSize * 0.5f) * checkState.value;
++            DWORD markColor = multiplyAlpha(colors.highlight, checkState.value);
++            drawRoundedUIRect(vTablePtr, boxX + (boxSize - markSize)/2.0f, realBoxY + (boxSize - markSize)/2.0f, markSize, markSize, isRounded?1.0f:0, markColor, nullptr, 0xF);
++        }
++
++        // 渲染文字
++        drawUIText(vTablePtr, items[i], textX, snapY, textAlignW + 5.0f, drawH, (enableToggle?colors.text:UI_COLOR_DISABLED_TEXT), checkState.animScale, textAlign | ALIGN_V_CENTER, 0, 0);
++
++        if (checkState.isOn) selectedCount++;
++    }
++
++    if (panelState.controlsCount < startIndex + (int)items.size()) panelState.controlsCount = startIndex + (int)items.size();
++    return selectedCount;
++}
++
++RadioBtnColors getRadioBtnPreset(ColorStyle style)
++{
++    PERF_FUNCTION();
++    switch (style) {
++    case STYLE_IOS:         return { 0xFFFFFFFF, 0xFFE5E5E5, 0xFF000000, 0xFFE5E5E5, 0xFF007AFF };
++    case STYLE_DIABLO:      return { 0xFF1A0A0A, 0xFF4A1010, 0xFFD4AF37, 0xFF3D0A0A, 0xFFFF6600 };
++    case STYLE_MODERN_DARK: return { 0xFF1E1E1E, 0xFF3E3E42, 0xFFF1F1F1, 0xFF094771, 0xFF00A2FF };
++    case STYLE_WARCRAFT:
++    default:
++        return { UI_COLOR_RADIOBTN_BG, UI_COLOR_RADIOBTN_BORDER, UI_COLOR_RADIOBTN_TEXT, UI_COLOR_MAIN_GOLD, UI_COLOR_RADIOBTN_FOCUS };
++    }
++}
++
++bool processAndDrawRadioBtn(void **vTablePtr, const std::wstring &panelName, const std::wstring &name, const std::wstring &ownGroup,
++                            int index, float x, float y, float w, float h, const std::wstring &text,
++                            bool enableHover, bool enableClick, float hoverIntensity, float clickIntensity,
++                            bool enableToggle, Direction boxPos, TextAlignment textAlign, ColorStyle style, bool isRounded,
++                            DWORD customBg, DWORD customBorder, DWORD customText, DWORD customHigh, DWORD customFocus)
++{
++    PERF_FUNCTION();
++    UIState &radioState = g_uiMap[name];
++    PanelState &panelState = g_panelMap[panelName];
++
++    // 1. 时间步长
++    DWORD now = GetTickCount();
++    float dt = (radioState.lastTick == 0) ? 0.016f : (now - radioState.lastTick) / 1000.0f;
++    radioState.lastTick = now;
++
++    // 2. 颜色配置
++    RadioBtnColors colors = (style == STYLE_CUSTOM) ?
++                RadioBtnColors{ customBg, customBorder, customText, customHigh, customFocus } : getRadioBtnPreset(style);
++
++    // 3. 交互判定
++    POINT pt; GetCursorPos(&pt);
++    if (g_hWnd) ScreenToClient(g_hWnd, &pt);
++    else ScreenToClient(GetActiveWindow(), &pt);
++    bool isBlocked = isMouseBlocked(panelState, pt);
++    bool isOver = !isBlocked && (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h);
++    bool isFocused = (panelState.currentIndex == index);
++    bool isLeftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
++    bool isEnterDown = (GetAsyncKeyState(VK_RETURN) & 0x8000);
++    bool wasLeftDown = radioState.lastLeftDown;
++
++    // 4. 状态机逻辑
++    if (enableToggle && !isBlocked) {
++        if (isOver) {
++            if (isLeftDown) {
++                if (!wasLeftDown) {
++                    radioState.isChecked = true;
++                    panelState.currentIndex = index;
++                }
++            } else {
++                if (radioState.isChecked && !ownGroup.empty()) {
++                    g_radioGroupMap[ownGroup] = name;
++                }
++                radioState.isChecked = false;
++            }
++        } else if (!isLeftDown) {
++            radioState.isChecked = false;
++        }
++
++        if (isFocused && isEnterDown && !radioState.lastEnterDown && !ownGroup.empty()) {
++            g_radioGroupMap[ownGroup] = name;
++        }
++    } else {
++        radioState.isChecked = false;
++    }
++
++    // 同步组状态: 如果组里选中的是我，那我就是 ON
++    if (!ownGroup.empty()) {
++        radioState.isOn = (g_radioGroupMap[ownGroup] == name);
++    }
++
++    radioState.lastLeftDown = isLeftDown;
++    radioState.lastEnterDown = isEnterDown;
++
++    // 5. 动画目标设定
++    float targetScale = 1.0f;
++    float animSpeed = 4.0f;
++
++    if (enableClick && radioState.isChecked) {
++        targetScale = 1.0f - clickIntensity;
++        animSpeed = 12.0f;
++    } else if (enableHover && isOver) {
++        targetScale = 1.0f + hoverIntensity;
++        animSpeed = 5.0f;
++    }
++
++    if (radioState.animScale < 0.01f) radioState.animScale = 1.0f;
++    radioState.animScale = moveTowards(radioState.animScale, targetScale, dt * animSpeed);
++    radioState.value = moveTowards(radioState.value, radioState.isOn ? 1.0f : 0.0f, dt * 12.0f);
++
++    // 6. 核心坐标计算
++    float baseW = w;
++    float baseH = h;
++
++    // 只有在渲染方框时才应用缩放，文字的 X 坐标保持静态偏移
++    float drawBoxSize = (baseH * 0.65f) * radioState.animScale;
++    float staticBoxSize = baseH * 0.65f;
++
++    // 7. 布局计算
++    float boxX, textX, textAlignW;
++    int curTextAlign;
++
++    if (boxPos == DIR_RIGHT) {
++        boxX = x + baseW - staticBoxSize - 4.0f;
++        textX = x + 4.0f;
++        textAlignW = baseW - staticBoxSize - 12.0f;
++        curTextAlign = textAlign | ALIGN_RIGHT | ALIGN_V_CENTER;
++    } else {
++        boxX = x + 4.0f;
++        textX = x + staticBoxSize + 12.0f;
++        textAlignW = baseW - staticBoxSize - 16.0f;
++        curTextAlign = textAlign | ALIGN_LEFT | ALIGN_V_CENTER;
++    }
++
++    // 8. 渲染焦点金边
++    float boxCenterY = y + baseH / 2.0f;
++    float boxCenterX = boxX + staticBoxSize / 2.0f;
++
++    if (isFocused) {
++        float pulse = sinf(now * 0.005f) * 0.5f + 2.0f;
++        DWORD alpha = (DWORD)(150 + sinf(now * 0.005f) * 50);
++        DWORD pulseColor = (colors.focus & 0x00FFFFFF) | (alpha << 24);
++        drawRoundedUIRect(vTablePtr, boxCenterX - (drawBoxSize/2.0f) - pulse, boxCenterY - (drawBoxSize/2.0f) - pulse,
++                          drawBoxSize + pulse * 2.0f, drawBoxSize + pulse * 2.0f,
++                          (isRounded ? drawBoxSize/2.0f : 3.0f) + pulse, pulseColor, nullptr, CORNER_ALL);
++    }
++
++    // 9. 渲染外框
++    DWORD boxBg = enableToggle ? UI_COLOR_INPUT_BG : UI_COLOR_DISABLED_BG;
++    DWORD currentBorder = lerpColor(colors.border, colors.highlight, radioState.value);
++
++    drawRoundedUIRect(vTablePtr, boxCenterX - (drawBoxSize/2.0f), boxCenterY - (drawBoxSize/2.0f),
++                      drawBoxSize, drawBoxSize, isRounded ? drawBoxSize/2.0f : 3.0f, boxBg, nullptr, CORNER_ALL);
++    drawRoundedUIRect(vTablePtr, boxCenterX - (drawBoxSize/2.0f), boxCenterY - (drawBoxSize/2.0f),
++                      drawBoxSize, drawBoxSize, isRounded ? drawBoxSize/2.0f : 3.0f, currentBorder, nullptr, CORNER_ALL);
++
++    // 10. 渲染内部标记
++    if (radioState.value > 0.001f) {
++        float markSize = (staticBoxSize * 0.5f) * radioState.value;
++        DWORD markColor = multiplyAlpha(colors.highlight, radioState.value);
++        drawRoundedUIRect(vTablePtr, boxCenterX - (markSize/2.0f), boxCenterY - (markSize/2.0f),
++                          markSize, markSize, isRounded ? markSize/2.0f : 1.5f, markColor, nullptr, CORNER_ALL);
++    }
++
++    // 11. 渲染文字
++    DWORD textColor = radioState.isOn ? colors.highlight : (enableToggle ? colors.text : UI_COLOR_DISABLED_TEXT);
++    drawUIText(vTablePtr, text, textX, y, textAlignW + 5.0f, baseH,
++               textColor, radioState.animScale, curTextAlign, 0, 0);
++
++    return radioState.isOn;
++}
++
++int processAndDrawLabel(void **vTablePtr, const std::wstring &panelName, const std::wstring &name,
++                        float x, float y, float w, float h, const std::wstring &text, bool enableHover,
++                        float hoverIntensity, bool hasBackground, bool hasBorder, CornerRadii radii,
++                        TextAlignment textAlign, ColorStyle style, DWORD customBg, DWORD customBorder, DWORD customText)
++{
++    PERF_FUNCTION();
++    UIState &labelState = g_uiMap[name];
++    PanelState &panelState = g_panelMap[panelName];
++
++    // 1. 时间步长计算
++    DWORD now = GetTickCount();
++    float dt = (labelState.lastTick == 0) ? 0.016f : (now - labelState.lastTick) / 1000.0f;
++    labelState.lastTick = now;
++
++    // 2. 颜色配置
++    DWORD bgColor = (style == STYLE_CUSTOM) ? customBg : UI_COLOR_PANEL_BG;
++    DWORD borderColor = (style == STYLE_CUSTOM) ? customBorder : UI_COLOR_MUTED_GOLD;
++    DWORD textColor = (style == STYLE_CUSTOM) ? customText : UI_COLOR_LIGHT_GOLD;
++
++    // 3. 交互判定
++    POINT pt; GetCursorPos(&pt);
++    HWND workHwnd = g_hWnd ? g_hWnd : GetActiveWindow();
++    ScreenToClient(workHwnd, &pt);
++
++    bool isBlocked = isMouseBlocked(panelState, pt);
++    bool isOver = !isBlocked && (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h);
++
++    // 4. 动画逻辑
++    float targetScale = 1.0f;
++    if (enableHover && isOver) {
++        targetScale = 1.0f + hoverIntensity;
++    }
++
++    if (labelState.animScale < 0.01f) labelState.animScale = 1.0f;
++
++    // 设定动画速度
++    float animSpeed = (isOver && enableHover) ? 12.0f : 8.0f;
++    labelState.animScale = moveTowards(labelState.animScale, targetScale, dt * animSpeed);
++
++    // 计算缩放后的实际渲染区域
++    float dW = w * labelState.animScale;
++    float dH = h * labelState.animScale;
++    float drawX = x + (w - dW) * 0.5f;
++    float drawY = y + (h - dH) * 0.5f;
++
++    // 5. 渲染背景
++    if (hasBackground) {
++        drawRoundedUIRect(vTablePtr, drawX, drawY, dW, dH, radii, bgColor, nullptr, CORNER_ALL);
++    }
++
++    // 6. 渲染边框
++    if (hasBorder) {
++        drawRoundedUIRect(vTablePtr, drawX, drawY, dW, dH, radii, borderColor, nullptr, CORNER_ALL);
++    }
++
++    // 7. 渲染文字
++    drawUIText(vTablePtr, text, drawX, drawY, dW, dH,
++               textColor, labelState.animScale, textAlign, 0, 0,
++               labelState.fontName, labelState.fontSize, labelState.fontStyle);
++
++    return isOver ? 1 : 0;
++}
++
++#endif // DISABLED_DRAW
+diff --git a/hooker/war3hook_overlay_widgets_input.cpp b/hooker/war3hook_overlay_widgets_input.cpp
+new file mode 100644
+index 0000000..5279bd9
+--- /dev/null
++++ b/hooker/war3hook_overlay_widgets_input.cpp
+@@ -0,0 +1,410 @@
++// war3hook_overlay_widgets_input.cpp —— D3D/OGL 叠加层控件原语：键码文字转换与 Input 输入框
++// 由 war3hook_overlay_widgets.cpp 按控件类别拆分；共享声明见 war3hook_internal.h
++#include "war3hook_internal.h"
++
++#ifndef DISABLED_DRAW
++std::wstring vkCodeToKeyText(WPARAM wParam)
++{
++    PERF_FUNCTION();
++    if (wParam == 0) return L"";
++
++    // 1. 处理小键盘数字 (VK_NUMPAD0 - VK_NUMPAD9: 0x60 - 0x69)
++    if (wParam >= VK_NUMPAD0 && wParam <= VK_NUMPAD9) {
++        return L"Num" + std::to_wstring(wParam - VK_NUMPAD0);
++    }
++
++    // 2. 处理 F1 - F12 (VK_F1 - VK_F12: 0x70 - 0x7B)
++    if (wParam >= VK_F1 && wParam <= VK_F12) {
++        return L"F" + std::to_wstring(wParam - VK_F1 + 1);
++    }
++
++    // 3. 静态映射表: 处理特殊键位
++    switch (wParam) {
++    case VK_ADD:      return L"Num+";
++    case VK_SUBTRACT: return L"Num-";
++    case VK_MULTIPLY: return L"Num*";
++    case VK_DIVIDE:   return L"Num/";
++    case VK_DECIMAL:  return L"Num.";
++    case VK_NUMLOCK:  return L"NumLock";
++    case VK_SCROLL:   return L"ScrollLock";
++    case VK_PAUSE:    return L"Pause";
++    case VK_ESCAPE:   return L"Esc";
++    case VK_BACK:     return L"Backspace";
++    case VK_CAPITAL:  return L"Caps";
++    case VK_SPACE:    return L"Space";
++    case VK_LEFT:     return L"Left";
++    case VK_UP:       return L"Up";
++    case VK_RIGHT:    return L"Right";
++    case VK_DOWN:     return L"Down";
++    case VK_INSERT:   return L"Ins";
++    case VK_DELETE:   return L"Del";
++    case VK_HOME:     return L"Home";
++    case VK_END:      return L"End";
++    case VK_PRIOR:    return L"PgUp";
++    case VK_NEXT:     return L"PgDn";
++    case VK_CONTROL:  return L"Ctrl";
++    case VK_MENU:     return L"Alt";
++    case VK_SHIFT:    return L"Shift";
++    case 0xC0:        return L"`";
++    case 0xBB:        return L"=";
++    case 0xBD:        return L"-";
++    case 0xDB:        return L"[";
++    case 0xDD:        return L"]";
++    case 0xDC:        return L"\\";
++    case 0xBA:        return L";";
++    case 0xDE:        return L"'";
++    case 0xBC:        return L",";
++    case 0xBE:        return L".";
++    case 0xBF:        return L"/";
++    }
++
++    // 4. 处理字母 A-Z 和 主键盘数字 0-9
++    if ((wParam >= 'A' && wParam <= 'Z') || (wParam >= '0' && wParam <= '9')) {
++        return std::wstring(1, (wchar_t)wParam);
++    }
++
++    return L"Unknown";
++}
++
++uint32_t war3BaseKeyFromText(std::wstring text) {
++    static const std::unordered_map<std::wstring, uint32_t> war3InternalMap = {
++        {L"Num0", 0x101}, {L"Num1", 0x102}, {L"Num2", 0x103}, {L"Num3", 0x104},
++        {L"Num4", 0x105}, {L"Num5", 0x106}, {L"Num6", 0x107}, {L"Num7", 0x108},
++        {L"Num8", 0x109}, {L"Num9", 0x10A},
++        {L"Num+", 0x10B}, {L"Num-", 0x10C}, {L"Num*", 0x10D}, {L"Num/", 0x10E}, {L"Num.", 0x10F},
++        {L"NumLock", 0x20F},
++        {L"F1", 0x300}, {L"F2", 0x301}, {L"F3", 0x302}, {L"F4", 0x303},
++        {L"F5", 0x304}, {L"F6", 0x305}, {L"F7", 0x306}, {L"F8", 0x307},
++        {L"F9", 0x308}, {L"F10", 0x309}, {L"F11", 0x30A}, {L"F12", 0x30B},
++        {L"Ctrl", 0x001}, {L"Alt", 0x002}, {L"Shift", 0x003}, {L"Meta", 0x004},
++        {L"Esc", 0x200}, {L"Escape", 0x200}, {L"Backspace", 0x202}, {L"Caps", 0x20E},
++        {L"CapsLock", 0x20E},
++        {L"ScrollLock", 0x210}, {L"Pause", 0x211}, {L"Space", 0x20},
++        {L"Left", 0x204}, {L"Up", 0x205}, {L"Right", 0x206}, {L"Down", 0x207},
++        {L"Ins", 0x208}, {L"Insert", 0x208}, {L"Del", 0x209}, {L"Delete", 0x209},
++        {L"Home", 0x20A}, {L"End", 0x20B},
++        {L"PgUp", 0x20C}, {L"PageUp", 0x20C}, {L"PgDn", 0x20D}, {L"PageDown", 0x20D},
++        {L"`", 0x100}, {L"=", 0x110}, {L"-", 0x111}, {L"[", 0x112}, {L"]", 0x113},
++        {L"\\", 0x114}, {L";", 0x115}, {L"'", 0x116}, {L",", 0x117}, {L".", 0x118}, {L"/", 0x119}
++    };
++
++    auto it = war3InternalMap.find(text);
++    if (it != war3InternalMap.end())
++        return it->second;
++
++    if (text.length() == 1) {
++        wchar_t ch = towupper(text[0]);
++        return (uint32_t)ch;
++    }
++    return 0;
++}
++
++std::wstring war3BaseKeyToText(uint32_t code) {
++    if (code == 0) return L"";
++
++    if (code >= 0x101 && code <= 0x10A)
++        return L"Num" + std::to_wstring(code - 0x101);
++    if (code >= 0x300 && code <= 0x30B)
++        return L"F" + std::to_wstring(code - 0x300 + 1);
++
++    switch (code) {
++    case 0x10B: return L"Num+";      case 0x10C: return L"Num-";
++    case 0x10D: return L"Num*";      case 0x10E: return L"Num/";
++    case 0x10F: return L"Num.";      case 0x20F: return L"NumLock";
++    case 0x001: return L"Ctrl";      case 0x002: return L"Alt";
++    case 0x003: return L"Shift";     case 0x004: return L"Meta";
++    case 0x200: return L"Esc";       case 0x202: return L"Backspace";
++    case 0x20E: return L"Caps";      case 0x210: return L"ScrollLock";
++    case 0x211: return L"Pause";     case 0x20:  return L"Space";
++    case 0x204: return L"Left";      case 0x205: return L"Up";
++    case 0x206: return L"Right";     case 0x207: return L"Down";
++    case 0x208: return L"Ins";       case 0x209: return L"Del";
++    case 0x20A: return L"Home";      case 0x20B: return L"End";
++    case 0x20C: return L"PgUp";      case 0x20D: return L"PgDn";
++    case 0x100: return L"`";         case 0x110: return L"=";
++    case 0x111: return L"-";         case 0x112: return L"[";
++    case 0x113: return L"]";         case 0x114: return L"\\";
++    case 0x115: return L";";         case 0x116: return L"'";
++    case 0x117: return L",";         case 0x118: return L".";
++    case 0x119: return L"/";
++    }
++
++    if ((code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9'))
++        return std::wstring(1, (wchar_t)code);
++    return L"Unknown";
++}
++
++uint32_t keyTextToWar3Code(std::wstring text)
++{
++    PERF_FUNCTION();
++    text.erase(0, text.find_first_not_of(L" "));
++    if (!text.empty())
++        text.erase(text.find_last_not_of(L" ") + 1);
++    if (text.empty()) return 0;
++
++    // 从左剥离修饰键，避免误伤 L"Num+"
++    uint32_t mods = 0;
++    auto startsWithIgnoreCase = [](const std::wstring &s, const std::wstring &prefix) -> bool {
++        if (s.size() < prefix.size()) return false;
++        for (size_t i = 0; i < prefix.size(); ++i) {
++            if (towlower(s[i]) != towlower(prefix[i]))
++                return false;
++        }
++        return true;
++    };
++    auto peel = [&](const std::wstring &name, uint32_t flag) -> bool {
++        std::wstring prefix = name + L"+";
++        if (startsWithIgnoreCase(text, prefix)) {
++            mods |= flag;
++            text = text.substr(prefix.size());
++            return true;
++        }
++        return false;
++    };
++
++    bool peeled = true;
++    while (peeled) {
++        peeled = false;
++        peeled = peel(L"Ctrl", WAR3_KEY_MOD_CTRL) || peeled;
++        peeled = peel(L"Shift", WAR3_KEY_MOD_SHIFT) || peeled;
++        peeled = peel(L"Alt", WAR3_KEY_MOD_ALT) || peeled;
++        peeled = peel(L"Meta", WAR3_KEY_MOD_META) || peeled;
++    }
++
++    uint32_t base = war3BaseKeyFromText(text);
++    if (base == 0 && mods == 0)
++        return 0;
++    if (mods == 0)
++        return base;
++    return (base & WAR3_KEY_CODE_MASK) | mods;
++}
++
++std::wstring war3CodeToKeyText(uint32_t code)
++{
++    PERF_FUNCTION();
++    if (code == 0) return L"";
++
++    const uint32_t mods = code & WAR3_KEY_MOD_MASK;
++    const uint32_t base = code & WAR3_KEY_CODE_MASK;
++    std::wstring baseText = war3BaseKeyToText(base);
++
++    std::wstring result;
++    auto appendPart = [&](const std::wstring &part) {
++        if (part.empty() || part == L"Unknown") return;
++        if (!result.empty()) result += L"+";
++        result += part;
++    };
++
++    if (mods & WAR3_KEY_MOD_CTRL)  appendPart(L"Ctrl");
++    if (mods & WAR3_KEY_MOD_SHIFT) appendPart(L"Shift");
++    if (mods & WAR3_KEY_MOD_ALT)   appendPart(L"Alt");
++    if (mods & WAR3_KEY_MOD_META)  appendPart(L"Meta");
++
++    if (!baseText.empty() && baseText != L"Unknown") {
++        bool dup = false;
++        if (!result.empty()) {
++            size_t pos = result.find_last_of(L'+');
++            std::wstring last = (pos == std::wstring::npos) ? result : result.substr(pos + 1);
++            dup = (last == baseText);
++        }
++        if (!dup)
++            appendPart(baseText);
++    }
++
++    return result.empty() ? baseText : result;
++}
++
++InputColors getInputPreset(InputStyle style)
++{
++    PERF_FUNCTION();
++    switch (style) {
++    case INPUT_IOS:         return { 0xFFFFFFFF, 0xFFD1D1D1, 0xFF007AFF, 0xFF000000 };
++    case INPUT_MODERN_DARK: return { 0xFF1E1E1E, 0xFF3E3E42, 0xFF007ACC, 0xFFF1F1F1 };
++    case INPUT_WARCRAFT:
++    default:                return { UI_COLOR_INPUT_BG, UI_COLOR_INPUT_BORDER, UI_COLOR_INPUT_FOCUS, UI_COLOR_INPUT_TEXT };
++    }
++}
++
++void processAndDrawInput(void **vTablePtr, const std::wstring &panelName, const std::wstring &name,
++                         int index, float x, float y, float w, float h, bool enableHover,
++                         float hoverIntensity, bool enableInput,
++                         InputStyle style, bool isRounded)
++{
++    PERF_FUNCTION();
++    UIState &inputState = g_uiMap[name];
++    PanelState &panelState = g_panelMap[panelName];
++    InputColors colors = getInputPreset(style);
++
++    // 1. 时间计算
++    DWORD now = GetTickCount();
++    float dt = (inputState.lastTick == 0) ? 0.016f : (now - inputState.lastTick) / 1000.0f;
++    inputState.lastTick = now;
++
++    // 2. 输入判定
++    POINT pt; GetCursorPos(&pt);
++    if (g_hWnd) ScreenToClient(g_hWnd, &pt);
++    else ScreenToClient(GetActiveWindow(), &pt);
++    bool isBlocked = isMouseBlocked(panelState, pt);
++    bool isOver = (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h);
++    bool isLeftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
++
++    // 获取并更新鼠标上一次的状态
++    bool wasLeftDown = inputState.lastLeftDown;
++    inputState.lastLeftDown = isLeftDown;
++
++    // 3. 焦点逻辑
++    if (enableInput) {
++        if (!isBlocked) {
++            // A. 鼠标点击切换索引
++            if (isOver && isLeftDown && !wasLeftDown) {
++                panelState.currentIndex = index;
++                panelState.currentCtrlType = CTRL_INPUT;
++                inputState.cursorPos = (int)inputState.text.length();
++            }
++        }
++
++        // B. 焦点强制同步
++        bool currentlyFocused = (panelState.currentIndex == index);
++
++        if (currentlyFocused) {
++            g_activeInputName = name;
++            inputState.isFocused = true;
++            panelState.currentCtrlType = CTRL_INPUT;
++        } else {
++            inputState.isFocused = false;
++            if (g_activeInputName == name) {
++                g_activeInputName = L"";
++            }
++        }
++    } else {
++        inputState.isFocused = false;
++        if (g_activeInputName == name) g_activeInputName = L"";
++    }
++
++    // 4. 动画目标设定
++    float targetScale = 1.0f;
++    float animationSpeed = 3.0f;
++
++    if (enableHover && isOver && !isBlocked) {
++        targetScale = 1.0f + hoverIntensity;
++        animationSpeed = 5.0f;
++    }
++
++    // 平滑缩放插值
++    if (inputState.animScale < 0.01f) inputState.animScale = 1.0f;
++    inputState.animScale = moveTowards(inputState.animScale, targetScale, dt * animationSpeed);
++
++    if (inputState.colorLerpFactor > 0.0f) {
++        inputState.colorLerpFactor = moveTowards(inputState.colorLerpFactor, 0.0f, dt * 4.0f);
++    }
++
++    // 5. 核心坐标计算
++    float fW = w, fH = h;
++    float drawW = fW * inputState.animScale;
++    float drawH = fH * inputState.animScale;
++    float offsetX = (fW - drawW) / 2.0f;
++    float offsetY = (fH - drawH) / 2.0f;
++
++    float snapX = x + offsetX;
++    float snapY = y + offsetY;
++    float snapW = drawW;
++    float snapH = drawH;
++    float radius = isRounded ? 4.0f * inputState.animScale : 0;
++
++    // 6. 渲染: 焦点呼吸高亮
++    if (inputState.isFocused) {
++        float pulse = sinf(now * 0.005f) * 0.5f + 2.0f;
++        DWORD alpha = (DWORD)(150 + sinf(now * 0.005f) * 50);
++        DWORD pulseColor = (colors.borderFocus & 0x00FFFFFF) | (alpha << 24);
++
++        drawRoundedUIRect(vTablePtr, snapX - pulse, snapY - pulse,
++                          snapW + pulse * 2.0f, snapH + pulse * 2.0f,
++                          radius + pulse, pulseColor, nullptr, CORNER_ALL);
++    }
++
++    // 7. 颜色处理
++    DWORD borderCol = inputState.isFocused ? colors.borderFocus : colors.borderNormal;
++    if (inputState.colorLerpFactor > 1.0f) {
++        borderCol = 0xFFFF0000;
++    }
++    DWORD bgCol = colors.bg;
++
++    if (!enableInput) {
++        borderCol = lerpColor(borderCol, 0xFF444444, 0.5f);
++        bgCol = lerpColor(bgCol, 0xFF222222, 0.5f);
++    }
++
++    // 8. 渲染: 背景与边框
++    drawRoundedUIRect(vTablePtr, snapX, snapY, snapW, snapH, radius, borderCol, nullptr, CORNER_ALL);
++    drawRoundedUIRect(vTablePtr, snapX + 1.5f, snapY + 1.5f, snapW - 3.0f, snapH - 3.0f,
++                      (radius > 1.5f ? radius - 1.0f : 0), bgCol, nullptr, CORNER_ALL);
++
++    // 9. 文字测量与滚动
++    const float margin = 8.0f;
++    float areaW = fW - margin * 2.0f;
++    if (areaW < 1.0f) areaW = 1.0f;
++
++    int currentFontSize = (int)(inputState.fontSize * inputState.animScale);
++
++    bool textChanged = (inputState.text != inputState.lastText);
++    bool fontChanged = (currentFontSize != inputState.lastFontSize);
++
++    if (textChanged || fontChanged) {
++        inputState.charWidths.clear();
++        inputState.textWidth = 0.0f;
++
++        float lastTotalW = 0.0f;
++        for (size_t i = 1; i <= inputState.text.length(); ++i) {
++            std::wstring prefix = inputState.text.substr(0, i);
++            SIZE sz = measureText(vTablePtr, prefix, inputState.fontName, currentFontSize, inputState.fontStyle, colors.text);
++
++            float currentTotalW = sz.cx;
++            inputState.charWidths.push_back(currentTotalW - lastTotalW);
++            lastTotalW = currentTotalW;
++        }
++        inputState.textWidth = lastTotalW;
++        inputState.lastText = inputState.text;
++        inputState.lastFontSize = currentFontSize;
++    }
++
++    // 10. 计算光标位置
++    float cursorOffsetW = 0.0f;
++    if (inputState.cursorPos > 0 && inputState.cursorPos <= (int)inputState.text.length()) {
++        SIZE szCursor = measureText(vTablePtr, inputState.text.substr(0, inputState.cursorPos),
++                                    inputState.fontName, currentFontSize, inputState.fontStyle, colors.text);
++        cursorOffsetW = szCursor.cx;
++    }
++
++    // 滚动逻辑
++    if (cursorOffsetW - inputState.scrollOffset > areaW)
++        inputState.scrollOffset = cursorOffsetW - areaW;
++    else if (cursorOffsetW - inputState.scrollOffset < 0)
++        inputState.scrollOffset = cursorOffsetW;
++
++    // 11. 渲染文字
++    beginClip(vTablePtr, snapX + margin, snapY, areaW, snapH);
++
++    float renderX = snapX + margin - inputState.scrollOffset;
++
++    if (inputState.textWidth <= areaW / inputState.animScale) {
++        inputState.scrollOffset = 0;
++        renderX = snapX + margin;
++        if (inputState.textAlign & ALIGN_H_CENTER) renderX += (areaW - inputState.textWidth) / 2.0f;
++        else if (inputState.textAlign & ALIGN_RIGHT) renderX += (areaW - inputState.textWidth);
++    }
++
++    // 渲染文本
++    drawUIText(vTablePtr, inputState.text, renderX, snapY, inputState.textWidth + 10.0f, snapH, colors.text,
++               inputState.animScale, ALIGN_LEFT, 0, 0, inputState.fontName, inputState.fontSize, inputState.fontStyle);
++
++    // 12. 渲染光标
++    if (inputState.isFocused && (now / 500) % 2 == 0) {
++        float cx = renderX + cursorOffsetW;
++        float curH = snapH * 0.6f;
++        drawUIRect(vTablePtr, cx, snapY + (snapH - curH) / 2.0f, 1.5f * inputState.animScale, curH, 0xFFFFFFFF, SHAPE_RECT, nullptr);
++    }
++
++    endClip(vTablePtr);
++}
++
++#endif // DISABLED_DRAW

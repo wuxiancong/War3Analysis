@@ -98,3 +98,27 @@
 - `NetworkManager_Chat.cpp`、`NetworkManager_Ipc.cpp`、`NetworkManager_Responses_Message.cpp`、`ReplayManager_W3g.cpp`、`ClientManager_Rooms.cpp`：一个函数几百到上千行，要先拆函数内部，以后再排。
 - `SettingsManager.cpp`、`NetworkManager.cpp`、`RoomManager.cpp`：用户常改，先不排。
 - `AiControlManager.cpp`、`AiRemoteCommands.cpp`：用户正在改 AI，不排。
+
+## 完成说明
+
+已完成。基线 War3Launcher `main@1c151fa`。主仓库没有改，没有提交，没有推送。
+
+交付目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1q\`：
+
+- `Q1-launcher-roomplayers-split.diff`（42156 字节）
+- `tools/split_batch1q.py`（10676 字节）、`tools/verify_batch1q.py`（14714 字节）
+- `MOVE-CHECK.md`（2873 字节）、`DESIGN.md`（2755 字节）、`README.md`（4943 字节）
+
+分析：`analyses/refactor-batch1q-launcher-roomplayers-split.md`（1383 字节）、`analyses/refactor-batch1q-launcher-roomplayers-split-mindmap.md`（879 字节）。
+
+校验：31 个定义各出现一次，函数体差异 0，原行缺失 0，字符串 218/218，`RoomManager.h` 未改。MSVC 32-bit Release 全量编出 `War3Launcher.exe`，三个本批源文件无新增警告。MinGW 32-bit Release 编出三个 `.obj`。干净基线上 `git apply --check`、`git apply --cached --check`、`git apply` 退出码 0。`split_batch1q.py` 重放与交付 diff 逐字节相同。实机清单留给审核人。
+
+## Claude 复核（2026-12-19）
+
+- 在 `1c151fa` 的干净副本上 `git apply --cached --check`、`git apply` 都通过。`CMakeLists.txt` 只在主程序源文件列表 `managers/RoomManager_Players.cpp` 正下面加了 2 行（`_Rank` 在 `_Stats` 前）。
+- 落位：保留文件 17 个、`_Rank` 9 个、`_Stats` 5 个，与任务表一致。两个新文件都带了原 1–37 的全部 `#include`（包括出现 3 次的 `MapManager.h`），切分注释后面直接开始第一个函数。`_Stats.cpp` 结尾与原文件一致（`}` + CRLF，没有空行）。
+- 搬移：31 个块逐字节各在一个文件，没有丢任何行；多出的只有 `#include`、两行切分注释和切口空行；字符串 218 → 218；3 个文件无 BOM、CRLF。
+- 编译：MSVC `/GL-` 单编原文件与 3 个新文件 0 警告；外部定义符号 89 = 89。唯一不同的是一个 lambda 里函数内 `LOG_TAG` 的析构符号：MSVC 给 lambda 起的名字里带一个按所在文件算的哈希，换了文件哈希就变，这是预期的，不是多出或少了定义。没有 `RoomManager` 成员被定义两次。MinGW 单编 3 个文件 0 警告。
+- `split_batch1q.py` 在新的干净副本上重放，diff 与交付逐字节相同。扫描：补丁里出现的只是原样搬移的代码（调用 `appSecret()` 拼签名，没有密钥原文）和一处注释里的统计接口示例地址，这个地址原来就在源码和之前提交的补丁里；文档里没有列出。
+- 结论：可以合入，待实机。
+- 合入与实机（2026-12-19 09:05–09:20）：两份补丁一起应用，MSVC 全量 0 警告，MinGW 3 个 `.obj` 0 警告。RoomFlow 6/6、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7（玩家查询、占位、主机判定、准备状态）。战绩页（`Show-LauncherPage.ps1 -Tab stats`）照常显示段位「青铜守护 (D)」、积分 1000（段位表在 `_Rank`）；详细战绩、认证状态、赛季排名三个请求发往本地统计接口 `:4000`，那里没有服务在跑，都是 `Connection refused`，三个回包处理（在 `_Stats`）照常走失败分支并写日志——这是本机环境，不是补丁问题。`Start-AiGame -Hero cm` 进局；退出无 dump，GameConfig 不变。

@@ -1,0 +1,1071 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 13ef8da..4dce493 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -592,6 +592,8 @@ set(PROJECT_SOURCES
+     managers/RoomManager_Receive_Events.cpp
+     managers/RoomManager_Receive_Handlers.cpp
+     managers/RoomManager_Players.cpp
++    managers/RoomManager_Players_Rank.cpp
++    managers/RoomManager_Players_Stats.cpp
+     managers/RoomManager_State.cpp
+     managers/RoomManager_Properties.cpp
+     managers/GameManager.h
+diff --git a/managers/RoomManager_Players.cpp b/managers/RoomManager_Players.cpp
+index e1d2c05..22080fe 100644
+--- a/managers/RoomManager_Players.cpp
++++ b/managers/RoomManager_Players.cpp
+@@ -440,484 +440,3 @@ void RoomManager::logReadyStatesTree(const QVariantMap &readyStates)
+     }
+ }
+ 
+-QStringList RoomManager::rankCodes() const
+-{
+-    return QStringList{ "-", "D", "C", "B", "A", "S", "SS", "SSS" };
+-}
+-
+-QStringList RoomManager::rankTitles() const
+-{
+-    return QStringList{
+-        QStringLiteral("见习新手"),
+-        QStringLiteral("青铜守护"),
+-        QStringLiteral("白银先锋"),
+-        QStringLiteral("黄金勇士"),
+-        QStringLiteral("铂金统领"),
+-        QStringLiteral("璀璨钻石"),
+-        QStringLiteral("超凡大师"),
+-        QStringLiteral("最强王者")
+-    };
+-}
+-
+-QStringList RoomManager::rankFullTitles() const
+-{
+-    return QStringList{
+-        QStringLiteral("见习新手 (-)"),
+-        QStringLiteral("青铜守护 (D)"),
+-        QStringLiteral("白银先锋 (C)"),
+-        QStringLiteral("黄金勇士 (B)"),
+-        QStringLiteral("铂金统领 (A)"),
+-        QStringLiteral("璀璨钻石 (S)"),
+-        QStringLiteral("超凡大师 (SS)"),
+-        QStringLiteral("最强王者 (SSS)")
+-    };
+-}
+-
+-QVariantList RoomManager::rankScoreMap() const
+-{
+-    return QVariantList{ 0, 1000, 3000, 5000, 7000, 9000, 11000, 13000 };
+-}
+-
+-QString RoomManager::rankCode(int level) const
+-{
+-    const QStringList codes = rankCodes();
+-    if (level >= 0 && level < codes.size()) {
+-        return codes.at(level);
+-    }
+-    return QStringLiteral("-");
+-}
+-
+-QString RoomManager::rankTitle(int level) const
+-{
+-    const QStringList titles = rankTitles();
+-    if (level >= 0 && level < titles.size()) {
+-        return titles.at(level);
+-    }
+-    return QStringLiteral("见习新手");
+-}
+-
+-QString RoomManager::rankFullTitle(int level) const
+-{
+-    const QStringList fullTitles = rankFullTitles();
+-    if (level >= 0 && level < fullTitles.size()) {
+-        return fullTitles.at(level);
+-    }
+-    return QStringLiteral("见习新手 (-)");
+-}
+-
+-int RoomManager::scoreToRankLevel(int score) const
+-{
+-    const QVariantList scores = rankScoreMap();
+-    for (int i = scores.size() - 1; i >= 0; --i) {
+-        if (score >= scores.at(i).toInt()) {
+-            return i;
+-        }
+-    }
+-    return 0;
+-}
+-
+-void RoomManager::fetchLadderProfile(const QString &userName)
+-{
+-    static const QString LOG_TAG = QStringLiteral("ladder_profile");
+-    QString target = userName.trimmed();
+-    if (target.isEmpty()) {
+-        target = GlobalConfig::instance().userName().trimmed();
+-    }
+-    if (target.isEmpty()) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("❌ [天梯档案] 缺少用户名，跳过请求"), 0, true);
+-        return;
+-    }
+-
+-    // 与登录/注册一致：走 GlobalConfig.bnetApiAddress（已含 /api 前缀）
+-    // 例: http://139.155.155.166/api + /ladder/profile
+-    QString apiBase = GlobalConfig::instance().bnetApiAddress().trimmed();
+-    while (apiBase.endsWith(QLatin1Char('/'))) {
+-        apiBase.chop(1);
+-    }
+-
+-    QUrl url(apiBase + QStringLiteral("/ladder/profile"));
+-    QUrlQuery query;
+-    query.addQueryItem(QStringLiteral("user"), target);
+-    url.setQuery(query);
+-
+-    QNetworkRequest request(url);
+-    request.setHeader(QNetworkRequest::UserAgentHeader, "War3Launcher-Client/1.0");
+-    request.setRawHeader("Accept", "application/json");
+-
+-    DebugHelper::recordTreeLog(LOG_TAG,
+-                               QStringLiteral("🌐 [天梯档案] 请求 %1").arg(url.toString()), 0, true);
+-
+-    QNetworkReply *reply = m_networkMgr->get(request);
+-    connect(reply, &QNetworkReply::finished, this, [this, reply, target]() {
+-        static const QString LOG_TAG = QStringLiteral("ladder_profile");
+-        reply->deleteLater();
+-        if (reply->error() != QNetworkReply::NoError) {
+-            DebugHelper::recordTreeLog(LOG_TAG,
+-                QStringLiteral("❌ [天梯档案] 请求失败: %1").arg(reply->errorString()), 0, true);
+-            return;
+-        }
+-
+-        const QByteArray raw = reply->readAll();
+-        QJsonParseError parseError;
+-        const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
+-        if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+-            DebugHelper::recordTreeLog(LOG_TAG,
+-                QStringLiteral("❌ [天梯档案] JSON 解析失败: %1").arg(parseError.errorString()), 0, true);
+-            return;
+-        }
+-
+-        const QJsonObject root = doc.object();
+-        if (!root.value(QStringLiteral("success")).toBool()) {
+-            DebugHelper::recordTreeLog(LOG_TAG,
+-                QStringLiteral("⚠ [天梯档案] 接口返回失败: %1")
+-                    .arg(root.value(QStringLiteral("error")).toString()), 0, true);
+-            return;
+-        }
+-
+-        QVariantMap profile = root.value(QStringLiteral("data")).toObject().toVariantMap();
+-        if (!profile.contains(QStringLiteral("userName"))) {
+-            profile.insert(QStringLiteral("userName"), target);
+-        }
+-        const int score = profile.value(QStringLiteral("score"), 1000).toInt();
+-        const int level = profile.contains(QStringLiteral("rank_level"))
+-                ? profile.value(QStringLiteral("rank_level")).toInt()
+-                : scoreToRankLevel(score);
+-        profile.insert(QStringLiteral("rank_level"), level);
+-        profile.insert(QStringLiteral("rank_code"), rankCode(level));
+-        profile.insert(QStringLiteral("rank_title"), rankTitle(level));
+-        profile.insert(QStringLiteral("rank_full_title"), rankFullTitle(level));
+-
+-        m_ladderProfile = profile;
+-        emit ladderProfileChanged();
+-        DebugHelper::recordTreeLog(LOG_TAG,
+-            QStringLiteral("✅ [天梯档案] %1 | %2 | 积分 %3")
+-                .arg(target, rankFullTitle(level)).arg(score), 0, true);
+-    });
+-}
+-
+-void RoomManager::viewPlayerStats(const QString &userName)
+-{
+-    QString target = userName.trimmed();
+-    if (target.isEmpty()) {
+-        target = GlobalConfig::instance().userName().trimmed();
+-    }
+-    if (target.isEmpty()) {
+-        m_statsError = tr("缺少玩家名，无法查询战绩");
+-        emit statsErrorChanged();
+-        return;
+-    }
+-
+-    if (m_statsQueryUser != target) {
+-        m_statsQueryUser = target;
+-        emit statsQueryUserChanged();
+-    }
+-    emit viewPlayerStatsRequested(target);
+-    fetchDetailedPlayerStats(target);
+-}
+-
+-void RoomManager::fetchDetailedPlayerStats(const QString &userName)
+-{
+-    static const QString LOG_TAG = QStringLiteral("player_stats_detail");
+-    QString target = userName.trimmed();
+-    if (target.isEmpty()) {
+-        target = GlobalConfig::instance().userName().trimmed();
+-    }
+-    if (target.isEmpty()) {
+-        m_statsError = tr("缺少玩家名，无法查询战绩");
+-        emit statsErrorChanged();
+-        return;
+-    }
+-
+-    if (m_statsQueryUser != target) {
+-        m_statsQueryUser = target;
+-        emit statsQueryUserChanged();
+-    }
+-
+-    m_statsError.clear();
+-    emit statsErrorChanged();
+-    m_statsLoading = true;
+-    m_statsPendingReplies = 3;
+-    emit statsLoadingChanged();
+-
+-    // 预填骨架，避免 UI 空白闪烁
+-    QVariantMap skeleton = m_detailedPlayerStats;
+-    skeleton.insert(QStringLiteral("userName"), target);
+-    skeleton.insert(QStringLiteral("loading"), true);
+-    skeleton.remove(QStringLiteral("leaderboard"));
+-    skeleton.remove(QStringLiteral("player_rank"));
+-    m_detailedPlayerStats = skeleton;
+-    emit detailedPlayerStatsChanged();
+-
+-    QString apiBase = GlobalConfig::instance().bnetApiAddress().trimmed();
+-    while (apiBase.endsWith(QLatin1Char('/'))) {
+-        apiBase.chop(1);
+-    }
+-
+-    const qint64 timestamp = QDateTime::currentSecsSinceEpoch();
+-    const QString secretKey = QString::fromUtf8(GlobalConfig::instance().appSecret());
+-    const QString signRaw = target + QString::number(timestamp) + secretKey;
+-    const QString sign = QString(QCryptographicHash::hash(signRaw.toUtf8(), QCryptographicHash::Md5).toHex());
+-
+-    // 1) 完整战绩（签名鉴权，CORS 关闭 —— 原生客户端不受 CORS 限制）
+-    {
+-        QUrl url(apiBase + QStringLiteral("/player_stats.php"));
+-        QUrlQuery query;
+-        query.addQueryItem(QStringLiteral("userName"), target);
+-        query.addQueryItem(QStringLiteral("t"), QString::number(timestamp));
+-        query.addQueryItem(QStringLiteral("sign"), sign);
+-        url.setQuery(query);
+-
+-        QNetworkRequest request(url);
+-        request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("War3Launcher-Client/1.0"));
+-        request.setRawHeader("Accept", "application/json");
+-        request.setAttribute(QNetworkRequest::User, target);
+-
+-        DebugHelper::recordTreeLog(LOG_TAG,
+-            QStringLiteral("🌐 [详细战绩] 请求 %1").arg(url.toString()), 0, true);
+-
+-        QNetworkReply *reply = m_networkMgr->get(request);
+-        connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+-            onDetailedStatsReplyFinished(reply);
+-        });
+-    }
+-
+-    // 2) 认证 / 素质状态（user_status.php）
+-    {
+-        QUrl url(apiBase + QStringLiteral("/user_status.php"));
+-        QUrlQuery query;
+-        query.addQueryItem(QStringLiteral("userName"), target);
+-        url.setQuery(query);
+-
+-        QNetworkRequest request(url);
+-        request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("War3Launcher-Client/1.0"));
+-        request.setRawHeader("Accept", "application/json");
+-        request.setAttribute(QNetworkRequest::User, target);
+-
+-        QNetworkReply *reply = m_networkMgr->get(request);
+-        connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+-            onUserStatusReplyFinished(reply);
+-        });
+-    }
+-
+-    // 3) 赛季排名（与战绩同一签名；失败不挡住个人档案）
+-    {
+-        QUrl url(apiBase + QStringLiteral("/leaderboard.php"));
+-        QUrlQuery query;
+-        query.addQueryItem(QStringLiteral("userName"), target);
+-        query.addQueryItem(QStringLiteral("t"), QString::number(timestamp));
+-        query.addQueryItem(QStringLiteral("sign"), sign);
+-        query.addQueryItem(QStringLiteral("limit"), QStringLiteral("10"));
+-        url.setQuery(query);
+-
+-        QNetworkRequest request(url);
+-        request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("War3Launcher-Client/1.0"));
+-        request.setRawHeader("Accept", "application/json");
+-        request.setAttribute(QNetworkRequest::User, target);
+-
+-        DebugHelper::recordTreeLog(LOG_TAG,
+-            QStringLiteral("🌐 [赛季排名] 请求 %1").arg(url.toString(QUrl::RemoveQuery)), 0, true);
+-
+-        QNetworkReply *reply = m_networkMgr->get(request);
+-        connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+-            onLeaderboardReplyFinished(reply);
+-        });
+-    }
+-}
+-
+-void RoomManager::onDetailedStatsReplyFinished(QNetworkReply *reply)
+-{
+-    static const QString LOG_TAG = QStringLiteral("player_stats_detail");
+-    reply->deleteLater();
+-
+-    const QString target = reply->request().attribute(QNetworkRequest::User).toString();
+-    auto finishOne = [this]() {
+-        if (m_statsPendingReplies > 0) {
+-            --m_statsPendingReplies;
+-        }
+-        if (m_statsPendingReplies <= 0 && m_statsLoading) {
+-            m_statsLoading = false;
+-            m_detailedPlayerStats.insert(QStringLiteral("loading"), false);
+-            emit statsLoadingChanged();
+-            emit detailedPlayerStatsChanged();
+-        }
+-    };
+-
+-    if (reply->error() != QNetworkReply::NoError) {
+-        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+-        const QString errBody = QString::fromUtf8(reply->readAll());
+-        DebugHelper::recordTreeLog(LOG_TAG,
+-            QStringLiteral("❌ [详细战绩] 失败 HTTP=%1 err=%2 body=%3")
+-                .arg(statusCode).arg(reply->errorString(), errBody.left(200)), 0, true);
+-        if (m_statsError.isEmpty()) {
+-            m_statsError = tr("战绩请求失败 (%1)").arg(statusCode > 0 ? QString::number(statusCode) : reply->errorString());
+-            emit statsErrorChanged();
+-        }
+-        finishOne();
+-        return;
+-    }
+-
+-    const QByteArray raw = reply->readAll();
+-    QJsonParseError parseError;
+-    const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
+-    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+-        m_statsError = tr("战绩数据解析失败");
+-        emit statsErrorChanged();
+-        finishOne();
+-        return;
+-    }
+-
+-    const QJsonObject root = doc.object();
+-    if (root.contains(QStringLiteral("error"))) {
+-        m_statsError = root.value(QStringLiteral("error")).toString();
+-        emit statsErrorChanged();
+-        finishOne();
+-        return;
+-    }
+-
+-    QVariantMap merged = m_detailedPlayerStats;
+-    merged.insert(QStringLiteral("userName"), target.isEmpty() ? m_statsQueryUser : target);
+-    merged.insert(QStringLiteral("ladder"), root.value(QStringLiteral("ladder")).toObject().toVariantMap());
+-    merged.insert(QStringLiteral("heroes"), root.value(QStringLiteral("heroes")).toArray().toVariantList());
+-    merged.insert(QStringLiteral("modes"), root.value(QStringLiteral("modes")).toObject().toVariantMap());
+-    merged.insert(QStringLiteral("recent_matches"), root.value(QStringLiteral("recent_matches")).toArray().toVariantList());
+-    merged.insert(QStringLiteral("fetchedAt"), QDateTime::currentSecsSinceEpoch());
+-    m_detailedPlayerStats = merged;
+-    emit detailedPlayerStatsChanged();
+-
+-    // 同步精简档案到 ladderProfile（匹配页积分展示可复用）
+-    const QVariantMap ladder = merged.value(QStringLiteral("ladder")).toMap();
+-    if (!ladder.isEmpty()) {
+-        QVariantMap profile = ladder;
+-        profile.insert(QStringLiteral("userName"), merged.value(QStringLiteral("userName")));
+-        const int score = profile.value(QStringLiteral("score"), 1000).toInt();
+-        const int level = profile.contains(QStringLiteral("rank_level"))
+-                ? profile.value(QStringLiteral("rank_level")).toInt()
+-                : scoreToRankLevel(score);
+-        profile.insert(QStringLiteral("rank_level"), level);
+-        profile.insert(QStringLiteral("rank_code"), rankCode(level));
+-        profile.insert(QStringLiteral("rank_title"), rankTitle(level));
+-        profile.insert(QStringLiteral("rank_full_title"), rankFullTitle(level));
+-        if (merged.value(QStringLiteral("userName")).toString().compare(
+-                GlobalConfig::instance().userName(), Qt::CaseInsensitive) == 0) {
+-            m_ladderProfile = profile;
+-            emit ladderProfileChanged();
+-        }
+-    }
+-
+-    DebugHelper::recordTreeLog(LOG_TAG,
+-        QStringLiteral("✅ [详细战绩] %1 已写入缓存").arg(merged.value(QStringLiteral("userName")).toString()), 0, true);
+-    finishOne();
+-}
+-
+-void RoomManager::onUserStatusReplyFinished(QNetworkReply *reply)
+-{
+-    static const QString LOG_TAG = QStringLiteral("player_stats_detail");
+-    reply->deleteLater();
+-
+-    auto finishOne = [this]() {
+-        if (m_statsPendingReplies > 0) {
+-            --m_statsPendingReplies;
+-        }
+-        if (m_statsPendingReplies <= 0 && m_statsLoading) {
+-            m_statsLoading = false;
+-            m_detailedPlayerStats.insert(QStringLiteral("loading"), false);
+-            emit statsLoadingChanged();
+-            emit detailedPlayerStatsChanged();
+-        }
+-    };
+-
+-    if (reply->error() != QNetworkReply::NoError) {
+-        DebugHelper::recordTreeLog(LOG_TAG,
+-            QStringLiteral("⚠ [认证状态] 请求失败: %1").arg(reply->errorString()), 0, true);
+-        finishOne();
+-        return;
+-    }
+-
+-    const QByteArray raw = reply->readAll();
+-    QJsonParseError parseError;
+-    const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
+-    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+-        finishOne();
+-        return;
+-    }
+-
+-    const QJsonObject root = doc.object();
+-    if (!root.value(QStringLiteral("success")).toBool()) {
+-        finishOne();
+-        return;
+-    }
+-
+-    const QVariantMap status = root.value(QStringLiteral("data")).toObject().toVariantMap();
+-    const QString target = reply->request().attribute(QNetworkRequest::User).toString();
+-    if (target.compare(GlobalConfig::instance().userName(), Qt::CaseInsensitive) == 0) {
+-        GlobalConfig::instance().setIsVip(status.value(QStringLiteral("is_vip")).toBool());
+-    }
+-
+-    QVariantMap merged = m_detailedPlayerStats;
+-    merged.insert(QStringLiteral("user_status"), status);
+-    m_detailedPlayerStats = merged;
+-    emit detailedPlayerStatsChanged();
+-    DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("✅ [认证状态] 已合并"), 0, true);
+-    finishOne();
+-}
+-
+-void RoomManager::onLeaderboardReplyFinished(QNetworkReply *reply)
+-{
+-    static const QString LOG_TAG = QStringLiteral("player_stats_detail");
+-    reply->deleteLater();
+-
+-    const QString target = reply->request().attribute(QNetworkRequest::User).toString();
+-    auto finishOne = [this]() {
+-        if (m_statsPendingReplies > 0) {
+-            --m_statsPendingReplies;
+-        }
+-        if (m_statsPendingReplies <= 0 && m_statsLoading) {
+-            m_statsLoading = false;
+-            m_detailedPlayerStats.insert(QStringLiteral("loading"), false);
+-            emit statsLoadingChanged();
+-            emit detailedPlayerStatsChanged();
+-        }
+-    };
+-
+-    if (reply->error() != QNetworkReply::NoError) {
+-        DebugHelper::recordTreeLog(LOG_TAG,
+-            QStringLiteral("⚠ [赛季排名] 请求失败: %1").arg(reply->errorString()), 0, true);
+-        finishOne();
+-        return;
+-    }
+-
+-    const QByteArray raw = reply->readAll();
+-    QJsonParseError parseError;
+-    const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
+-    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("⚠ [赛季排名] 响应不是 JSON 对象"), 0, true);
+-        finishOne();
+-        return;
+-    }
+-
+-    const QJsonObject root = doc.object();
+-    if (root.contains(QStringLiteral("error"))) {
+-        DebugHelper::recordTreeLog(LOG_TAG,
+-            QStringLiteral("⚠ [赛季排名] %1").arg(root.value(QStringLiteral("error")).toString()), 0, true);
+-        finishOne();
+-        return;
+-    }
+-
+-    if (target.compare(m_statsQueryUser, Qt::CaseInsensitive) != 0) {
+-        finishOne();
+-        return;
+-    }
+-
+-    QVariantMap merged = m_detailedPlayerStats;
+-    merged.insert(QStringLiteral("leaderboard"), root.value(QStringLiteral("players")).toArray().toVariantList());
+-    merged.insert(QStringLiteral("player_rank"), root.value(QStringLiteral("rank")).toInt());
+-    m_detailedPlayerStats = merged;
+-    emit detailedPlayerStatsChanged();
+-    DebugHelper::recordTreeLog(LOG_TAG,
+-        QStringLiteral("✅ [赛季排名] %1 名次 %2，榜单 %3 人")
+-            .arg(target)
+-            .arg(root.value(QStringLiteral("rank")).toInt())
+-            .arg(root.value(QStringLiteral("players")).toArray().size()),
+-        0, true);
+-    finishOne();
+-}
+diff --git a/managers/RoomManager_Players_Rank.cpp b/managers/RoomManager_Players_Rank.cpp
+new file mode 100644
+index 0000000..0549a5e
+--- /dev/null
++++ b/managers/RoomManager_Players_Rank.cpp
+@@ -0,0 +1,193 @@
++#include "../functions/MainUIFunction.h"
++#include "../managers/SettingsManager.h"
++#include "../shared/Timeouts.h"
++#include "../managers/NetworkManager.h"
++#include "../managers/VersionManager.h"
++#include "../managers/ThreadManager.h"
++#include "../managers/ClientManager.h"
++#include "../managers/RoomManager.h"
++#include "../managers/ChatManager.h"
++#include "../monitors/GameMonitor.h"
++#include "../helpers/DebugHelper.h"
++#include "../managers/MapManager.h"
++#include "../managers/MapManager.h"
++#include "../managers/IpcManager.h"
++#include "../managers/MapManager.h"
++#include "../managers/GameManager.h"
++#include "../helpers/pinghelper.h"
++#include "../PerformanceProbe.h"
++#include "../MessageType.h"
++#include <QRegularExpression>
++#include <QCoreApplication>
++#include <QSignalBlocker>
++#include <QNetworkProxy>
++#include <QCryptographicHash>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QDataStream>
++#include <QJsonArray>
++#include <QUrlQuery>
++#include <QNetworkReply>
++#include <QNetworkRequest>
++#include <QDateTime>
++#include <QSettings>
++#include <QFileInfo>
++#include <QtEndian>
++#include <QDir>
++#include <QTimer>
++// 由 RoomManager_Players.cpp 按职责切分。函数体保持原样。
++QStringList RoomManager::rankCodes() const
++{
++    return QStringList{ "-", "D", "C", "B", "A", "S", "SS", "SSS" };
++}
++
++QStringList RoomManager::rankTitles() const
++{
++    return QStringList{
++        QStringLiteral("见习新手"),
++        QStringLiteral("青铜守护"),
++        QStringLiteral("白银先锋"),
++        QStringLiteral("黄金勇士"),
++        QStringLiteral("铂金统领"),
++        QStringLiteral("璀璨钻石"),
++        QStringLiteral("超凡大师"),
++        QStringLiteral("最强王者")
++    };
++}
++
++QStringList RoomManager::rankFullTitles() const
++{
++    return QStringList{
++        QStringLiteral("见习新手 (-)"),
++        QStringLiteral("青铜守护 (D)"),
++        QStringLiteral("白银先锋 (C)"),
++        QStringLiteral("黄金勇士 (B)"),
++        QStringLiteral("铂金统领 (A)"),
++        QStringLiteral("璀璨钻石 (S)"),
++        QStringLiteral("超凡大师 (SS)"),
++        QStringLiteral("最强王者 (SSS)")
++    };
++}
++
++QVariantList RoomManager::rankScoreMap() const
++{
++    return QVariantList{ 0, 1000, 3000, 5000, 7000, 9000, 11000, 13000 };
++}
++
++QString RoomManager::rankCode(int level) const
++{
++    const QStringList codes = rankCodes();
++    if (level >= 0 && level < codes.size()) {
++        return codes.at(level);
++    }
++    return QStringLiteral("-");
++}
++
++QString RoomManager::rankTitle(int level) const
++{
++    const QStringList titles = rankTitles();
++    if (level >= 0 && level < titles.size()) {
++        return titles.at(level);
++    }
++    return QStringLiteral("见习新手");
++}
++
++QString RoomManager::rankFullTitle(int level) const
++{
++    const QStringList fullTitles = rankFullTitles();
++    if (level >= 0 && level < fullTitles.size()) {
++        return fullTitles.at(level);
++    }
++    return QStringLiteral("见习新手 (-)");
++}
++
++int RoomManager::scoreToRankLevel(int score) const
++{
++    const QVariantList scores = rankScoreMap();
++    for (int i = scores.size() - 1; i >= 0; --i) {
++        if (score >= scores.at(i).toInt()) {
++            return i;
++        }
++    }
++    return 0;
++}
++
++void RoomManager::fetchLadderProfile(const QString &userName)
++{
++    static const QString LOG_TAG = QStringLiteral("ladder_profile");
++    QString target = userName.trimmed();
++    if (target.isEmpty()) {
++        target = GlobalConfig::instance().userName().trimmed();
++    }
++    if (target.isEmpty()) {
++        DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("❌ [天梯档案] 缺少用户名，跳过请求"), 0, true);
++        return;
++    }
++
++    // 与登录/注册一致：走 GlobalConfig.bnetApiAddress（已含 /api 前缀）
++    // 例: http://139.155.155.166/api + /ladder/profile
++    QString apiBase = GlobalConfig::instance().bnetApiAddress().trimmed();
++    while (apiBase.endsWith(QLatin1Char('/'))) {
++        apiBase.chop(1);
++    }
++
++    QUrl url(apiBase + QStringLiteral("/ladder/profile"));
++    QUrlQuery query;
++    query.addQueryItem(QStringLiteral("user"), target);
++    url.setQuery(query);
++
++    QNetworkRequest request(url);
++    request.setHeader(QNetworkRequest::UserAgentHeader, "War3Launcher-Client/1.0");
++    request.setRawHeader("Accept", "application/json");
++
++    DebugHelper::recordTreeLog(LOG_TAG,
++                               QStringLiteral("🌐 [天梯档案] 请求 %1").arg(url.toString()), 0, true);
++
++    QNetworkReply *reply = m_networkMgr->get(request);
++    connect(reply, &QNetworkReply::finished, this, [this, reply, target]() {
++        static const QString LOG_TAG = QStringLiteral("ladder_profile");
++        reply->deleteLater();
++        if (reply->error() != QNetworkReply::NoError) {
++            DebugHelper::recordTreeLog(LOG_TAG,
++                QStringLiteral("❌ [天梯档案] 请求失败: %1").arg(reply->errorString()), 0, true);
++            return;
++        }
++
++        const QByteArray raw = reply->readAll();
++        QJsonParseError parseError;
++        const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
++        if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
++            DebugHelper::recordTreeLog(LOG_TAG,
++                QStringLiteral("❌ [天梯档案] JSON 解析失败: %1").arg(parseError.errorString()), 0, true);
++            return;
++        }
++
++        const QJsonObject root = doc.object();
++        if (!root.value(QStringLiteral("success")).toBool()) {
++            DebugHelper::recordTreeLog(LOG_TAG,
++                QStringLiteral("⚠ [天梯档案] 接口返回失败: %1")
++                    .arg(root.value(QStringLiteral("error")).toString()), 0, true);
++            return;
++        }
++
++        QVariantMap profile = root.value(QStringLiteral("data")).toObject().toVariantMap();
++        if (!profile.contains(QStringLiteral("userName"))) {
++            profile.insert(QStringLiteral("userName"), target);
++        }
++        const int score = profile.value(QStringLiteral("score"), 1000).toInt();
++        const int level = profile.contains(QStringLiteral("rank_level"))
++                ? profile.value(QStringLiteral("rank_level")).toInt()
++                : scoreToRankLevel(score);
++        profile.insert(QStringLiteral("rank_level"), level);
++        profile.insert(QStringLiteral("rank_code"), rankCode(level));
++        profile.insert(QStringLiteral("rank_title"), rankTitle(level));
++        profile.insert(QStringLiteral("rank_full_title"), rankFullTitle(level));
++
++        m_ladderProfile = profile;
++        emit ladderProfileChanged();
++        DebugHelper::recordTreeLog(LOG_TAG,
++            QStringLiteral("✅ [天梯档案] %1 | %2 | 积分 %3")
++                .arg(target, rankFullTitle(level)).arg(score), 0, true);
++    });
++}
++
+diff --git a/managers/RoomManager_Players_Stats.cpp b/managers/RoomManager_Players_Stats.cpp
+new file mode 100644
+index 0000000..0ba1d1e
+--- /dev/null
++++ b/managers/RoomManager_Players_Stats.cpp
+@@ -0,0 +1,364 @@
++#include "../functions/MainUIFunction.h"
++#include "../managers/SettingsManager.h"
++#include "../shared/Timeouts.h"
++#include "../managers/NetworkManager.h"
++#include "../managers/VersionManager.h"
++#include "../managers/ThreadManager.h"
++#include "../managers/ClientManager.h"
++#include "../managers/RoomManager.h"
++#include "../managers/ChatManager.h"
++#include "../monitors/GameMonitor.h"
++#include "../helpers/DebugHelper.h"
++#include "../managers/MapManager.h"
++#include "../managers/MapManager.h"
++#include "../managers/IpcManager.h"
++#include "../managers/MapManager.h"
++#include "../managers/GameManager.h"
++#include "../helpers/pinghelper.h"
++#include "../PerformanceProbe.h"
++#include "../MessageType.h"
++#include <QRegularExpression>
++#include <QCoreApplication>
++#include <QSignalBlocker>
++#include <QNetworkProxy>
++#include <QCryptographicHash>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QDataStream>
++#include <QJsonArray>
++#include <QUrlQuery>
++#include <QNetworkReply>
++#include <QNetworkRequest>
++#include <QDateTime>
++#include <QSettings>
++#include <QFileInfo>
++#include <QtEndian>
++#include <QDir>
++#include <QTimer>
++// 由 RoomManager_Players.cpp 按职责切分。函数体保持原样。
++void RoomManager::viewPlayerStats(const QString &userName)
++{
++    QString target = userName.trimmed();
++    if (target.isEmpty()) {
++        target = GlobalConfig::instance().userName().trimmed();
++    }
++    if (target.isEmpty()) {
++        m_statsError = tr("缺少玩家名，无法查询战绩");
++        emit statsErrorChanged();
++        return;
++    }
++
++    if (m_statsQueryUser != target) {
++        m_statsQueryUser = target;
++        emit statsQueryUserChanged();
++    }
++    emit viewPlayerStatsRequested(target);
++    fetchDetailedPlayerStats(target);
++}
++
++void RoomManager::fetchDetailedPlayerStats(const QString &userName)
++{
++    static const QString LOG_TAG = QStringLiteral("player_stats_detail");
++    QString target = userName.trimmed();
++    if (target.isEmpty()) {
++        target = GlobalConfig::instance().userName().trimmed();
++    }
++    if (target.isEmpty()) {
++        m_statsError = tr("缺少玩家名，无法查询战绩");
++        emit statsErrorChanged();
++        return;
++    }
++
++    if (m_statsQueryUser != target) {
++        m_statsQueryUser = target;
++        emit statsQueryUserChanged();
++    }
++
++    m_statsError.clear();
++    emit statsErrorChanged();
++    m_statsLoading = true;
++    m_statsPendingReplies = 3;
++    emit statsLoadingChanged();
++
++    // 预填骨架，避免 UI 空白闪烁
++    QVariantMap skeleton = m_detailedPlayerStats;
++    skeleton.insert(QStringLiteral("userName"), target);
++    skeleton.insert(QStringLiteral("loading"), true);
++    skeleton.remove(QStringLiteral("leaderboard"));
++    skeleton.remove(QStringLiteral("player_rank"));
++    m_detailedPlayerStats = skeleton;
++    emit detailedPlayerStatsChanged();
++
++    QString apiBase = GlobalConfig::instance().bnetApiAddress().trimmed();
++    while (apiBase.endsWith(QLatin1Char('/'))) {
++        apiBase.chop(1);
++    }
++
++    const qint64 timestamp = QDateTime::currentSecsSinceEpoch();
++    const QString secretKey = QString::fromUtf8(GlobalConfig::instance().appSecret());
++    const QString signRaw = target + QString::number(timestamp) + secretKey;
++    const QString sign = QString(QCryptographicHash::hash(signRaw.toUtf8(), QCryptographicHash::Md5).toHex());
++
++    // 1) 完整战绩（签名鉴权，CORS 关闭 —— 原生客户端不受 CORS 限制）
++    {
++        QUrl url(apiBase + QStringLiteral("/player_stats.php"));
++        QUrlQuery query;
++        query.addQueryItem(QStringLiteral("userName"), target);
++        query.addQueryItem(QStringLiteral("t"), QString::number(timestamp));
++        query.addQueryItem(QStringLiteral("sign"), sign);
++        url.setQuery(query);
++
++        QNetworkRequest request(url);
++        request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("War3Launcher-Client/1.0"));
++        request.setRawHeader("Accept", "application/json");
++        request.setAttribute(QNetworkRequest::User, target);
++
++        DebugHelper::recordTreeLog(LOG_TAG,
++            QStringLiteral("🌐 [详细战绩] 请求 %1").arg(url.toString()), 0, true);
++
++        QNetworkReply *reply = m_networkMgr->get(request);
++        connect(reply, &QNetworkReply::finished, this, [this, reply]() {
++            onDetailedStatsReplyFinished(reply);
++        });
++    }
++
++    // 2) 认证 / 素质状态（user_status.php）
++    {
++        QUrl url(apiBase + QStringLiteral("/user_status.php"));
++        QUrlQuery query;
++        query.addQueryItem(QStringLiteral("userName"), target);
++        url.setQuery(query);
++
++        QNetworkRequest request(url);
++        request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("War3Launcher-Client/1.0"));
++        request.setRawHeader("Accept", "application/json");
++        request.setAttribute(QNetworkRequest::User, target);
++
++        QNetworkReply *reply = m_networkMgr->get(request);
++        connect(reply, &QNetworkReply::finished, this, [this, reply]() {
++            onUserStatusReplyFinished(reply);
++        });
++    }
++
++    // 3) 赛季排名（与战绩同一签名；失败不挡住个人档案）
++    {
++        QUrl url(apiBase + QStringLiteral("/leaderboard.php"));
++        QUrlQuery query;
++        query.addQueryItem(QStringLiteral("userName"), target);
++        query.addQueryItem(QStringLiteral("t"), QString::number(timestamp));
++        query.addQueryItem(QStringLiteral("sign"), sign);
++        query.addQueryItem(QStringLiteral("limit"), QStringLiteral("10"));
++        url.setQuery(query);
++
++        QNetworkRequest request(url);
++        request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("War3Launcher-Client/1.0"));
++        request.setRawHeader("Accept", "application/json");
++        request.setAttribute(QNetworkRequest::User, target);
++
++        DebugHelper::recordTreeLog(LOG_TAG,
++            QStringLiteral("🌐 [赛季排名] 请求 %1").arg(url.toString(QUrl::RemoveQuery)), 0, true);
++
++        QNetworkReply *reply = m_networkMgr->get(request);
++        connect(reply, &QNetworkReply::finished, this, [this, reply]() {
++            onLeaderboardReplyFinished(reply);
++        });
++    }
++}
++
++void RoomManager::onDetailedStatsReplyFinished(QNetworkReply *reply)
++{
++    static const QString LOG_TAG = QStringLiteral("player_stats_detail");
++    reply->deleteLater();
++
++    const QString target = reply->request().attribute(QNetworkRequest::User).toString();
++    auto finishOne = [this]() {
++        if (m_statsPendingReplies > 0) {
++            --m_statsPendingReplies;
++        }
++        if (m_statsPendingReplies <= 0 && m_statsLoading) {
++            m_statsLoading = false;
++            m_detailedPlayerStats.insert(QStringLiteral("loading"), false);
++            emit statsLoadingChanged();
++            emit detailedPlayerStatsChanged();
++        }
++    };
++
++    if (reply->error() != QNetworkReply::NoError) {
++        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
++        const QString errBody = QString::fromUtf8(reply->readAll());
++        DebugHelper::recordTreeLog(LOG_TAG,
++            QStringLiteral("❌ [详细战绩] 失败 HTTP=%1 err=%2 body=%3")
++                .arg(statusCode).arg(reply->errorString(), errBody.left(200)), 0, true);
++        if (m_statsError.isEmpty()) {
++            m_statsError = tr("战绩请求失败 (%1)").arg(statusCode > 0 ? QString::number(statusCode) : reply->errorString());
++            emit statsErrorChanged();
++        }
++        finishOne();
++        return;
++    }
++
++    const QByteArray raw = reply->readAll();
++    QJsonParseError parseError;
++    const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
++    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
++        m_statsError = tr("战绩数据解析失败");
++        emit statsErrorChanged();
++        finishOne();
++        return;
++    }
++
++    const QJsonObject root = doc.object();
++    if (root.contains(QStringLiteral("error"))) {
++        m_statsError = root.value(QStringLiteral("error")).toString();
++        emit statsErrorChanged();
++        finishOne();
++        return;
++    }
++
++    QVariantMap merged = m_detailedPlayerStats;
++    merged.insert(QStringLiteral("userName"), target.isEmpty() ? m_statsQueryUser : target);
++    merged.insert(QStringLiteral("ladder"), root.value(QStringLiteral("ladder")).toObject().toVariantMap());
++    merged.insert(QStringLiteral("heroes"), root.value(QStringLiteral("heroes")).toArray().toVariantList());
++    merged.insert(QStringLiteral("modes"), root.value(QStringLiteral("modes")).toObject().toVariantMap());
++    merged.insert(QStringLiteral("recent_matches"), root.value(QStringLiteral("recent_matches")).toArray().toVariantList());
++    merged.insert(QStringLiteral("fetchedAt"), QDateTime::currentSecsSinceEpoch());
++    m_detailedPlayerStats = merged;
++    emit detailedPlayerStatsChanged();
++
++    // 同步精简档案到 ladderProfile（匹配页积分展示可复用）
++    const QVariantMap ladder = merged.value(QStringLiteral("ladder")).toMap();
++    if (!ladder.isEmpty()) {
++        QVariantMap profile = ladder;
++        profile.insert(QStringLiteral("userName"), merged.value(QStringLiteral("userName")));
++        const int score = profile.value(QStringLiteral("score"), 1000).toInt();
++        const int level = profile.contains(QStringLiteral("rank_level"))
++                ? profile.value(QStringLiteral("rank_level")).toInt()
++                : scoreToRankLevel(score);
++        profile.insert(QStringLiteral("rank_level"), level);
++        profile.insert(QStringLiteral("rank_code"), rankCode(level));
++        profile.insert(QStringLiteral("rank_title"), rankTitle(level));
++        profile.insert(QStringLiteral("rank_full_title"), rankFullTitle(level));
++        if (merged.value(QStringLiteral("userName")).toString().compare(
++                GlobalConfig::instance().userName(), Qt::CaseInsensitive) == 0) {
++            m_ladderProfile = profile;
++            emit ladderProfileChanged();
++        }
++    }
++
++    DebugHelper::recordTreeLog(LOG_TAG,
++        QStringLiteral("✅ [详细战绩] %1 已写入缓存").arg(merged.value(QStringLiteral("userName")).toString()), 0, true);
++    finishOne();
++}
++
++void RoomManager::onUserStatusReplyFinished(QNetworkReply *reply)
++{
++    static const QString LOG_TAG = QStringLiteral("player_stats_detail");
++    reply->deleteLater();
++
++    auto finishOne = [this]() {
++        if (m_statsPendingReplies > 0) {
++            --m_statsPendingReplies;
++        }
++        if (m_statsPendingReplies <= 0 && m_statsLoading) {
++            m_statsLoading = false;
++            m_detailedPlayerStats.insert(QStringLiteral("loading"), false);
++            emit statsLoadingChanged();
++            emit detailedPlayerStatsChanged();
++        }
++    };
++
++    if (reply->error() != QNetworkReply::NoError) {
++        DebugHelper::recordTreeLog(LOG_TAG,
++            QStringLiteral("⚠ [认证状态] 请求失败: %1").arg(reply->errorString()), 0, true);
++        finishOne();
++        return;
++    }
++
++    const QByteArray raw = reply->readAll();
++    QJsonParseError parseError;
++    const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
++    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
++        finishOne();
++        return;
++    }
++
++    const QJsonObject root = doc.object();
++    if (!root.value(QStringLiteral("success")).toBool()) {
++        finishOne();
++        return;
++    }
++
++    const QVariantMap status = root.value(QStringLiteral("data")).toObject().toVariantMap();
++    const QString target = reply->request().attribute(QNetworkRequest::User).toString();
++    if (target.compare(GlobalConfig::instance().userName(), Qt::CaseInsensitive) == 0) {
++        GlobalConfig::instance().setIsVip(status.value(QStringLiteral("is_vip")).toBool());
++    }
++
++    QVariantMap merged = m_detailedPlayerStats;
++    merged.insert(QStringLiteral("user_status"), status);
++    m_detailedPlayerStats = merged;
++    emit detailedPlayerStatsChanged();
++    DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("✅ [认证状态] 已合并"), 0, true);
++    finishOne();
++}
++
++void RoomManager::onLeaderboardReplyFinished(QNetworkReply *reply)
++{
++    static const QString LOG_TAG = QStringLiteral("player_stats_detail");
++    reply->deleteLater();
++
++    const QString target = reply->request().attribute(QNetworkRequest::User).toString();
++    auto finishOne = [this]() {
++        if (m_statsPendingReplies > 0) {
++            --m_statsPendingReplies;
++        }
++        if (m_statsPendingReplies <= 0 && m_statsLoading) {
++            m_statsLoading = false;
++            m_detailedPlayerStats.insert(QStringLiteral("loading"), false);
++            emit statsLoadingChanged();
++            emit detailedPlayerStatsChanged();
++        }
++    };
++
++    if (reply->error() != QNetworkReply::NoError) {
++        DebugHelper::recordTreeLog(LOG_TAG,
++            QStringLiteral("⚠ [赛季排名] 请求失败: %1").arg(reply->errorString()), 0, true);
++        finishOne();
++        return;
++    }
++
++    const QByteArray raw = reply->readAll();
++    QJsonParseError parseError;
++    const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
++    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
++        DebugHelper::recordTreeLog(LOG_TAG, QStringLiteral("⚠ [赛季排名] 响应不是 JSON 对象"), 0, true);
++        finishOne();
++        return;
++    }
++
++    const QJsonObject root = doc.object();
++    if (root.contains(QStringLiteral("error"))) {
++        DebugHelper::recordTreeLog(LOG_TAG,
++            QStringLiteral("⚠ [赛季排名] %1").arg(root.value(QStringLiteral("error")).toString()), 0, true);
++        finishOne();
++        return;
++    }
++
++    if (target.compare(m_statsQueryUser, Qt::CaseInsensitive) != 0) {
++        finishOne();
++        return;
++    }
++
++    QVariantMap merged = m_detailedPlayerStats;
++    merged.insert(QStringLiteral("leaderboard"), root.value(QStringLiteral("players")).toArray().toVariantList());
++    merged.insert(QStringLiteral("player_rank"), root.value(QStringLiteral("rank")).toInt());
++    m_detailedPlayerStats = merged;
++    emit detailedPlayerStatsChanged();
++    DebugHelper::recordTreeLog(LOG_TAG,
++        QStringLiteral("✅ [赛季排名] %1 名次 %2，榜单 %3 人")
++            .arg(target)
++            .arg(root.value(QStringLiteral("rank")).toInt())
++            .arg(root.value(QStringLiteral("players")).toArray().size()),
++        0, true);
++    finishOne();
++}
