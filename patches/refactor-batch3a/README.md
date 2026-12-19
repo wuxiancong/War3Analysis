@@ -14,7 +14,7 @@
 |---:|---|---|---|---|
 | 1 | `d1-bot-rf05.diff` | `D:\Qt\workspace\War3Bot` | `main@f298129` | `CSPreJoinRoomPacket` 严格 177B、删 `kCSPreJoinRoomPacketBaseSize` 与 `clientSendTime`、在房命令 `roomId==0` 拒回 `ERR_ROOM_EXPIRED`（`/leave` 与 `Creating`/`Reserved` `/unhost` 例外） |
 | 2 | `d1-launcher-rf05.diff` | `D:\Qt\workspace\War3Launcher` | `main@335cc42` | `Protocol.h` 同步清理与 `static_assert`、修复过时注释、补全 `commandNeedInRoom("/roomset")`、`sendCommandMessage` 拦截 `roomId==0` 在房命令 |
-| 3 | `d1-tools-fakeplayer.diff` | `D:\Qt\workspace\War3Analysis` | `main@0826945` | `tools/fake_player.py` 新增默认 `roomid auto`（自动学习 `S_C_MESSAGE` / `S_C_PREJOINROOM` / `ENTER_ROOM` 携带的非 0 `roomId`），保留 `roomid <val>` / `roomid none` 覆盖 |
+| 3 | `d1-tools-fakeplayer.diff` | `D:\Qt\workspace\War3Analysis` | `main@23db9a6` | `tools/fake_player.py` 新增默认 `roomid auto`（自动学习 `S_C_MESSAGE` / `S_C_PREJOINROOM` / `ENTER_ROOM` 携带的非 0 `roomId`），保留 `roomid <val>` / `roomid none` 覆盖 |
 | 4 | `d1-workspace-tests.diff` | `D:\Qt\workspace` | `main@cd748b5` | `Test-StateRefactor.ps1` G1-C 适配 RF-05；`Test-Batch2Concurrency.ps1` 新增 `S8 RoomIdStrict` |
 | 5 | `d2-launcher-testhooks.diff` | `D:\Qt\workspace\War3Launcher` | 叠在 #2 之上 | `CMakeLists.txt` 新增 `ENABLE_TEST_HOOKS`（默认 OFF）；6 条测试命令迁入 `managers/AiTestCommands.cpp`；隔离 4 个生产类钩子与 `RoomComponent.qml` |
 | 6 | `d2-workspace-sync.diff` | `D:\Qt\workspace` | 叠在 #4 之上 | `Sync-War3Run.ps1` 检查 `ENABLE_TEST_HOOKS` 打黄字警告；`Test-StateRefactor.ps1` 预检 `probe` 遇未知命令立即 `throw` |
@@ -36,7 +36,7 @@ git -C D:\Qt\workspace\War3Launcher apply "$P\d3a-launcher-launchprotect.diff"
 git -C D:\Qt\workspace\War3Launcher apply "$P\d3b-launcher-createsubstate.diff"
 git -C D:\Qt\workspace\War3Launcher apply "$P\d3c-launcher-launchsubstate.diff"
 
-# 3. War3Analysis (0826945)
+# 3. War3Analysis (23db9a6)
 git -C D:\Qt\workspace\War3Analysis apply "$P\d1-tools-fakeplayer.diff"
 
 # 4. workspace (cd748b5)

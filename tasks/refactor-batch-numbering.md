@@ -20,7 +20,7 @@
 
 - War3Bot 已按新号改写提交标题（2026-12-17 强推，只改说明、代码不变）：`f031df7` Grok Batch 1a、`b39c70b` 1b、`57a32a7` 1c、`791cdff` 1d、`19f7984` 1e。改写前的旧 ID 依次是 `d672594`、`7c736e5`、`7d1e3fc`、`3a3f813`、`0ec3688`。
 - War3Analysis 派发任务的提交标题也改成「Gemini Batch 6f、Grok Batch 1e」。
-- 2026-12-19 用户要求 Gemini 提交标题与 Grok 一样写上代理名：War3Launcher 23 个、War3Bot 10 个提交的说明改写为「重构 Gemini Batch …」并强推（只改说明，树、作者、时间不变）。之后的提交哈希全部变了：War3Launcher `main` `cb8cddc` → `1a15247`，War3Bot `main` `98a2dc2` → `19f7984`；本仓库文档里引用的旧短哈希已一并替换为新哈希。两个仓库本地留有 `refs/backup/before-gemini-titles` 指向改写前的 `main`。
+- 2026-12-19 用户要求 Gemini 提交标题与 Grok 一样写上代理名：War3Launcher 23 个、War3Bot 10 个提交的说明改写为「重构 Gemini Batch …」并强推（只改说明，树、作者、时间不变）。之后的提交哈希全部变了：War3Launcher `main` `cb8cddc` → `1a15247`，War3Bot `main` `98a2dc2` → `19f7984`；War3Analysis 自己的提交说明（「重构 Batch 6k、Grok Batch 1j」「下一批 Gemini 6l、Grok 1k」「Batch 5a：…」等）同样补上代理名和 Batch，`main` `b777e29` → `7ac8b36`；本仓库文档里引用的旧短哈希已一并替换为新哈希。两个仓库本地留有 `refs/backup/before-gemini-titles` 指向改写前的 `main`。
 
 | 仓库 | 旧 | 新 | 新标题 |
 |---|---|---|---|
@@ -64,9 +64,9 @@
 
 - Gemini 下一批是 `6p`；Grok 下一批是 `1o`（6g … 6o、1f … 1n 已合入）。
 - 提交标题两边都写上代理名：「重构 Gemini Batch 6p：…」、「重构 Grok Batch 1o：…」；提交说明里引用编号也写全「Gemini Batch 6p」「Grok Batch 1o」。
-- 2026-12-19 起统一（用户要求）。之前 War3Launcher 已推送的 Gemini 提交标题是「重构 Batch 6x：…」（没写 Gemini），保持原样不改写。
+- 2026-12-19 起统一（用户要求），已推送的旧 Gemini 提交标题也一并改写（见上方「提交标题」一节）。
 
 ## 更早的同名目录
 
-- `25d01c6`（12-13「清理：移除 refactor-batch6f~6k 补丁目录」）删过一套更早的 `patches/refactor-batch6f` … `6k`，内容与这里不同（如旧 6f = `F1-war3hook-lobby-split.diff`、旧 6h = `H1-matchstats-loadmatch-split.diff`）。
+- `ce49612`（12-13「清理：移除 refactor-batch6f~6k 补丁目录」）删过一套更早的 `patches/refactor-batch6f` … `6k`，内容与这里不同（如旧 6f = `F1-war3hook-lobby-split.diff`、旧 6h = `H1-matchstats-loadmatch-split.diff`）。
 - 现在的 `patches/refactor-batch6f/` 是 Gemini 新的 6f（`J1` / `J2` 两个补丁），查历史时按提交区分，不要和旧目录混淆。

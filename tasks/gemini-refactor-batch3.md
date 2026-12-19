@@ -20,7 +20,7 @@
   - War3Bot `main` `f298129`
   - War3Launcher `main` `335cc42`
   - workspace `main` `cd748b5`（`Scripts/Test-StateRefactor.ps1`、`Scripts/Test-Batch2Concurrency.ps1`、`Scripts/Invoke-BotCommand.ps1`、`Scripts/Sync-War3Run.ps1`）
-  - War3Analysis `main` `0826945`（测试工具 `tools/fake_player.py`）
+  - War3Analysis `main` `23db9a6`（测试工具 `tools/fake_player.py`）
 - **审查报告里的行号已经偏移。** Claude 在上述基线上抽查的当前位置：
   - RF-05：`War3Bot/include/protocol.h:341, 356, 365`、`War3Launcher/Protocol.h:339, 354, 363`（`kCSPreJoinRoomPacketBaseSize`、`clientSendTime` 别名）；`War3Bot/src/client.cpp:3353`、`War3Bot/src/netmanager.cpp:2550`（可选密码短包分支）；`War3Bot/src/botmanager.cpp:4519`（`roomId == 0` 放行）；`War3Launcher/hooker/war3hook_ipc.cpp:1892`（`// 0x01`）；`War3Launcher/managers/NetworkManager.cpp:5836`、`War3Launcher/managers/RoomManager.h:293`（"旧端"注释）。
   - RF-14：`War3Launcher/managers/AiControlManager.cpp:1457–1513` 一带（`probe` / `testfault` / `uileave` / `testlaunch` / `testdetect` / `testinject`）；`handleRemoteCommand` 里 `cmd == QLatin1String(...)` 共 30 处；`War3Launcher/CMakeLists.txt:121, 726`（`ENABLED_AI_CONTROL`）。
@@ -104,7 +104,7 @@
 |---|---|
 | `d1-bot-rf05.diff` | War3Bot，基于 `f298129` |
 | `d1-launcher-rf05.diff` | War3Launcher，基于 `335cc42` |
-| `d1-tools-fakeplayer.diff` | War3Analysis，基于 `0826945`（`tools/fake_player.py`） |
+| `d1-tools-fakeplayer.diff` | War3Analysis，基于 `23db9a6`（`tools/fake_player.py`） |
 | `d1-workspace-tests.diff` | workspace，基于 `cd748b5`（脚本适配 + `S8 RoomIdStrict`） |
 | `d2-launcher-testhooks.diff` | War3Launcher，叠在 `d1-launcher-rf05.diff` 之上 |
 | `d2-workspace-sync.diff` | workspace，叠在 `d1-workspace-tests.diff` 之上（`Sync-War3Run.ps1` 警告 + 脚本 `probe` 前置检查） |
@@ -138,7 +138,7 @@
 - **各 diff 改动规模**：
   - `d1-bot-rf05.diff`（War3Bot `f298129`）：135 行（4 文件：`include/protocol.h`、`src/client.cpp`、`src/netmanager.cpp`、`src/botmanager.cpp`）
   - `d1-launcher-rf05.diff`（War3Launcher `335cc42`）：106 行（4 文件：`Protocol.h`、`hooker/war3hook_ipc.cpp`、`managers/RoomManager.h`、`managers/NetworkManager.cpp`）
-  - `d1-tools-fakeplayer.diff`（War3Analysis `0826945`）：117 行（`tools/fake_player.py`，默认 `roomid auto`）
+  - `d1-tools-fakeplayer.diff`（War3Analysis `23db9a6`）：117 行（`tools/fake_player.py`，默认 `roomid auto`）
   - `d1-workspace-tests.diff`（workspace `cd748b5`）：102 行（`Scripts/Test-StateRefactor.ps1` G1-C + `Scripts/Test-Batch2Concurrency.ps1` S8 `RoomIdStrict`）
   - `d2-launcher-testhooks.diff`（War3Launcher 叠在 D1 上）：405 行（11 文件，含新增 `managers/AiTestCommands.cpp`）
   - `d2-workspace-sync.diff`（workspace 叠在 D1 上）：36 行（`Scripts/Sync-War3Run.ps1` 警告 + `Scripts/Test-StateRefactor.ps1` `probe` 预检）
@@ -165,7 +165,7 @@
 
 ## Claude 审核（2026-12-08）
 
-审核方式：在 C: 上新建四个 worktree（War3Bot `f298129`、War3Launcher `335cc42`、workspace `cd748b5`、War3Analysis `0826945`），按 README 顺序 `git apply` 全部 9 个 diff（全部干净应用），自行编译 War3Bot 与 War3Launcher（`ENABLE_TEST_HOOKS=ON` / `OFF` 各一次），逐个读 diff 并对照基线代码核对调用点。交付文件密钥扫描 0 命中；四个主仓库与 War3Launcher `stash@{0}` 未被改动。
+审核方式：在 C: 上新建四个 worktree（War3Bot `f298129`、War3Launcher `335cc42`、workspace `cd748b5`、War3Analysis `23db9a6`），按 README 顺序 `git apply` 全部 9 个 diff（全部干净应用），自行编译 War3Bot 与 War3Launcher（`ENABLE_TEST_HOOKS=ON` / `OFF` 各一次），逐个读 diff 并对照基线代码核对调用点。交付文件密钥扫描 0 命中；四个主仓库与 War3Launcher `stash@{0}` 未被改动。
 
 ### 通过的部分
 

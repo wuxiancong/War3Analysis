@@ -1,7 +1,7 @@
 # Batch 3 重构设计说明（DESIGN）：RF-05 → RF-14 → RF-12 前 3 项
 
 - **任务来源**：`D:\Qt\workspace\War3Analysis\tasks\gemini-refactor-batch3.md`
-- **基线提交**：`War3Bot main@f298129`、`War3Launcher main@335cc42`、`workspace main@cd748b5`、`War3Analysis main@0826945`
+- **基线提交**：`War3Bot main@f298129`、`War3Launcher main@335cc42`、`workspace main@cd748b5`、`War3Analysis main@23db9a6`
 - **配套全量审计表**：
   - [ROOMID-AUDIT.md](file:///D:/Qt/workspace/War3Analysis/patches/refactor-batch3/ROOMID-AUDIT.md)（D1：Launcher 全部 35 组 `C_S_COMMAND` 触发点与 `roomId` 窗口分析）
   - [RC-COMMANDS.md](file:///D:/Qt/workspace/War3Analysis/patches/refactor-batch3/RC-COMMANDS.md)（D2：`AiControlManager::handleRemoteCommand` 全部命令分类与生产钩子清单）
