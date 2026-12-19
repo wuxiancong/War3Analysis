@@ -95,3 +95,39 @@
 - `war3hook_overlay_widgets.cpp`：以后再排。
 - `war3hook_lobby.cpp`（最近一个月改过 15 次）、`war3hook_ipc.cpp`、`war3hook_jass.cpp`：先不排。
 - `war3hook_ai*`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`：用户正在改，不排。
+
+## 完成说明
+
+- **状态**：已完成（2026-12-19，Gemini 4 Neon），主仓库 `D:\Qt\workspace\War3Launcher` 零改动、零提交、零推送，临时构建目录 `C:\War3Build\b6q*` 已全部清理。
+- **基线**：`War3Launcher main@f45da94`（在 `core.autocrlf=true` 下生成 LF 补丁，`git apply` 与 `git apply --cached` 均直接通过）。
+- **交付文件与精确字节数**：
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6q\Q1-hook-net-split.diff`（118,128 字节，SHA-256 `5CA4756B4C355DEA500521F7034AA1C15C421D9549B1E73EBA6452053509305C`）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6q\tools\split_batch6q.py`（7,634 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6q\tools\verify_batch6q.py`（14,317 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6q\MOVE-CHECK.md`（6,446 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6q\DESIGN.md`（3,843 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6q\README.md`（5,791 字节）
+  - `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6q-hook-net-split.md`（3,183 字节）
+  - `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6q-hook-net-split-mindmap.md`（973 字节）
+- **校验结果摘要**：
+  - `verify_batch6q.py` 全部 5 项门禁 **PASS**：
+    1. 行多重集 + 编码换行：`2,261 → 2,271`（-1 旧标题行，+11 新头注释/`#include`/空行）；3 `.cpp` 全部 UTF-8 无 BOM + CRLF；
+    2. 段与定义完整度：8/8 横幅段 + 38/38 顶层定义（24 普通函数 + 7 MSVC naked + 7 GNUC naked）逐字节一致；
+    3. `dumpbin /symbols`（`/GL-`）：非 COMDAT 外部定义符号基线 `23` == 3 个 obj 并集 `23`，`dup=0`、`missing=0`、`extra=0`；
+    4. 逐行预处理守卫栈：2,261/2,261 行完全一致（`Select` / `GetSockname` 仍在 `#ifndef DISABLED_HOOK` 之下）；
+    5. 字符串字面量多重集：433（228 unique）零差异。
+  - 编译校验全部 **PASS**：
+    - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`，`-j2`）全量编过 `War3Launcher` / `War3Hook` / `War3Load` / `War3Tester`，0 error、0 新增警告；
+    - MinGW 32-bit Release（`-j2`，覆盖 `__GNUC__` 内联汇编分支）全量编过 `War3Hook`（`hook.dll`），0 error、3 个 `war3hook_net*.cpp` 全部 0 警告。
+  - 补丁与重放校验 **PASS**：干净 `f45da94` 基线（`core.autocrlf=true`）上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0；`split_batch6q.py` 重放 diff 与全部 4 个文件逐字节完全一致。
+
+
+## Claude 复核（2026-12-19）
+
+- 在 `f45da94` 的干净副本上 `git apply --cached --check`、`git apply` 都通过；3 个文件末尾各一个空行（切口空行归前一段，无害）。`CMakeLists.txt` 只在 `War3Hook` 块 `hooker/war3hook_net.cpp` 下面加了 2 行，`_poll` 在 `_recv` 前。
+- 落位：保留文件 CheckRevision 取地址、Connect（含 `getConnectResultDescription`）、Send；`_recv` WSARecv、CloseSocket；`_poll` 从 `#ifndef DISABLED_HOOK` 开始（Select、GetSockname），后接 GetQueuedCompletionStatus。与任务表一致。
+- 搬移：38 个块逐字节各在一个文件；丢失行只有第 1 行标题（改写）；守卫不一致 1 处（就是这行标题）；字符串 436 → 436；3 个文件无 BOM、CRLF。
+- 编译：MSVC `/GL-` 单编原文件与 3 个新文件 0 警告；外部定义符号 1059 = 3 个新 obj 的并集，不缺不多，钩子函数没有重复定义。MinGW 单编 3 个文件（`__GNUC__` naked 分支）0 警告。
+- `split_batch6q.py` 在新的干净副本上重放，diff 与交付逐字节相同。扫描：没有密码、密钥；只有搬移代码注释里的示例内网地址和 `0.0.0.0`，文档里没有 IP。
+- 结论：可以合入，待实机。
+- 合入与实机（2026-12-19 07:47–07:58）：两份补丁一起应用，MSVC 全量 0 警告；MinGW 编 `hook.dll` 时 3 个 `war3hook_net*.cpp` 0 警告。同步后：1.27 = 98、1.26 = 97（两版都有已知的 `IX86ver1.dll` 超时）、1.24.4 = 98，0 失败，三轮 `War3Hook.log` 都没有中途轮转；CheckRevision、connect、send、WSARecv、closesocket、GetQueuedCompletionStatus 三版都装上，Select / GetSockname 在 `DISABLED_HOOK` 下本来不装。测试期间写出 67 个 `Ws2_32hook_*.log`、3 个 IOCP 钩子日志。RoomFlow 6/6、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7；`Start-AiGame -Hero cm` 进局。退出顺序 MON → DATA → NET → IPC，没有 dump，GameConfig 不变。

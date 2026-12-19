@@ -104,3 +104,29 @@
 - `NetworkManager_Chat.cpp`、`NetworkManager_Ipc.cpp`、`NetworkManager_Responses_Message.cpp`、`ReplayManager_W3g.cpp`、`ClientManager_Rooms.cpp`：一个函数几百到上千行，要先拆函数内部，以后再排。
 - `SettingsManager.cpp`、`NetworkManager.cpp`、`RoomManager.cpp`：用户常改，先不排。
 - `AiControlManager.cpp`、`AiRemoteCommands.cpp`：用户正在改 AI，不排。
+
+## 完成说明
+
+已完成。基线 War3Launcher `main@f45da94`。主仓库没有改，没有提交，没有推送。
+
+交付目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1p\`：
+
+- `P1-launcher-hookmgr-split.diff`（46408 字节）
+- `tools/split_batch1p.py`（8821 字节）、`tools/verify_batch1p.py`（15144 字节）
+- `MOVE-CHECK.md`（2964 字节）、`DESIGN.md`（3206 字节）、`README.md`（3727 字节）
+
+分析：`analyses/refactor-batch1p-launcher-hookmgr-split.md`（1408 字节）、`analyses/refactor-batch1p-launcher-hookmgr-split-mindmap.md`（849 字节）。
+
+校验：37 个定义各出现一次，函数体差异 0，原行缺失 0，5 个段落标记各一次，字符串基线 193、拆分后 195（多出的两条是新文件 `LOG_TAG`），`HookManager.h` 未改。MSVC 32-bit Release 全量编出 `War3Launcher.exe`，三个本批源文件无新增警告。MinGW 32-bit Release 编出三个 `.obj`。干净基线上 `git apply --check`、`git apply --cached --check`、`git apply` 退出码 0。`split_batch1p.py` 重放与交付 diff 逐字节相同。实机清单留给审核人。
+
+## Claude 复核（2026-12-19）
+
+- 这次在本文件末尾写了「完成说明」。
+- 在 `f45da94` 的干净副本上 `git apply --cached --check`、`git apply` 都通过；`_Remote` 末尾一个空行（无害）。`CMakeLists.txt` 只在主程序源文件列表 `managers/HookManager.cpp` 正下面加了 2 行（`_Exports` 在 `_Remote` 前）。
+- 落位：保留文件 17 个（单例、构造析构、注入核心、检查函数、Hook DLL 注入）；`_Remote` 15 个（远程调用、远程钩子安装卸载与状态）；`_Exports` 5 个（远程导出表）；5 个段落标记跟着各自的函数走。与任务表一致。
+- `LOG_TAG`：两个新文件各在 `#include` 之后放了一份逐字节相同的 `static const QString LOG_TAG = "hook_manager";`；3 个 obj 里各有一份 `Static` 的 `LOG_TAG`，日志标签不变。`_Exports.cpp` 结尾保持原文件的「`}` 后没有换行」。
+- 搬移：37 个块逐字节各在一个文件，没有丢任何行；多出的只有头注释、空行、`#include` 和两行 `LOG_TAG`；字符串 193 → 195（多的就是两个 `"hook_manager"`）；3 个文件无 BOM、CRLF。我的检查脚本报的 1 处「守卫不一致」只是 `LOG_TAG` 这一行出现次数从 1 变 3，文件里没有条件编译。
+- 编译：MSVC `/GL-` 单编原文件与 3 个新文件 0 警告；外部定义符号 103 = 3 个新 obj 的并集，没有 `HookManager` 成员被定义两次。MinGW 单编 3 个文件 0 警告。
+- `split_batch1p.py` 在新的干净副本上重放，diff 与交付逐字节相同。扫描：没有密码、密钥或 IP。
+- 结论：可以合入，待实机。
+- 合入与实机（2026-12-19 07:47–07:58）：两份补丁一起应用，MSVC 全量 0 警告，MinGW 3 个 `.obj` 0 警告。1.27 / 1.26 / 1.24.4 各起一次 war3：`hook.dll` 注入成功，`hook_manager.log` 照常写出，远程调用 `initialize`、`installAllHooks` 都报执行成功，钩子个数与拆分前一致（98 / 97 / 98，0 失败）。RoomFlow 6/6、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7；`Start-AiGame -Hero cm` 进局。退出无 dump，GameConfig 不变。

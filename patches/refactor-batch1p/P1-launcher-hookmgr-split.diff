@@ -1,0 +1,1111 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index bbc7160..52fc9b1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -600,6 +600,8 @@ set(PROJECT_SOURCES
+     managers/GameManager_Stats.cpp
+     managers/HookManager.h
+     managers/HookManager.cpp
++    managers/HookManager_Exports.cpp
++    managers/HookManager_Remote.cpp
+     managers/ImageManager.h
+     managers/ImageManager.cpp
+     managers/ThreadManager.h
+diff --git a/managers/HookManager.cpp b/managers/HookManager.cpp
+index 5c610bf..342f494 100644
+--- a/managers/HookManager.cpp
++++ b/managers/HookManager.cpp
+@@ -453,528 +453,3 @@ QString HookManager::getLoadDllPath()
+     return QString();
+ }
+ 
+-// ==================== 远程函数调用 ====================
+-
+-bool HookManager::callHookFunction(const QString &processName, const QString &functionName)
+-{
+-    DWORD processId = ProcessHelper::instance().getProcessIdByName(processName);
+-    if (processId == 0) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 未找到目标进程: %1").arg(processName), 0, true);
+-        emit errorOccurred(QString("未找到进程: %1").arg(processName));
+-        return false;
+-    }
+-
+-    return callHookFunction(processId, functionName);
+-}
+-
+-bool HookManager::callHookFunction(DWORD processId, const QString &functionName)
+-{
+-    if (!ProcessHelper::instance().openProcessByPid(processId)) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 无法以指定 PID 打开目标进程: %1").arg(processId), 0, true);
+-        emit errorOccurred("无法打开指定进程");
+-        return false;
+-    }
+-
+-    if (!isDllInjected(processId, "hook.dll")) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ hook.dll 未注入到目标进程 (PID: %1)").arg(processId), 0, true);
+-        emit errorOccurred("hook.dll 未注入到目标进程");
+-        return false;
+-    }
+-
+-    bool result = callRemoteFunction(processId, "hook.dll", functionName);
+-
+-    QString message = result ?
+-                          QString("函数 %1 调用成功").arg(functionName) :
+-                          QString("函数 %1 调用失败").arg(functionName);
+-
+-    emit hookFunctionCalled(result, functionName, message);
+-    return result;
+-}
+-
+-bool HookManager::callRemoteFunction(DWORD processId, const QString &dllName, const QString &functionName,
+-                                     LPCVOID lpParameter, SIZE_T dwSize)
+-{
+-    // --- 1. 打开进程 ---
+-    HANDLE hProcess = ProcessHelper::instance().getProcessHandle(processId, PROCESS_ALL_ACCESS);
+-    if (!hProcess) {
+-        DWORD err = GetLastError();
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 无法以操作权限打开进程 (PID: %1, 错误码: %2)").arg(processId).arg(err), 0, true);
+-        emit errorOccurred(QString("无法打开进程, 错误代码: %1").arg(err));
+-        return false;
+-    }
+-
+-    // --- 2. 获取模块和函数地址 ---
+-    if (!ProcessHelper::instance().openProcessByPid(processId)) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 打开进程 PID 失败: %1").arg(processId), 0, true);
+-        emit errorOccurred("无法打开指定进程");
+-        CloseHandle(hProcess);
+-        return false;
+-    }
+-
+-    QVariantMap moduleInfo = ProcessHelper::instance().getModuleInfo(dllName);
+-    if (!moduleInfo["isValid"].toBool()) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 目标进程中未找到模块: %1").arg(dllName), 0, true);
+-        emit errorOccurred(QString("无法在目标进程中找到模块: %1").arg(dllName));
+-        CloseHandle(hProcess);
+-        return false;
+-    }
+-    quintptr baseAddress = moduleInfo["baseAddress"].toULongLong();
+-
+-    QString hookDllPath = getHookDllPath();
+-    if (hookDllPath.isEmpty()) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 无法获取本地 %1 物理路径").arg(dllName), 0, true);
+-        emit errorOccurred(QString("无法找到 %1 文件").arg(dllName));
+-        CloseHandle(hProcess);
+-        return false;
+-    }
+-
+-    HMODULE hLocalModule = LoadLibraryExW(hookDllPath.toStdWString().c_str(), NULL, DONT_RESOLVE_DLL_REFERENCES);
+-    if (!hLocalModule) {
+-        DWORD err = GetLastError();
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 本地加载模块失败: %1 (错误码: %2)").arg(dllName).arg(err), 0, true);
+-        emit errorOccurred(QString("本地加载模块失败: %1, 错误: %2").arg(dllName).arg(err));
+-        CloseHandle(hProcess);
+-        return false;
+-    }
+-
+-    FARPROC pFunction = GetProcAddress(hLocalModule, functionName.toStdString().c_str());
+-    if (!pFunction) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 本地模块中未找到导出函数: %1").arg(functionName), 0, true);
+-        emit errorOccurred(QString("无法找到函数: %1").arg(functionName));
+-        FreeLibrary(hLocalModule);
+-        CloseHandle(hProcess);
+-        return false;
+-    }
+-
+-    DWORD functionOffset = (DWORD)pFunction - (DWORD)hLocalModule;
+-    FARPROC pRemoteFunction = (FARPROC)(baseAddress + functionOffset);
+-
+-    // --- 3. 处理参数 ---
+-    LPVOID pRemoteParameter = NULL;
+-
+-    if (lpParameter != nullptr && dwSize > 0)
+-    {
+-        pRemoteParameter = VirtualAllocEx(hProcess, NULL, dwSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+-        if (!pRemoteParameter) {
+-            DebugHelper::recordTreeLog(LOG_TAG, "❌ 无法为远程函数参数分配内存", 0, true);
+-            emit errorOccurred("无法为远程函数参数分配内存");
+-            FreeLibrary(hLocalModule);
+-            CloseHandle(hProcess);
+-            return false;
+-        }
+-
+-        SIZE_T bytesWritten = 0;
+-        if (!WriteProcessMemory(hProcess, pRemoteParameter, lpParameter, dwSize, &bytesWritten) || bytesWritten != dwSize) {
+-            DebugHelper::recordTreeLog(LOG_TAG, "❌ 写入远程函数参数失败", 0, true);
+-            emit errorOccurred("无法写入远程函数参数");
+-            VirtualFreeEx(hProcess, pRemoteParameter, 0, MEM_RELEASE);
+-            FreeLibrary(hLocalModule);
+-            CloseHandle(hProcess);
+-            return false;
+-        }
+-    }
+-
+-    // --- 4. 创建远程线程 ---
+-    HANDLE hRemoteThread = CreateRemoteThread(hProcess, NULL, 0,
+-                                              (LPTHREAD_START_ROUTINE)pRemoteFunction,
+-                                              pRemoteParameter,
+-                                              0, NULL);
+-
+-    if (!hRemoteThread) {
+-        DWORD error = GetLastError();
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 创建远程调用线程失败: %1 (错误码: %2)").arg(functionName).arg(error), 0, true);
+-        emit errorOccurred(QString("无法创建远程线程调用函数 %1, 错误代码: %2").arg(functionName).arg(error));
+-        if (pRemoteParameter) VirtualFreeEx(hProcess, pRemoteParameter, 0, MEM_RELEASE);
+-        FreeLibrary(hLocalModule);
+-        CloseHandle(hProcess);
+-        return false;
+-    }
+-
+-    // --- 5. 等待并获取结果 ---
+-    DWORD waitResult = WaitForSingleObject(hRemoteThread, 5000);
+-    if (waitResult == WAIT_TIMEOUT) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 远程函数调用超时: %1").arg(functionName), 0, true);
+-        emit errorOccurred(QString("远程线程调用超时: %1").arg(functionName));
+-        TerminateThread(hRemoteThread, 0);
+-        if (pRemoteParameter) VirtualFreeEx(hProcess, pRemoteParameter, 0, MEM_RELEASE);
+-        CloseHandle(hRemoteThread);
+-        FreeLibrary(hLocalModule);
+-        CloseHandle(hProcess);
+-        return false;
+-    }
+-
+-    DWORD exitCode = 0;
+-    GetExitCodeThread(hRemoteThread, &exitCode);
+-
+-    // --- 6. 清理所有资源 ---
+-    if (pRemoteParameter) {
+-        VirtualFreeEx(hProcess, pRemoteParameter, 0, MEM_RELEASE);
+-    }
+-    CloseHandle(hRemoteThread);
+-    CloseHandle(hProcess);
+-    FreeLibrary(hLocalModule);
+-
+-    bool success = (exitCode != 0);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("⚡ 远程调用 [%1]: 退出码=%2, 执行%3")
+-                                            .arg(functionName).arg(exitCode).arg(success ? "成功" : "失败"), 0, true);
+-
+-    return success;
+-}
+-
+-FARPROC HookManager::getFunctionAddress(const QString &dllPath, const QString &functionName)
+-{
+-    HMODULE hModule = LoadLibraryExW(dllPath.toStdWString().c_str(), NULL, DONT_RESOLVE_DLL_REFERENCES);
+-
+-    if (!hModule) {
+-        DWORD error = GetLastError();
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 无法以数据模式加载 DLL: %1 (错误码: %2)").arg(dllPath).arg(error), 0, true);
+-        return nullptr;
+-    }
+-
+-    FARPROC pFunction = GetProcAddress(hModule, functionName.toStdString().c_str());
+-
+-    if (!pFunction) {
+-        QString functionNameW = functionName + "W";
+-        pFunction = GetProcAddress(hModule, functionNameW.toStdString().c_str());
+-    }
+-
+-    return pFunction;
+-}
+-
+-// ==================== 处理远程钩子相关的函数 ====================
+-
+-bool HookManager::initialize(const QString &processName)
+-{
+-    HookState status = getHookStatus(processName);
+-    if (status != HookState::IDLE) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("ℹ 进程 %1 当前钩子状态为 %2，跳过 initialize")
+-                                                .arg(processName, hookStatusToString(status)), 0, true);
+-        return true;
+-    }
+-
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("⚙ 正在初始化远程 DLL -> 进程: %1").arg(processName), 0, false);
+-    bool result = callHookFunction(processName, "initialize");
+-
+-    if (result) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "└─ ✅ 远程 DLL 初始化成功", 1, true);
+-    } else {
+-        DebugHelper::recordTreeLog(LOG_TAG, "└─ ❌ 远程 DLL 初始化失败", 1, true);
+-    }
+-
+-    return result;
+-}
+-
+-bool HookManager::initialize(DWORD processId)
+-{
+-    HookState status = getHookStatus(processId);
+-    if (status != HookState::IDLE) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("ℹ 进程ID %1 当前钩子状态为 %2，跳过 initialize")
+-                                                .arg(processId)
+-                                                .arg(hookStatusToString(status)), 0, true);
+-        return true;
+-    }
+-
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("⚙ 正在初始化远程 DLL -> 进程ID: %1").arg(processId), 0, false);
+-    bool result = callHookFunction(processId, "initialize");
+-
+-    if (result) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "└─ ✅ 远程 DLL 初始化成功", 1, true);
+-    } else {
+-        DebugHelper::recordTreeLog(LOG_TAG, "└─ ❌ 远程 DLL 初始化失败", 1, true);
+-    }
+-
+-    return result;
+-}
+-
+-bool HookManager::installAllHooks(const QString &processName)
+-{
+-    if (isInstalledOrInstalling(processName)) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("拦截：进程 %1 钩子已存在或正在安装中，取消重复调用").arg(processName), 0, true);
+-        return true;
+-    }
+-
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("执行安装钩子到目标进程: %1").arg(processName), 0, true);
+-    return callHookFunction(processName, "installAllHooks");
+-}
+-
+-bool HookManager::installAllHooks(DWORD processId)
+-{
+-    if (isInstalledOrInstalling(processId)) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("拦截：进程ID %1 钩子已存在或正在安装中，取消重复调用").arg(processId), 0, true);
+-        return true;
+-    }
+-
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("执行安装钩子到目标进程ID: %1").arg(processId), 0, true);
+-    return callHookFunction(processId, "installAllHooks");
+-}
+-
+-bool HookManager::uninstallAllHooks(const QString &processName)
+-{
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("卸载钩子 -> 进程: %1").arg(processName), 0, true);
+-    return callHookFunction(processName, "uninstallAllHooks");
+-}
+-
+-bool HookManager::uninstallAllHooks(DWORD processId)
+-{
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("卸载钩子 -> 进程ID: %1").arg(processId), 0, true);
+-    return callHookFunction(processId, "uninstallAllHooks");
+-}
+-
+-HookState HookManager::getHookStatus(const QString &processName)
+-{
+-    return static_cast<HookState>(callHookFunction(processName, "getHookStatus"));
+-}
+-
+-HookState HookManager::getHookStatus(DWORD processId)
+-{
+-    return static_cast<HookState>(callHookFunction(processId, "getHookStatus"));
+-}
+-
+-bool HookManager::isInstalledOrInstalling(const QString &processName)
+-{
+-    HookState hookStatus = getHookStatus(processName);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("🔍 进程 [%1] 当前钩子状态: %2")
+-                                            .arg(processName, hookStatusToString(hookStatus)), 0, true);
+-
+-    if (hookStatus == HookState::INSTALLING || hookStatus == HookState::INSTALLED) {
+-        return true;
+-    }
+-    return false;
+-}
+-
+-bool HookManager::isInstalledOrInstalling(DWORD processId)
+-{
+-    HookState hookStatus = getHookStatus(processId);
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("🔍 进程ID [%1] 当前钩子状态: %2")
+-                                            .arg(processId)
+-                                            .arg(hookStatusToString(hookStatus)), 0, true);
+-
+-    if (hookStatus == HookState::INSTALLING || hookStatus == HookState::INSTALLED) {
+-        return true;
+-    }
+-    return false;
+-}
+-
+-QString HookManager::hookStatusToString(HookState status)
+-{
+-    switch (status) {
+-    case HookState::IDLE:         return "未安装 (IDLE)";
+-    case HookState::INSTALLING:   return "正在安装 (INSTALLING)";
+-    case HookState::INSTALLED:    return "已安装 (INSTALLED)";
+-    case HookState::UNINSTALLING: return "正在卸载 (UNINSTALLING)";
+-    default:                      return QString("未知状态 (%1)").arg(static_cast<int>(status));
+-    }
+-}
+-
+-// ==================== 远程函数导出信息相关方法 ====================
+-
+-QVector<ExportFunctionInfo> HookManager::getRemoteExportFunctions(const QString &processName, const QString &dllName)
+-{
+-    DWORD processId = ProcessHelper::instance().getProcessIdByName(processName);
+-    if (processId == 0) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 未找到目标进程: %1").arg(processName), 0, true);
+-        emit errorOccurred(QString("未找到进程: %1").arg(processName));
+-        return QVector<ExportFunctionInfo>();
+-    }
+-
+-    return getRemoteExportFunctions(processId, dllName);
+-}
+-
+-QVector<ExportFunctionInfo> HookManager::getRemoteExportFunctions(DWORD processId, const QString &dllName)
+-{
+-    QVector<ExportFunctionInfo> functions;
+-
+-    if (!ProcessHelper::instance().openProcessByPid(processId)) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 无法以指定 PID 打开目标进程: %1").arg(processId), 0, true);
+-        emit errorOccurred("无法打开指定进程");
+-        return functions;
+-    }
+-
+-    QVariantMap moduleInfo = ProcessHelper::instance().getModuleInfo(dllName);
+-    if (!moduleInfo["isValid"].toBool()) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 目标进程中未找到模块: %1").arg(dllName), 0, true);
+-        emit errorOccurred(QString("无法在目标进程中找到模块: %1").arg(dllName));
+-        return functions;
+-    }
+-
+-    quintptr baseAddress = moduleInfo["baseAddress"].toULongLong();
+-    HMODULE hRemoteModule = reinterpret_cast<HMODULE>(baseAddress);
+-
+-    HANDLE hProcess = ProcessHelper::instance().getProcessHandle(processId, PROCESS_VM_READ);
+-    if (!hProcess) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "❌ 无法以读取权限打开目标进程", 0, true);
+-        emit errorOccurred("无法以读取权限打开进程");
+-        return functions;
+-    }
+-
+-    functions = parseRemoteExportTable(hProcess, hRemoteModule);
+-    CloseHandle(hProcess);
+-
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("📋 从进程 %1 的模块 %2 中解析获取到 %3 个导出函数")
+-                                            .arg(processId).arg(dllName).arg(functions.size()), 0, true);
+-
+-    return functions;
+-}
+-
+-ExportFunctionInfo HookManager::getRemoteFunctionInfo(const QString &processName, const QString &dllName, const QString &functionName)
+-{
+-    DWORD processId = ProcessHelper::instance().getProcessIdByName(processName);
+-    if (processId == 0) {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 未找到目标进程: %1").arg(processName), 0, true);
+-        emit errorOccurred(QString("未找到进程: %1").arg(processName));
+-        return ExportFunctionInfo();
+-    }
+-
+-    return getRemoteFunctionInfo(processId, dllName, functionName);
+-}
+-
+-ExportFunctionInfo HookManager::getRemoteFunctionInfo(DWORD processId, const QString &dllName, const QString &functionName)
+-{
+-    QVector<ExportFunctionInfo> functions = getRemoteExportFunctions(processId, dllName);
+-
+-    for (const ExportFunctionInfo &func : qAsConst(functions)) {
+-        if (func.name.compare(functionName, Qt::CaseInsensitive) == 0) {
+-            return func;
+-        }
+-    }
+-
+-    bool ok;
+-    DWORD ordinal = functionName.toUInt(&ok);
+-    if (ok) {
+-        for (const ExportFunctionInfo &func : qAsConst(functions)) {
+-            if (func.ordinal == ordinal) {
+-                return func;
+-            }
+-        }
+-    }
+-
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("⚠ 在模块 %1 中未找到函数: %2").arg(dllName, functionName), 0, true);
+-    return ExportFunctionInfo();
+-}
+-
+-QVector<ExportFunctionInfo> HookManager::parseRemoteExportTable(HANDLE hProcess, HMODULE hRemoteModule)
+-{
+-    QVector<ExportFunctionInfo> functions;
+-
+-    // 读取 DOS 头
+-    IMAGE_DOS_HEADER dosHeader;
+-    if (!ProcessHelper::instance().readRemoteMemory(hProcess, hRemoteModule, &dosHeader, sizeof(dosHeader))) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无法读取 DOS 头", 0, true);
+-        return functions;
+-    }
+-
+-    if (dosHeader.e_magic != IMAGE_DOS_SIGNATURE) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无效的 DOS 签名", 0, true);
+-        return functions;
+-    }
+-
+-    // 读取 NT 头
+-    IMAGE_NT_HEADERS ntHeaders;
+-    LPCVOID ntHeaderAddr = (LPCVOID)((DWORD)hRemoteModule + dosHeader.e_lfanew);
+-    if (!ProcessHelper::instance().readRemoteMemory(hProcess, ntHeaderAddr, &ntHeaders, sizeof(ntHeaders))) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无法读取 NT 头", 0, true);
+-        return functions;
+-    }
+-
+-    if (ntHeaders.Signature != IMAGE_NT_SIGNATURE) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无效的 PE 签名", 0, true);
+-        return functions;
+-    }
+-
+-    DWORD exportRva = ntHeaders.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress;
+-    DWORD exportSize = ntHeaders.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].Size;
+-
+-    if (exportRva == 0 || exportSize == 0) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "ℹ [ExportTable] 目标模块无导出表", 0, true);
+-        return functions;
+-    }
+-
+-    // 读取导出表目录
+-    IMAGE_EXPORT_DIRECTORY exportDir;
+-    LPCVOID exportDirAddr = (LPCVOID)((DWORD)hRemoteModule + exportRva);
+-    if (!ProcessHelper::instance().readRemoteMemory(hProcess, exportDirAddr, &exportDir, sizeof(exportDir))) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无法读取导出目录", 0, true);
+-        return functions;
+-    }
+-
+-    DWORD numberOfFunctions = exportDir.NumberOfFunctions;
+-    DWORD numberOfNames = exportDir.NumberOfNames;
+-
+-    if (numberOfFunctions == 0) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "ℹ [ExportTable] 导出表中没有可用函数", 0, true);
+-        return functions;
+-    }
+-
+-    // 读取函数地址数组
+-    QVector<DWORD> functionAddresses(numberOfFunctions);
+-    LPCVOID functionAddrArray = (LPCVOID)((DWORD)hRemoteModule + exportDir.AddressOfFunctions);
+-    if (!ProcessHelper::instance().readRemoteMemory(hProcess, functionAddrArray, functionAddresses.data(), numberOfFunctions * sizeof(DWORD))) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无法读取函数地址数组", 0, true);
+-        return functions;
+-    }
+-
+-    // 读取函数名称数组
+-    QVector<DWORD> functionNamePointers(numberOfNames);
+-    LPCVOID namePtrArray = (LPCVOID)((DWORD)hRemoteModule + exportDir.AddressOfNames);
+-    if (!ProcessHelper::instance().readRemoteMemory(hProcess, namePtrArray, functionNamePointers.data(), numberOfNames * sizeof(DWORD))) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无法读取函数名称指针数组", 0, true);
+-        return functions;
+-    }
+-
+-    // 读取函数序号数组
+-    QVector<WORD> functionOrdinals(numberOfNames);
+-    LPCVOID ordinalArray = (LPCVOID)((DWORD)hRemoteModule + exportDir.AddressOfNameOrdinals);
+-    if (!ProcessHelper::instance().readRemoteMemory(hProcess, ordinalArray, functionOrdinals.data(), numberOfNames * sizeof(WORD))) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无法读取函数序号数组", 0, true);
+-        return functions;
+-    }
+-
+-    // 构建导出函数信息
+-    for (DWORD i = 0; i < numberOfNames; i++) {
+-        ExportFunctionInfo info;
+-
+-        char functionName[256] = {0};
+-        LPCVOID nameAddr = (LPCVOID)((DWORD)hRemoteModule + functionNamePointers[i]);
+-        if (ProcessHelper::instance().readRemoteMemory(hProcess, nameAddr, functionName, sizeof(functionName) - 1)) {
+-            info.name = QString::fromLocal8Bit(functionName).trimmed();
+-        }
+-
+-        info.ordinal = exportDir.Base + functionOrdinals[i];
+-        info.ordinalName = QString("#%1").arg(info.ordinal);
+-        info.isByName = true;
+-
+-        if (functionOrdinals[i] < numberOfFunctions) {
+-            info.rva = functionAddresses[functionOrdinals[i]];
+-        }
+-
+-        functions.append(info);
+-    }
+-
+-    // 添加仅通过序号导出的函数
+-    for (DWORD i = 0; i < numberOfFunctions; i++) {
+-        if (functionAddresses[i] == 0) {
+-            continue;
+-        }
+-
+-        bool alreadyAdded = false;
+-        for (const ExportFunctionInfo &func : qAsConst(functions)) {
+-            if (func.ordinal == exportDir.Base + i) {
+-                alreadyAdded = true;
+-                break;
+-            }
+-        }
+-
+-        if (!alreadyAdded) {
+-            ExportFunctionInfo info;
+-            info.name = "";
+-            info.ordinal = exportDir.Base + i;
+-            info.ordinalName = QString("#%1").arg(info.ordinal);
+-            info.rva = functionAddresses[i];
+-            info.isByName = false;
+-
+-            functions.append(info);
+-        }
+-    }
+-
+-    return functions;
+-}
+\ No newline at end of file
+diff --git a/managers/HookManager_Exports.cpp b/managers/HookManager_Exports.cpp
+new file mode 100644
+index 0000000..4a71e92
+--- /dev/null
++++ b/managers/HookManager_Exports.cpp
+@@ -0,0 +1,225 @@
++// 由 HookManager.cpp 按段落切分。函数体保持原样。
++#include "../managers/ThreadManager.h"
++#include "../managers/HookManager.h"
++#include "../helpers/ProcessHelper.h"
++#include "../helpers/FileHelper.h"
++#include "../helpers/DebugHelper.h"
++#include <QCoreApplication>
++#include <QDateTime>
++#include <QFileInfo>
++#include <QDir>
++
++static const QString LOG_TAG = "hook_manager";
++
++// ==================== 远程函数导出信息相关方法 ====================
++
++QVector<ExportFunctionInfo> HookManager::getRemoteExportFunctions(const QString &processName, const QString &dllName)
++{
++    DWORD processId = ProcessHelper::instance().getProcessIdByName(processName);
++    if (processId == 0) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 未找到目标进程: %1").arg(processName), 0, true);
++        emit errorOccurred(QString("未找到进程: %1").arg(processName));
++        return QVector<ExportFunctionInfo>();
++    }
++
++    return getRemoteExportFunctions(processId, dllName);
++}
++
++QVector<ExportFunctionInfo> HookManager::getRemoteExportFunctions(DWORD processId, const QString &dllName)
++{
++    QVector<ExportFunctionInfo> functions;
++
++    if (!ProcessHelper::instance().openProcessByPid(processId)) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 无法以指定 PID 打开目标进程: %1").arg(processId), 0, true);
++        emit errorOccurred("无法打开指定进程");
++        return functions;
++    }
++
++    QVariantMap moduleInfo = ProcessHelper::instance().getModuleInfo(dllName);
++    if (!moduleInfo["isValid"].toBool()) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 目标进程中未找到模块: %1").arg(dllName), 0, true);
++        emit errorOccurred(QString("无法在目标进程中找到模块: %1").arg(dllName));
++        return functions;
++    }
++
++    quintptr baseAddress = moduleInfo["baseAddress"].toULongLong();
++    HMODULE hRemoteModule = reinterpret_cast<HMODULE>(baseAddress);
++
++    HANDLE hProcess = ProcessHelper::instance().getProcessHandle(processId, PROCESS_VM_READ);
++    if (!hProcess) {
++        DebugHelper::recordTreeLog(LOG_TAG, "❌ 无法以读取权限打开目标进程", 0, true);
++        emit errorOccurred("无法以读取权限打开进程");
++        return functions;
++    }
++
++    functions = parseRemoteExportTable(hProcess, hRemoteModule);
++    CloseHandle(hProcess);
++
++    DebugHelper::recordTreeLog(LOG_TAG, QString("📋 从进程 %1 的模块 %2 中解析获取到 %3 个导出函数")
++                                            .arg(processId).arg(dllName).arg(functions.size()), 0, true);
++
++    return functions;
++}
++
++ExportFunctionInfo HookManager::getRemoteFunctionInfo(const QString &processName, const QString &dllName, const QString &functionName)
++{
++    DWORD processId = ProcessHelper::instance().getProcessIdByName(processName);
++    if (processId == 0) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 未找到目标进程: %1").arg(processName), 0, true);
++        emit errorOccurred(QString("未找到进程: %1").arg(processName));
++        return ExportFunctionInfo();
++    }
++
++    return getRemoteFunctionInfo(processId, dllName, functionName);
++}
++
++ExportFunctionInfo HookManager::getRemoteFunctionInfo(DWORD processId, const QString &dllName, const QString &functionName)
++{
++    QVector<ExportFunctionInfo> functions = getRemoteExportFunctions(processId, dllName);
++
++    for (const ExportFunctionInfo &func : qAsConst(functions)) {
++        if (func.name.compare(functionName, Qt::CaseInsensitive) == 0) {
++            return func;
++        }
++    }
++
++    bool ok;
++    DWORD ordinal = functionName.toUInt(&ok);
++    if (ok) {
++        for (const ExportFunctionInfo &func : qAsConst(functions)) {
++            if (func.ordinal == ordinal) {
++                return func;
++            }
++        }
++    }
++
++    DebugHelper::recordTreeLog(LOG_TAG, QString("⚠ 在模块 %1 中未找到函数: %2").arg(dllName, functionName), 0, true);
++    return ExportFunctionInfo();
++}
++
++QVector<ExportFunctionInfo> HookManager::parseRemoteExportTable(HANDLE hProcess, HMODULE hRemoteModule)
++{
++    QVector<ExportFunctionInfo> functions;
++
++    // 读取 DOS 头
++    IMAGE_DOS_HEADER dosHeader;
++    if (!ProcessHelper::instance().readRemoteMemory(hProcess, hRemoteModule, &dosHeader, sizeof(dosHeader))) {
++        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无法读取 DOS 头", 0, true);
++        return functions;
++    }
++
++    if (dosHeader.e_magic != IMAGE_DOS_SIGNATURE) {
++        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无效的 DOS 签名", 0, true);
++        return functions;
++    }
++
++    // 读取 NT 头
++    IMAGE_NT_HEADERS ntHeaders;
++    LPCVOID ntHeaderAddr = (LPCVOID)((DWORD)hRemoteModule + dosHeader.e_lfanew);
++    if (!ProcessHelper::instance().readRemoteMemory(hProcess, ntHeaderAddr, &ntHeaders, sizeof(ntHeaders))) {
++        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无法读取 NT 头", 0, true);
++        return functions;
++    }
++
++    if (ntHeaders.Signature != IMAGE_NT_SIGNATURE) {
++        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无效的 PE 签名", 0, true);
++        return functions;
++    }
++
++    DWORD exportRva = ntHeaders.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress;
++    DWORD exportSize = ntHeaders.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].Size;
++
++    if (exportRva == 0 || exportSize == 0) {
++        DebugHelper::recordTreeLog(LOG_TAG, "ℹ [ExportTable] 目标模块无导出表", 0, true);
++        return functions;
++    }
++
++    // 读取导出表目录
++    IMAGE_EXPORT_DIRECTORY exportDir;
++    LPCVOID exportDirAddr = (LPCVOID)((DWORD)hRemoteModule + exportRva);
++    if (!ProcessHelper::instance().readRemoteMemory(hProcess, exportDirAddr, &exportDir, sizeof(exportDir))) {
++        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无法读取导出目录", 0, true);
++        return functions;
++    }
++
++    DWORD numberOfFunctions = exportDir.NumberOfFunctions;
++    DWORD numberOfNames = exportDir.NumberOfNames;
++
++    if (numberOfFunctions == 0) {
++        DebugHelper::recordTreeLog(LOG_TAG, "ℹ [ExportTable] 导出表中没有可用函数", 0, true);
++        return functions;
++    }
++
++    // 读取函数地址数组
++    QVector<DWORD> functionAddresses(numberOfFunctions);
++    LPCVOID functionAddrArray = (LPCVOID)((DWORD)hRemoteModule + exportDir.AddressOfFunctions);
++    if (!ProcessHelper::instance().readRemoteMemory(hProcess, functionAddrArray, functionAddresses.data(), numberOfFunctions * sizeof(DWORD))) {
++        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无法读取函数地址数组", 0, true);
++        return functions;
++    }
++
++    // 读取函数名称数组
++    QVector<DWORD> functionNamePointers(numberOfNames);
++    LPCVOID namePtrArray = (LPCVOID)((DWORD)hRemoteModule + exportDir.AddressOfNames);
++    if (!ProcessHelper::instance().readRemoteMemory(hProcess, namePtrArray, functionNamePointers.data(), numberOfNames * sizeof(DWORD))) {
++        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无法读取函数名称指针数组", 0, true);
++        return functions;
++    }
++
++    // 读取函数序号数组
++    QVector<WORD> functionOrdinals(numberOfNames);
++    LPCVOID ordinalArray = (LPCVOID)((DWORD)hRemoteModule + exportDir.AddressOfNameOrdinals);
++    if (!ProcessHelper::instance().readRemoteMemory(hProcess, ordinalArray, functionOrdinals.data(), numberOfNames * sizeof(WORD))) {
++        DebugHelper::recordTreeLog(LOG_TAG, "❌ [ExportTable] 无法读取函数序号数组", 0, true);
++        return functions;
++    }
++
++    // 构建导出函数信息
++    for (DWORD i = 0; i < numberOfNames; i++) {
++        ExportFunctionInfo info;
++
++        char functionName[256] = {0};
++        LPCVOID nameAddr = (LPCVOID)((DWORD)hRemoteModule + functionNamePointers[i]);
++        if (ProcessHelper::instance().readRemoteMemory(hProcess, nameAddr, functionName, sizeof(functionName) - 1)) {
++            info.name = QString::fromLocal8Bit(functionName).trimmed();
++        }
++
++        info.ordinal = exportDir.Base + functionOrdinals[i];
++        info.ordinalName = QString("#%1").arg(info.ordinal);
++        info.isByName = true;
++
++        if (functionOrdinals[i] < numberOfFunctions) {
++            info.rva = functionAddresses[functionOrdinals[i]];
++        }
++
++        functions.append(info);
++    }
++
++    // 添加仅通过序号导出的函数
++    for (DWORD i = 0; i < numberOfFunctions; i++) {
++        if (functionAddresses[i] == 0) {
++            continue;
++        }
++
++        bool alreadyAdded = false;
++        for (const ExportFunctionInfo &func : qAsConst(functions)) {
++            if (func.ordinal == exportDir.Base + i) {
++                alreadyAdded = true;
++                break;
++            }
++        }
++
++        if (!alreadyAdded) {
++            ExportFunctionInfo info;
++            info.name = "";
++            info.ordinal = exportDir.Base + i;
++            info.ordinalName = QString("#%1").arg(info.ordinal);
++            info.rva = functionAddresses[i];
++            info.isByName = false;
++
++            functions.append(info);
++        }
++    }
++
++    return functions;
++}
+\ No newline at end of file
+diff --git a/managers/HookManager_Remote.cpp b/managers/HookManager_Remote.cpp
+new file mode 100644
+index 0000000..bc7cad5
+--- /dev/null
++++ b/managers/HookManager_Remote.cpp
+@@ -0,0 +1,326 @@
++// 由 HookManager.cpp 按段落切分。函数体保持原样。
++#include "../managers/ThreadManager.h"
++#include "../managers/HookManager.h"
++#include "../helpers/ProcessHelper.h"
++#include "../helpers/FileHelper.h"
++#include "../helpers/DebugHelper.h"
++#include <QCoreApplication>
++#include <QDateTime>
++#include <QFileInfo>
++#include <QDir>
++
++static const QString LOG_TAG = "hook_manager";
++
++// ==================== 远程函数调用 ====================
++
++bool HookManager::callHookFunction(const QString &processName, const QString &functionName)
++{
++    DWORD processId = ProcessHelper::instance().getProcessIdByName(processName);
++    if (processId == 0) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 未找到目标进程: %1").arg(processName), 0, true);
++        emit errorOccurred(QString("未找到进程: %1").arg(processName));
++        return false;
++    }
++
++    return callHookFunction(processId, functionName);
++}
++
++bool HookManager::callHookFunction(DWORD processId, const QString &functionName)
++{
++    if (!ProcessHelper::instance().openProcessByPid(processId)) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 无法以指定 PID 打开目标进程: %1").arg(processId), 0, true);
++        emit errorOccurred("无法打开指定进程");
++        return false;
++    }
++
++    if (!isDllInjected(processId, "hook.dll")) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ hook.dll 未注入到目标进程 (PID: %1)").arg(processId), 0, true);
++        emit errorOccurred("hook.dll 未注入到目标进程");
++        return false;
++    }
++
++    bool result = callRemoteFunction(processId, "hook.dll", functionName);
++
++    QString message = result ?
++                          QString("函数 %1 调用成功").arg(functionName) :
++                          QString("函数 %1 调用失败").arg(functionName);
++
++    emit hookFunctionCalled(result, functionName, message);
++    return result;
++}
++
++bool HookManager::callRemoteFunction(DWORD processId, const QString &dllName, const QString &functionName,
++                                     LPCVOID lpParameter, SIZE_T dwSize)
++{
++    // --- 1. 打开进程 ---
++    HANDLE hProcess = ProcessHelper::instance().getProcessHandle(processId, PROCESS_ALL_ACCESS);
++    if (!hProcess) {
++        DWORD err = GetLastError();
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 无法以操作权限打开进程 (PID: %1, 错误码: %2)").arg(processId).arg(err), 0, true);
++        emit errorOccurred(QString("无法打开进程, 错误代码: %1").arg(err));
++        return false;
++    }
++
++    // --- 2. 获取模块和函数地址 ---
++    if (!ProcessHelper::instance().openProcessByPid(processId)) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 打开进程 PID 失败: %1").arg(processId), 0, true);
++        emit errorOccurred("无法打开指定进程");
++        CloseHandle(hProcess);
++        return false;
++    }
++
++    QVariantMap moduleInfo = ProcessHelper::instance().getModuleInfo(dllName);
++    if (!moduleInfo["isValid"].toBool()) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 目标进程中未找到模块: %1").arg(dllName), 0, true);
++        emit errorOccurred(QString("无法在目标进程中找到模块: %1").arg(dllName));
++        CloseHandle(hProcess);
++        return false;
++    }
++    quintptr baseAddress = moduleInfo["baseAddress"].toULongLong();
++
++    QString hookDllPath = getHookDllPath();
++    if (hookDllPath.isEmpty()) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 无法获取本地 %1 物理路径").arg(dllName), 0, true);
++        emit errorOccurred(QString("无法找到 %1 文件").arg(dllName));
++        CloseHandle(hProcess);
++        return false;
++    }
++
++    HMODULE hLocalModule = LoadLibraryExW(hookDllPath.toStdWString().c_str(), NULL, DONT_RESOLVE_DLL_REFERENCES);
++    if (!hLocalModule) {
++        DWORD err = GetLastError();
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 本地加载模块失败: %1 (错误码: %2)").arg(dllName).arg(err), 0, true);
++        emit errorOccurred(QString("本地加载模块失败: %1, 错误: %2").arg(dllName).arg(err));
++        CloseHandle(hProcess);
++        return false;
++    }
++
++    FARPROC pFunction = GetProcAddress(hLocalModule, functionName.toStdString().c_str());
++    if (!pFunction) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 本地模块中未找到导出函数: %1").arg(functionName), 0, true);
++        emit errorOccurred(QString("无法找到函数: %1").arg(functionName));
++        FreeLibrary(hLocalModule);
++        CloseHandle(hProcess);
++        return false;
++    }
++
++    DWORD functionOffset = (DWORD)pFunction - (DWORD)hLocalModule;
++    FARPROC pRemoteFunction = (FARPROC)(baseAddress + functionOffset);
++
++    // --- 3. 处理参数 ---
++    LPVOID pRemoteParameter = NULL;
++
++    if (lpParameter != nullptr && dwSize > 0)
++    {
++        pRemoteParameter = VirtualAllocEx(hProcess, NULL, dwSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
++        if (!pRemoteParameter) {
++            DebugHelper::recordTreeLog(LOG_TAG, "❌ 无法为远程函数参数分配内存", 0, true);
++            emit errorOccurred("无法为远程函数参数分配内存");
++            FreeLibrary(hLocalModule);
++            CloseHandle(hProcess);
++            return false;
++        }
++
++        SIZE_T bytesWritten = 0;
++        if (!WriteProcessMemory(hProcess, pRemoteParameter, lpParameter, dwSize, &bytesWritten) || bytesWritten != dwSize) {
++            DebugHelper::recordTreeLog(LOG_TAG, "❌ 写入远程函数参数失败", 0, true);
++            emit errorOccurred("无法写入远程函数参数");
++            VirtualFreeEx(hProcess, pRemoteParameter, 0, MEM_RELEASE);
++            FreeLibrary(hLocalModule);
++            CloseHandle(hProcess);
++            return false;
++        }
++    }
++
++    // --- 4. 创建远程线程 ---
++    HANDLE hRemoteThread = CreateRemoteThread(hProcess, NULL, 0,
++                                              (LPTHREAD_START_ROUTINE)pRemoteFunction,
++                                              pRemoteParameter,
++                                              0, NULL);
++
++    if (!hRemoteThread) {
++        DWORD error = GetLastError();
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 创建远程调用线程失败: %1 (错误码: %2)").arg(functionName).arg(error), 0, true);
++        emit errorOccurred(QString("无法创建远程线程调用函数 %1, 错误代码: %2").arg(functionName).arg(error));
++        if (pRemoteParameter) VirtualFreeEx(hProcess, pRemoteParameter, 0, MEM_RELEASE);
++        FreeLibrary(hLocalModule);
++        CloseHandle(hProcess);
++        return false;
++    }
++
++    // --- 5. 等待并获取结果 ---
++    DWORD waitResult = WaitForSingleObject(hRemoteThread, 5000);
++    if (waitResult == WAIT_TIMEOUT) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 远程函数调用超时: %1").arg(functionName), 0, true);
++        emit errorOccurred(QString("远程线程调用超时: %1").arg(functionName));
++        TerminateThread(hRemoteThread, 0);
++        if (pRemoteParameter) VirtualFreeEx(hProcess, pRemoteParameter, 0, MEM_RELEASE);
++        CloseHandle(hRemoteThread);
++        FreeLibrary(hLocalModule);
++        CloseHandle(hProcess);
++        return false;
++    }
++
++    DWORD exitCode = 0;
++    GetExitCodeThread(hRemoteThread, &exitCode);
++
++    // --- 6. 清理所有资源 ---
++    if (pRemoteParameter) {
++        VirtualFreeEx(hProcess, pRemoteParameter, 0, MEM_RELEASE);
++    }
++    CloseHandle(hRemoteThread);
++    CloseHandle(hProcess);
++    FreeLibrary(hLocalModule);
++
++    bool success = (exitCode != 0);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("⚡ 远程调用 [%1]: 退出码=%2, 执行%3")
++                                            .arg(functionName).arg(exitCode).arg(success ? "成功" : "失败"), 0, true);
++
++    return success;
++}
++
++FARPROC HookManager::getFunctionAddress(const QString &dllPath, const QString &functionName)
++{
++    HMODULE hModule = LoadLibraryExW(dllPath.toStdWString().c_str(), NULL, DONT_RESOLVE_DLL_REFERENCES);
++
++    if (!hModule) {
++        DWORD error = GetLastError();
++        DebugHelper::recordTreeLog(LOG_TAG, QString("❌ 无法以数据模式加载 DLL: %1 (错误码: %2)").arg(dllPath).arg(error), 0, true);
++        return nullptr;
++    }
++
++    FARPROC pFunction = GetProcAddress(hModule, functionName.toStdString().c_str());
++
++    if (!pFunction) {
++        QString functionNameW = functionName + "W";
++        pFunction = GetProcAddress(hModule, functionNameW.toStdString().c_str());
++    }
++
++    return pFunction;
++}
++
++// ==================== 处理远程钩子相关的函数 ====================
++
++bool HookManager::initialize(const QString &processName)
++{
++    HookState status = getHookStatus(processName);
++    if (status != HookState::IDLE) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("ℹ 进程 %1 当前钩子状态为 %2，跳过 initialize")
++                                                .arg(processName, hookStatusToString(status)), 0, true);
++        return true;
++    }
++
++    DebugHelper::recordTreeLog(LOG_TAG, QString("⚙ 正在初始化远程 DLL -> 进程: %1").arg(processName), 0, false);
++    bool result = callHookFunction(processName, "initialize");
++
++    if (result) {
++        DebugHelper::recordTreeLog(LOG_TAG, "└─ ✅ 远程 DLL 初始化成功", 1, true);
++    } else {
++        DebugHelper::recordTreeLog(LOG_TAG, "└─ ❌ 远程 DLL 初始化失败", 1, true);
++    }
++
++    return result;
++}
++
++bool HookManager::initialize(DWORD processId)
++{
++    HookState status = getHookStatus(processId);
++    if (status != HookState::IDLE) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("ℹ 进程ID %1 当前钩子状态为 %2，跳过 initialize")
++                                                .arg(processId)
++                                                .arg(hookStatusToString(status)), 0, true);
++        return true;
++    }
++
++    DebugHelper::recordTreeLog(LOG_TAG, QString("⚙ 正在初始化远程 DLL -> 进程ID: %1").arg(processId), 0, false);
++    bool result = callHookFunction(processId, "initialize");
++
++    if (result) {
++        DebugHelper::recordTreeLog(LOG_TAG, "└─ ✅ 远程 DLL 初始化成功", 1, true);
++    } else {
++        DebugHelper::recordTreeLog(LOG_TAG, "└─ ❌ 远程 DLL 初始化失败", 1, true);
++    }
++
++    return result;
++}
++
++bool HookManager::installAllHooks(const QString &processName)
++{
++    if (isInstalledOrInstalling(processName)) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("拦截：进程 %1 钩子已存在或正在安装中，取消重复调用").arg(processName), 0, true);
++        return true;
++    }
++
++    DebugHelper::recordTreeLog(LOG_TAG, QString("执行安装钩子到目标进程: %1").arg(processName), 0, true);
++    return callHookFunction(processName, "installAllHooks");
++}
++
++bool HookManager::installAllHooks(DWORD processId)
++{
++    if (isInstalledOrInstalling(processId)) {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("拦截：进程ID %1 钩子已存在或正在安装中，取消重复调用").arg(processId), 0, true);
++        return true;
++    }
++
++    DebugHelper::recordTreeLog(LOG_TAG, QString("执行安装钩子到目标进程ID: %1").arg(processId), 0, true);
++    return callHookFunction(processId, "installAllHooks");
++}
++
++bool HookManager::uninstallAllHooks(const QString &processName)
++{
++    DebugHelper::recordTreeLog(LOG_TAG, QString("卸载钩子 -> 进程: %1").arg(processName), 0, true);
++    return callHookFunction(processName, "uninstallAllHooks");
++}
++
++bool HookManager::uninstallAllHooks(DWORD processId)
++{
++    DebugHelper::recordTreeLog(LOG_TAG, QString("卸载钩子 -> 进程ID: %1").arg(processId), 0, true);
++    return callHookFunction(processId, "uninstallAllHooks");
++}
++
++HookState HookManager::getHookStatus(const QString &processName)
++{
++    return static_cast<HookState>(callHookFunction(processName, "getHookStatus"));
++}
++
++HookState HookManager::getHookStatus(DWORD processId)
++{
++    return static_cast<HookState>(callHookFunction(processId, "getHookStatus"));
++}
++
++bool HookManager::isInstalledOrInstalling(const QString &processName)
++{
++    HookState hookStatus = getHookStatus(processName);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("🔍 进程 [%1] 当前钩子状态: %2")
++                                            .arg(processName, hookStatusToString(hookStatus)), 0, true);
++
++    if (hookStatus == HookState::INSTALLING || hookStatus == HookState::INSTALLED) {
++        return true;
++    }
++    return false;
++}
++
++bool HookManager::isInstalledOrInstalling(DWORD processId)
++{
++    HookState hookStatus = getHookStatus(processId);
++    DebugHelper::recordTreeLog(LOG_TAG, QString("🔍 进程ID [%1] 当前钩子状态: %2")
++                                            .arg(processId)
++                                            .arg(hookStatusToString(hookStatus)), 0, true);
++
++    if (hookStatus == HookState::INSTALLING || hookStatus == HookState::INSTALLED) {
++        return true;
++    }
++    return false;
++}
++
++QString HookManager::hookStatusToString(HookState status)
++{
++    switch (status) {
++    case HookState::IDLE:         return "未安装 (IDLE)";
++    case HookState::INSTALLING:   return "正在安装 (INSTALLING)";
++    case HookState::INSTALLED:    return "已安装 (INSTALLED)";
++    case HookState::UNINSTALLING: return "正在卸载 (UNINSTALLING)";
++    default:                      return QString("未知状态 (%1)").arg(static_cast<int>(status));
++    }
++}
++

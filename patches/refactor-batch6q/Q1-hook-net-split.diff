@@ -1,0 +1,2827 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index bbc7160..b43c890 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -385,6 +385,8 @@ add_library(War3Hook SHARED
+     hooker/war3hook_jass_registry.cpp
+     hooker/war3hook_jass_tooltip.cpp
+     hooker/war3hook_net.cpp
++    hooker/war3hook_net_poll.cpp
++    hooker/war3hook_net_recv.cpp
+     hooker/war3hook_storm.cpp
+     hooker/war3hook_proto.cpp
+     hooker/war3hook_proto_bncs.cpp
+diff --git a/hooker/war3hook_net.cpp b/hooker/war3hook_net.cpp
+index 8c6bed5..3ca65aa 100644
+--- a/hooker/war3hook_net.cpp
++++ b/hooker/war3hook_net.cpp
+@@ -1,4 +1,4 @@
+-// war3hook_net.cpp —— ws2_32 Hook：connect/send/WSARecv/closesocket/select/getsockname/IOCP，CheckRevision
++// war3hook_net.cpp —— ws2_32 Hook：CheckRevision 取地址、connect 与 send
+ // 由 war3hook.cpp 按子系统拆分；共享声明见 war3hook_internal.h
+ #include "war3hook_internal.h"
+ 
+@@ -870,1392 +870,3 @@ int WSAAPI doSomeThingsBeforeCallWs2_32Send(SOCKET s, const char *buf, int len,
+     return result;
+ }
+ 
+-// ============================================================================
+-// WSARecv Hook 实现
+-// ============================================================================
+-
+-bool hookWs2_32WSARecv()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 ws2_32.dll WSARecv Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_ws2_32BaseAddress == 0) g_ws2_32BaseAddress = getModuleBaseAddress("ws2_32.dll");
+-    if (g_offsetForWs2_32WSARecv == 0) g_offsetForWs2_32WSARecv = findVersionOffset(g_offsetsForWs2_32WSARecv, g_detectedWar3Version);
+-
+-    if (g_gameDllBaseAddress == 0 || g_ws2_32BaseAddress == 0 || g_offsetForWs2_32WSARecv == 0 || !detectAndSetWar3Version()) {
+-        g_originalWs2_32WSARecv = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD baseAddress = isLowerWar3Version() ? g_war3ExeBaseAddress : g_gameDllBaseAddress;
+-    DWORD *ws2_32WSARecvAddressPtr = (DWORD*)(baseAddress + g_offsetForWs2_32WSARecv);
+-
+-    if (!isReadable(ws2_32WSARecvAddressPtr)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", ws2_32WSARecvAddressPtr, baseAddress, g_offsetForWs2_32WSARecv);
+-        g_originalWs2_32WSARecv = nullptr;
+-        return false;
+-    }
+-
+-    DWORD ws2_32WSARecvAddress = resolveFunctionAddress("ws2_32.dll", "WSARecv", ws2_32WSARecvAddressPtr);
+-
+-    if (!isReadable((void*)ws2_32WSARecvAddress)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 指针: 0x%p", ws2_32WSARecvAddress, ws2_32WSARecvAddressPtr);
+-        g_originalWs2_32WSARecv = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva = ws2_32WSARecvAddress - g_ws2_32BaseAddress;
+-    bool success = installInlineHook(
+-                "ws2_32.dll",
+-                "ws2_32.dll",
+-                "jumpWhenCallWs2_32WSARecv",
+-                (void*)jumpWhenCallWs2_32WSARecv,
+-                rva,
+-                0,
+-                rva,
+-                g_originalBytesForCallWs2_32WSARecv,
+-                g_currentBytesForCallWs2_32WSARecv,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallWs2_32WSARecv,
+-                sizeof(g_trampolinesForCallWs2_32WSARecv) / sizeof(g_trampolinesForCallWs2_32WSARecv[0]),
+-                inlineHookResult
+-                );
+-
+-    if (success) {
+-        if (isReadable((void*)inlineHookResult.reviseAddress, sizeof(void*))) {
+-            g_ws2_32WSARecvReviseAddress = (void*)(inlineHookResult.reviseAddress);
+-        }
+-
+-
+-        if (isReadable((void*)inlineHookResult.originalCallAddress, sizeof(void*))) {
+-            g_originalWs2_32WSARecvEx = (Ws2_32WSARecvFunc)(inlineHookResult.originalCallAddress);
+-        }
+-
+-
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalWs2_32WSARecv = (Ws2_32WSARecvFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] WSARecv 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", g_ws2_32WSARecvReviseAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", g_originalWs2_32WSARecvEx);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", g_originalWs2_32WSARecv);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalWs2_32WSARecv = nullptr;
+-        g_originalWs2_32WSARecvEx = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] WSARecv 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"WSARecv");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookWs2_32WSARecv()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_ws2_32WSARecvReviseAddress), g_originalBytesForCallWs2_32WSARecv, 5);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallWs2_32WSARecv() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                lea esi, [esp + 0x24]
+-
+-                push [esi + 0x1C]
+-                push [esi + 0x18]
+-                push [esi + 0x14]
+-                push [esi + 0x10]
+-                push [esi + 0x0C]
+-                push [esi + 0x08]
+-                push [esi + 0x04]
+-
+-                call doSomeThingsBeforeCallWs2_32WSARecv
+-
+-                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
+-
+-                popfd
+-                popad
+-
+-
+-                ret 28
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallWs2_32WSARecv() {
+-    __asm__ __volatile__ (
+-
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "leal 0x24(%%esp), %%esi\n\t"
+-
+-                "pushl 0x1C(%%esi)\n\t"
+-                "pushl 0x18(%%esi)\n\t"
+-                "pushl 0x14(%%esi)\n\t"
+-                "pushl 0x10(%%esi)\n\t"
+-                "pushl 0x0C(%%esi)\n\t"
+-                "pushl 0x08(%%esi)\n\t"
+-                "pushl 0x04(%%esi)\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-
+-                "ret $28\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallWs2_32WSARecv),
+-                "m"(g_ws2_32WSARecvReturnValue)
+-                : "eax", "esi", "memory"
+-                );
+-}
+-#endif
+-
+-int WSAAPI doSomeThingsBeforeCallWs2_32WSARecv(
+-        SOCKET s,
+-        LPWSABUF lpBuffers,
+-        DWORD dwBufferCount,
+-        LPDWORD lpNumberOfBytesRecvd,
+-        LPDWORD lpFlags,
+-        LPWSAOVERLAPPED lpOverlapped,
+-        LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine
+-        )
+-{
+-    PERF_FUNCTION();
+-    // 构建动态日志文件名: 基础路径 + _WSARecv_ + socket
+-    std::wstring logPathStr = g_wlogWs2_32hookPath;
+-    std::wstring basePath = g_wlogWs2_32hookPath;
+-
+-    size_t lastDot = basePath.find_last_of(L'.');
+-    size_t lastSlash = basePath.find_last_of(L"\\/");
+-
+-    if (lastDot != std::wstring::npos && (lastSlash == std::wstring::npos || lastDot > lastSlash)) {
+-        // 在文件名和扩展名之间插入 _socket
+-        std::wstring namePart = basePath.substr(0, lastDot);
+-        std::wstring extPart = basePath.substr(lastDot);
+-
+-        wchar_t suffix[SUFFIX_BUFFER_SIZE];
+-        swprintf_s(suffix, sizeof(suffix) / sizeof(wchar_t), L"_WSARecv_%d", s);
+-        logPathStr = namePart + suffix + extPart;
+-    }
+-    else {
+-        // 如果没有扩展名，直接在后面追加
+-        wchar_t suffix[SUFFIX_BUFFER_SIZE];
+-        swprintf_s(suffix, sizeof(suffix) / sizeof(wchar_t), L"_WSARecv_%d", s);
+-        logPathStr = basePath + suffix;
+-    }
+-
+-    // 使用时获取 c_str()
+-    [[maybe_unused]] const wchar_t *logPath = logPathStr.c_str();
+-
+-    // ============================================================
+-    // 必须先调用原始函数接收数据
+-    // WSARecv 是“接收”，调用前 buffer 里是垃圾数据。
+-    // ============================================================
+-
+-    int result = SOCKET_ERROR;
+-
+-    if (g_originalWs2_32WSARecv) {
+-        result = g_originalWs2_32WSARecv(s, lpBuffers, dwBufferCount, lpNumberOfBytesRecvd, lpFlags, lpOverlapped, lpCompletionRoutine);
+-#ifdef ENABLED_LOG
+-        WriteAsyncLogTo(logPath, L"=== WSARecv调用成功(异步) (S->C) ===");
+-        WriteAsyncLogTo(logPath, L"返回值: %d", result);
+-        WriteAsyncLogTo(logPath, L"等待结果...");
+-        WriteAsyncLogTo(logPath, L"=== WSARecv调用结束 (异步) ===\n");
+-#endif
+-    } else {
+-        WriteAsyncLogTo(g_wlogWs2_32hookPath, L"致命错误: 原始 WSARecv 函数指针为空!");
+-    }
+-
+-    // ============================================================
+-    // 检查接收是否成功
+-    // 只有 result == 0 且 实际接收字节数 > 0 时，buffer 里才有有效数据
+-    // ============================================================
+-
+-    // --- 情况 A: 同步接收成功 (数据已经在 Buffer 里了) ---
+-    DWORD bytesProcessed = 0;
+-    // 重叠 I/O 时 lpNumberOfBytesRecvd 允许为 NULL，不能直接解引用
+-    DWORD totalBytes = lpNumberOfBytesRecvd ? *lpNumberOfBytesRecvd : 0;
+-    if (result == 0) {
+-#ifdef ENABLED_LOG
+-
+-        WriteAsyncLogTo(logPath, L"=== WSARecv调用成功 (同步) (S->C) ===");
+-        WriteAsyncLogTo(logPath, L"Socket: %d", s);
+-        WriteAsyncLogTo(logPath, L"接收字节数: %d", totalBytes);
+-        WriteAsyncLogTo(logPath, L"缓冲区地址: 0x%p", lpBuffers);
+-
+-        // 记录来源地址 (recv 是从哪里收到的)
+-        sockaddr_in peerAddr = { 0 };
+-        int addrLen = sizeof(peerAddr);
+-        if (getpeername(s, (sockaddr*)&peerAddr, &addrLen) == 0) {
+-            BYTE *ip = (BYTE*)&peerAddr.sin_addr.s_addr;
+-            WriteAsyncLogTo(logPath, L"数据来源: %d.%d.%d.%d:%d",
+-                            ip[0], ip[1], ip[2], ip[3], ntohs(peerAddr.sin_port));
+-        }
+-#endif
+-        // ============================================================
+-        // 遍历 WSABUF 数组 (Scatter/Gather)
+-        // WSARecv 使用结构体数组，不是单一的 char *buf
+-        // ============================================================
+-
+-        for (DWORD i = 0; i < dwBufferCount; i++) {
+-            if (bytesProcessed >= totalBytes) break;
+-
+-#ifdef ENABLED_LOG
+-            char *buf = lpBuffers[i].buf;
+-#endif
+-            DWORD bufLen = lpBuffers[i].len;
+-            // 计算当前 buffer 实际包含的有效数据长度
+-            DWORD len = (totalBytes - bytesProcessed) > bufLen ? bufLen : (totalBytes - bytesProcessed);
+-
+-#ifdef ENABLED_LOG
+-            // 调用详细日志分析
+-            if (buf != nullptr && len > 0) {
+-                unsigned char protoClass = (unsigned char)buf[0];
+-                unsigned char protoId = (len > 1) ? (unsigned char)buf[1] : 0;
+-                std::string packetName = logPacketDetails(s, logPath, false, protoClass, protoId, reinterpret_cast<const unsigned char*>(buf), len);
+-            }
+-#endif
+-
+-            bytesProcessed += len;
+-        }
+-
+-        WriteAsyncLogTo(logPath, L"=== WSARecv调用结束 (同步) ===\n");
+-    }
+-    // --- 情况 B: 异步 IO 挂起 (数据还没到) ---
+-    else if (result == SOCKET_ERROR && WSAGetLastError() == WSA_IO_PENDING) {
+-
+-        // 记录 Overlapped -> Buffer 的映射，等待 GQCS 处理
+-        if (lpOverlapped && dwBufferCount > 0 && lpBuffers) {
+-            ScopedCriticalSection lock(&g_ioMapLock);
+-            g_pendingIoMap[lpOverlapped] = lpBuffers[0].buf;
+-#ifdef ENABLED_LOG
+-            WriteAsyncLogTo(logPath, L"=== WSARecv [异步挂起] (Pending) ===");
+-            WriteAsyncLogTo(logPath, L"等待 GetQueuedCompletionStatus...");
+-#endif
+-        }
+-    }
+-    // --- 情况 C: 真正的错误 ---
+-    else {
+-#ifdef ENABLED_LOG
+-        int err = WSAGetLastError();
+-        WriteAsyncLogTo(logPath, L"=== WSARecv 错误: %d ===", err);
+-#endif
+-    }
+-
+-    return result;
+-}
+-
+-// ============================================================================
+-// CloseSocket Hook 实现
+-// ============================================================================
+-
+-bool hookWs2_32CloseSocket()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 ws2_32.dll closeSocket Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_ws2_32BaseAddress == 0) g_ws2_32BaseAddress = getModuleBaseAddress("ws2_32.dll");
+-    if (g_offsetForWs2_32CloseSocket == 0) g_offsetForWs2_32CloseSocket = findVersionOffset(g_offsetsForWs2_32CloseSocket, g_detectedWar3Version);
+-
+-    if (g_gameDllBaseAddress == 0 || g_ws2_32BaseAddress == 0 || g_offsetForWs2_32CloseSocket == 0 || !detectAndSetWar3Version()) {
+-        g_originalWs2_32CloseSocket = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD baseAddress = isLowerWar3Version() ? g_war3ExeBaseAddress : g_gameDllBaseAddress;
+-    DWORD *ws2_32CloseSocketAddressPtr = (DWORD*)(baseAddress + g_offsetForWs2_32CloseSocket);
+-
+-    if (!isReadable(ws2_32CloseSocketAddressPtr)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", ws2_32CloseSocketAddressPtr, baseAddress, g_offsetForWs2_32CloseSocket);
+-        g_originalWs2_32CloseSocket = nullptr;
+-        return false;
+-    }
+-
+-    DWORD ws2_32CloseSocketAddress = resolveFunctionAddress("ws2_32.dll", "closesocket", ws2_32CloseSocketAddressPtr);
+-
+-    if (!isReadable((void*)ws2_32CloseSocketAddress)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 指针: 0x%p", ws2_32CloseSocketAddress, ws2_32CloseSocketAddressPtr);
+-        g_originalWs2_32CloseSocket = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva = ws2_32CloseSocketAddress - g_ws2_32BaseAddress;
+-    bool success = installInlineHook(
+-                "ws2_32.dll",
+-                "ws2_32.dll",
+-                "jumpWhenCallWs2_32CloseSocket",
+-                (void*)jumpWhenCallWs2_32CloseSocket,
+-                rva,
+-                0,
+-                rva,
+-                g_originalBytesForCallWs2_32CloseSocket,
+-                g_currentBytesForCallWs2_32CloseSocket,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallWs2_32CloseSocket,
+-                sizeof(g_trampolinesForCallWs2_32CloseSocket) / sizeof(g_trampolinesForCallWs2_32CloseSocket[0]),
+-                inlineHookResult
+-                );
+-
+-    if (success) {
+-        if (isReadable((void*)inlineHookResult.reviseAddress, sizeof(void*))) {
+-            g_ws2_32CloseSocketReviseAddress = (void*)(inlineHookResult.reviseAddress);
+-        }
+-
+-
+-        if (isReadable((void*)inlineHookResult.originalCallAddress, sizeof(void*))) {
+-            g_originalWs2_32CloseSocketEx = (Ws2_32CloseSocketFunc)(inlineHookResult.originalCallAddress);
+-        }
+-
+-
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalWs2_32CloseSocket = (Ws2_32CloseSocketFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] CloseSocket 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", g_ws2_32CloseSocketReviseAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", g_originalWs2_32CloseSocketEx);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", g_originalWs2_32CloseSocket);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalWs2_32CloseSocket = nullptr;
+-        g_originalWs2_32CloseSocketEx = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] closesocket 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"closesocket");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookWs2_32CloseSocket()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_ws2_32CloseSocketReviseAddress), g_originalBytesForCallWs2_32CloseSocket, 5);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallWs2_32CloseSocket() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                lea esi, [esp + 0x24]
+-
+-                push [esi + 0x04]
+-
+-                call doSomeThingsBeforeCallWs2_32CloseSocket
+-
+-                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
+-
+-                popfd
+-                popad
+-
+-
+-                ret 4
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallWs2_32CloseSocket() {
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "leal 0x24(%%esp), %%esi\n\t"
+-
+-                "pushl 0x04(%%esi)\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-
+-                "ret $4\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallWs2_32CloseSocket),
+-                "m"(g_ws2_32CloseSocketReturnValue)
+-                : "eax", "esi", "memory"
+-                );
+-}
+-#endif
+-
+-int WSAAPI doSomeThingsBeforeCallWs2_32CloseSocket(SOCKET s)
+-{
+-    PERF_FUNCTION();
+-    int result = SOCKET_ERROR;
+-    if (s == INVALID_SOCKET) {
+-        WriteAsyncLogTo(g_wlogWs2_32hookPath, L"=== closesocket调用开始，但参数无效 ===");
+-        WriteAsyncLogTo(g_wlogWs2_32hookPath, L"Socket: %d", s);
+-        if (g_originalWs2_32CloseSocket) {
+-            return g_originalWs2_32CloseSocket(s);
+-        } else {
+-            WriteAsyncLogTo(g_wlogWs2_32hookPath, L"致命错误: 原始 closesocket 函数指针为空!");
+-        }
+-        return result;
+-    }
+-
+-    // 构建新的日志文件名: 基础路径 + _CloseSocket_ + socket
+-    std::wstring logPathStr = g_wlogWs2_32hookPath;
+-    std::wstring basePath = g_wlogWs2_32hookPath;
+-
+-    // 找到最后一个点来分离文件名和扩展名
+-    size_t lastDot = basePath.find_last_of(L'.');
+-    size_t lastSlash = basePath.find_last_of(L"\\/");
+-
+-    if (lastDot != std::wstring::npos && (lastSlash == std::wstring::npos || lastDot > lastSlash)) {
+-        // 在文件名和扩展名之间插入 _CloseSocket_socket
+-        std::wstring namePart = basePath.substr(0, lastDot);
+-        std::wstring extPart = basePath.substr(lastDot);
+-
+-        // 格式化 socket 为字符串
+-        wchar_t suffix[SUFFIX_BUFFER_SIZE];
+-        swprintf_s(suffix, sizeof(suffix)/sizeof(wchar_t), L"_CloseSocket_%d", s);
+-
+-        logPathStr = namePart + suffix + extPart;
+-    } else {
+-        // 如果没有扩展名，直接在后面追加
+-        wchar_t suffix[SUFFIX_BUFFER_SIZE];
+-        swprintf_s(suffix, sizeof(suffix)/sizeof(wchar_t), L"_CloseSocket_%d", s);
+-        logPathStr = basePath + suffix;
+-    }
+-
+-    // 使用时获取 c_str()
+-    [[maybe_unused]] const wchar_t *logPath = logPathStr.c_str();
+-#ifdef ENABLED_LOG
+-    // 记录关闭信息
+-    WriteAsyncLogTo(logPath, L"=== closeSocket调用开始 ===");
+-    WriteAsyncLogTo(logPath, L"关闭的套接字: %d", s);
+-#endif
+-    if (s == g_bnetSocket.load()) {
+-        setAutoRefresh(false, 0);
+-        g_bnetSocket.store(INVALID_SOCKET);
+-        WriteAsyncLogTo(logPath, L"检测到战网 Socket %d 正在关闭，停止获取游戏列表并清理句柄", s);
+-    }
+-    
+-    if (s != INVALID_SOCKET && (s == g_gameSocket || s == g_pendingGameSocketClose)) {
+-        SocketClosedPayload payload{};
+-        payload.socket = s;
+-        payload.processId = GetCurrentProcessId();
+-        payload.sceneState = g_sceneState;
+-
+-        sockaddr_in gameLocalAddr = {};
+-        sockaddr_in gamePeerAddr = {};
+-        int gameAddrLen = sizeof(gameLocalAddr);
+-        getsockname(s, reinterpret_cast<sockaddr*>(&gameLocalAddr), &gameAddrLen);
+-        gameAddrLen = sizeof(gamePeerAddr);
+-        getpeername(s, reinterpret_cast<sockaddr*>(&gamePeerAddr), &gameAddrLen);
+-        const auto *localIpBytes = reinterpret_cast<const unsigned char*>(&gameLocalAddr.sin_addr.s_addr);
+-        const auto *peerIpBytes = reinterpret_cast<const unsigned char*>(&gamePeerAddr.sin_addr.s_addr);
+-        WriteAsyncLogTo(g_wlogWinSocketPath, L"============================================================");
+-        WriteAsyncLogTo(g_wlogWinSocketPath, L"🔌 [游戏 Socket 关闭] Socket: %d | 场景: %d | 房间中: %s",
+-                        s, static_cast<int>(g_sceneState), g_isInRoom.load() ? L"TRUE" : L"FALSE");
+-        WriteAsyncLogTo(g_wlogWinSocketPath, L"│   ├─ 🌐 本地地址: %d.%d.%d.%d:%d",
+-                        localIpBytes[0], localIpBytes[1], localIpBytes[2], localIpBytes[3], ntohs(gameLocalAddr.sin_port));
+-        WriteAsyncLogTo(g_wlogWinSocketPath, L"│   └─ 🌐 对端地址: %d.%d.%d.%d:%d",
+-                        peerIpBytes[0], peerIpBytes[1], peerIpBytes[2], peerIpBytes[3], ntohs(gamePeerAddr.sin_port));
+-
+-        g_gameSocket = INVALID_SOCKET;
+-        if (s == g_pendingGameSocketClose) {
+-            g_pendingGameSocketClose = INVALID_SOCKET;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWinSocketPath, L"│   └─ 📤 游戏主 Socket 已关闭，发送统一房间清理 IPC");
+-        sendIpcBufferMessage(MSG_TYPE_SOCKET_CLOSED, &payload, sizeof(payload), L"游戏主 Socket 关闭清理通知");
+-#ifndef DISABLED_DRAW
+-        {
+-            std::lock_guard<std::mutex> lock(g_customUiMutex);
+-            g_customUiTasks.clear();
+-            g_textEffectMap.clear();
+-        }
+-#endif
+-        leaveRoomCleanup(L"CloseSocket (游戏主 Socket 关闭)");
+-        // 解除窗口模式的鼠标锁定（2026-11-27 用户：结束 / 退出游戏后鼠标还锁在窗口里，要能移出窗口）。
+-        // 等同按一次 Alt 临时解锁：g_isAltUnlocked = true 防止下一帧 updateWindowMouseLock 又锁回去；
+-        // 之后在窗口里右键 / 窗口重新激活时按原逻辑恢复锁定。
+-        g_isAltUnlocked = true;
+-        ClipCursor(NULL);
+-        WriteAsyncLogTo(g_wlogWinSocketPath, L"│   └─ 🖱 游戏 Socket 关闭：已解除窗口鼠标锁定（同 Alt 临时解锁）");
+-        WriteAsyncLogTo(g_wlogWinSocketPath, L"============================================================");
+-    }
+-    // 记录套接字相关信息
+-    sockaddr_in localAddr = { 0 };
+-    int localAddrLen = sizeof(localAddr);
+-    if (getsockname(s, (sockaddr*)&localAddr, &localAddrLen) == 0) {
+-#ifdef ENABLED_LOG
+-        BYTE *localIpBytes = reinterpret_cast<BYTE*>(&localAddr.sin_addr.s_addr);
+-        WriteAsyncLogTo(logPath, L"本地地址: %d.%d.%d.%d:%d",
+-                        localIpBytes[0], localIpBytes[1], localIpBytes[2], localIpBytes[3],
+-                        ntohs(localAddr.sin_port));
+-#endif
+-    }
+-
+-    // 1. 清理地址映射表
+-    {
+-        ScopedCriticalSection lock(&g_socketMapLock);
+-        auto it = g_socketAddrMap.find(s);
+-        if (it != g_socketAddrMap.end()) {
+-#ifdef ENABLED_LOG
+-            sockaddr_in targetAddr = it->second;
+-            BYTE *targetIpBytes = reinterpret_cast<BYTE*>(&targetAddr.sin_addr.s_addr);
+-            WriteAsyncLogTo(logPath, L"目标地址: %d.%d.%d.%d:%d",
+-                            targetIpBytes[0], targetIpBytes[1], targetIpBytes[2], targetIpBytes[3],
+-                            ntohs(targetAddr.sin_port));
+-            WriteAsyncLogTo(logPath, L"已从映射表移除套接字 %d", s);
+-#endif
+-            g_socketAddrMap.erase(it);
+-        } else {
+-            WriteAsyncLogTo(logPath, L"套接字 %d 不在映射表中", s);
+-        }
+-    }
+-
+-    // 2. 清理 BNCS 协议缓冲区
+-    {
+-        // 注意: 这里必须使用保护 g_bncsBuffersLock 的锁
+-        ScopedCriticalSection lock(&g_bncsBuffersLock);
+-        auto it = g_bncsBuffers->find(s);
+-        if (it != g_bncsBuffers->end()) {
+-            // 只有当缓冲区里还有数据没处理完时才记录日志，避免日志过于啰嗦
+-            if (!it->second.empty()) {
+-                WriteAsyncLogTo(logPath, L"[警告] Socket %d 关闭时 BNCS 缓存仍有 %d 字节未处理数据，已丢弃",
+-                                s, it->second.size());
+-            }
+-            g_bncsBuffers->erase(it);
+-            WriteAsyncLogTo(logPath, L"已清理 Socket %d 的 BNCS 接收缓存", s);
+-        }
+-    }
+-
+-    // 3. 清理 W3GS 协议缓冲区
+-    {
+-        // 注意: 这里必须使用保护 g_w3gsBuffers 的锁
+-        ScopedCriticalSection lock(&g_w3gsBuffersLock);
+-        auto it = g_w3gsBuffers->find(s);
+-        if (it != g_w3gsBuffers->end()) {
+-            if (!it->second.empty()) {
+-                WriteAsyncLogTo(logPath, L"[警告] Socket %d 关闭时 W3GS 缓存仍有 %d 字节未处理数据，已丢弃",
+-                                s, it->second.size());
+-            }
+-            g_w3gsBuffers->erase(it);
+-            WriteAsyncLogTo(logPath, L"已清理 Socket %d 的 W3GS 接收缓存", s);
+-        }
+-    }
+-
+-    // 检查套接字状态
+-#ifdef ENABLED_LOG
+-    int errorBefore = WSAGetLastError();
+-    WriteAsyncLogTo(logPath, L"关闭前错误代码: %d", errorBefore);
+-#endif
+-    if (g_originalWs2_32CloseSocket)
+-    {
+-        result = g_originalWs2_32CloseSocket(s);
+-    } else {
+-        WriteAsyncLogTo(g_wlogWs2_32hookPath, L"致命错误: 原始 closesocket 函数指针为空!");
+-    }
+-#ifdef ENABLED_LOG
+-    int errorCode = WSAGetLastError();
+-
+-    // 记录关闭结果
+-    WriteAsyncLogTo(logPath, L"CloseSocket返回值: %d", result);
+-    WriteAsyncLogTo(logPath, L"关闭后错误代码: %d", errorCode);
+-    if (result == 0) {
+-        WriteAsyncLogTo(logPath, L"关闭状态: 成功");
+-    } else {
+-        WriteAsyncLogTo(logPath, L"关闭状态: 失败");
+-    }
+-
+-    WriteAsyncLogTo(logPath, L"=== closeSocket调用结束 ===\n");
+-#endif
+-
+-    return result;
+-}
+-
+-#ifndef DISABLED_HOOK
+-
+-// ============================================================================
+-// Select Hook 实现
+-// ============================================================================
+-
+-bool hookWs2_32Select()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 ws2_32.dll select Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_ws2_32BaseAddress == 0) g_ws2_32BaseAddress = getModuleBaseAddress("ws2_32.dll");
+-    if (g_offsetForWs2_32Select == 0) g_offsetForWs2_32Select = findVersionOffset(g_offsetsForWs2_32Select, g_detectedWar3Version);
+-
+-    if (g_gameDllBaseAddress == 0 || g_ws2_32BaseAddress == 0 || g_offsetForWs2_32Select == 0 || !detectAndSetWar3Version()) {
+-        g_originalWs2_32Select = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD baseAddress = isLowerWar3Version() ? g_war3ExeBaseAddress : g_gameDllBaseAddress;
+-    DWORD *ws2_32SelectAddressPtr = (DWORD*)(baseAddress + g_offsetForWs2_32Select);
+-
+-    if (!isReadable(ws2_32SelectAddressPtr)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", ws2_32SelectAddressPtr, baseAddress, g_offsetForWs2_32Select);
+-        g_originalWs2_32Select = nullptr;
+-        return false;
+-    }
+-
+-    DWORD ws2_32SelectAddress = resolveFunctionAddress("ws2_32.dll", "select", ws2_32SelectAddressPtr);
+-
+-    if (!isReadable((void*)ws2_32SelectAddress)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 指针: 0x%p", ws2_32SelectAddress, ws2_32SelectAddressPtr);
+-        g_originalWs2_32Select = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva = ws2_32SelectAddress - g_ws2_32BaseAddress;
+-    bool success = installInlineHook(
+-                "ws2_32.dll",
+-                "ws2_32.dll",
+-                "jumpWhenCallWs2_32Select",
+-                (void*)jumpWhenCallWs2_32Select,
+-                rva,
+-                0,
+-                rva,
+-                g_originalBytesForCallWs2_32Select,
+-                g_currentBytesForCallWs2_32Select,
+-                7,
+-                HookType::DirectCall,
+-                g_trampolinesForCallWs2_32Select,
+-                sizeof(g_trampolinesForCallWs2_32Select) / sizeof(g_trampolinesForCallWs2_32Select[0]),
+-                inlineHookResult
+-                );
+-
+-    if (success) {
+-        if (isReadable((void*)inlineHookResult.reviseAddress, sizeof(void*))) {
+-            g_ws2_32SelectReviseAddress = (void*)(inlineHookResult.reviseAddress);
+-        }
+-
+-
+-        if (isReadable((void*)inlineHookResult.originalCallAddress, sizeof(void*))) {
+-            g_originalWs2_32SelectEx = (Ws2_32SelectFunc)(inlineHookResult.originalCallAddress);
+-        }
+-
+-
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalWs2_32Select = (Ws2_32SelectFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] Select 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", g_ws2_32SelectReviseAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", g_originalWs2_32SelectEx);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", g_originalWs2_32Select);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalWs2_32Select = nullptr;
+-        g_originalWs2_32SelectEx = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] select 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"select");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookWs2_32Select()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_ws2_32SelectReviseAddress), g_originalBytesForCallWs2_32Select, 7);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallWs2_32Select() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                lea esi, [esp + 0x24]
+-
+-                push [esi + 0x14]
+-                push [esi + 0x10]
+-                push [esi + 0x0C]
+-                push [esi + 0x08]
+-                push [esi + 0x04]
+-
+-                call doSomeThingsBeforeCallWs2_32Select
+-
+-                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
+-
+-                popfd
+-                popad
+-
+-
+-                ret 20
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallWs2_32Select() {
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "leal 0x24(%%esp), %%esi\n\t"
+-
+-                "pushl 0x14(%%esi)\n\t"
+-                "pushl 0x10(%%esi)\n\t"
+-                "pushl 0x0C(%%esi)\n\t"
+-                "pushl 0x08(%%esi)\n\t"
+-                "pushl 0x04(%%esi)\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-
+-                "ret $20\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallWs2_32Select),
+-                "m"(g_ws2_32SelectReturnValue)
+-                : "eax", "esi", "memory"
+-                );
+-}
+-#endif
+-
+-int WSAAPI doSomeThingsBeforeCallWs2_32Select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, const struct timeval *timeout)
+-{
+-    PERF_FUNCTION();
+-    std::wstring logPathStr = g_wlogWs2_32hookPath;
+-    std::wstring basePath = g_wlogWs2_32hookPath;
+-    size_t lastDot = basePath.find_last_of(L'.');
+-    size_t lastSlash = basePath.find_last_of(L"\\/");
+-
+-    if (lastDot != std::wstring::npos && (lastSlash == std::wstring::npos || lastDot > lastSlash)) {
+-        std::wstring namePart = basePath.substr(0, lastDot);
+-        std::wstring extPart = basePath.substr(lastDot);
+-
+-        wchar_t suffix[SUFFIX_BUFFER_SIZE];
+-        swprintf_s(suffix, sizeof(suffix)/sizeof(wchar_t), L"_Select_%d", g_gameSocket);
+-
+-        logPathStr = namePart + suffix + extPart;
+-    }
+-
+-    // 使用时获取 c_str()
+-    const wchar_t *logPath = logPathStr.c_str();
+-
+-    // 为了避免日志爆炸，我们可以只在我们关心的socket被监视时才记录
+-    bool isGameSocketInvolved = false;
+-    if (g_gameSocket != INVALID_SOCKET) {
+-        if ((is_fd_set_valid(readfds) && FD_ISSET(g_gameSocket, readfds)) ||
+-                (is_fd_set_valid(writefds) && FD_ISSET(g_gameSocket, writefds)) ||
+-                (is_fd_set_valid(exceptfds) && FD_ISSET(g_gameSocket, exceptfds)))
+-        {
+-            isGameSocketInvolved = true;
+-        }
+-    }
+-
+-    // 如果我们关心的socket没有被监视，并且我们不想看其他select调用，可以提前返回
+-    if (!isGameSocketInvolved) {
+-        if (g_originalWs2_32Select) {
+-            WriteAsyncLogTo(logPath, L"开始调用原始函数");
+-            return g_originalWs2_32Select(nfds, readfds, writefds, exceptfds, timeout);
+-        } else {
+-            WriteAsyncLogTo(g_wlogWs2_32hookPath, L"致命错误: 原始 select 函数指针为空!");
+-        }
+-        return SOCKET_ERROR;
+-    }
+-
+-    // --- 日志记录: 调用前 ---
+-    WriteAsyncLogTo(logPath, L"=== select 调用开始 ===");
+-
+-    // 记录超时参数
+-    if (timeout) {
+-        WriteAsyncLogTo(logPath, L"超时设置: %ld 秒, %ld 微秒", timeout->tv_sec, timeout->tv_usec);
+-    } else {
+-        WriteAsyncLogTo(logPath, L"超时设置: NULL (无限期阻塞)");
+-    }
+-
+-    // 记录被监视的socket集合
+-    // fd_set 在Windows上是一个数组，我们可以遍历它来查看所有被监视的socket
+-    if (readfds && readfds->fd_count > 0) {
+-        std::wstringstream ss;
+-        for (u_int i = 0; i < readfds->fd_count; ++i) {
+-            ss << readfds->fd_array[i] << L" ";
+-        }
+-        WriteAsyncLogTo(logPath, L"监视可读性 (readfds): %s", ss.str().c_str());
+-    }
+-    if (writefds && writefds->fd_count > 0) {
+-        std::wstringstream ss;
+-        for (u_int i = 0; i < writefds->fd_count; ++i) {
+-            ss << writefds->fd_array[i] << L" ";
+-        }
+-        WriteAsyncLogTo(logPath, L"监视可写性 (writefds): %s", ss.str().c_str());
+-    }
+-    if (exceptfds && exceptfds->fd_count > 0) {
+-        std::wstringstream ss;
+-        for (u_int i = 0; i < exceptfds->fd_count; ++i) {
+-            ss << exceptfds->fd_array[i] << L" ";
+-        }
+-        WriteAsyncLogTo(logPath, L"监视异常 (exceptfds): %s", ss.str().c_str());
+-    }
+-
+-    // --- 调用原始函数 ---
+-    int result = SOCKET_ERROR;
+-    if (g_originalWs2_32Select) {
+-        WriteAsyncLogTo(logPath, L"开始调用原始函数");
+-        result = g_originalWs2_32Select(nfds, readfds, writefds, exceptfds, timeout);
+-    } else {
+-        WriteAsyncLogTo(g_wlogWs2_32hookPath, L"致命错误: 原始 select 函数指针为空!");
+-    }
+-
+-    int errorCode = WSAGetLastError();
+-
+-    // --- 日志记录: 调用后 ---
+-    WriteAsyncLogTo(logPath, L"--- select 返回 ---");
+-    WriteAsyncLogTo(logPath, L"返回值: %d", result);
+-
+-    if (result == SOCKET_ERROR) {
+-        WriteAsyncLogTo(logPath, L"错误代码: %d", errorCode);
+-    } else if (result == 0) {
+-        WriteAsyncLogTo(logPath, L"结果: 超时");
+-    } else {
+-        // 记录哪些socket已经就绪
+-        if (readfds && readfds->fd_count > 0) {
+-            std::wstringstream ss;
+-            for (u_int i = 0; i < readfds->fd_count; ++i) {
+-                ss << readfds->fd_array[i] << L" ";
+-            }
+-            WriteAsyncLogTo(logPath, L"变为可读 (readfds): %s", ss.str().c_str());
+-        }
+-        if (writefds && writefds->fd_count > 0) {
+-            std::wstringstream ss;
+-            for (u_int i = 0; i < writefds->fd_count; ++i) {
+-                ss << writefds->fd_array[i] << L" ";
+-            }
+-            WriteAsyncLogTo(logPath, L"变为可写 (writefds): %s", ss.str().c_str());
+-        }
+-        if (exceptfds && exceptfds->fd_count > 0) {
+-            std::wstringstream ss;
+-            for (u_int i = 0; i < exceptfds->fd_count; ++i) {
+-                ss << exceptfds->fd_array[i] << L" ";
+-            }
+-            WriteAsyncLogTo(logPath, L"发生异常 (exceptfds): %s", ss.str().c_str());
+-        }
+-    }
+-
+-    WriteAsyncLogTo(logPath, L"=== select 调用结束 ===\n");
+-
+-    return result;
+-}
+-
+-// ============================================================================
+-// GetSockname Hook 实现
+-// ============================================================================
+-bool hookWs2_32GetSockname()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 ws2_32.dll GetSockname Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_ws2_32BaseAddress == 0) g_ws2_32BaseAddress = getModuleBaseAddress("ws2_32.dll");
+-    if (g_offsetForWs2_32GetSockname == 0) g_offsetForWs2_32GetSockname = findVersionOffset(g_offsetsForWs2_32GetSockname, g_detectedWar3Version);
+-
+-    if (g_gameDllBaseAddress == 0 || g_ws2_32BaseAddress == 0 || g_offsetForWs2_32GetSockname == 0 || !detectAndSetWar3Version()) {
+-        g_originalWs2_32GetSockname = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD baseAddress = isLowerWar3Version() ? g_war3ExeBaseAddress : g_gameDllBaseAddress;
+-    DWORD *ws2_32GetSocknameAddressPtr = (DWORD*)(baseAddress + g_offsetForWs2_32GetSockname);
+-
+-    if (!isReadable(ws2_32GetSocknameAddressPtr)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", ws2_32GetSocknameAddressPtr, baseAddress, g_offsetForWs2_32GetSockname);
+-        g_originalWs2_32GetSockname = nullptr;
+-        return false;
+-    }
+-
+-    DWORD ws2_32GetSocknameAddress = resolveFunctionAddress("ws2_32.dll", "getsockname", ws2_32GetSocknameAddressPtr);
+-
+-    if (!isReadable((void*)ws2_32GetSocknameAddress)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 指针: 0x%p", ws2_32GetSocknameAddress, ws2_32GetSocknameAddressPtr);
+-        g_originalWs2_32GetSockname = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva = ws2_32GetSocknameAddress - g_ws2_32BaseAddress;
+-    bool success = installInlineHook(
+-                "ws2_32.dll",
+-                "ws2_32.dll",
+-                "jumpWhenCallWs2_32GetSockname",
+-                (void*)jumpWhenCallWs2_32GetSockname,
+-                rva,
+-                0,
+-                rva,
+-                g_originalBytesForCallWs2_32GetSockname,
+-                g_currentBytesForCallWs2_32GetSockname,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallWs2_32GetSockname,
+-                sizeof(g_trampolinesForCallWs2_32GetSockname) / sizeof(g_trampolinesForCallWs2_32GetSockname[0]),
+-                inlineHookResult
+-                );
+-
+-    if (success) {
+-        if (isReadable((void*)inlineHookResult.reviseAddress, sizeof(void*))) {
+-            g_ws2_32GetSocknameReviseAddress = (void*)(inlineHookResult.reviseAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalWs2_32GetSocknameEx = (Ws2_32GetSocknameFunc)(inlineHookResult.originalCallAddress);
+-        }
+-
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalWs2_32GetSockname = (Ws2_32GetSocknameFunc)(inlineHookResult.trampolineAddress);
+-        }
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] GetSockname 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", g_ws2_32GetSocknameReviseAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", g_originalWs2_32GetSocknameEx);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", g_originalWs2_32GetSockname);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalWs2_32GetSockname = nullptr;
+-        g_originalWs2_32GetSocknameEx = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] getsockname 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"getsockname");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookWs2_32GetSockname()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_ws2_32GetSocknameReviseAddress), g_originalBytesForCallWs2_32GetSockname, 5);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallWs2_32GetSockname() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                lea esi, [esp + 0x24]
+-
+-                push [esi + 0x0C]
+-                push [esi + 0x08]
+-                push [esi + 0x04]
+-
+-                call doSomeThingsBeforeCallWs2_32GetSockname
+-
+-                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
+-
+-                popfd
+-                popad
+-
+-
+-                ret 12
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallWs2_32GetSockname() {
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "leal 0x24(%%esp), %%esi\n\t"
+-
+-                "pushl 0x0C(%%esi)\n\t"
+-                "pushl 0x08(%%esi)\n\t"
+-                "pushl 0x04(%%esi)\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-
+-                "ret $12\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallWs2_32GetSockname),
+-                "m"(g_ws2_32GetSocknameReturnValue)
+-                : "eax", "esi", "memory"
+-                );
+-}
+-#endif
+-
+-int WSAAPI doSomeThingsBeforeCallWs2_32GetSockname(SOCKET s, struct sockaddr *name, int *namelen)
+-{
+-    PERF_FUNCTION();
+-    int result = SOCKET_ERROR;
+-
+-    // 1. 无效 Socket 检查，直接透传
+-    if (s == INVALID_SOCKET) {
+-        if (g_originalWs2_32GetSockname) {
+-            return g_originalWs2_32GetSockname(s, name, namelen);
+-        } else {
+-            WriteAsyncLogTo(g_wlogWs2_32hookPath, L"致命错误: 原始 getsocketname 函数指针为空!");
+-        }
+-        return result;
+-    }
+-
+-    // ================== 日志路径生成逻辑 ==================
+-    std::wstring logPathStr = g_wlogWs2_32hookPath;
+-    std::wstring basePath = g_wlogWs2_32hookPath;
+-    size_t lastDot = basePath.find_last_of(L'.');
+-    size_t lastSlash = basePath.find_last_of(L"\\/");
+-
+-    if (lastDot != std::wstring::npos && (lastSlash == std::wstring::npos || lastDot > lastSlash)) {
+-        std::wstring namePart = basePath.substr(0, lastDot);
+-        std::wstring extPart = basePath.substr(lastDot);
+-        wchar_t suffix[SUFFIX_BUFFER_SIZE];
+-        swprintf_s(suffix, sizeof(suffix)/sizeof(wchar_t), L"_GetSockname_%d", s);
+-        logPathStr = namePart + suffix + extPart;
+-    } else {
+-        wchar_t suffix[SUFFIX_BUFFER_SIZE];
+-        swprintf_s(suffix, sizeof(suffix)/sizeof(wchar_t), L"_GetSockname_%d", s);
+-        logPathStr = basePath + suffix;
+-    }
+-    // ===============================================================
+-
+-    // 使用时获取 c_str()
+-    const wchar_t *logPath = logPathStr.c_str();
+-
+-    // 2. 这里的日志可以简化，因为它是高频调用的函数，没必要每次进来都写日志
+-    WriteAsyncLogTo(logPath, L"=== GetSockname调用开始 ===");
+-
+-    // 3. 先调用原始函数
+-    // 因为 getsockname 是“输出型”函数，我们必须等系统把真实的 IP 写进 name 里，我们才能去修改它
+-    if (g_originalWs2_32GetSockname) {
+-        result = g_originalWs2_32GetSockname(s, name, namelen);
+-    } else {
+-        WriteAsyncLogTo(g_wlogWs2_32hookPath, L"致命错误: 原始 getsocketname 函数指针为空!");
+-    }
+-
+-    // 4. 如果调用成功，开始篡改逻辑
+-    if (result == 0 && name != nullptr && namelen != nullptr && (size_t)(*namelen) >= sizeof(sockaddr_in)) {
+-        sockaddr_in *address = (sockaddr_in*)name;
+-
+-        // 只处理 IPv4
+-        if (address->sin_family == AF_INET) {
+-
+-            // 记录一下原始的 IP (比如 172.18.0.1)
+-            unsigned char *p = (unsigned char*)&address->sin_addr.s_addr;
+-            WriteAsyncLogTo(logPath, L"原始IP: %d.%d.%d.%d", p[0], p[1], p[2], p[3]);
+-
+-            // 5. 从共享内存读取并覆盖
+-            if (g_pSharedData) {
+-                bool isVipEnabled = g_pSharedData->enable_virtual_ip;
+-                // 直接读取你定义的 local_virtual_ip
+-                DWORD vip = g_pSharedData->local_virtual_ip;
+-
+-                // 只有当 VIP 有效时才修改 (避免由 0.0.0.0 覆盖了正常的内网 IP)
+-                if (isVipEnabled && vip != 0 && vip != INADDR_NONE) {
+-
+-                    // 暴力覆盖 IP 地址
+-                    address->sin_addr.s_addr = vip;
+-
+-                    // 记录修改日志 (建议只在发生修改时记录，减少 I/O)
+-                    unsigned char *v = (unsigned char*)&vip;
+-                    WriteAsyncLogTo(logPath, L"Hook生效: IP由原始值被篡改为虚拟IP -> %d.%d.%d.%d",
+-                                    v[0], v[1], v[2], v[3]);
+-                }
+-            }
+-        }
+-    }
+-
+-    WriteAsyncLogTo(logPath, L"=== GetSockname调用结束 ===\n");
+-    return result;
+-}
+-#endif
+-
+-// ============================================================================
+-// GetQueuedCompletionStatus Hook 实现
+-// ============================================================================
+-
+-bool hookKernel32GetQueuedCompletionStatus()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 kernel32.dll GetQueuedCompletionStatus Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_kernel32BaseAddress == 0) g_kernel32BaseAddress = getModuleBaseAddress("kernel32.dll");
+-    if (g_offsetForKernel32GetQueuedCompletionStatus == 0) g_offsetForKernel32GetQueuedCompletionStatus = findVersionOffset(g_offsetsForKernel32GetQueuedCompletionStatus, g_detectedWar3Version);
+-
+-    if (g_gameDllBaseAddress == 0 || g_kernel32BaseAddress == 0 || g_offsetForKernel32GetQueuedCompletionStatus == 0 || !detectAndSetWar3Version()) {
+-        g_originalKernel32GetQueuedCompletionStatus = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD baseAddress = isLowerWar3Version() ? g_war3ExeBaseAddress : g_gameDllBaseAddress;
+-    DWORD *kernel32GetQueuedCompletionStatusAddressPtr = (DWORD*)(baseAddress + g_offsetForKernel32GetQueuedCompletionStatus);
+-
+-    if (!isReadable(kernel32GetQueuedCompletionStatusAddressPtr)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", kernel32GetQueuedCompletionStatusAddressPtr, baseAddress, g_offsetForKernel32GetQueuedCompletionStatus);
+-        g_originalKernel32GetQueuedCompletionStatus = nullptr;
+-        return false;
+-    }
+-
+-    DWORD kernel32GetQueuedCompletionStatusAddress = *(kernel32GetQueuedCompletionStatusAddressPtr);
+-
+-    if (!isReadable((void*)kernel32GetQueuedCompletionStatusAddress)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 指针: 0x%p", kernel32GetQueuedCompletionStatusAddress, kernel32GetQueuedCompletionStatusAddressPtr);
+-        g_originalKernel32GetQueuedCompletionStatus = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva = kernel32GetQueuedCompletionStatusAddress - g_kernel32BaseAddress;
+-    bool success = installInlineHook(
+-                "kernel32.dll",
+-                "kernel32.dll",
+-                "jumpWhenCallKernel32GetQueuedCompletionStatus",
+-                (void*)jumpWhenCallKernel32GetQueuedCompletionStatus,
+-                rva,
+-                0,
+-                rva,
+-                g_originalBytesForCallKernel32GetQueuedCompletionStatus,
+-                g_currentBytesForCallKernel32GetQueuedCompletionStatus,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallKernel32GetQueuedCompletionStatus,
+-                sizeof(g_trampolinesForCallKernel32GetQueuedCompletionStatus) / sizeof(g_trampolinesForCallKernel32GetQueuedCompletionStatus[0]),
+-                inlineHookResult
+-                );
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalKernel32GetQueuedCompletionStatus = (Kernel32GetQueuedCompletionStatusFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[kernel32.dll] GetQueuedCompletionStatus 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", kernel32GetQueuedCompletionStatusAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", g_originalKernel32GetQueuedCompletionStatus);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalKernel32GetQueuedCompletionStatus = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[kernel32.dll] GetQueuedCompletionStatus 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GetQueuedCompletionStatus");
+-    }
+-    // =========================================================
+-
+-    return success;
+-}
+-
+-bool unhookKernel32GetQueuedCompletionStatus()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_originalKernel32GetQueuedCompletionStatus), g_originalBytesForCallKernel32GetQueuedCompletionStatus, 5);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallKernel32GetQueuedCompletionStatus() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                lea esi, [esp + 0x24]
+-
+-                push [esi + 0x14]
+-                push [esi + 0x10]
+-                push [esi + 0x0C]
+-                push [esi + 0x08]
+-                push [esi + 0x04]
+-
+-                call doSomeThingsBeforeCallKernel32GetQueuedCompletionStatus
+-
+-                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
+-
+-                popfd
+-                popad
+-
+-
+-                ret 20
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallKernel32GetQueuedCompletionStatus() {
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "leal 0x24(%%esp), %%esi\n\t"
+-
+-                "pushl 0x14(%%esi)\n\t"
+-                "pushl 0x10(%%esi)\n\t"
+-                "pushl 0x0C(%%esi)\n\t"
+-                "pushl 0x08(%%esi)\n\t"
+-                "pushl 0x04(%%esi)\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-
+-                "ret $20\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallKernel32GetQueuedCompletionStatus),
+-                "m"(g_kernel32GetQueuedCompletionStatusReturnValue)
+-                : "eax", "esi", "memory"
+-                );
+-}
+-#endif
+-
+-BOOL __stdcall doSomeThingsBeforeCallKernel32GetQueuedCompletionStatus(
+-        HANDLE completionPort,
+-        LPDWORD lpNumberOfBytesTransferred,
+-        PULONG_PTR lpCompletionKey,
+-        LPOVERLAPPED *lpOverlapped,
+-        DWORD dwMilliseconds
+-        )
+-{
+-    if (!g_originalKernel32GetQueuedCompletionStatus) {
+-        WriteAsyncLogTo(g_wlogKernel32hookPath, L"错误: g_originalKernel32GetQueuedCompletionStatus 为空！");
+-        return FALSE;
+-    }
+-
+-    // 原始函数会阻塞到超时或 IO 完成。这段等待属于魔兽自己的主线程循环，不计入钩子耗时。
+-    const BOOL result = g_originalKernel32GetQueuedCompletionStatus(
+-                completionPort, lpNumberOfBytesTransferred, lpCompletionKey, lpOverlapped, dwMilliseconds);
+-    if (!(result && lpOverlapped && *lpOverlapped && lpNumberOfBytesTransferred && *lpNumberOfBytesTransferred > 0)) {
+-        return result;
+-    }
+-
+-    PERF_FUNCTION();
+-
+-    std::wstring logPathStr = g_wlogKernel32hookPath;
+-    const std::wstring &basePath = g_wlogKernel32hookPath;
+-    const size_t lastDot = basePath.find_last_of(L'.');
+-    const size_t lastSlash = basePath.find_last_of(L"\\/");
+-    wchar_t suffix[SUFFIX_BUFFER_SIZE];
+-    swprintf_s(suffix, sizeof(suffix) / sizeof(wchar_t), L"_GetQueuedCompletionStatus_%p", (void*)completionPort);
+-    if (lastDot != std::wstring::npos && (lastSlash == std::wstring::npos || lastDot > lastSlash)) {
+-        logPathStr = basePath.substr(0, lastDot) + suffix + basePath.substr(lastDot);
+-    } else {
+-        logPathStr = basePath + suffix;
+-    }
+-    const wchar_t *logPath = logPathStr.c_str();
+-
+-    SOCKET s = INVALID_SOCKET;
+-        if (lpCompletionKey != nullptr) {
+-            s = (SOCKET)(*lpCompletionKey);
+-        }
+-
+-        char *buf = nullptr;
+-
+-        // 3. 查表找回 Buffer 指针
+-        {
+-            ScopedCriticalSection lock(&g_ioMapLock);
+-            auto it = g_pendingIoMap.find(*lpOverlapped);
+-            if (it != g_pendingIoMap.end()) {
+-                buf = it->second;
+-                g_pendingIoMap.erase(it);
+-            }
+-        }
+-
+-        // 4. 如果找到了对应的 Buffer (说明这是一个 Recv 操作完成)
+-        if (buf != nullptr) {
+-            DWORD len = *lpNumberOfBytesTransferred;
+-
+-            // 简单的协议头检查 (War3 BN Protocol)
+-            // 协议: FF [ProtoID] [Length(2)] ...
+-            if (len >= 4 && (unsigned char)buf[0] == 0xFF) {
+-                unsigned char protoId = (unsigned char)buf[1];
+-
+-                // =========================================================================
+-                // 🎯 [拦截点 1] SID_GETGAMELIST (0x09) - 获取游戏列表
+-                // =========================================================================
+-                if (protoId == 0x09) {
+-                    // 包结构:
+-                    // (0) FF
+-                    // (1) 09
+-                    // (2) Length (2 bytes)
+-                    // (4) Count (4 bytes) - 游戏数量
+-                    // (8) ... 游戏数据 ...
+-                    if (len >= 8) {
+-                        unsigned int count = READ_U32(4);
+-                        WriteAsyncLogTo(logPath, L"⚡ [网络层] 收到房间列表包 (SID_GETGAMELIST)");
+-                        WriteAsyncLogTo(logPath, L"    -> 房间总数 (Count): %u", count);
+-                        g_customGameRoomCount = count;
+-                    }
+-                }
+-
+-                // =========================================================================
+-                // 🎯 [拦截点 2] SID_CHATEVENT (0x0F) - 聊天/Bot指令
+-                // =========================================================================
+-                else if (protoId == 0x0F) {
+-                    // Header(4) + Fixed(24) + User + Text >= 30
+-                    if (len >= 30) {
+-                        DWORD eventId = *(DWORD*)(buf + 4);
+-                        // EID_TALK (0x05)
+-                        if (eventId == 0x05) {
+-                            int currentOffset = 28; // Header(4) + Fixed(24)
+-
+-                            // 跳过 Username
+-                            while (currentOffset < (int)len && buf[currentOffset] != 0) currentOffset++;
+-                            currentOffset++; // 跳过 \0
+-
+-                            // 读取 Text
+-                            if (currentOffset < (int)len) {
+-                                const char *text = buf + currentOffset;
+-
+-                                std::string outCmd;
+-                                if (isTargetBotCommand(text, outCmd)) {
+-                                    WriteAsyncLogTo(logPath, L"⚡ [命令捕获] 检测到 Bot 指令: %hs", text);
+-
+-                                    if (g_pSharedData) {
+-                                        // 构造消息对象
+-                                        MessageSlot msg;
+-                                        memset(&msg, 0, sizeof(MessageSlot));
+-                                        msg.type = MSG_TYPE_PACKET_TO_LAUNCHER;
+-                                        msg.socket = s;
+-                                        msg.size = len;
+-
+-                                        // 安全拷贝
+-                                        size_t copyLen = (len > MAX_IPC_PACKET_SIZE) ? MAX_IPC_PACKET_SIZE : len;
+-                                        memcpy(msg.payload.data, buf, copyLen);
+-                                        if (writeToSharedMemory(msg)) {
+-                                            WriteAsyncLogTo(logPath, L"   -> ✅ 已通过快速通道转发至 Launcher");
+-                                        } else {
+-                                            WriteAsyncLogTo(logPath, L"   -> ❌ 转发失败 (缓冲区满)");
+-                                        }
+-                                    }
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-
+-#ifdef ENABLED_LOG
+-            if (len > 0) {
+-                unsigned char protoClass = (unsigned char)buf[0];
+-                unsigned char protoId = (len > 1) ? (unsigned char)buf[1] : 0;
+-                logPacketDetails(s, logPath, false, protoClass, protoId, reinterpret_cast<const unsigned char*>(buf), len);
+-            }
+-#endif
+-        }
+-
+-    return result;
+-}
+-
+diff --git a/hooker/war3hook_net_poll.cpp b/hooker/war3hook_net_poll.cpp
+new file mode 100644
+index 0000000..54e43e6
+--- /dev/null
++++ b/hooker/war3hook_net_poll.cpp
+@@ -0,0 +1,779 @@
++// war3hook_net_poll.cpp —— ws2_32 Hook：select、getsockname（DISABLED_HOOK）与 IOCP GetQueuedCompletionStatus
++// 由 war3hook_net.cpp 按钩子拆分；共享声明见 war3hook_internal.h
++#include "war3hook_internal.h"
++
++
++#ifndef DISABLED_HOOK
++
++// ============================================================================
++// Select Hook 实现
++// ============================================================================
++
++bool hookWs2_32Select()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 ws2_32.dll select Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_ws2_32BaseAddress == 0) g_ws2_32BaseAddress = getModuleBaseAddress("ws2_32.dll");
++    if (g_offsetForWs2_32Select == 0) g_offsetForWs2_32Select = findVersionOffset(g_offsetsForWs2_32Select, g_detectedWar3Version);
++
++    if (g_gameDllBaseAddress == 0 || g_ws2_32BaseAddress == 0 || g_offsetForWs2_32Select == 0 || !detectAndSetWar3Version()) {
++        g_originalWs2_32Select = nullptr; // 确保在失败时置空
++        return false;
++    }
++
++    DWORD baseAddress = isLowerWar3Version() ? g_war3ExeBaseAddress : g_gameDllBaseAddress;
++    DWORD *ws2_32SelectAddressPtr = (DWORD*)(baseAddress + g_offsetForWs2_32Select);
++
++    if (!isReadable(ws2_32SelectAddressPtr)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", ws2_32SelectAddressPtr, baseAddress, g_offsetForWs2_32Select);
++        g_originalWs2_32Select = nullptr;
++        return false;
++    }
++
++    DWORD ws2_32SelectAddress = resolveFunctionAddress("ws2_32.dll", "select", ws2_32SelectAddressPtr);
++
++    if (!isReadable((void*)ws2_32SelectAddress)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 指针: 0x%p", ws2_32SelectAddress, ws2_32SelectAddressPtr);
++        g_originalWs2_32Select = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva = ws2_32SelectAddress - g_ws2_32BaseAddress;
++    bool success = installInlineHook(
++                "ws2_32.dll",
++                "ws2_32.dll",
++                "jumpWhenCallWs2_32Select",
++                (void*)jumpWhenCallWs2_32Select,
++                rva,
++                0,
++                rva,
++                g_originalBytesForCallWs2_32Select,
++                g_currentBytesForCallWs2_32Select,
++                7,
++                HookType::DirectCall,
++                g_trampolinesForCallWs2_32Select,
++                sizeof(g_trampolinesForCallWs2_32Select) / sizeof(g_trampolinesForCallWs2_32Select[0]),
++                inlineHookResult
++                );
++
++    if (success) {
++        if (isReadable((void*)inlineHookResult.reviseAddress, sizeof(void*))) {
++            g_ws2_32SelectReviseAddress = (void*)(inlineHookResult.reviseAddress);
++        }
++
++
++        if (isReadable((void*)inlineHookResult.originalCallAddress, sizeof(void*))) {
++            g_originalWs2_32SelectEx = (Ws2_32SelectFunc)(inlineHookResult.originalCallAddress);
++        }
++
++
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalWs2_32Select = (Ws2_32SelectFunc)(inlineHookResult.trampolineAddress);
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] Select 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", g_ws2_32SelectReviseAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", g_originalWs2_32SelectEx);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", g_originalWs2_32Select);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalWs2_32Select = nullptr;
++        g_originalWs2_32SelectEx = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] select 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"select");
++    }
++
++    return success;
++}
++
++bool unhookWs2_32Select()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_ws2_32SelectReviseAddress), g_originalBytesForCallWs2_32Select, 7);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallWs2_32Select() {
++    __asm {
++        pushad
++                pushfd
++
++                lea esi, [esp + 0x24]
++
++                push [esi + 0x14]
++                push [esi + 0x10]
++                push [esi + 0x0C]
++                push [esi + 0x08]
++                push [esi + 0x04]
++
++                call doSomeThingsBeforeCallWs2_32Select
++
++                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
++
++                popfd
++                popad
++
++
++                ret 20
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallWs2_32Select() {
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "leal 0x24(%%esp), %%esi\n\t"
++
++                "pushl 0x14(%%esi)\n\t"
++                "pushl 0x10(%%esi)\n\t"
++                "pushl 0x0C(%%esi)\n\t"
++                "pushl 0x08(%%esi)\n\t"
++                "pushl 0x04(%%esi)\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
++
++                "popf\n\t"
++                "popa\n\t"
++
++
++                "ret $20\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallWs2_32Select),
++                "m"(g_ws2_32SelectReturnValue)
++                : "eax", "esi", "memory"
++                );
++}
++#endif
++
++int WSAAPI doSomeThingsBeforeCallWs2_32Select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, const struct timeval *timeout)
++{
++    PERF_FUNCTION();
++    std::wstring logPathStr = g_wlogWs2_32hookPath;
++    std::wstring basePath = g_wlogWs2_32hookPath;
++    size_t lastDot = basePath.find_last_of(L'.');
++    size_t lastSlash = basePath.find_last_of(L"\\/");
++
++    if (lastDot != std::wstring::npos && (lastSlash == std::wstring::npos || lastDot > lastSlash)) {
++        std::wstring namePart = basePath.substr(0, lastDot);
++        std::wstring extPart = basePath.substr(lastDot);
++
++        wchar_t suffix[SUFFIX_BUFFER_SIZE];
++        swprintf_s(suffix, sizeof(suffix)/sizeof(wchar_t), L"_Select_%d", g_gameSocket);
++
++        logPathStr = namePart + suffix + extPart;
++    }
++
++    // 使用时获取 c_str()
++    const wchar_t *logPath = logPathStr.c_str();
++
++    // 为了避免日志爆炸，我们可以只在我们关心的socket被监视时才记录
++    bool isGameSocketInvolved = false;
++    if (g_gameSocket != INVALID_SOCKET) {
++        if ((is_fd_set_valid(readfds) && FD_ISSET(g_gameSocket, readfds)) ||
++                (is_fd_set_valid(writefds) && FD_ISSET(g_gameSocket, writefds)) ||
++                (is_fd_set_valid(exceptfds) && FD_ISSET(g_gameSocket, exceptfds)))
++        {
++            isGameSocketInvolved = true;
++        }
++    }
++
++    // 如果我们关心的socket没有被监视，并且我们不想看其他select调用，可以提前返回
++    if (!isGameSocketInvolved) {
++        if (g_originalWs2_32Select) {
++            WriteAsyncLogTo(logPath, L"开始调用原始函数");
++            return g_originalWs2_32Select(nfds, readfds, writefds, exceptfds, timeout);
++        } else {
++            WriteAsyncLogTo(g_wlogWs2_32hookPath, L"致命错误: 原始 select 函数指针为空!");
++        }
++        return SOCKET_ERROR;
++    }
++
++    // --- 日志记录: 调用前 ---
++    WriteAsyncLogTo(logPath, L"=== select 调用开始 ===");
++
++    // 记录超时参数
++    if (timeout) {
++        WriteAsyncLogTo(logPath, L"超时设置: %ld 秒, %ld 微秒", timeout->tv_sec, timeout->tv_usec);
++    } else {
++        WriteAsyncLogTo(logPath, L"超时设置: NULL (无限期阻塞)");
++    }
++
++    // 记录被监视的socket集合
++    // fd_set 在Windows上是一个数组，我们可以遍历它来查看所有被监视的socket
++    if (readfds && readfds->fd_count > 0) {
++        std::wstringstream ss;
++        for (u_int i = 0; i < readfds->fd_count; ++i) {
++            ss << readfds->fd_array[i] << L" ";
++        }
++        WriteAsyncLogTo(logPath, L"监视可读性 (readfds): %s", ss.str().c_str());
++    }
++    if (writefds && writefds->fd_count > 0) {
++        std::wstringstream ss;
++        for (u_int i = 0; i < writefds->fd_count; ++i) {
++            ss << writefds->fd_array[i] << L" ";
++        }
++        WriteAsyncLogTo(logPath, L"监视可写性 (writefds): %s", ss.str().c_str());
++    }
++    if (exceptfds && exceptfds->fd_count > 0) {
++        std::wstringstream ss;
++        for (u_int i = 0; i < exceptfds->fd_count; ++i) {
++            ss << exceptfds->fd_array[i] << L" ";
++        }
++        WriteAsyncLogTo(logPath, L"监视异常 (exceptfds): %s", ss.str().c_str());
++    }
++
++    // --- 调用原始函数 ---
++    int result = SOCKET_ERROR;
++    if (g_originalWs2_32Select) {
++        WriteAsyncLogTo(logPath, L"开始调用原始函数");
++        result = g_originalWs2_32Select(nfds, readfds, writefds, exceptfds, timeout);
++    } else {
++        WriteAsyncLogTo(g_wlogWs2_32hookPath, L"致命错误: 原始 select 函数指针为空!");
++    }
++
++    int errorCode = WSAGetLastError();
++
++    // --- 日志记录: 调用后 ---
++    WriteAsyncLogTo(logPath, L"--- select 返回 ---");
++    WriteAsyncLogTo(logPath, L"返回值: %d", result);
++
++    if (result == SOCKET_ERROR) {
++        WriteAsyncLogTo(logPath, L"错误代码: %d", errorCode);
++    } else if (result == 0) {
++        WriteAsyncLogTo(logPath, L"结果: 超时");
++    } else {
++        // 记录哪些socket已经就绪
++        if (readfds && readfds->fd_count > 0) {
++            std::wstringstream ss;
++            for (u_int i = 0; i < readfds->fd_count; ++i) {
++                ss << readfds->fd_array[i] << L" ";
++            }
++            WriteAsyncLogTo(logPath, L"变为可读 (readfds): %s", ss.str().c_str());
++        }
++        if (writefds && writefds->fd_count > 0) {
++            std::wstringstream ss;
++            for (u_int i = 0; i < writefds->fd_count; ++i) {
++                ss << writefds->fd_array[i] << L" ";
++            }
++            WriteAsyncLogTo(logPath, L"变为可写 (writefds): %s", ss.str().c_str());
++        }
++        if (exceptfds && exceptfds->fd_count > 0) {
++            std::wstringstream ss;
++            for (u_int i = 0; i < exceptfds->fd_count; ++i) {
++                ss << exceptfds->fd_array[i] << L" ";
++            }
++            WriteAsyncLogTo(logPath, L"发生异常 (exceptfds): %s", ss.str().c_str());
++        }
++    }
++
++    WriteAsyncLogTo(logPath, L"=== select 调用结束 ===\n");
++
++    return result;
++}
++
++// ============================================================================
++// GetSockname Hook 实现
++// ============================================================================
++bool hookWs2_32GetSockname()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 ws2_32.dll GetSockname Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_ws2_32BaseAddress == 0) g_ws2_32BaseAddress = getModuleBaseAddress("ws2_32.dll");
++    if (g_offsetForWs2_32GetSockname == 0) g_offsetForWs2_32GetSockname = findVersionOffset(g_offsetsForWs2_32GetSockname, g_detectedWar3Version);
++
++    if (g_gameDllBaseAddress == 0 || g_ws2_32BaseAddress == 0 || g_offsetForWs2_32GetSockname == 0 || !detectAndSetWar3Version()) {
++        g_originalWs2_32GetSockname = nullptr; // 确保在失败时置空
++        return false;
++    }
++
++    DWORD baseAddress = isLowerWar3Version() ? g_war3ExeBaseAddress : g_gameDllBaseAddress;
++    DWORD *ws2_32GetSocknameAddressPtr = (DWORD*)(baseAddress + g_offsetForWs2_32GetSockname);
++
++    if (!isReadable(ws2_32GetSocknameAddressPtr)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", ws2_32GetSocknameAddressPtr, baseAddress, g_offsetForWs2_32GetSockname);
++        g_originalWs2_32GetSockname = nullptr;
++        return false;
++    }
++
++    DWORD ws2_32GetSocknameAddress = resolveFunctionAddress("ws2_32.dll", "getsockname", ws2_32GetSocknameAddressPtr);
++
++    if (!isReadable((void*)ws2_32GetSocknameAddress)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 指针: 0x%p", ws2_32GetSocknameAddress, ws2_32GetSocknameAddressPtr);
++        g_originalWs2_32GetSockname = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva = ws2_32GetSocknameAddress - g_ws2_32BaseAddress;
++    bool success = installInlineHook(
++                "ws2_32.dll",
++                "ws2_32.dll",
++                "jumpWhenCallWs2_32GetSockname",
++                (void*)jumpWhenCallWs2_32GetSockname,
++                rva,
++                0,
++                rva,
++                g_originalBytesForCallWs2_32GetSockname,
++                g_currentBytesForCallWs2_32GetSockname,
++                5,
++                HookType::DirectCall,
++                g_trampolinesForCallWs2_32GetSockname,
++                sizeof(g_trampolinesForCallWs2_32GetSockname) / sizeof(g_trampolinesForCallWs2_32GetSockname[0]),
++                inlineHookResult
++                );
++
++    if (success) {
++        if (isReadable((void*)inlineHookResult.reviseAddress, sizeof(void*))) {
++            g_ws2_32GetSocknameReviseAddress = (void*)(inlineHookResult.reviseAddress);
++        }
++
++        if (isReadable((void*)inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalWs2_32GetSocknameEx = (Ws2_32GetSocknameFunc)(inlineHookResult.originalCallAddress);
++        }
++
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalWs2_32GetSockname = (Ws2_32GetSocknameFunc)(inlineHookResult.trampolineAddress);
++        }
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] GetSockname 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", g_ws2_32GetSocknameReviseAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", g_originalWs2_32GetSocknameEx);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", g_originalWs2_32GetSockname);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalWs2_32GetSockname = nullptr;
++        g_originalWs2_32GetSocknameEx = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] getsockname 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"getsockname");
++    }
++
++    return success;
++}
++
++bool unhookWs2_32GetSockname()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_ws2_32GetSocknameReviseAddress), g_originalBytesForCallWs2_32GetSockname, 5);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallWs2_32GetSockname() {
++    __asm {
++        pushad
++                pushfd
++
++                lea esi, [esp + 0x24]
++
++                push [esi + 0x0C]
++                push [esi + 0x08]
++                push [esi + 0x04]
++
++                call doSomeThingsBeforeCallWs2_32GetSockname
++
++                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
++
++                popfd
++                popad
++
++
++                ret 12
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallWs2_32GetSockname() {
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "leal 0x24(%%esp), %%esi\n\t"
++
++                "pushl 0x0C(%%esi)\n\t"
++                "pushl 0x08(%%esi)\n\t"
++                "pushl 0x04(%%esi)\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
++
++                "popf\n\t"
++                "popa\n\t"
++
++
++                "ret $12\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallWs2_32GetSockname),
++                "m"(g_ws2_32GetSocknameReturnValue)
++                : "eax", "esi", "memory"
++                );
++}
++#endif
++
++int WSAAPI doSomeThingsBeforeCallWs2_32GetSockname(SOCKET s, struct sockaddr *name, int *namelen)
++{
++    PERF_FUNCTION();
++    int result = SOCKET_ERROR;
++
++    // 1. 无效 Socket 检查，直接透传
++    if (s == INVALID_SOCKET) {
++        if (g_originalWs2_32GetSockname) {
++            return g_originalWs2_32GetSockname(s, name, namelen);
++        } else {
++            WriteAsyncLogTo(g_wlogWs2_32hookPath, L"致命错误: 原始 getsocketname 函数指针为空!");
++        }
++        return result;
++    }
++
++    // ================== 日志路径生成逻辑 ==================
++    std::wstring logPathStr = g_wlogWs2_32hookPath;
++    std::wstring basePath = g_wlogWs2_32hookPath;
++    size_t lastDot = basePath.find_last_of(L'.');
++    size_t lastSlash = basePath.find_last_of(L"\\/");
++
++    if (lastDot != std::wstring::npos && (lastSlash == std::wstring::npos || lastDot > lastSlash)) {
++        std::wstring namePart = basePath.substr(0, lastDot);
++        std::wstring extPart = basePath.substr(lastDot);
++        wchar_t suffix[SUFFIX_BUFFER_SIZE];
++        swprintf_s(suffix, sizeof(suffix)/sizeof(wchar_t), L"_GetSockname_%d", s);
++        logPathStr = namePart + suffix + extPart;
++    } else {
++        wchar_t suffix[SUFFIX_BUFFER_SIZE];
++        swprintf_s(suffix, sizeof(suffix)/sizeof(wchar_t), L"_GetSockname_%d", s);
++        logPathStr = basePath + suffix;
++    }
++    // ===============================================================
++
++    // 使用时获取 c_str()
++    const wchar_t *logPath = logPathStr.c_str();
++
++    // 2. 这里的日志可以简化，因为它是高频调用的函数，没必要每次进来都写日志
++    WriteAsyncLogTo(logPath, L"=== GetSockname调用开始 ===");
++
++    // 3. 先调用原始函数
++    // 因为 getsockname 是“输出型”函数，我们必须等系统把真实的 IP 写进 name 里，我们才能去修改它
++    if (g_originalWs2_32GetSockname) {
++        result = g_originalWs2_32GetSockname(s, name, namelen);
++    } else {
++        WriteAsyncLogTo(g_wlogWs2_32hookPath, L"致命错误: 原始 getsocketname 函数指针为空!");
++    }
++
++    // 4. 如果调用成功，开始篡改逻辑
++    if (result == 0 && name != nullptr && namelen != nullptr && (size_t)(*namelen) >= sizeof(sockaddr_in)) {
++        sockaddr_in *address = (sockaddr_in*)name;
++
++        // 只处理 IPv4
++        if (address->sin_family == AF_INET) {
++
++            // 记录一下原始的 IP (比如 172.18.0.1)
++            unsigned char *p = (unsigned char*)&address->sin_addr.s_addr;
++            WriteAsyncLogTo(logPath, L"原始IP: %d.%d.%d.%d", p[0], p[1], p[2], p[3]);
++
++            // 5. 从共享内存读取并覆盖
++            if (g_pSharedData) {
++                bool isVipEnabled = g_pSharedData->enable_virtual_ip;
++                // 直接读取你定义的 local_virtual_ip
++                DWORD vip = g_pSharedData->local_virtual_ip;
++
++                // 只有当 VIP 有效时才修改 (避免由 0.0.0.0 覆盖了正常的内网 IP)
++                if (isVipEnabled && vip != 0 && vip != INADDR_NONE) {
++
++                    // 暴力覆盖 IP 地址
++                    address->sin_addr.s_addr = vip;
++
++                    // 记录修改日志 (建议只在发生修改时记录，减少 I/O)
++                    unsigned char *v = (unsigned char*)&vip;
++                    WriteAsyncLogTo(logPath, L"Hook生效: IP由原始值被篡改为虚拟IP -> %d.%d.%d.%d",
++                                    v[0], v[1], v[2], v[3]);
++                }
++            }
++        }
++    }
++
++    WriteAsyncLogTo(logPath, L"=== GetSockname调用结束 ===\n");
++    return result;
++}
++#endif
++
++// ============================================================================
++// GetQueuedCompletionStatus Hook 实现
++// ============================================================================
++
++bool hookKernel32GetQueuedCompletionStatus()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 kernel32.dll GetQueuedCompletionStatus Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_kernel32BaseAddress == 0) g_kernel32BaseAddress = getModuleBaseAddress("kernel32.dll");
++    if (g_offsetForKernel32GetQueuedCompletionStatus == 0) g_offsetForKernel32GetQueuedCompletionStatus = findVersionOffset(g_offsetsForKernel32GetQueuedCompletionStatus, g_detectedWar3Version);
++
++    if (g_gameDllBaseAddress == 0 || g_kernel32BaseAddress == 0 || g_offsetForKernel32GetQueuedCompletionStatus == 0 || !detectAndSetWar3Version()) {
++        g_originalKernel32GetQueuedCompletionStatus = nullptr; // 确保在失败时置空
++        return false;
++    }
++
++    DWORD baseAddress = isLowerWar3Version() ? g_war3ExeBaseAddress : g_gameDllBaseAddress;
++    DWORD *kernel32GetQueuedCompletionStatusAddressPtr = (DWORD*)(baseAddress + g_offsetForKernel32GetQueuedCompletionStatus);
++
++    if (!isReadable(kernel32GetQueuedCompletionStatusAddressPtr)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", kernel32GetQueuedCompletionStatusAddressPtr, baseAddress, g_offsetForKernel32GetQueuedCompletionStatus);
++        g_originalKernel32GetQueuedCompletionStatus = nullptr;
++        return false;
++    }
++
++    DWORD kernel32GetQueuedCompletionStatusAddress = *(kernel32GetQueuedCompletionStatusAddressPtr);
++
++    if (!isReadable((void*)kernel32GetQueuedCompletionStatusAddress)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 指针: 0x%p", kernel32GetQueuedCompletionStatusAddress, kernel32GetQueuedCompletionStatusAddressPtr);
++        g_originalKernel32GetQueuedCompletionStatus = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva = kernel32GetQueuedCompletionStatusAddress - g_kernel32BaseAddress;
++    bool success = installInlineHook(
++                "kernel32.dll",
++                "kernel32.dll",
++                "jumpWhenCallKernel32GetQueuedCompletionStatus",
++                (void*)jumpWhenCallKernel32GetQueuedCompletionStatus,
++                rva,
++                0,
++                rva,
++                g_originalBytesForCallKernel32GetQueuedCompletionStatus,
++                g_currentBytesForCallKernel32GetQueuedCompletionStatus,
++                5,
++                HookType::DirectCall,
++                g_trampolinesForCallKernel32GetQueuedCompletionStatus,
++                sizeof(g_trampolinesForCallKernel32GetQueuedCompletionStatus) / sizeof(g_trampolinesForCallKernel32GetQueuedCompletionStatus[0]),
++                inlineHookResult
++                );
++
++    if (success) {
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalKernel32GetQueuedCompletionStatus = (Kernel32GetQueuedCompletionStatusFunc)(inlineHookResult.trampolineAddress);
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[kernel32.dll] GetQueuedCompletionStatus 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", kernel32GetQueuedCompletionStatusAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", g_originalKernel32GetQueuedCompletionStatus);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalKernel32GetQueuedCompletionStatus = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[kernel32.dll] GetQueuedCompletionStatus 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GetQueuedCompletionStatus");
++    }
++    // =========================================================
++
++    return success;
++}
++
++bool unhookKernel32GetQueuedCompletionStatus()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_originalKernel32GetQueuedCompletionStatus), g_originalBytesForCallKernel32GetQueuedCompletionStatus, 5);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallKernel32GetQueuedCompletionStatus() {
++    __asm {
++        pushad
++                pushfd
++
++                lea esi, [esp + 0x24]
++
++                push [esi + 0x14]
++                push [esi + 0x10]
++                push [esi + 0x0C]
++                push [esi + 0x08]
++                push [esi + 0x04]
++
++                call doSomeThingsBeforeCallKernel32GetQueuedCompletionStatus
++
++                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
++
++                popfd
++                popad
++
++
++                ret 20
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallKernel32GetQueuedCompletionStatus() {
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "leal 0x24(%%esp), %%esi\n\t"
++
++                "pushl 0x14(%%esi)\n\t"
++                "pushl 0x10(%%esi)\n\t"
++                "pushl 0x0C(%%esi)\n\t"
++                "pushl 0x08(%%esi)\n\t"
++                "pushl 0x04(%%esi)\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
++
++                "popf\n\t"
++                "popa\n\t"
++
++
++                "ret $20\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallKernel32GetQueuedCompletionStatus),
++                "m"(g_kernel32GetQueuedCompletionStatusReturnValue)
++                : "eax", "esi", "memory"
++                );
++}
++#endif
++
++BOOL __stdcall doSomeThingsBeforeCallKernel32GetQueuedCompletionStatus(
++        HANDLE completionPort,
++        LPDWORD lpNumberOfBytesTransferred,
++        PULONG_PTR lpCompletionKey,
++        LPOVERLAPPED *lpOverlapped,
++        DWORD dwMilliseconds
++        )
++{
++    if (!g_originalKernel32GetQueuedCompletionStatus) {
++        WriteAsyncLogTo(g_wlogKernel32hookPath, L"错误: g_originalKernel32GetQueuedCompletionStatus 为空！");
++        return FALSE;
++    }
++
++    // 原始函数会阻塞到超时或 IO 完成。这段等待属于魔兽自己的主线程循环，不计入钩子耗时。
++    const BOOL result = g_originalKernel32GetQueuedCompletionStatus(
++                completionPort, lpNumberOfBytesTransferred, lpCompletionKey, lpOverlapped, dwMilliseconds);
++    if (!(result && lpOverlapped && *lpOverlapped && lpNumberOfBytesTransferred && *lpNumberOfBytesTransferred > 0)) {
++        return result;
++    }
++
++    PERF_FUNCTION();
++
++    std::wstring logPathStr = g_wlogKernel32hookPath;
++    const std::wstring &basePath = g_wlogKernel32hookPath;
++    const size_t lastDot = basePath.find_last_of(L'.');
++    const size_t lastSlash = basePath.find_last_of(L"\\/");
++    wchar_t suffix[SUFFIX_BUFFER_SIZE];
++    swprintf_s(suffix, sizeof(suffix) / sizeof(wchar_t), L"_GetQueuedCompletionStatus_%p", (void*)completionPort);
++    if (lastDot != std::wstring::npos && (lastSlash == std::wstring::npos || lastDot > lastSlash)) {
++        logPathStr = basePath.substr(0, lastDot) + suffix + basePath.substr(lastDot);
++    } else {
++        logPathStr = basePath + suffix;
++    }
++    const wchar_t *logPath = logPathStr.c_str();
++
++    SOCKET s = INVALID_SOCKET;
++        if (lpCompletionKey != nullptr) {
++            s = (SOCKET)(*lpCompletionKey);
++        }
++
++        char *buf = nullptr;
++
++        // 3. 查表找回 Buffer 指针
++        {
++            ScopedCriticalSection lock(&g_ioMapLock);
++            auto it = g_pendingIoMap.find(*lpOverlapped);
++            if (it != g_pendingIoMap.end()) {
++                buf = it->second;
++                g_pendingIoMap.erase(it);
++            }
++        }
++
++        // 4. 如果找到了对应的 Buffer (说明这是一个 Recv 操作完成)
++        if (buf != nullptr) {
++            DWORD len = *lpNumberOfBytesTransferred;
++
++            // 简单的协议头检查 (War3 BN Protocol)
++            // 协议: FF [ProtoID] [Length(2)] ...
++            if (len >= 4 && (unsigned char)buf[0] == 0xFF) {
++                unsigned char protoId = (unsigned char)buf[1];
++
++                // =========================================================================
++                // 🎯 [拦截点 1] SID_GETGAMELIST (0x09) - 获取游戏列表
++                // =========================================================================
++                if (protoId == 0x09) {
++                    // 包结构:
++                    // (0) FF
++                    // (1) 09
++                    // (2) Length (2 bytes)
++                    // (4) Count (4 bytes) - 游戏数量
++                    // (8) ... 游戏数据 ...
++                    if (len >= 8) {
++                        unsigned int count = READ_U32(4);
++                        WriteAsyncLogTo(logPath, L"⚡ [网络层] 收到房间列表包 (SID_GETGAMELIST)");
++                        WriteAsyncLogTo(logPath, L"    -> 房间总数 (Count): %u", count);
++                        g_customGameRoomCount = count;
++                    }
++                }
++
++                // =========================================================================
++                // 🎯 [拦截点 2] SID_CHATEVENT (0x0F) - 聊天/Bot指令
++                // =========================================================================
++                else if (protoId == 0x0F) {
++                    // Header(4) + Fixed(24) + User + Text >= 30
++                    if (len >= 30) {
++                        DWORD eventId = *(DWORD*)(buf + 4);
++                        // EID_TALK (0x05)
++                        if (eventId == 0x05) {
++                            int currentOffset = 28; // Header(4) + Fixed(24)
++
++                            // 跳过 Username
++                            while (currentOffset < (int)len && buf[currentOffset] != 0) currentOffset++;
++                            currentOffset++; // 跳过 \0
++
++                            // 读取 Text
++                            if (currentOffset < (int)len) {
++                                const char *text = buf + currentOffset;
++
++                                std::string outCmd;
++                                if (isTargetBotCommand(text, outCmd)) {
++                                    WriteAsyncLogTo(logPath, L"⚡ [命令捕获] 检测到 Bot 指令: %hs", text);
++
++                                    if (g_pSharedData) {
++                                        // 构造消息对象
++                                        MessageSlot msg;
++                                        memset(&msg, 0, sizeof(MessageSlot));
++                                        msg.type = MSG_TYPE_PACKET_TO_LAUNCHER;
++                                        msg.socket = s;
++                                        msg.size = len;
++
++                                        // 安全拷贝
++                                        size_t copyLen = (len > MAX_IPC_PACKET_SIZE) ? MAX_IPC_PACKET_SIZE : len;
++                                        memcpy(msg.payload.data, buf, copyLen);
++                                        if (writeToSharedMemory(msg)) {
++                                            WriteAsyncLogTo(logPath, L"   -> ✅ 已通过快速通道转发至 Launcher");
++                                        } else {
++                                            WriteAsyncLogTo(logPath, L"   -> ❌ 转发失败 (缓冲区满)");
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++
++#ifdef ENABLED_LOG
++            if (len > 0) {
++                unsigned char protoClass = (unsigned char)buf[0];
++                unsigned char protoId = (len > 1) ? (unsigned char)buf[1] : 0;
++                logPacketDetails(s, logPath, false, protoClass, protoId, reinterpret_cast<const unsigned char*>(buf), len);
++            }
++#endif
++        }
++
++    return result;
++}
++
+diff --git a/hooker/war3hook_net_recv.cpp b/hooker/war3hook_net_recv.cpp
+new file mode 100644
+index 0000000..96e19ae
+--- /dev/null
++++ b/hooker/war3hook_net_recv.cpp
+@@ -0,0 +1,620 @@
++// war3hook_net_recv.cpp —— ws2_32 Hook：WSARecv 接收与 closesocket 关闭套接字
++// 由 war3hook_net.cpp 按钩子拆分；共享声明见 war3hook_internal.h
++#include "war3hook_internal.h"
++
++
++// ============================================================================
++// WSARecv Hook 实现
++// ============================================================================
++
++bool hookWs2_32WSARecv()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 ws2_32.dll WSARecv Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_ws2_32BaseAddress == 0) g_ws2_32BaseAddress = getModuleBaseAddress("ws2_32.dll");
++    if (g_offsetForWs2_32WSARecv == 0) g_offsetForWs2_32WSARecv = findVersionOffset(g_offsetsForWs2_32WSARecv, g_detectedWar3Version);
++
++    if (g_gameDllBaseAddress == 0 || g_ws2_32BaseAddress == 0 || g_offsetForWs2_32WSARecv == 0 || !detectAndSetWar3Version()) {
++        g_originalWs2_32WSARecv = nullptr; // 确保在失败时置空
++        return false;
++    }
++
++    DWORD baseAddress = isLowerWar3Version() ? g_war3ExeBaseAddress : g_gameDllBaseAddress;
++    DWORD *ws2_32WSARecvAddressPtr = (DWORD*)(baseAddress + g_offsetForWs2_32WSARecv);
++
++    if (!isReadable(ws2_32WSARecvAddressPtr)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", ws2_32WSARecvAddressPtr, baseAddress, g_offsetForWs2_32WSARecv);
++        g_originalWs2_32WSARecv = nullptr;
++        return false;
++    }
++
++    DWORD ws2_32WSARecvAddress = resolveFunctionAddress("ws2_32.dll", "WSARecv", ws2_32WSARecvAddressPtr);
++
++    if (!isReadable((void*)ws2_32WSARecvAddress)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 指针: 0x%p", ws2_32WSARecvAddress, ws2_32WSARecvAddressPtr);
++        g_originalWs2_32WSARecv = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva = ws2_32WSARecvAddress - g_ws2_32BaseAddress;
++    bool success = installInlineHook(
++                "ws2_32.dll",
++                "ws2_32.dll",
++                "jumpWhenCallWs2_32WSARecv",
++                (void*)jumpWhenCallWs2_32WSARecv,
++                rva,
++                0,
++                rva,
++                g_originalBytesForCallWs2_32WSARecv,
++                g_currentBytesForCallWs2_32WSARecv,
++                5,
++                HookType::DirectCall,
++                g_trampolinesForCallWs2_32WSARecv,
++                sizeof(g_trampolinesForCallWs2_32WSARecv) / sizeof(g_trampolinesForCallWs2_32WSARecv[0]),
++                inlineHookResult
++                );
++
++    if (success) {
++        if (isReadable((void*)inlineHookResult.reviseAddress, sizeof(void*))) {
++            g_ws2_32WSARecvReviseAddress = (void*)(inlineHookResult.reviseAddress);
++        }
++
++
++        if (isReadable((void*)inlineHookResult.originalCallAddress, sizeof(void*))) {
++            g_originalWs2_32WSARecvEx = (Ws2_32WSARecvFunc)(inlineHookResult.originalCallAddress);
++        }
++
++
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalWs2_32WSARecv = (Ws2_32WSARecvFunc)(inlineHookResult.trampolineAddress);
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] WSARecv 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", g_ws2_32WSARecvReviseAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", g_originalWs2_32WSARecvEx);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", g_originalWs2_32WSARecv);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalWs2_32WSARecv = nullptr;
++        g_originalWs2_32WSARecvEx = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] WSARecv 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"WSARecv");
++    }
++
++    return success;
++}
++
++bool unhookWs2_32WSARecv()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_ws2_32WSARecvReviseAddress), g_originalBytesForCallWs2_32WSARecv, 5);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallWs2_32WSARecv() {
++    __asm {
++        pushad
++                pushfd
++
++                lea esi, [esp + 0x24]
++
++                push [esi + 0x1C]
++                push [esi + 0x18]
++                push [esi + 0x14]
++                push [esi + 0x10]
++                push [esi + 0x0C]
++                push [esi + 0x08]
++                push [esi + 0x04]
++
++                call doSomeThingsBeforeCallWs2_32WSARecv
++
++                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
++
++                popfd
++                popad
++
++
++                ret 28
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallWs2_32WSARecv() {
++    __asm__ __volatile__ (
++
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "leal 0x24(%%esp), %%esi\n\t"
++
++                "pushl 0x1C(%%esi)\n\t"
++                "pushl 0x18(%%esi)\n\t"
++                "pushl 0x14(%%esi)\n\t"
++                "pushl 0x10(%%esi)\n\t"
++                "pushl 0x0C(%%esi)\n\t"
++                "pushl 0x08(%%esi)\n\t"
++                "pushl 0x04(%%esi)\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
++
++                "popf\n\t"
++                "popa\n\t"
++
++
++                "ret $28\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallWs2_32WSARecv),
++                "m"(g_ws2_32WSARecvReturnValue)
++                : "eax", "esi", "memory"
++                );
++}
++#endif
++
++int WSAAPI doSomeThingsBeforeCallWs2_32WSARecv(
++        SOCKET s,
++        LPWSABUF lpBuffers,
++        DWORD dwBufferCount,
++        LPDWORD lpNumberOfBytesRecvd,
++        LPDWORD lpFlags,
++        LPWSAOVERLAPPED lpOverlapped,
++        LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine
++        )
++{
++    PERF_FUNCTION();
++    // 构建动态日志文件名: 基础路径 + _WSARecv_ + socket
++    std::wstring logPathStr = g_wlogWs2_32hookPath;
++    std::wstring basePath = g_wlogWs2_32hookPath;
++
++    size_t lastDot = basePath.find_last_of(L'.');
++    size_t lastSlash = basePath.find_last_of(L"\\/");
++
++    if (lastDot != std::wstring::npos && (lastSlash == std::wstring::npos || lastDot > lastSlash)) {
++        // 在文件名和扩展名之间插入 _socket
++        std::wstring namePart = basePath.substr(0, lastDot);
++        std::wstring extPart = basePath.substr(lastDot);
++
++        wchar_t suffix[SUFFIX_BUFFER_SIZE];
++        swprintf_s(suffix, sizeof(suffix) / sizeof(wchar_t), L"_WSARecv_%d", s);
++        logPathStr = namePart + suffix + extPart;
++    }
++    else {
++        // 如果没有扩展名，直接在后面追加
++        wchar_t suffix[SUFFIX_BUFFER_SIZE];
++        swprintf_s(suffix, sizeof(suffix) / sizeof(wchar_t), L"_WSARecv_%d", s);
++        logPathStr = basePath + suffix;
++    }
++
++    // 使用时获取 c_str()
++    [[maybe_unused]] const wchar_t *logPath = logPathStr.c_str();
++
++    // ============================================================
++    // 必须先调用原始函数接收数据
++    // WSARecv 是“接收”，调用前 buffer 里是垃圾数据。
++    // ============================================================
++
++    int result = SOCKET_ERROR;
++
++    if (g_originalWs2_32WSARecv) {
++        result = g_originalWs2_32WSARecv(s, lpBuffers, dwBufferCount, lpNumberOfBytesRecvd, lpFlags, lpOverlapped, lpCompletionRoutine);
++#ifdef ENABLED_LOG
++        WriteAsyncLogTo(logPath, L"=== WSARecv调用成功(异步) (S->C) ===");
++        WriteAsyncLogTo(logPath, L"返回值: %d", result);
++        WriteAsyncLogTo(logPath, L"等待结果...");
++        WriteAsyncLogTo(logPath, L"=== WSARecv调用结束 (异步) ===\n");
++#endif
++    } else {
++        WriteAsyncLogTo(g_wlogWs2_32hookPath, L"致命错误: 原始 WSARecv 函数指针为空!");
++    }
++
++    // ============================================================
++    // 检查接收是否成功
++    // 只有 result == 0 且 实际接收字节数 > 0 时，buffer 里才有有效数据
++    // ============================================================
++
++    // --- 情况 A: 同步接收成功 (数据已经在 Buffer 里了) ---
++    DWORD bytesProcessed = 0;
++    // 重叠 I/O 时 lpNumberOfBytesRecvd 允许为 NULL，不能直接解引用
++    DWORD totalBytes = lpNumberOfBytesRecvd ? *lpNumberOfBytesRecvd : 0;
++    if (result == 0) {
++#ifdef ENABLED_LOG
++
++        WriteAsyncLogTo(logPath, L"=== WSARecv调用成功 (同步) (S->C) ===");
++        WriteAsyncLogTo(logPath, L"Socket: %d", s);
++        WriteAsyncLogTo(logPath, L"接收字节数: %d", totalBytes);
++        WriteAsyncLogTo(logPath, L"缓冲区地址: 0x%p", lpBuffers);
++
++        // 记录来源地址 (recv 是从哪里收到的)
++        sockaddr_in peerAddr = { 0 };
++        int addrLen = sizeof(peerAddr);
++        if (getpeername(s, (sockaddr*)&peerAddr, &addrLen) == 0) {
++            BYTE *ip = (BYTE*)&peerAddr.sin_addr.s_addr;
++            WriteAsyncLogTo(logPath, L"数据来源: %d.%d.%d.%d:%d",
++                            ip[0], ip[1], ip[2], ip[3], ntohs(peerAddr.sin_port));
++        }
++#endif
++        // ============================================================
++        // 遍历 WSABUF 数组 (Scatter/Gather)
++        // WSARecv 使用结构体数组，不是单一的 char *buf
++        // ============================================================
++
++        for (DWORD i = 0; i < dwBufferCount; i++) {
++            if (bytesProcessed >= totalBytes) break;
++
++#ifdef ENABLED_LOG
++            char *buf = lpBuffers[i].buf;
++#endif
++            DWORD bufLen = lpBuffers[i].len;
++            // 计算当前 buffer 实际包含的有效数据长度
++            DWORD len = (totalBytes - bytesProcessed) > bufLen ? bufLen : (totalBytes - bytesProcessed);
++
++#ifdef ENABLED_LOG
++            // 调用详细日志分析
++            if (buf != nullptr && len > 0) {
++                unsigned char protoClass = (unsigned char)buf[0];
++                unsigned char protoId = (len > 1) ? (unsigned char)buf[1] : 0;
++                std::string packetName = logPacketDetails(s, logPath, false, protoClass, protoId, reinterpret_cast<const unsigned char*>(buf), len);
++            }
++#endif
++
++            bytesProcessed += len;
++        }
++
++        WriteAsyncLogTo(logPath, L"=== WSARecv调用结束 (同步) ===\n");
++    }
++    // --- 情况 B: 异步 IO 挂起 (数据还没到) ---
++    else if (result == SOCKET_ERROR && WSAGetLastError() == WSA_IO_PENDING) {
++
++        // 记录 Overlapped -> Buffer 的映射，等待 GQCS 处理
++        if (lpOverlapped && dwBufferCount > 0 && lpBuffers) {
++            ScopedCriticalSection lock(&g_ioMapLock);
++            g_pendingIoMap[lpOverlapped] = lpBuffers[0].buf;
++#ifdef ENABLED_LOG
++            WriteAsyncLogTo(logPath, L"=== WSARecv [异步挂起] (Pending) ===");
++            WriteAsyncLogTo(logPath, L"等待 GetQueuedCompletionStatus...");
++#endif
++        }
++    }
++    // --- 情况 C: 真正的错误 ---
++    else {
++#ifdef ENABLED_LOG
++        int err = WSAGetLastError();
++        WriteAsyncLogTo(logPath, L"=== WSARecv 错误: %d ===", err);
++#endif
++    }
++
++    return result;
++}
++
++// ============================================================================
++// CloseSocket Hook 实现
++// ============================================================================
++
++bool hookWs2_32CloseSocket()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 ws2_32.dll closeSocket Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_ws2_32BaseAddress == 0) g_ws2_32BaseAddress = getModuleBaseAddress("ws2_32.dll");
++    if (g_offsetForWs2_32CloseSocket == 0) g_offsetForWs2_32CloseSocket = findVersionOffset(g_offsetsForWs2_32CloseSocket, g_detectedWar3Version);
++
++    if (g_gameDllBaseAddress == 0 || g_ws2_32BaseAddress == 0 || g_offsetForWs2_32CloseSocket == 0 || !detectAndSetWar3Version()) {
++        g_originalWs2_32CloseSocket = nullptr; // 确保在失败时置空
++        return false;
++    }
++
++    DWORD baseAddress = isLowerWar3Version() ? g_war3ExeBaseAddress : g_gameDllBaseAddress;
++    DWORD *ws2_32CloseSocketAddressPtr = (DWORD*)(baseAddress + g_offsetForWs2_32CloseSocket);
++
++    if (!isReadable(ws2_32CloseSocketAddressPtr)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", ws2_32CloseSocketAddressPtr, baseAddress, g_offsetForWs2_32CloseSocket);
++        g_originalWs2_32CloseSocket = nullptr;
++        return false;
++    }
++
++    DWORD ws2_32CloseSocketAddress = resolveFunctionAddress("ws2_32.dll", "closesocket", ws2_32CloseSocketAddressPtr);
++
++    if (!isReadable((void*)ws2_32CloseSocketAddress)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 指针: 0x%p", ws2_32CloseSocketAddress, ws2_32CloseSocketAddressPtr);
++        g_originalWs2_32CloseSocket = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva = ws2_32CloseSocketAddress - g_ws2_32BaseAddress;
++    bool success = installInlineHook(
++                "ws2_32.dll",
++                "ws2_32.dll",
++                "jumpWhenCallWs2_32CloseSocket",
++                (void*)jumpWhenCallWs2_32CloseSocket,
++                rva,
++                0,
++                rva,
++                g_originalBytesForCallWs2_32CloseSocket,
++                g_currentBytesForCallWs2_32CloseSocket,
++                5,
++                HookType::DirectCall,
++                g_trampolinesForCallWs2_32CloseSocket,
++                sizeof(g_trampolinesForCallWs2_32CloseSocket) / sizeof(g_trampolinesForCallWs2_32CloseSocket[0]),
++                inlineHookResult
++                );
++
++    if (success) {
++        if (isReadable((void*)inlineHookResult.reviseAddress, sizeof(void*))) {
++            g_ws2_32CloseSocketReviseAddress = (void*)(inlineHookResult.reviseAddress);
++        }
++
++
++        if (isReadable((void*)inlineHookResult.originalCallAddress, sizeof(void*))) {
++            g_originalWs2_32CloseSocketEx = (Ws2_32CloseSocketFunc)(inlineHookResult.originalCallAddress);
++        }
++
++
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalWs2_32CloseSocket = (Ws2_32CloseSocketFunc)(inlineHookResult.trampolineAddress);
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] CloseSocket 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", g_ws2_32CloseSocketReviseAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", g_originalWs2_32CloseSocketEx);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", g_originalWs2_32CloseSocket);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalWs2_32CloseSocket = nullptr;
++        g_originalWs2_32CloseSocketEx = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[ws2_32.dll] closesocket 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"closesocket");
++    }
++
++    return success;
++}
++
++bool unhookWs2_32CloseSocket()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_ws2_32CloseSocketReviseAddress), g_originalBytesForCallWs2_32CloseSocket, 5);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallWs2_32CloseSocket() {
++    __asm {
++        pushad
++                pushfd
++
++                lea esi, [esp + 0x24]
++
++                push [esi + 0x04]
++
++                call doSomeThingsBeforeCallWs2_32CloseSocket
++
++                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
++
++                popfd
++                popad
++
++
++                ret 4
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallWs2_32CloseSocket() {
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "leal 0x24(%%esp), %%esi\n\t"
++
++                "pushl 0x04(%%esi)\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
++
++                "popf\n\t"
++                "popa\n\t"
++
++
++                "ret $4\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallWs2_32CloseSocket),
++                "m"(g_ws2_32CloseSocketReturnValue)
++                : "eax", "esi", "memory"
++                );
++}
++#endif
++
++int WSAAPI doSomeThingsBeforeCallWs2_32CloseSocket(SOCKET s)
++{
++    PERF_FUNCTION();
++    int result = SOCKET_ERROR;
++    if (s == INVALID_SOCKET) {
++        WriteAsyncLogTo(g_wlogWs2_32hookPath, L"=== closesocket调用开始，但参数无效 ===");
++        WriteAsyncLogTo(g_wlogWs2_32hookPath, L"Socket: %d", s);
++        if (g_originalWs2_32CloseSocket) {
++            return g_originalWs2_32CloseSocket(s);
++        } else {
++            WriteAsyncLogTo(g_wlogWs2_32hookPath, L"致命错误: 原始 closesocket 函数指针为空!");
++        }
++        return result;
++    }
++
++    // 构建新的日志文件名: 基础路径 + _CloseSocket_ + socket
++    std::wstring logPathStr = g_wlogWs2_32hookPath;
++    std::wstring basePath = g_wlogWs2_32hookPath;
++
++    // 找到最后一个点来分离文件名和扩展名
++    size_t lastDot = basePath.find_last_of(L'.');
++    size_t lastSlash = basePath.find_last_of(L"\\/");
++
++    if (lastDot != std::wstring::npos && (lastSlash == std::wstring::npos || lastDot > lastSlash)) {
++        // 在文件名和扩展名之间插入 _CloseSocket_socket
++        std::wstring namePart = basePath.substr(0, lastDot);
++        std::wstring extPart = basePath.substr(lastDot);
++
++        // 格式化 socket 为字符串
++        wchar_t suffix[SUFFIX_BUFFER_SIZE];
++        swprintf_s(suffix, sizeof(suffix)/sizeof(wchar_t), L"_CloseSocket_%d", s);
++
++        logPathStr = namePart + suffix + extPart;
++    } else {
++        // 如果没有扩展名，直接在后面追加
++        wchar_t suffix[SUFFIX_BUFFER_SIZE];
++        swprintf_s(suffix, sizeof(suffix)/sizeof(wchar_t), L"_CloseSocket_%d", s);
++        logPathStr = basePath + suffix;
++    }
++
++    // 使用时获取 c_str()
++    [[maybe_unused]] const wchar_t *logPath = logPathStr.c_str();
++#ifdef ENABLED_LOG
++    // 记录关闭信息
++    WriteAsyncLogTo(logPath, L"=== closeSocket调用开始 ===");
++    WriteAsyncLogTo(logPath, L"关闭的套接字: %d", s);
++#endif
++    if (s == g_bnetSocket.load()) {
++        setAutoRefresh(false, 0);
++        g_bnetSocket.store(INVALID_SOCKET);
++        WriteAsyncLogTo(logPath, L"检测到战网 Socket %d 正在关闭，停止获取游戏列表并清理句柄", s);
++    }
++    
++    if (s != INVALID_SOCKET && (s == g_gameSocket || s == g_pendingGameSocketClose)) {
++        SocketClosedPayload payload{};
++        payload.socket = s;
++        payload.processId = GetCurrentProcessId();
++        payload.sceneState = g_sceneState;
++
++        sockaddr_in gameLocalAddr = {};
++        sockaddr_in gamePeerAddr = {};
++        int gameAddrLen = sizeof(gameLocalAddr);
++        getsockname(s, reinterpret_cast<sockaddr*>(&gameLocalAddr), &gameAddrLen);
++        gameAddrLen = sizeof(gamePeerAddr);
++        getpeername(s, reinterpret_cast<sockaddr*>(&gamePeerAddr), &gameAddrLen);
++        const auto *localIpBytes = reinterpret_cast<const unsigned char*>(&gameLocalAddr.sin_addr.s_addr);
++        const auto *peerIpBytes = reinterpret_cast<const unsigned char*>(&gamePeerAddr.sin_addr.s_addr);
++        WriteAsyncLogTo(g_wlogWinSocketPath, L"============================================================");
++        WriteAsyncLogTo(g_wlogWinSocketPath, L"🔌 [游戏 Socket 关闭] Socket: %d | 场景: %d | 房间中: %s",
++                        s, static_cast<int>(g_sceneState), g_isInRoom.load() ? L"TRUE" : L"FALSE");
++        WriteAsyncLogTo(g_wlogWinSocketPath, L"│   ├─ 🌐 本地地址: %d.%d.%d.%d:%d",
++                        localIpBytes[0], localIpBytes[1], localIpBytes[2], localIpBytes[3], ntohs(gameLocalAddr.sin_port));
++        WriteAsyncLogTo(g_wlogWinSocketPath, L"│   └─ 🌐 对端地址: %d.%d.%d.%d:%d",
++                        peerIpBytes[0], peerIpBytes[1], peerIpBytes[2], peerIpBytes[3], ntohs(gamePeerAddr.sin_port));
++
++        g_gameSocket = INVALID_SOCKET;
++        if (s == g_pendingGameSocketClose) {
++            g_pendingGameSocketClose = INVALID_SOCKET;
++        }
++
++        WriteAsyncLogTo(g_wlogWinSocketPath, L"│   └─ 📤 游戏主 Socket 已关闭，发送统一房间清理 IPC");
++        sendIpcBufferMessage(MSG_TYPE_SOCKET_CLOSED, &payload, sizeof(payload), L"游戏主 Socket 关闭清理通知");
++#ifndef DISABLED_DRAW
++        {
++            std::lock_guard<std::mutex> lock(g_customUiMutex);
++            g_customUiTasks.clear();
++            g_textEffectMap.clear();
++        }
++#endif
++        leaveRoomCleanup(L"CloseSocket (游戏主 Socket 关闭)");
++        // 解除窗口模式的鼠标锁定（2026-11-27 用户：结束 / 退出游戏后鼠标还锁在窗口里，要能移出窗口）。
++        // 等同按一次 Alt 临时解锁：g_isAltUnlocked = true 防止下一帧 updateWindowMouseLock 又锁回去；
++        // 之后在窗口里右键 / 窗口重新激活时按原逻辑恢复锁定。
++        g_isAltUnlocked = true;
++        ClipCursor(NULL);
++        WriteAsyncLogTo(g_wlogWinSocketPath, L"│   └─ 🖱 游戏 Socket 关闭：已解除窗口鼠标锁定（同 Alt 临时解锁）");
++        WriteAsyncLogTo(g_wlogWinSocketPath, L"============================================================");
++    }
++    // 记录套接字相关信息
++    sockaddr_in localAddr = { 0 };
++    int localAddrLen = sizeof(localAddr);
++    if (getsockname(s, (sockaddr*)&localAddr, &localAddrLen) == 0) {
++#ifdef ENABLED_LOG
++        BYTE *localIpBytes = reinterpret_cast<BYTE*>(&localAddr.sin_addr.s_addr);
++        WriteAsyncLogTo(logPath, L"本地地址: %d.%d.%d.%d:%d",
++                        localIpBytes[0], localIpBytes[1], localIpBytes[2], localIpBytes[3],
++                        ntohs(localAddr.sin_port));
++#endif
++    }
++
++    // 1. 清理地址映射表
++    {
++        ScopedCriticalSection lock(&g_socketMapLock);
++        auto it = g_socketAddrMap.find(s);
++        if (it != g_socketAddrMap.end()) {
++#ifdef ENABLED_LOG
++            sockaddr_in targetAddr = it->second;
++            BYTE *targetIpBytes = reinterpret_cast<BYTE*>(&targetAddr.sin_addr.s_addr);
++            WriteAsyncLogTo(logPath, L"目标地址: %d.%d.%d.%d:%d",
++                            targetIpBytes[0], targetIpBytes[1], targetIpBytes[2], targetIpBytes[3],
++                            ntohs(targetAddr.sin_port));
++            WriteAsyncLogTo(logPath, L"已从映射表移除套接字 %d", s);
++#endif
++            g_socketAddrMap.erase(it);
++        } else {
++            WriteAsyncLogTo(logPath, L"套接字 %d 不在映射表中", s);
++        }
++    }
++
++    // 2. 清理 BNCS 协议缓冲区
++    {
++        // 注意: 这里必须使用保护 g_bncsBuffersLock 的锁
++        ScopedCriticalSection lock(&g_bncsBuffersLock);
++        auto it = g_bncsBuffers->find(s);
++        if (it != g_bncsBuffers->end()) {
++            // 只有当缓冲区里还有数据没处理完时才记录日志，避免日志过于啰嗦
++            if (!it->second.empty()) {
++                WriteAsyncLogTo(logPath, L"[警告] Socket %d 关闭时 BNCS 缓存仍有 %d 字节未处理数据，已丢弃",
++                                s, it->second.size());
++            }
++            g_bncsBuffers->erase(it);
++            WriteAsyncLogTo(logPath, L"已清理 Socket %d 的 BNCS 接收缓存", s);
++        }
++    }
++
++    // 3. 清理 W3GS 协议缓冲区
++    {
++        // 注意: 这里必须使用保护 g_w3gsBuffers 的锁
++        ScopedCriticalSection lock(&g_w3gsBuffersLock);
++        auto it = g_w3gsBuffers->find(s);
++        if (it != g_w3gsBuffers->end()) {
++            if (!it->second.empty()) {
++                WriteAsyncLogTo(logPath, L"[警告] Socket %d 关闭时 W3GS 缓存仍有 %d 字节未处理数据，已丢弃",
++                                s, it->second.size());
++            }
++            g_w3gsBuffers->erase(it);
++            WriteAsyncLogTo(logPath, L"已清理 Socket %d 的 W3GS 接收缓存", s);
++        }
++    }
++
++    // 检查套接字状态
++#ifdef ENABLED_LOG
++    int errorBefore = WSAGetLastError();
++    WriteAsyncLogTo(logPath, L"关闭前错误代码: %d", errorBefore);
++#endif
++    if (g_originalWs2_32CloseSocket)
++    {
++        result = g_originalWs2_32CloseSocket(s);
++    } else {
++        WriteAsyncLogTo(g_wlogWs2_32hookPath, L"致命错误: 原始 closesocket 函数指针为空!");
++    }
++#ifdef ENABLED_LOG
++    int errorCode = WSAGetLastError();
++
++    // 记录关闭结果
++    WriteAsyncLogTo(logPath, L"CloseSocket返回值: %d", result);
++    WriteAsyncLogTo(logPath, L"关闭后错误代码: %d", errorCode);
++    if (result == 0) {
++        WriteAsyncLogTo(logPath, L"关闭状态: 成功");
++    } else {
++        WriteAsyncLogTo(logPath, L"关闭状态: 失败");
++    }
++
++    WriteAsyncLogTo(logPath, L"=== closeSocket调用结束 ===\n");
++#endif
++
++    return result;
++}
++

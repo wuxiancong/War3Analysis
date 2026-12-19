@@ -62,8 +62,8 @@
 
 ## 以后
 
-- Gemini 下一批是 `6q`；Grok 下一批是 `1p`（6g … 6p、1f … 1o 已合入）。
-- 提交标题两边都写上代理名：「重构 Gemini Batch 6q：…」、「重构 Grok Batch 1p：…」；提交说明里引用编号也写全「Gemini Batch 6q」「Grok Batch 1p」。
+- Gemini 下一批是 `6r`；Grok 下一批是 `1q`（6g … 6q、1f … 1p 已合入）。
+- 提交标题两边都写上代理名：「重构 Gemini Batch 6r：…」、「重构 Grok Batch 1q：…」；提交说明里引用编号也写全「Gemini Batch 6r」「Grok Batch 1q」。
 - 2026-12-19 起统一（用户要求），已推送的旧 Gemini 提交标题也一并改写（见上方「提交标题」一节）。
 
 ## 更早的同名目录
