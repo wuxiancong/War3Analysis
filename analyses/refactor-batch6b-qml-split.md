@@ -11,8 +11,8 @@
 
 | 仓库 | 基线 | 目标主文件 | 拆分前行数 | 拆分后行数 | 减幅 | 产出补丁 |
 |---|---|---|---|---|---|---|
-| `War3Launcher` | `main@afbbff1` | `components/SettingsComponent.qml` | 10,046 | 532 | **-94.7%** | `S1` ~ `S5`（5 份） |
-| `War3Bot` | `main@aa4e69d` | `main.qml` | 9,285 | 2,906 | **-68.7%** | `P1` ~ `P4`（4 份） |
+| `War3Launcher` | `main@4a45368` | `components/SettingsComponent.qml` | 10,046 | 532 | **-94.7%** | `S1` ~ `S5`（5 份） |
+| `War3Bot` | `main@31c2813` | `main.qml` | 9,285 | 2,906 | **-68.7%** | `P1` ~ `P4`（4 份） |
 
 补丁与完整核对表位于 `D:\Qt\workspace\War3Analysis\patches\refactor-batch6b\`：
 - `MOVE-CHECK.md`（9 块原行范围、外部引用清单、等价比对输出）
@@ -40,4 +40,4 @@
 - **逐行搬移等价**：9/9 块通过 `verify_batch6b.py`（0 意外差异行，翻译串 100% 一致）。
 - **静态检查**：9 个新 QML + 2 个主 QML 全部通过 `qmllint`（exit 0，0 新增告警）。
 - **编译打包**：9 步均完成 MSVC 32-bit Release（Ninja `-j2`）含 `rcc` 打包与链接，0 error、0 新增 warning。
-- **干净基线应用**：`War3Launcher@afbbff1`（`S1`→`S5`）与 `War3Bot@aa4e69d`（`P1`→`P4`）顺序 `git apply` 全部 exit 0。
+- **干净基线应用**：`War3Launcher@4a45368`（`S1`→`S5`）与 `War3Bot@31c2813`（`P1`→`P4`）顺序 `git apply` 全部 exit 0。

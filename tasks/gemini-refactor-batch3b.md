@@ -19,10 +19,10 @@
   - **E5** `AiControlManager` 自动化流程守卫（`m_running`、`m_startHandled`、`m_roomReadyHandled`、`m_uiPreparedHandled`、`m_lobbyCommandHandled`、`m_waitingPathScan`、`m_holdInRoomOnce`）→ 每态上下文 + `RunPolicy`。注意：这些是**登录 → 建房 → 开局的自动化流程**守卫，不是局内英雄 AI。
   - 不在本批：RF-06（拆巨型文件）、RF-08、RF-09、RF-13、RF-15、RF-16，以及审查报告列为"保持正交"的 UI 弹窗态、环境资源态、`IpcManager::m_redirectEnabled`、会话配置开关（`m_autoStart`、`m_enabled`、`m_requireIdleBot`、`m_autoSwitchServer`、`m_useCustomServer`、`m_testMode`、`m_windowMode` 等）。**不要顺手改。**
 - 基线（均已推送到 GitHub）：
-  - War3Launcher `main` `2b35853`
+  - War3Launcher `main` `1a473f9`
   - workspace `main` `6d750d5`（`Scripts/Test-StateRefactor.ps1`、`Scripts/Start-AiGame.ps1`、`Scripts/Sync-War3Run.ps1`）
-  - War3Bot `main` `8ef139e`（本批不应改到）
-- Claude 在基线上抽查的当前位置（行号以 `2b35853` 为准，你要给出**完整清单**）：
+  - War3Bot `main` `f474971`（本批不应改到）
+- Claude 在基线上抽查的当前位置（行号以 `1a473f9` 为准，你要给出**完整清单**）：
   - `functions/MainUIFunction.h:139`、`functions/MainUIFunction.cpp:213, 481, 485`（`m_deferLaunchErrors`）
   - `managers/ClientManager.h:166, 181`（`m_isRegistering`、`enum class AuthState { Disconnected, AwaitInfo, AwaitCheck, AwaitAccount, AwaitProof, Authenticated }`），`ClientManager.cpp` 10 处引用（`97, 202, 279, 537, 1604, 1615, 1636, 1762, 1769` …）
   - `managers/NetworkManager.h:534–542`（切服标志与伴随数据），共 25 处引用
@@ -33,7 +33,7 @@
 
 1. **编译用独立 git worktree，放在 C: 盘**：
    ```
-   git -C D:\Qt\workspace\War3Launcher worktree add C:\War3Build\b3b\War3Launcher 2b35853
+   git -C D:\Qt\workspace\War3Launcher worktree add C:\War3Build\b3b\War3Launcher 1a473f9
    ```
    - 配置参照 `War3Launcher\build\Desktop_Qt_5_15_2_VSCode_MSVC_32bit_Release\CMakeCache.txt`（Ninja、`CMAKE_PREFIX_PATH=D:/Qt/5.15.2/msvc2019`、MSVC x86），**加 `-DENABLE_TEST_HOOKS=ON`**。
    - **E1…E5 每个 diff 叠完都单独编译通过**；最后再以 `ENABLE_TEST_HOOKS=OFF` 编一次全叠（确认新增的测试命令都在 `#ifdef` 内）。任何一步编译不过，停下写明原因。
@@ -110,7 +110,7 @@
 
 | 文件 | 内容 |
 |---|---|
-| `e1-launcher-deferguard.diff` | War3Launcher，基于 `2b35853` |
+| `e1-launcher-deferguard.diff` | War3Launcher，基于 `1a473f9` |
 | `e2-launcher-authflow.diff` | 叠在 E1 之上 |
 | `e3-launcher-serverswitch.diff` | 叠在 E2 之上 |
 | `e4-launcher-war3process.diff` | 叠在 E3 之上 |
@@ -146,9 +146,9 @@
   8. `DESIGN.md`（12,021 B）：设计说明、状态转移表、新增测试命令表、既有 83 条 `Test-StateRefactor.ps1` 断言兼容性分析与残余风险
   9. `README.md`（5,392 B）：补丁应用、ON/OFF 编译与扫描结果、实测清单（含 `Start-AiGame.ps1 -Hero cm -Tester Claude` 默认与 `-Swap "1 7"` 预期日志）与回滚命令
 - **顺序应用与编译验证**：
-  - 在独立 C 盘 worktree（`C:\War3Build\b3b\War3Launcher` @ `2b35853`）中逐步验证 E1 → E5 增量编译（MSVC x86 Release + Ninja，`ENABLE_TEST_HOOKS=ON`），全部 0 错误、0 新增告警。
+  - 在独立 C 盘 worktree（`C:\War3Build\b3b\War3Launcher` @ `1a473f9`）中逐步验证 E1 → E5 增量编译（MSVC x86 Release + Ninja，`ENABLE_TEST_HOOKS=ON`），全部 0 错误、0 新增告警。
   - 全栈 E1–E5 重新配置并编译 `ENABLE_TEST_HOOKS=OFF`，0 错误、0 新增告警；对 OFF 产物 `War3Launcher.exe`（10,878,464 B）执行 ASCII + UTF-16LE 双编码扫描，全部 11 个旧/新测试命令字符串（`testfault`/`uileave`/`testlaunch`/`testdetect`/`testinject`/`testregister`/`testregstatus`/`testswitch`/`testcreateview`/`testwar3exit`/`OK probe phase=`）命中数为 **0**。
-  - 重置 worktree 回 `2b35853` 后顺序执行 `git apply e1..e5` 全部退出码 0；`git -C D:\Qt\workspace apply --check e6-workspace-tests.diff` 退出码 0。
+  - 重置 worktree 回 `1a473f9` 后顺序执行 `git apply e1..e5` 全部退出码 0；`git -C D:\Qt\workspace apply --check e6-workspace-tests.diff` 退出码 0。
 - **每组标志互斥 / 正交结论摘要**：
   - **E1**：作用域守卫（0 处早返回，`processEvents()` 重入风险由深度计数 RAII 兜底）。
   - **E2**：`AuthFlow` 与 `AuthState` **正交**（4 个握手态共享，不并入 `AuthState`）。
@@ -187,7 +187,7 @@ E1–E5 代码层面没有发现回归；测试脚本与两个测试钩子有问
 ### 实机结果（C:\War3Run，本地 bnetd / Bot）
 - `Test-Batch3b.ps1`（全部场景）：**31 / 0**。
 - `Test-Batch2Concurrency.ps1`：S1–S8 **32 / 0**。
-- `Test-StateRefactor.ps1`：82 / 1，失败项为 leavelaunch 的 4b。单跑 leavelaunch：3b 构建 4 次里 1 次 4b 失败、1 次超时；**换回 3b 之前的构建（2b35853，hooks ON）结果相同**（4 次里 1 次超时、1 次 4b 失败），确认是旧问题，不是 3b 回归：
+- `Test-StateRefactor.ps1`：82 / 1，失败项为 leavelaunch 的 4b。单跑 leavelaunch：3b 构建 4 次里 1 次 4b 失败、1 次超时；**换回 3b 之前的构建（1a473f9，hooks ON）结果相同**（4 次里 1 次超时、1 次 4b 失败），确认是旧问题，不是 3b 回归：
   - 4b `redirect=1`：`ClientManager::handleGameList` 对列表里每个命中 Bot 的房间都会调 `setConnectRedirect(true)`，每次刷新都可能在 cleanup 之后把缓存写回去。
   - 超时：启动中离房后，war3 还留在游戏内大厅，`W3GS_SLOTINFOJOIN` 或 `GAME_STATE_INROOM`（cleanup 后 roomId=0，退回按房名匹配）会把 Launcher 拉回房间。
 - `Start-AiGame.ps1 -Hero cm -NoLock`：WaitingReady→…→Completed，选英雄、走到中路、`-ai on` 都正常，无玩家接管。

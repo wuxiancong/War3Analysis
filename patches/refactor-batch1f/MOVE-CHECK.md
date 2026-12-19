@@ -1,6 +1,6 @@
 # Grok Batch 1f 搬移核对
 
-基线：War3Launcher `main@04c2b28`。干净源码从 `git archive 04c2b28` 解到 `C:\War3Build\g1f`，没有使用主工作区里未提交的 `hooker/` 和 `tester/` 改动。
+基线：War3Launcher `main@7eb7b1b`。干净源码从 `git archive 7eb7b1b` 解到 `C:\War3Build\g1f`，没有使用主工作区里未提交的 `hooker/` 和 `tester/` 改动。
 
 ## 方法表
 

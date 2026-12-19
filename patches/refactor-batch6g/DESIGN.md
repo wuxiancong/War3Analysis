@@ -1,7 +1,7 @@
 # Refactor Batch 6g — 设计说明 (`DESIGN.md`)
 
 - **批次**：`War3Launcher` `hooker/war3hook_process.cpp` 按主题拆成 6 个实现文件，零可见行为变化
-- **基线**：`War3Launcher main@04c2b28`
+- **基线**：`War3Launcher main@7eb7b1b`
 - **不改**：`managers/`、`hooker/war3hook_ai*`、`war3hook.cpp`、`war3hook.h`、`war3hook_internal*.h`、`war3hook_offsets.cpp`、`war3hook_proto_*.cpp`、`loader/`、`components/`、`translations*/`、`tester/`
 
 ## 1. 模块划分与微调说明

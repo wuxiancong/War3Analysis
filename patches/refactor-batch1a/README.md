@@ -2,7 +2,7 @@
 
 War3Bot `src/client.cpp` 的零行为变化拆分。四个补丁按顺序 `git apply`，每一步对应的源码都已在 MSVC 32-bit Release 下编过。
 
-基线：`War3Bot main@e9a1714`。不要在主工作区 `D:\Qt\workspace\War3Bot` 上直接改；下面的应用记录来自干净检出 `C:\War3Build\b6f-apply`。
+基线：`War3Bot main@ab912b7`。不要在主工作区 `D:\Qt\workspace\War3Bot` 上直接改；下面的应用记录来自干净检出 `C:\War3Build\b6f-apply`。
 
 ## 交付清单
 
@@ -18,7 +18,7 @@ War3Bot `src/client.cpp` 的零行为变化拆分。四个补丁按顺序 `git a
 
 ## 应用顺序
 
-在 `War3Bot` 仓库根目录、干净的 `main@e9a1714` 上：
+在 `War3Bot` 仓库根目录、干净的 `main@ab912b7` 上：
 
 ```powershell
 git apply --check D:\Qt\workspace\War3Analysis\patches\refactor-batch1a\F1-bot-client-match.diff
@@ -33,7 +33,7 @@ git apply D:\Qt\workspace\War3Analysis\patches\refactor-batch1a\F4-bot-client-ro
 
 ## `git apply --check` / `git apply` 原样输出
 
-干净检出 `e9a1714`，四个补丁按上面的顺序执行。应用后的五个源文件与补丁生成树逐字节一致。
+干净检出 `ab912b7`，四个补丁按上面的顺序执行。应用后的五个源文件与补丁生成树逐字节一致。
 
 ```text
 git apply --check D:\Qt\workspace\War3Analysis\patches\refactor-batch1a\F1-bot-client-match.diff

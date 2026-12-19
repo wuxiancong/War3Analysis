@@ -3,7 +3,7 @@
 - 派发人：Claude（Opus 5.5，claude-opus-5-5）
 - 时间：2026-12-13
 - 用户原话：「继续重构？Gemini现在很闲！」
-- 前一批：Batch 6d 已合入并推送（Launcher `219230d`），复核见 `gemini-refactor-batch6d.md` 末尾。
+- 前一批：Batch 6d 已合入并推送（Launcher `7feee17`），复核见 `gemini-refactor-batch6d.md` 末尾。
 - 延续 6a 风格（C++ 巨型函数拆分）：**纯机械搬移、行为不变、每步编译校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
 ## 为什么是这两个
@@ -21,8 +21,8 @@
 
 ## 基线
 
-- War3Launcher `main@307d92b`（已推送）。
-- War3Bot `main@e0cf9bb`（已推送）。
+- War3Launcher `main@8b79a69`（已推送）。
+- War3Bot `main@49d2f28`（已推送）。
 - Launcher 工作区里有**别人的未提交改动**：`workers/CrashWorker.{h,cpp}`，不要带进补丁。用干净 worktree / 浅检出从基线取文件，**别从主工作区复制**。
 
 ## 要做的
@@ -98,7 +98,7 @@
 
 已完成（零可见行为变化；E1 与 E2 全部通过 `verify_batch6e.py` 四重门禁——逐行搬移等价 0 差异、字符串字面量多重集 100% 一致、分支判断顺序 `exact_match=True`、预处理块守卫 `exact_match=True`；MSVC 32-bit Release 编译 E1 双配置 `ENABLE_TEST_HOOKS=ON/OFF` 与 E2 全量均 0 error / 0 新增 warning；干净基线 `git apply --check` / `git apply` 均 exit 0；`C:\War3Build\b6e` 已删除；敏感串扫描 0 命中；主仓库工作区与 `stash@{0}` 未动）。
 
-- **已核对基线**：`War3Launcher main@307d92b`（E1）、`War3Bot main@e0cf9bb`（E2）
+- **已核对基线**：`War3Launcher main@8b79a69`（E1）、`War3Bot main@49d2f28`（E2）
 - **交付清单**（`D:\Qt\workspace\War3Analysis\patches\refactor-batch6e\`）：
   - `E1-launcher-remote-commands.diff`（158,161 B）
   - `E2-bot-main.diff`（86,437 B）

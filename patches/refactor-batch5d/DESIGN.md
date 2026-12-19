@@ -1,6 +1,6 @@
 # Refactor Batch 5d Design Document (`war3hook_overlay.cpp` Split & D2 Signature Audit)
 
-- **Baseline**: `War3Launcher main@576fa8e`
+- **Baseline**: `War3Launcher main@cc174ad`
 - **Scope**: `hooker/war3hook_overlay.cpp` (7,407 lines) + `CMakeLists.txt` ONLY.
 - **Strictly Untouched (Parallel Work Protection)**: `hooker/war3hook_ui.cpp`, `hooker/war3hook_engine.cpp`, `hooker/war3hook_offsets.cpp`, `loader/*`, `hooker/war3hook_ai*`, `War3Bot/*`, and `installInlineHookEx`.
 - **Principle**: 100% pure verbatim move — zero logic, coordinate, color, timing, or drawing changes.
@@ -42,8 +42,8 @@ RESULT: PASS (100% byte-identical function bodies & exact function set)
 
 ## 2. D2 — Overlay Signature Audit (`applyRigidPhysics` & `resolveAxisPush`)
 
-**Already resolved in baseline `576fa8e` (by commit `982528a`)**:
-- `git show 982528a -- hooker/war3hook.h` confirms both stale declarations (`void resolveAxisPush(..., float limit);` and `void applyRigidPhysics(..., bool isBound, float dx, float dy);`) were already removed from `hooker/war3hook.h`.
+**Already resolved in baseline `cc174ad` (by commit `56890f7`)**:
+- `git show 56890f7 -- hooker/war3hook.h` confirms both stale declarations (`void resolveAxisPush(..., float limit);` and `void applyRigidPhysics(..., bool isBound, float dx, float dy);`) were already removed from `hooker/war3hook.h`.
 - Only the authoritative, definition-matching declarations remain in `hooker/war3hook_internal_runtime.h`:
   - L161: `void resolveAxisPush(float &ax, float aw, float &bx, float bw, float dx, float minB, float maxB);` (7 params)
   - L162: `void applyRigidPhysics(HWND hwnd, float& ax, float& ay, float aw, float ah, float& bx, float& by, float bw, float bh, bool isBound, float dx, float dy, bool aIsButton);` (13 params)

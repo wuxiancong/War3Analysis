@@ -1,7 +1,7 @@
 # Batch 6l 搬移校验报告（`MOVE-CHECK.md`）
 
 - 任务：Gemini Refactor Batch 6l（`L1`：`hooker/war3hook_proto_w3gs.cpp` 按包号区间拆分为 3 个 `.cpp` + 1 个内部头文件 `hooker/war3hook_internal_w3gs.h`）
-- 基线：`War3Launcher main@1d562b3`
+- 基线：`War3Launcher main@2b5bc73`
 - 校验脚本：`D:\Qt\workspace\War3Analysis\patches\refactor-batch6l\tools\verify_batch6l.py`
 - 总体结论：**全部 6 项自动化校验 + MSVC / MinGW / 无 `ENABLED_LOG` 编译 + 干净 `git apply` / 脚本重放均 PASS**
 

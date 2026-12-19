@@ -4,7 +4,7 @@
 - 时间：2026-12-18
 - 用户原话：「继续给 Gemini 和 Grok 安排下一批重构任务。」
 - 同时进行：Grok 做 Grok Batch 1l（War3Launcher `managers/GameManager.cpp` 拆分，见 `grok-refactor-batch1l.md`）。**同一个仓库**，文件不重叠：你只动 `hooker/`，Grok 只动 `managers/`；`CMakeLists.txt` 各改各的块（你在 `War3Hook` 目标，Grok 在主程序 `PROJECT_SOURCES`），补丁上下文 3 行，互不冲突。
-- 前一批：6l（`war3hook_proto_w3gs.cpp` 按包号拆 3 个文件）已合入 `c597910`；1.27 / 1.24.4 / 1.26 钩子全部安装成功，三个文件的 W3GS 包名都出现在日志里。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
+- 前一批：6l（`war3hook_proto_w3gs.cpp` 按包号拆 3 个文件）已合入 `92999c5`；1.27 / 1.24.4 / 1.26 钩子全部安装成功，三个文件的 W3GS 包名都出现在日志里。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
 - 编号：Gemini 自己的序列（… 6k、6l、**6m**）；Grok 单独 `Grok Batch 1a…`。见 `refactor-batch-numbering.md`。
 - 做法照 6k / 6l：纯机械搬移、零可见行为变化、每步编译校验；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
@@ -21,8 +21,8 @@
 
 ## 基线
 
-- War3Launcher `main@d904e68`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`scripts/axe_test_game.ps1`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive d904e68` 只解编译需要的目录到 `C:\War3Build\b6m`），**别从主工作区复制**。C: 只剩约 1.6 GB，结束删除临时目录。
+- War3Launcher `main@108ca55`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`scripts/axe_test_game.ps1`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 108ca55` 只解编译需要的目录到 `C:\War3Build\b6m`），**别从主工作区复制**。C: 只剩约 1.6 GB，结束删除临时目录。
 - 在 `core.autocrlf=true` 的检出里用 `git diff` 生成补丁，`README.md` 写明设置。
 
 ## 要做的
@@ -102,7 +102,7 @@
 ## 完成说明
 
 - **状态**：已完成（2026-12-18，Gemini 4 Neon），主仓库 `D:\Qt\workspace\War3Launcher` 零改动、零提交、零推送，临时构建目录 `C:\War3Build\b6m*` 已全部清理。
-- **基线**：`War3Launcher main@d904e68`（在 `core.autocrlf=true` 下生成 LF 补丁，`git apply` 与 `git apply --cached` 均直接通过）。
+- **基线**：`War3Launcher main@108ca55`（在 `core.autocrlf=true` 下生成 LF 补丁，`git apply` 与 `git apply --cached` 均直接通过）。
 - **交付文件与精确字节数**：
   - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6m\M1-hook-offsets-split.diff`（445,088 字节，SHA-256 `255C75AE6B4030ED133D76025380384FDD96A8116B97DB5AA31C7D56825179C2`）
   - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6m\tools\split_batch6m.py`（8,583 字节）
@@ -125,16 +125,16 @@
     - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`，`-j2`）全量编过 `War3Launcher` / `War3Hook` / `War3Load` / `War3Tester`，0 error、0 新增警告；
     - 不定义 `ENABLE_TEST_HOOKS` 单编 5 个 `.cpp` 通过，0 error、0 warning；
     - MinGW 32-bit Release（`-j2`）全量编过 `War3Hook`（`hook.dll`），0 error、0 新增警告。
-  - 补丁与重放校验 **PASS**：干净 `d904e68` 基线（`core.autocrlf=true`）上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0；`split_batch6m.py` 重放 diff 与全部 6 个文件逐字节完全一致。
+  - 补丁与重放校验 **PASS**：干净 `108ca55` 基线（`core.autocrlf=true`）上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0；`split_batch6m.py` 重放 diff 与全部 6 个文件逐字节完全一致。
 
 
 ## Claude 复核（2026-12-18）
 
-- 基线 `d904e68`，与 Grok 1l 补丁叠加：两份补丁的 `CMakeLists.txt` 改动不重叠，`git apply --cached --check` 与 `git apply` 都通过。`git apply` 报 3 处「new blank line at EOF」：`_ui`、`_game`、`_net` 末尾多一个空行，是任务里「切口处空行归前一段」造成的，不影响编译和行为。
+- 基线 `108ca55`，与 Grok 1l 补丁叠加：两份补丁的 `CMakeLists.txt` 改动不重叠，`git apply --cached --check` 与 `git apply` 都通过。`git apply` 报 3 处「new blank line at EOF」：`_ui`、`_game`、`_net` 末尾多一个空行，是任务里「切口处空行归前一段」造成的，不影响编译和行为。
 - 搬移核对：695 个顶层块各只出现一次，丢行只有改写过的第一行标题，字符串 1602 → 1602，5 个文件都是无 BOM + CRLF。
 - 切口与任务一致：保留 1–1677，`_ui` 1678–3021，`_game` 3022–4428，`_net` 4429–5250，`_dump` 5251–末尾。
 - MSVC 用 compile_commands 里的真实参数（`/GL-`）单编原文件和 5 个新文件，0 警告。`dumpbin /symbols`：原文件 obj 定义的外部符号 2161 个 = 5 个新 obj 的并集，不缺不多。5 个 obj 都有的只有头文件里的内联静态成员 `TrampolineAllocator::g_pools`（每个包含该头的文件都有一份可合并副本，原文件也有），不是重复定义。
 - `split_batch6m.py` 在干净基线上重跑，diff 与交付的逐字节相同。
 - 交付物与分析文档里没有密码、密钥。
 - 待做：合入、MinGW 编 hook、三个版本装钩子、三个版本 `dumpAllOffsetsForTest()` 导出与拆分前比对、RoomFlow / RoomCommands、退出无 dump。
-- 合入与实机（13:45–14:01）：先用旧版（`d904e68`）在 1.27 / 1.26 / 1.24.4 各起一局，保存 `offsets_dump.log`；再应用两份补丁，MSVC 全量 0 警告，MinGW 编 `hook.dll` 时 5 个 offsets 文件 0 警告，同步后同样三个版本各起一局。三个版本的 `offsets_dump.log` 拆分前后**逐字节相同**。钩子个数前后一致：1.27 旧 98（1 次 `IX86ver1.dll` 超时）/ 新 99（无超时），1.26 前后都是 97（各 1 次超时），1.24.4 前后都是 98，0 失败。RoomFlow 6/6、RoomCommands 25/25，`Start-AiGame -Hero cm` 进局、英雄出生。退出顺序 MON → DATA → NET → IPC，没有 dump。
+- 合入与实机（13:45–14:01）：先用旧版（`108ca55`）在 1.27 / 1.26 / 1.24.4 各起一局，保存 `offsets_dump.log`；再应用两份补丁，MSVC 全量 0 警告，MinGW 编 `hook.dll` 时 5 个 offsets 文件 0 警告，同步后同样三个版本各起一局。三个版本的 `offsets_dump.log` 拆分前后**逐字节相同**。钩子个数前后一致：1.27 旧 98（1 次 `IX86ver1.dll` 超时）/ 新 99（无超时），1.26 前后都是 97（各 1 次超时），1.24.4 前后都是 98，0 失败。RoomFlow 6/6、RoomCommands 25/25，`Start-AiGame -Hero cm` 进局、英雄出生。退出顺序 MON → DATA → NET → IPC，没有 dump。

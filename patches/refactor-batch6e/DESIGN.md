@@ -2,8 +2,8 @@
 
 - **批次**：Refactor Batch 6e（`AiControlManager::handleRemoteCommand` 与 `War3Bot main()` 拆分，零可见行为变化）
 - **基线**：
-  - `War3Launcher`：`main@307d92b`（`E1-launcher-remote-commands.diff`）
-  - `War3Bot`：`main@e0cf9bb`（`E2-bot-main.diff`）
+  - `War3Launcher`：`main@8b79a69`（`E1-launcher-remote-commands.diff`）
+  - `War3Bot`：`main@49d2f28`（`E2-bot-main.diff`）
 
 ---
 

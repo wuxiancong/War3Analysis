@@ -4,7 +4,7 @@
 - **目的**：记录 Gemini Refactor Batch 6m（`M1`）将 `hooker/war3hook_offsets.cpp`（6,037 行）按子系统拆分为 5 个 `.cpp` 文件的结构分析、SIOF 初始化顺序核验与全套自动化校验结果。
 - **命名**：`refactor-batch6m-hook-offsets-split.md`（配套导图：`refactor-batch6m-hook-offsets-split-mindmap.md`）
 - **时间**：2026-12-18
-- **基线**：`War3Launcher main@d904e68`
+- **基线**：`War3Launcher main@108ca55`
 
 ---
 
@@ -43,7 +43,7 @@
 
 ## 4. 构建与补丁兼容性
 
-- **补丁生成环境**：`core.autocrlf=true`，导出 LF diff（445,088 字节，`crlf=0`）；干净 `d904e68` 基线上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0。
+- **补丁生成环境**：`core.autocrlf=true`，导出 LF diff（445,088 字节，`crlf=0`）；干净 `108ca55` 基线上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0。
 - **编译校验**：
   - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`）全量编过 `War3Launcher` + `War3Hook` + `War3Load` + `War3Tester`，0 error、0 新增警告；
   - 不定义 `ENABLE_TEST_HOOKS` 单编 5 个 `.cpp` 通过，0 error、0 warning；

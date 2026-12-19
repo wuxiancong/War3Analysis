@@ -11,8 +11,8 @@
 
 | 仓库 | 基线 | 目标主文件 | 拆分前行数 | 拆分后行数 | 减幅 | 产出补丁 |
 |---|---|---|---|---|---|---|
-| `War3Launcher` | `main@b28fb3d` | `components/RoomComponent.qml` | 11,877 | 7,253 | **-38.9%**（-4,624 行） | `R1` ~ `R4`（4 份） |
-| `War3Bot` | `main@6d5aa81` | `main.qml` | 2,906 | 1,808 | **-37.8%**（较 6b 前 9,285 行累计 **-80.5%**） | `W1` ~ `W3`（3 份） |
+| `War3Launcher` | `main@933405d` | `components/RoomComponent.qml` | 11,877 | 7,253 | **-38.9%**（-4,624 行） | `R1` ~ `R4`（4 份） |
+| `War3Bot` | `main@cd5fe62` | `main.qml` | 2,906 | 1,808 | **-37.8%**（较 6b 前 9,285 行累计 **-80.5%**） | `W1` ~ `W3`（3 份） |
 
 补丁与完整核对表位于 `D:\Qt\workspace\War3Analysis\patches\refactor-batch6c\`（含 `MOVE-CHECK.md`、`DESIGN.md`、`README.md`、`tools/verify_batch6c.py`）。
 
@@ -34,4 +34,4 @@
 
 - **逐行搬移等价 + ListElement + 正反向作用域**：全部通过 `verify_batch6c.py`（0 意外差异行、0 `ListElement` 违规、0 未声明外部引用、0 残留裸内部 id）。
 - **语法与编译**：全部涉及 QML 文件 `qmllint` exit 0；7 步均完成 MSVC 32-bit Release（Ninja `-j2`）含 `rcc` 打包与链接，0 error、0 新增 warning。
-- **干净基线顺序应用**：`War3Launcher@b28fb3d`（`R1`→`R4`）与 `War3Bot@6d5aa81`（`W1`→`W3`）`git apply --check` 与 `git apply` 均 exit 0。
+- **干净基线顺序应用**：`War3Launcher@933405d`（`R1`→`R4`）与 `War3Bot@cd5fe62`（`W1`→`W3`）`git apply --check` 与 `git apply` 均 exit 0。

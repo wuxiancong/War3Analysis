@@ -7,7 +7,7 @@
 
 ```mermaid
 flowchart LR
-    B1I["Grok Batch 1i\nWar3Launcher main@d22b8b9\nReplayManager.cpp"]
+    B1I["Grok Batch 1i\nWar3Launcher main@554b0ab\nReplayManager.cpp"]
 
     B1I --> Keep["ReplayManager.cpp\n单例、列表模型、选中详情"]
     B1I --> Actions["ReplayManager_Actions.cpp\n刷新、勾选、删除、播放"]

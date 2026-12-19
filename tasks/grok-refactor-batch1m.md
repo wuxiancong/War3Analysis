@@ -4,7 +4,7 @@
 - 时间：2026-12-18
 - 用户原话：「继续给 Gemini 和 Grok 安排下一批重构任务。」
 - 同时进行：Gemini 做 Batch 6n（War3Launcher `hooker/war3hook_overlay.cpp` 拆分，见 `gemini-refactor-batch6n.md`）。**同一个仓库**，文件不重叠：你只动 `managers/`，Gemini 只动 `hooker/`；`CMakeLists.txt` 各改各的块（你在主程序 `PROJECT_SOURCES`，Gemini 在 `War3Hook` 目标），补丁上下文 3 行，互不冲突。
-- 前一批：Grok 1l（`GameManager.cpp` 拆 5 个文件）已合入 `9a17f2e`；选英雄、局内战绩、房间测试全过。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
+- 前一批：Grok 1l（`GameManager.cpp` 拆 5 个文件）已合入 `b06a5dc`；选英雄、局内战绩、房间测试全过。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
 - 编号：Grok 自己的序列（1a … 1l、**1m**）；Gemini 是 6x。提交标题会写「重构 Grok Batch 1m：…」。见 `refactor-batch-numbering.md`。
 - 风格同 1i … 1l：**纯机械搬移、零可见行为变化、每步编译校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
@@ -22,8 +22,8 @@
 
 ## 基线
 
-- War3Launcher `main@9a17f2e`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`scripts/axe_test_game.ps1`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 9a17f2e` 到 `C:\War3Build\b1m`），**别从主工作区复制**。C: 只剩约 1.6 GB，结束删除临时目录。
+- War3Launcher `main@b06a5dc`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`scripts/axe_test_game.ps1`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive b06a5dc` 到 `C:\War3Build\b1m`），**别从主工作区复制**。C: 只剩约 1.6 GB，结束删除临时目录。
 - 在 `core.autocrlf=true` 的检出里用 `git diff` 生成补丁，`README.md` 写明设置。
 
 ## 要做的
@@ -99,7 +99,7 @@
 
 ## 完成说明
 
-已完成。基线 War3Launcher `main@9a17f2e`。主仓库没有改，没有提交，没有推送。
+已完成。基线 War3Launcher `main@b06a5dc`。主仓库没有改，没有提交，没有推送。
 
 交付：
 
@@ -116,7 +116,7 @@
 
 ## Claude 复核（2026-12-18）
 
-- 基线 `9a17f2e`，与 Gemini 6n 补丁叠加后 `git apply --cached --check` 与 `git apply` 都通过。`git apply` 报 3 处「new blank line at EOF」：3 个新文件末尾多一个空行，是任务里「切口处空行归前一段」造成的（原文件本身也以空行结尾），不影响编译和行为。
+- 基线 `b06a5dc`，与 Gemini 6n 补丁叠加后 `git apply --cached --check` 与 `git apply` 都通过。`git apply` 报 3 处「new blank line at EOF」：3 个新文件末尾多一个空行，是任务里「切口处空行归前一段」造成的（原文件本身也以空行结尾），不影响编译和行为。
 - 搬移核对：30 个函数各只出现一次，没有丢行；多出来的只有 3 个新文件的说明注释、空行和 `#include`。字符串 248 → 248，4 个文件都是无 BOM + CRLF。
 - 放置与任务一致：保留 7 个（注册 / 心跳 / 通用指令），`_Room` 7 个，`_Shop` 8 个，`_Game` 8 个。没有新头文件，`NetworkManager.h` 未改。
 - MSVC 用 compile_commands 里的真实参数单编原文件和 4 个新文件，0 警告；原文件定义的外部符号 78 个 = 4 个新 obj 的并集，没有 `NetworkManager` 成员在两个文件里定义。

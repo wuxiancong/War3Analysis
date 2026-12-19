@@ -7,7 +7,7 @@
 
 ```mermaid
 flowchart LR
-    B6J["Batch 6f\nWar3Launcher main@c3b00a3"]
+    B6J["Batch 6f\nWar3Launcher main@58e723c"]
 
     B6J --> J1["J1 war3hook_lobby.cpp\n6150 行 / 34 段"]
     J1 --> L0["war3hook_internal_lobby.h (35 行)\nLobbyInlineHookDesc + 2 辅助声明"]

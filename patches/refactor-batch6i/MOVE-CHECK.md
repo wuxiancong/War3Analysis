@@ -1,6 +1,6 @@
 # Refactor Batch 6i — 搬移核对 (`MOVE-CHECK.md`)
 
-- **基线**：`War3Launcher main@bfb0875`（`hooker/war3hook_engine.cpp`：4,453 物理行，3,821 非空行，68 个顶层块，288 个 COFF 外部符号）
+- **基线**：`War3Launcher main@303f902`（`hooker/war3hook_engine.cpp`：4,453 物理行，3,821 非空行，68 个顶层块，288 个 COFF 外部符号）
 - **生成脚本**：`tools/split_batch6i.py`（纯函数签名与段落标记锚点定位，零硬编码行号）
 - **校验脚本**：`tools/verify_batch6i.py`
 - **结论**：行多重集、68/68 顶层块（含匿名命名空间）及 `#ifndef DISABLED_TEST` 整块逐字节等价、68/68 预处理守卫栈、288/288 真实 COFF `dumpbin /symbols` 外部符号、661/661 字符串字面量、UTF-8 无 BOM + CRLF 全部 PASS。

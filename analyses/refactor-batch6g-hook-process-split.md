@@ -7,7 +7,7 @@
 
 ## 拆分总览
 
-基线：`War3Launcher main@04c2b28`。
+基线：`War3Launcher main@7eb7b1b`。
 
 | 文件 | 物理行数 | 字节数 | 职责 |
 |---|---:|---:|---|

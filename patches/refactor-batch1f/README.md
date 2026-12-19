@@ -1,6 +1,6 @@
 # Grok Batch 1f 交付说明
 
-基线 War3Launcher main@04c2b28。主仓库没有改，没有提交，没有推送。
+基线 War3Launcher main@7eb7b1b。主仓库没有改，没有提交，没有推送。
 
 ## 内容
 

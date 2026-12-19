@@ -1,6 +1,6 @@
 # Grok Batch 1l 设计说明
 
-基线 War3Launcher `main@d904e68`。`managers/GameManager.h` 零改动。本批不新建头文件。
+基线 War3Launcher `main@108ca55`。`managers/GameManager.h` 零改动。本批不新建头文件。
 
 ## 分组
 

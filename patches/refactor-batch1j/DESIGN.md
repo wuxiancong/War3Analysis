@@ -1,6 +1,6 @@
 # Grok Batch 1j 设计说明
 
-基线 War3Launcher `main@2411da0`。`managers/ClientManager.h` 零改动。
+基线 War3Launcher `main@4099613`。`managers/ClientManager.h` 零改动。
 
 ## 分组
 

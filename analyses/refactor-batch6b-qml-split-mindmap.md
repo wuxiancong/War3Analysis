@@ -9,8 +9,8 @@
 flowchart LR
     B6B["Refactor Batch 6b\nQML 巨型文件拆页\n(零行为变化)"]
 
-    B6B --> WL["War3Launcher @ afbbff1\nSettingsComponent.qml\n10,046 -> 532 行 (-94.7%)"]
-    B6B --> WB["War3Bot @ aa4e69d\nmain.qml\n9,285 -> 2,906 行 (-68.7%)"]
+    B6B --> WL["War3Launcher @ 4a45368\nSettingsComponent.qml\n10,046 -> 532 行 (-94.7%)"]
+    B6B --> WB["War3Bot @ 31c2813\nmain.qml\n9,285 -> 2,906 行 (-68.7%)"]
     B6B --> VER["四重校验"]
 
     WL --> S1["S1 SettingsAdvancedTab\n6801-7394 -> 608 行\nqsTranslate + mainWindowRef"]

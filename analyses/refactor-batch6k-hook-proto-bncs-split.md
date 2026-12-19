@@ -4,7 +4,7 @@
 - **目的**：记录 Gemini Refactor Batch 6k（`K1`）将 `hooker/war3hook_proto_bncs.cpp`（6,477 行）按 BNCS（`0xFF`）协议包号区间拆分为 5 个 `.cpp` + 1 个内部头文件 `hooker/war3hook_internal_bncs.h` 的结构分析、自动化校验结果与后续去重评估。
 - **命名**：`refactor-batch6k-hook-proto-bncs-split.md`（配套导图：`refactor-batch6k-hook-proto-bncs-split-mindmap.md`）
 - **时间**：2026-12-18
-- **基线**：`War3Launcher main@2411da0`
+- **基线**：`War3Launcher main@4099613`
 
 ---
 
@@ -46,7 +46,7 @@
 
 ## 4. 构建与补丁兼容性
 
-- **补丁生成环境**：`core.autocrlf=true`，导出 LF diff（431,029 字节，`crlf=0`）；在干净 `2411da0` 基线上 `git apply --check`、`git apply --cached --check`、`git apply` 全部通过。
+- **补丁生成环境**：`core.autocrlf=true`，导出 LF diff（431,029 字节，`crlf=0`）；在干净 `4099613` 基线上 `git apply --check`、`git apply --cached --check`、`git apply` 全部通过。
 - **编译校验**：
   - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`）全量构建 `War3Launcher` + `War3Hook` + `War3Load` + `War3Tester` 通过，0 error、0 新增警告；
   - 禁用 `ENABLED_LOG` 单编 5 个 `.cpp` 通过，0 error、0 warning；

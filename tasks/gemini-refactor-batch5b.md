@@ -17,8 +17,8 @@
   - 安全相关（签名密钥存放、6120 鉴权、`bindemail`）。
   - 行为修复类的遗留项（`war3hook_ui.cpp` 约 4555 行漏设 `g_gameBattleNetChatVtable2Patched`、看门狗只还原连接弹窗、`MatchComponent.qml` 错误码列表）：Claude 另行处理。
 - 基线（均已推送到 GitHub）：
-  - War3Bot `main` **`0d9ea61`**
-  - War3Launcher `main` **`f05dd3b`**
+  - War3Bot `main` **`a6bb7d0`**
+  - War3Launcher `main` **`a61e3f3`**
   - workspace：本批不改。
 - 测试脚本在 `War3Bot/test/scripts/`，运行时位于 `C:\War3Run\War3Bot\test\scripts`，结果在 War3Bot「测试项目」页显示。
 
@@ -42,13 +42,13 @@
 
 1. **编译用独立的 sparse worktree，放在 C: 盘，在 PowerShell 里建**。在 Git Bash 里 `'!/versions/'` 会被改写；非用不可时，先 `export MSYS_NO_PATHCONV=1`。
    ```powershell
-   git -C D:\Qt\workspace\War3Launcher worktree add --no-checkout --detach C:\War3Build\b5b\War3Launcher f05dd3b
+   git -C D:\Qt\workspace\War3Launcher worktree add --no-checkout --detach C:\War3Build\b5b\War3Launcher a61e3f3
    git -C C:\War3Build\b5b\War3Launcher sparse-checkout set --no-cone '/*' '!/versions/'
-   git -C C:\War3Build\b5b\War3Launcher checkout --detach f05dd3b
+   git -C C:\War3Build\b5b\War3Launcher checkout --detach a61e3f3
 
-   git -C D:\Qt\workspace\War3Bot worktree add --no-checkout --detach C:\War3Build\b5b\War3Bot 0d9ea61
+   git -C D:\Qt\workspace\War3Bot worktree add --no-checkout --detach C:\War3Build\b5b\War3Bot a6bb7d0
    git -C C:\War3Build\b5b\War3Bot sparse-checkout set --no-cone '/*' '!/updates/' '!/deploy/'
-   git -C C:\War3Build\b5b\War3Bot checkout --detach 0d9ea61
+   git -C C:\War3Build\b5b\War3Bot checkout --detach a6bb7d0
    ```
    - 建好后用 `git sparse-checkout list` 确认规则原样，并确认 `versions/`、`updates/`、`deploy/` 不存在。
    - **不要在 worktree 里用 `git stash`**：stash 列表和主仓库共用，会压到用户的 `stash@{0}` 上面。要回到基线用 `git checkout -- .` 或重建 worktree。
@@ -98,7 +98,7 @@
 4. 先查清 `GlobalConfig` 与 `SettingsManager` 的分工（谁负责路径、谁负责键），在 `DESIGN.md` 写清楚；不要合并这两个类。
 5. 改动后同一个键的读写时机、`sync()` 时机不变。有些地方读完立刻用、有些在线程里读——注意线程：`SettingsManager` 如果只在主线程用，跨线程读要保持原来"就地构造 `QSettings`"的线程安全性，做不到就留着并列入"未合并项"。
 
-交付：`g3-launcher-settings.diff`（War3Launcher，基于 `f05dd3b`）
+交付：`g3-launcher-settings.diff`（War3Launcher，基于 `a61e3f3`）
 
 ### G4. 超时 / 心跳 / 轮询毫秒数改命名常量（RF-15 第 3 条的后半）
 
@@ -143,10 +143,10 @@
 
 | 文件 | 内容 |
 |---|---|
-| `g1-bot-typed-config.diff` | War3Bot，基于 `0d9ea61` |
+| `g1-bot-typed-config.diff` | War3Bot，基于 `a6bb7d0` |
 | `g2-bot-client-slots.diff` | 叠在 G1 之上 |
 | `g4-bot-timeouts.diff` | 叠在 G2 之上 |
-| `g3-launcher-settings.diff` | War3Launcher，基于 `f05dd3b` |
+| `g3-launcher-settings.diff` | War3Launcher，基于 `a61e3f3` |
 | `g4-launcher-timeouts.diff` | 叠在 G3 之上 |
 | `g5-launcher-networkmanager-split.diff` | 叠在 G4 Launcher 之上 |
 | `tools/`（比对脚本） | G2 / G5 的函数体比对脚本，G4 的数值对照脚本 |
@@ -171,7 +171,7 @@
 
 ## 完成说明
 
-Batch 5b（G1–G5）已全部完成，所有补丁均基于规定基线（`War3Bot@0d9ea61`、`War3Launcher@f05dd3b`）在独立 sparse worktree 编译与按序 `git apply` 验收通过；主工作区与 `stash@{0}` 均未改动，临时 worktree 与构建目录 `C:\War3Build\b5b` 已全部清理（`Test-Path C:\War3Build\b5b == False`，C: 剩余 `9.74 GB`）。
+Batch 5b（G1–G5）已全部完成，所有补丁均基于规定基线（`War3Bot@a6bb7d0`、`War3Launcher@a61e3f3`）在独立 sparse worktree 编译与按序 `git apply` 验收通过；主工作区与 `stash@{0}` 均未改动，临时 worktree 与构建目录 `C:\War3Build\b5b` 已全部清理（`Test-Path C:\War3Build\b5b == False`，C: 剩余 `9.74 GB`）。
 
 ### 交付物清单（`Get-ChildItem -Recurse` 原样输出）
 
@@ -192,13 +192,13 @@ D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\tools\verify_timeouts.py  
 ```
 
 ### 关键验收结果
-- **War3Bot (`0d9ea61`)**：`g1 → g2 → g4` 顺序 `git apply` 通过；Release 全量编译链接 0 error 0 新增 warning；`src/botconfig.cpp` 之外 0 处 `QSettings`；`ui configcheck` 已实现并对 `mysql/pass` 与 `ladder/bot_secret_key` 脱敏输出 `<set>` / `<empty>`；`verify_split.py` 校验 `Client` 232/232 函数体 100% 字节一致（28 个 `onClient*` 迁入 `src/client_slots.cpp`）。
-- **War3Launcher (`f05dd3b`)**：`g3 → g4 → g5` 顺序 `git apply` 通过；`War3Hook` + `War3Launcher` 在 `ENABLE_TEST_HOOKS=ON` 与 `OFF` 双配置下均编译链接通过（0 error 0 新增 warning）；16 处 Category (A) `GameConfig.ini` 全部收口至 `SettingsManager` 线程安全静态接口；`verify_split.py` 校验 `NetworkManager` 160+1=161 函数体 100% 字节一致（`NetworkManager.cpp` `10,120 → 5,411` 行）；`hooker/war3hook_ai*` 触碰计数 = `0`。
+- **War3Bot (`a6bb7d0`)**：`g1 → g2 → g4` 顺序 `git apply` 通过；Release 全量编译链接 0 error 0 新增 warning；`src/botconfig.cpp` 之外 0 处 `QSettings`；`ui configcheck` 已实现并对 `mysql/pass` 与 `ladder/bot_secret_key` 脱敏输出 `<set>` / `<empty>`；`verify_split.py` 校验 `Client` 232/232 函数体 100% 字节一致（28 个 `onClient*` 迁入 `src/client_slots.cpp`）。
+- **War3Launcher (`a61e3f3`)**：`g3 → g4 → g5` 顺序 `git apply` 通过；`War3Hook` + `War3Launcher` 在 `ENABLE_TEST_HOOKS=ON` 与 `OFF` 双配置下均编译链接通过（0 error 0 新增 warning）；16 处 Category (A) `GameConfig.ini` 全部收口至 `SettingsManager` 线程安全静态接口；`verify_split.py` 校验 `NetworkManager` 160+1=161 函数体 100% 字节一致（`NetworkManager.cpp` `10,120 → 5,411` 行）；`hooker/war3hook_ai*` 触碰计数 = `0`。
 - **G4 跨仓一致 & 数值零改动**：`War3Bot/include/protocol.h` 与 `War3Launcher/Protocol.h` SHA256 完全一致（`F50791FB0D042A01AF7B5D331DB8032F7948E5238226248D37E6248749373F68`）；`verify_timeouts.py` 校验 85/85 处常量替换 0 mismatch；文档与工具脚本敏感串扫描 0 命中。
 
 ## Claude 复审（2026-12-11）
 
-**结论：通过，已应用**（War3Bot 基于 `b878c87`、War3Launcher 基于 `50866a9`，6 个 diff 均干净应用）。以下为 Claude 独立核对，不依赖交付的脚本。
+**结论：通过，已应用**（War3Bot 基于 `a7a2ee1`、War3Launcher 基于 `5899efa`，6 个 diff 均干净应用）。以下为 Claude 独立核对，不依赖交付的脚本。
 
 ### 代码核对
 - **G2 / G5 纯移动**：按"删除行多重集 = 新增行多重集"逐行比对两份 diff。除 `#include`、空行、G2 丢掉的 2 行分节注释、G5 `normalizedProbeAddress` 由文件级 `static` 改为私有静态成员外，无任何删改，也没有把文件级状态复制成两份。

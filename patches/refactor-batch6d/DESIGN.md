@@ -1,7 +1,7 @@
 # Refactor Batch 6d — 架构设计、`property alias` 清单与实机验证清单 (`DESIGN.md`)
 
 - **批次**：Refactor Batch 6d（`RoomComponent.qml` 拆出房间列表与游戏大厅 4 个核心组件，零可见行为变化）
-- **基线**：`War3Launcher main@e57ce81`（`D1` → `D4` 按序叠加）
+- **基线**：`War3Launcher main@5da50ff`（`D1` → `D4` 按序叠加）
 
 ---
 

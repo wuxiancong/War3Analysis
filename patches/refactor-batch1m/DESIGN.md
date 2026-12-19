@@ -1,6 +1,6 @@
 # Grok Batch 1m 设计说明
 
-基线 War3Launcher `main@9a17f2e`。`managers/NetworkManager.h` 零改动。本批不新建头文件。
+基线 War3Launcher `main@b06a5dc`。`managers/NetworkManager.h` 零改动。本批不新建头文件。
 
 ## 分组
 

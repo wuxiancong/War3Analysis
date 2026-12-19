@@ -2,21 +2,21 @@
 
 - **Deliverable directory**: `D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\`
 - **Baselines**:
-  - `War3Bot`: `main@6f7f1f4`
-  - `War3Launcher`: `main@c345b11`
+  - `War3Bot`: `main@136d38c`
+  - `War3Launcher`: `main@39ec896`
 
 ---
 
 ## 1. Patch Apply Order
 
-### War3Bot (from `6f7f1f4`)
+### War3Bot (from `136d38c`)
 ```powershell
 git -C D:\Qt\workspace\War3Bot apply D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\g1-bot-deadcode.diff
 git -C D:\Qt\workspace\War3Bot apply D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\g2-bot-inipath.diff
 git -C D:\Qt\workspace\War3Bot apply D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\g4-bot-ports.diff
 ```
 
-### War3Launcher (from `c345b11`)
+### War3Launcher (from `39ec896`)
 ```powershell
 git -C D:\Qt\workspace\War3Launcher apply D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\g1-launcher-deadcode.diff
 git -C D:\Qt\workspace\War3Launcher apply D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\g3-launcher-hook-watchdog.diff

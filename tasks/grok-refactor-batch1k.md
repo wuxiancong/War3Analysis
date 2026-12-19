@@ -4,7 +4,7 @@
 - 时间：2026-12-18
 - 用户原话：「继续给 Gemini 和 Grok 安排下一批重构任务。」
 - 同时进行：Gemini 做 Batch 6l（War3Launcher `hooker/war3hook_proto_w3gs.cpp` 拆分，见 `gemini-refactor-batch6l.md`）。**同一个仓库**，文件不重叠：你只动 `managers/`，Gemini 只动 `hooker/`；`CMakeLists.txt` 各改各的块（你在主程序 `PROJECT_SOURCES`，Gemini 在 `War3Hook` 目标），补丁上下文 3 行，互不冲突。
-- 前一批：Grok 1j（`ClientManager.cpp` 拆 5 个文件）已合入 `1d562b3`；实机登录、房间、聊天测试全过。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
+- 前一批：Grok 1j（`ClientManager.cpp` 拆 5 个文件）已合入 `2b5bc73`；实机登录、房间、聊天测试全过。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
 - 编号：Grok 自己的序列（1a … 1j、**1k**）；Gemini 是 6x。提交标题会写「重构 Grok Batch 1k：…」。见 `refactor-batch-numbering.md`。
 - 风格同 1i / 1j：**纯机械搬移、零可见行为变化、每步编译校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
@@ -41,8 +41,8 @@
 
 ## 基线
 
-- War3Launcher `main@1d562b3`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`scripts/axe_test_game.ps1`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 1d562b3` 到 `C:\War3Build\b1k`），**别从主工作区复制**。C: 只剩约 1.6 GB，结束删除临时目录。
+- War3Launcher `main@2b5bc73`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`scripts/axe_test_game.ps1`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 2b5bc73` 到 `C:\War3Build\b1k`），**别从主工作区复制**。C: 只剩约 1.6 GB，结束删除临时目录。
 - 在 `core.autocrlf=true` 的检出里用 `git diff` 生成补丁，`README.md` 写明设置。
 
 ## 要做的
@@ -115,7 +115,7 @@
 
 ## 完成说明
 
-已完成。基线 War3Launcher `main@1d562b3`。本批没有改主仓库、没有提交、没有推送。工作区里原有的未提交改动没有带进补丁。
+已完成。基线 War3Launcher `main@2b5bc73`。本批没有改主仓库、没有提交、没有推送。工作区里原有的未提交改动没有带进补丁。
 
 交付目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1k\`：
 
@@ -132,7 +132,7 @@
 
 ## Claude 复核（2026-12-18）
 
-- 基线 `1d562b3`，与 Gemini 6l 补丁叠加后 `git apply --cached --check` 与 `git apply` 都通过。
+- 基线 `2b5bc73`，与 Gemini 6l 补丁叠加后 `git apply --cached --check` 与 `git apply` 都通过。
 - 搬移核对：17 个顶层块（16 个函数加匿名命名空间）各只出现一次，没有丢行；多出来的只有 3 个新文件的说明注释、空行和 `#include`。字符串 404 → 404，4 个文件都是无 BOM + CRLF。
 - 放置与任务一致：保留注册 / 心跳 / Ping / 更新进度 / 机器人信息 5 个；`_Room` 7 个；`_Message` 是匿名命名空间（`relayShopEvent`）加 `handleMessageResponse`、`handleCustomUIMessageResponse`；`_Error` 是 `handleErrorResponse`、`handleCommandResponse`。没有新头文件，`NetworkManager.h` 未改。
 - MSVC 用compile_commands 里的真实参数单编 4 个文件，0 警告。

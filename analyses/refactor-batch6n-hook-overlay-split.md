@@ -4,7 +4,7 @@
 - **目的**：记录 Gemini Refactor Batch 6n（`N1`）将 `hooker/war3hook_overlay.cpp`（3,528 行）按子系统拆分为 6 个 `.cpp` 文件的结构分析与全套自动化校验结果。
 - **命名**：`refactor-batch6n-hook-overlay-split.md`（配套导图：`refactor-batch6n-hook-overlay-split-mindmap.md`）
 - **时间**：2026-12-18
-- **基线**：`War3Launcher main@9a17f2e`
+- **基线**：`War3Launcher main@b06a5dc`
 
 ---
 
@@ -37,7 +37,7 @@
 
 ## 4. 构建与补丁兼容性
 
-- **补丁生成环境**：`core.autocrlf=true`，导出 LF diff（232,921 字节，`crlf=0`）；干净 `9a17f2e` 基线上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0。
+- **补丁生成环境**：`core.autocrlf=true`，导出 LF diff（232,921 字节，`crlf=0`）；干净 `b06a5dc` 基线上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0。
 - **编译校验**：
   - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`）全量编过 `War3Launcher` + `War3Hook` + `War3Load` + `War3Tester`，0 error、0 新增警告；
   - 定义 `DISABLED_DRAW` 单编 6 个 `.cpp` 通过，0 error、0 warning；

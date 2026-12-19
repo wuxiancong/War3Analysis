@@ -1,6 +1,6 @@
 # Refactor Batch 6d — 逐块六重门禁核对表 (`MOVE-CHECK.md`)
 
-- **仓库与基线**：`War3Launcher main@e57ce81`（`components/RoomComponent.qml` 7,279 → 3,560 行，-51.1%；较 6c 前 11,877 行累计 -70.0%）
+- **仓库与基线**：`War3Launcher main@5da50ff`（`components/RoomComponent.qml` 7,279 → 3,560 行，-51.1%；较 6c 前 11,877 行累计 -70.0%）
 - **自动化验证工具**：[`tools/verify_batch6d.py`](tools/verify_batch6d.py)（全部 6 项门禁一次性通过；任何 1 项失败即非零退出）
 - **C++ 注册单例（通过 `import War3Launcher.* 1.0` 显式导入）**：`AnimationManager`、`AiControlManager`、`ChatManager`、`ClientManager`、`GlobalConfig`、`MessagePopupComponent`、`MessageType`、`NetworkManager`、`RoomManager`、`SettingsManager`、`ThemeManager`。
 

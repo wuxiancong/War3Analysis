@@ -29,8 +29,8 @@ War3Launcher 的 `managers/NetworkManager.cpp`（5,412 行，约 150 个方法�
 
 ## 基线
 
-- War3Launcher `main@04c2b28`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai_*.inl`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 04c2b28` 解到 `C:\War3Build\g1f`），**别从主工作区复制**。
+- War3Launcher `main@7eb7b1b`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai_*.inl`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 7eb7b1b` 解到 `C:\War3Build\g1f`），**别从主工作区复制**。
 - C: 盘只剩约 3 GB：只解出编译需要的部分，不要整仓复制；结束删除 `C:\War3Build\g1f`。
 - `NetworkManager.cpp` 改动频繁（最近 14 天 19 次提交）。所以要交付**生成脚本**（见下），基线前进时 Claude 重跑即可。
 
@@ -111,7 +111,7 @@ War3Launcher 的 `managers/NetworkManager.cpp`（5,412 行，约 150 个方法�
 
 ## 完成说明
 
-已完成。基线 War3Launcher `main@04c2b28`。主仓库未改、未提交、未推送。用户原有的 `hooker/`、`tester/` 未提交改动没有带进补丁。
+已完成。基线 War3Launcher `main@7eb7b1b`。主仓库未改、未提交、未推送。用户原有的 `hooker/`、`tester/` 未提交改动没有带进补丁。
 
 交付目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1f\`：
 
@@ -128,7 +128,7 @@ War3Launcher 的 `managers/NetworkManager.cpp`（5,412 行，约 150 个方法�
 
 ## Claude 复核与合入（2026-12-18）
 
-- 复核：F1 在 `04c2b28` 上与 Gemini 的 G1 依次干净应用。自写脚本核对：原文件行 0 丢失，多出的只有每个新文件的 `#include` 块与一行说明注释；135 个顶层块各在一个文件里逐字节出现，`#if` 守卫栈一致；字符串 950/950；`NetworkManager.h` 未改。5 个文件用真实 MSVC 参数编译 0 警告。`split_batch1f.py` 重放生成的 diff 与交付逐字节相同。
+- 复核：F1 在 `7eb7b1b` 上与 Gemini 的 G1 依次干净应用。自写脚本核对：原文件行 0 丢失，多出的只有每个新文件的 `#include` 块与一行说明注释；135 个顶层块各在一个文件里逐字节出现，`#if` 守卫栈一致；字符串 950/950；`NetworkManager.h` 未改。5 个文件用真实 MSVC 参数编译 0 警告。`split_batch1f.py` 重放生成的 diff 与交付逐字节相同。
 - 合入 War3Launcher：MSVC 全量编译 0 警告；MinGW 5 个文件单独编译通过。
 - 实机：Launcher 两次启动后 TCP / UDP 心跳都正常；RoomFlow 0 失败、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7、ChatTranslate 8/8、ChatTranslateSend 10/10；无新崩溃转储。
 - 未验到：`-bots` 状态查询（在房间里 `say -bots` 日志无记录，应只在局内处理）。

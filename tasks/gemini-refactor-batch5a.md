@@ -20,8 +20,8 @@
   - 做不到"完全一致"的地方不要硬改，写进 `DESIGN.md` 的"未合并项"交给 Claude 决定。
 - 不在本批：上面 5b 的全部内容；RF-12；RF-14（`ENABLE_TEST_HOOKS` 已做）；安全相关（签名密钥存放、6120 鉴权、`bindemail`）。**不要顺手改。**
 - 基线（均已推送到 GitHub）：
-  - War3Bot `main` **`6f7f1f4`**
-  - War3Launcher `main` **`c345b11`**
+  - War3Bot `main` **`136d38c`**
+  - War3Launcher `main` **`39ec896`**
   - workspace：本批不改。
 - 测试脚本在 `War3Bot/test/scripts/`，运行时位于 `C:\War3Run\War3Bot\test\scripts`，结果在 War3Bot「测试项目」页显示。
 
@@ -52,13 +52,13 @@
 
 1. **编译用独立的 sparse worktree，放在 C: 盘，在 PowerShell 里建**。在 Git Bash 里 `'!/versions/'` 会被改写；非用不可时，先 `export MSYS_NO_PATHCONV=1`。
    ```powershell
-   git -C D:\Qt\workspace\War3Launcher worktree add --no-checkout --detach C:\War3Build\b5a\War3Launcher c345b11
+   git -C D:\Qt\workspace\War3Launcher worktree add --no-checkout --detach C:\War3Build\b5a\War3Launcher 39ec896
    git -C C:\War3Build\b5a\War3Launcher sparse-checkout set --no-cone '/*' '!/versions/'
-   git -C C:\War3Build\b5a\War3Launcher checkout --detach c345b11
+   git -C C:\War3Build\b5a\War3Launcher checkout --detach 39ec896
 
-   git -C D:\Qt\workspace\War3Bot worktree add --no-checkout --detach C:\War3Build\b5a\War3Bot 6f7f1f4
+   git -C D:\Qt\workspace\War3Bot worktree add --no-checkout --detach C:\War3Build\b5a\War3Bot 136d38c
    git -C C:\War3Build\b5a\War3Bot sparse-checkout set --no-cone '/*' '!/updates/' '!/deploy/'
-   git -C C:\War3Build\b5a\War3Bot checkout --detach 6f7f1f4
+   git -C C:\War3Build\b5a\War3Bot checkout --detach 136d38c
    ```
    - 建好后用 `git sparse-checkout list` 确认规则原样，并确认 `versions/`、`updates/`、`deploy/` 不存在。
    - 配置参照各自 `build\Desktop_Qt_5_15_2_VSCode_MSVC_32bit_Release\CMakeCache.txt`（Ninja、`CMAKE_PREFIX_PATH=D:/Qt/5.15.2/msvc2019`、MSVC x86）。
@@ -69,7 +69,7 @@
    - C: 当前约 9.8 GB 可用。开工前和每次编译前看一下，**低于 1 GB 就停下报告**。不要清理任何不是你创建的文件（`C:\War3Build` 下已有别人的文件）。
    - 完成后两个 worktree 都 `git worktree remove`，删掉 `C:\War3Build\b5a`。
 2. **不碰主工作区**：
-   - War3Launcher 主工作区有别人未提交的 `hooker/*` 改动（打野 AI：`war3hook_ai.cpp`、`war3hook_ai_jungle_axe*.inl`、未跟踪的 `war3hook_ai_combat_eval.inl`）和用户的 `stash@{0}`：都**不要碰**，worktree 从 `c345b11` 建。
+   - War3Launcher 主工作区有别人未提交的 `hooker/*` 改动（打野 AI：`war3hook_ai.cpp`、`war3hook_ai_jungle_axe*.inl`、未跟踪的 `war3hook_ai_combat_eval.inl`）和用户的 `stash@{0}`：都**不要碰**，worktree 从 `39ec896` 建。
    - **本批的 diff 也不要改上面这些 AI 文件**，以免和别人的未提交改动冲突。
    - 不在 `D:\Qt\workspace\War3Launcher`、`D:\Qt\workspace\War3Bot` 里做任何 git 写操作。
 3. **密钥与口令**：签名密钥不得打印，也不得出现在任何交付文件、diff、日志或终端输出里。账号密码（ini 里的 `Password`、`TestPassword` 等）同理。G2 的路径转储只输出**路径**，不输出 ini 内容。
@@ -174,10 +174,10 @@
 
 | 文件 | 内容 |
 |---|---|
-| `g1-bot-deadcode.diff` | War3Bot，基于 `6f7f1f4` |
+| `g1-bot-deadcode.diff` | War3Bot，基于 `136d38c` |
 | `g2-bot-inipath.diff` | 叠在 G1 Bot 之上 |
 | `g4-bot-ports.diff` | 叠在 G2 之上 |
-| `g1-launcher-deadcode.diff` | War3Launcher，基于 `c345b11` |
+| `g1-launcher-deadcode.diff` | War3Launcher，基于 `39ec896` |
 | `g3-launcher-hook-watchdog.diff` | 叠在 G1 Launcher 之上 |
 | `g4-launcher-ports.diff` | 叠在 G3 之上 |
 | `DESIGN.md` | G1 死 API 复核表与 6.83 说明；G2 四场景路径对照表与行为影响；G3a 状态机、线程安全、Launcher 侧反应与缺的一环、其它 `ret4` 界面说明；G3b `catch (...)` 清单；`GetTickCount() + delay` 清单；G4 端口表；**未合并项**；受影响文件；残留风险 |
@@ -217,19 +217,19 @@
 
 - **完成时间**：2026-12-11 05:04
 - **交付目录**：`D:\Qt\workspace\War3Analysis\patches\refactor-batch5a\`
-- **基线核对**：`War3Bot main@6f7f1f4`、`War3Launcher main@c345b11`（两仓主工作区与 `stash@{0}` 均未改动）
+- **基线核对**：`War3Bot main@136d38c`、`War3Launcher main@39ec896`（两仓主工作区与 `stash@{0}` 均未改动）
 
 ### 编译与验证结果
-1. **War3Bot（基于 `6f7f1f4`）**：
+1. **War3Bot（基于 `136d38c`）**：
    - `g1-bot-deadcode.diff`：删除 `broadcastGamePings` 注释块、4 个死 API（连同只为其服务的 `Bot::onBotRequestAudit` / `Bot::getAudit` / `SignalAudit` / `Bot::onBotResetPendingTask`），改写 2 处历史“阶段 2”注释；零残留引用，编译通过（0 error / 0 warning）。
    - `g2-bot-inipath.diff`：新增 `include/botconfig.h` + `src/botconfig.cpp` 统一 `BotConfig::iniPath()`，替换全仓 7 处路径找法/硬编码，新增 IPC 命令 `ui inipath`（仅输出绝对路径）；重配后编译通过（0 error / 0 warning）。
    - `g4-bot-ports.diff`：在 `include/protocol.h` 末尾新增 4 个默认端口常量，替换 32 处代码值字面量；编译通过（0 error / 0 warning）。
-   - 重置到 `6f7f1f4` 后顺序 `git apply g1 → g2 → g4` 全部零错误通过。
-2. **War3Launcher（基于 `c345b11`）**：
+   - 重置到 `136d38c` 后顺序 `git apply g1 → g2 → g4` 全部零错误通过。
+2. **War3Launcher（基于 `39ec896`）**：
    - `g1-launcher-deadcode.diff`：删除 5 处不可达 `break;`、25 个注释 `#define`、`lockRoomListUntilLoginRefresh` 注释块、11 个 RF-13 死 API + 1 个级联死信号 `RoomManager::serverErrorReceived`，改写 7 处历史“阶段 2/3/4”注释；零残留引用；`ENABLE_TEST_HOOKS=ON` 编出 `hook.dll`（2,588,160 字节）与 `War3Launcher.exe`（0 error / 0 新增 warning）。
    - `g3-launcher-hook-watchdog.diff`：新增 `hooker/war3hook_watchdog.cpp` 实现单阶段 15s 看门狗（120 上膛、推进重置、255/错误解除、超时还原 ConnectDialog 虚表并上报一次 `LSC_ERR_TIMEOUT=124`，`DllMain` 卸载安全退出）；`war3hook_process.cpp` `getModuleSize` 去除 `try/catch (...)` 改为 `isReadable` + `e_lfanew` 校验与日志；`ENABLE_TEST_HOOKS=ON` 编出 `hook.dll`（2,590,208 字节）与 `War3Launcher.exe`（0 error / 0 新增 warning）。
    - `g4-launcher-ports.diff`：在 `Protocol.h` 末尾新增与 `War3Bot/include/protocol.h` 逐字一致的 4 个端口常量（SHA256 均为 `58574DC51DAA1CF3747FAF2EBABAFC79D12B6037F088C727A9B11F0632C4F039`），替换 36 处 C++ 代码值；`ENABLE_TEST_HOOKS=ON` 编出 `hook.dll` + `War3Launcher.exe`；删掉 ON 构建目录后全量 `ENABLE_TEST_HOOKS=OFF` 编出 `hook.dll`（2,590,208 字节）与 `War3Launcher.exe`（11,043,328 字节，142/142，0 error / 0 新增 warning）。
-   - 重置到 `c345b11` 后顺序 `git apply g1 → g3 → g4` 全部零错误通过。
+   - 重置到 `39ec896` 后顺序 `git apply g1 → g3 → g4` 全部零错误通过。
 3. **合规与安全核查**：敏感信息扫描命中 `0`；AI 文件（`war3hook_ai*`、`war3hook_threads.cpp`）在所有 diff 中修改数为 `0`。
 
 ### 未合并项摘要

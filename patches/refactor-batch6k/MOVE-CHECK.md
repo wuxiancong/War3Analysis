@@ -1,7 +1,7 @@
 # Batch 6k 搬移校验报告（`MOVE-CHECK.md`）
 
 - 任务：Gemini Refactor Batch 6k（`K1`：`hooker/war3hook_proto_bncs.cpp` 按协议段拆分为 5 个 `.cpp` + 1 个内部头文件 `hooker/war3hook_internal_bncs.h`）
-- 基线：`War3Launcher main@2411da0`
+- 基线：`War3Launcher main@4099613`
 - 校验脚本：`D:\Qt\workspace\War3Analysis\patches\refactor-batch6k\tools\verify_batch6k.py`
 - 总体结论：**全部 6 项自动化校验 + MSVC / MinGW / 无 `ENABLED_LOG` 编译 + 干净 `git apply` / 脚本重放均 PASS**
 

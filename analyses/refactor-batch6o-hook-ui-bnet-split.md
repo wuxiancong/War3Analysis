@@ -4,7 +4,7 @@
 - **目的**：记录 Gemini Refactor Batch 6o（`O1`）将 `hooker/war3hook_ui_bnet.cpp`（2,269 行）按战网界面拆分为 4 个 `.cpp` 文件的结构分析、双编译器（MSVC + MinGW `__GNUC__` 内联汇编）校验结果与后续样板去重建议。
 - **命名**：`refactor-batch6o-hook-ui-bnet-split.md`（配套导图：`refactor-batch6o-hook-ui-bnet-split-mindmap.md`）
 - **时间**：2026-12-18
-- **基线**：`War3Launcher main@4c7e4bd`
+- **基线**：`War3Launcher main@26889a3`
 
 ---
 
@@ -35,7 +35,7 @@
 
 ## 4. 构建与补丁兼容性
 
-- **补丁生成环境**：`core.autocrlf=true`，导出 LF diff（169,172 字节，`crlf=0`）；干净 `4c7e4bd` 基线上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0。
+- **补丁生成环境**：`core.autocrlf=true`，导出 LF diff（169,172 字节，`crlf=0`）；干净 `26889a3` 基线上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0。
 - **编译校验**：
   - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`）全量编过 `War3Launcher` + `War3Hook` + `War3Load` + `War3Tester`，0 error、0 新增警告；
   - MinGW 32-bit Release 全量编过 `War3Hook` 目标（完整覆盖 `__GNUC__` 内联汇编分支），0 error、4 个 `war3hook_ui_bnet*.cpp` 全部 0 警告。

@@ -1,6 +1,6 @@
 # Grok Batch 1h 设计说明
 
-基线 War3Launcher `main@bfb0875`。`managers/SettingsManager.h` 零改动。没有新建 `managers/SettingsManager_p.h`。
+基线 War3Launcher `main@303f902`。`managers/SettingsManager.h` 零改动。没有新建 `managers/SettingsManager_p.h`。
 
 ## 分组
 

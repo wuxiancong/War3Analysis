@@ -4,7 +4,7 @@
 - **目的**：记录 Gemini Refactor Batch 6l（`L1`）将 `hooker/war3hook_proto_w3gs.cpp`（2,118 行）按 W3GS（`0xF7`）协议包号区间拆分为 3 个 `.cpp` + 1 个内部头文件 `hooker/war3hook_internal_w3gs.h` 的结构分析与全套校验结果。
 - **命名**：`refactor-batch6l-hook-proto-w3gs-split.md`（配套导图：`refactor-batch6l-hook-proto-w3gs-split-mindmap.md`）
 - **时间**：2026-12-18
-- **基线**：`War3Launcher main@1d562b3`
+- **基线**：`War3Launcher main@2b5bc73`
 
 ---
 
@@ -41,7 +41,7 @@
 
 ## 4. 构建与补丁兼容性
 
-- **补丁生成环境**：`core.autocrlf=true`，导出 LF diff（128,910 字节，`crlf=0`）；干净 `1d562b3` 基线上 `git apply --check`、`git apply --cached --check`、`git apply` 全部返回 0。
+- **补丁生成环境**：`core.autocrlf=true`，导出 LF diff（128,910 字节，`crlf=0`）；干净 `2b5bc73` 基线上 `git apply --check`、`git apply --cached --check`、`git apply` 全部返回 0。
 - **编译校验**：
   - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`）全量编过 `War3Launcher` + `War3Hook` + `War3Load` + `War3Tester`，0 error、0 新增警告；
   - 禁用 `ENABLED_LOG` 单编 3 个 `.cpp` 通过，0 error、0 warning；

@@ -7,7 +7,7 @@
 
 ## 结论
 
-基线 `War3Launcher main@d22b8b9`。`ReplayManager.cpp` 留下单例、目录路径、列表模型和选中项详情。刷新与播放动作、搜索排序与目录树、自动保存、W3G 解析分别进入四个新文件。
+基线 `War3Launcher main@554b0ab`。`ReplayManager.cpp` 留下单例、目录路径、列表模型和选中项详情。刷新与播放动作、搜索排序与目录树、自动保存、W3G 解析分别进入四个新文件。
 
 匿名命名空间整块进入 `ReplayManager_W3g.cpp`。命名空间外的用户是 `finalizeAndRepairW3gFile` 和 `parseW3gHeader`，这两个方法也在同一文件。
 

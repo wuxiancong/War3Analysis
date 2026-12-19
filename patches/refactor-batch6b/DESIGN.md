@@ -2,8 +2,8 @@
 
 - **批次**：Refactor Batch 6b（Launcher 设置页剩余 5 页 + War3Bot `main.qml` 4 个子页，零可见行为变化）
 - **基线**：
-  - `War3Launcher`：`main@afbbff1`（`S1` → `S5` 按序叠加）
-  - `War3Bot`：`main@aa4e69d`（`P1` → `P4` 按序叠加）
+  - `War3Launcher`：`main@4a45368`（`S1` → `S5` 按序叠加）
+  - `War3Bot`：`main@31c2813`（`P1` → `P4` 按序叠加）
 
 ---
 

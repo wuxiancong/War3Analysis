@@ -1,5 +1,5 @@
 # Batch 2 主线程跨线程访问完整清单（ACCESS-MAP）
-- **基线提交**：`War3Bot main@957c878`
+- **基线提交**：`War3Bot main@b8653e4`
 - **扫描范围**：全部主线程源文件（`src/botmanager.cpp`、`src/war3bot.cpp`、`src/netmanager.cpp`、`src/main.cpp`、`src/matchmanager.cpp`、`src/aicontrolmanager.cpp`、`src/botlistmodel.cpp`、`src/portlistmodel.cpp`）。
 - **总计命中行数**：**323 行**（`botmanager.cpp` 213、`war3bot.cpp` 63、`netmanager.cpp` 18、`main.cpp` 27、`matchmanager.cpp` 2；其余 3 个文件 0 行）。
 
@@ -12,7 +12,7 @@
 | 读可变 | C2 | 8 |
 | 读可变 | C3 | 216 |
 
-## 全量逐行清单（以 `957c878` 行号为准）
+## 全量逐行清单（以 `b8653e4` 行号为准）
 | 文件:行 | 类别 | 步骤 | 原代码片段 | 处理后形式 |
 |---|---|---|---|---|
 | `src/botmanager.cpp:204` | 白名单 | 保留 | `m_tempRegistrationClient->disconnectFromHost();` | m_tempRegistrationClient 创建与使用均在主线程 |

@@ -27,7 +27,7 @@ Grok Batch 1a（`client.cpp`）和 Grok Batch 1b（`botmanager.cpp`）合入后�
 ## 基线
 
 - War3Bot：`main@7c736e5`（已推送，工作区干净）。
-- War3Launcher：`main@c3b00a3`（仅作只读参考，**不改**）。
+- War3Launcher：`main@58e723c`（仅作只读参考，**不改**）。
 - 请使用干净的 `git worktree` 或浅检出到临时目录 `C:\War3Build\b6h` 进行编辑与编译，**不要直接修改主工作区 `D:\Qt\workspace\War3Bot`**。
 
 ## 要做的

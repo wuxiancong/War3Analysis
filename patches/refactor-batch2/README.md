@@ -10,7 +10,7 @@
 
 | 序号 | 补丁文件 | 目标仓库 | 基线提交 | 改动摘要 |
 |---:|---|---|---|---|
-| 1 | `c1-bot-crossthread-io.diff` | `D:\Qt\workspace\War3Bot` | `main@957c878` | 主线程有副作用直调（`relayPlayerMessage`、`onClientUpdateGameList`、`getListenAddr(false)`、`main.cpp` `setCredentials`/`connectToHost`/`cancelGame`）全部改为 `Qt::QueuedConnection` |
+| 1 | `c1-bot-crossthread-io.diff` | `D:\Qt\workspace\War3Bot` | `main@b8653e4` | 主线程有副作用直调（`relayPlayerMessage`、`onClientUpdateGameList`、`getListenAddr(false)`、`main.cpp` `setCredentials`/`connectToHost`/`cancelGame`）全部改为 `Qt::QueuedConnection` |
 | 2 | `c2-bot-mirror-writes.diff` | `D:\Qt\workspace\War3Bot` | 叠在 #1 之上 | 引入主线程独占 `BotMirror` 骨架；将 `authenticatedStartTime`/`lastBnetKeepAliveTime`/`finishingStartTime` 从 `Bot` 迁至 `BotMirror`；`/roomset` 改为写 `BotMirror` + 经 `updateBotRoomSettings` 信号由工作线程写 `Bot::gameCreateInfo` |
 | 3 | `c3-bot-mirror-reads.diff` | `D:\Qt\workspace\War3Bot` | 叠在 #2 之上 | 新增 `BotSnapshot`（值拷贝 + 事件循环去重合并 + 5s RAM 节流）与完整 `BotMirror`（含 `PendingCommand` 过渡态与主线程意图优先规则）；迁移全部主线程只读访问消除 7 类逻辑竞态；修正 UI 在线/离线统计；新增只读 IPC 命令 `mirrordump` |
 | 4 | `c4-workspace-concurrency-test.diff` | `D:\Qt\workspace` | `main@c1b9f2e` | 新增 `Scripts/Test-Batch2Concurrency.ps1`（UTF-8 带 BOM，PS 5.1 兼容）并发压测脚本 |

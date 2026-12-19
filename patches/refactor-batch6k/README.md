@@ -1,7 +1,7 @@
 # Batch 6k 交付说明（`README.md`）
 
 - 任务：`K1` — 拆分 `War3Launcher/hooker/war3hook_proto_bncs.cpp`（6,477 行 → 5 个 `.cpp` + `hooker/war3hook_internal_bncs.h`）
-- 基线：`War3Launcher main@2411da0`
+- 基线：`War3Launcher main@4099613`
 - 补丁生成环境：`git config core.autocrlf true`（与 Windows 主仓库检出一致；补丁文件为标准 LF，`crlf=0`，同时兼容 `git apply` 与 `git apply --cached`）
 
 ---
@@ -21,7 +21,7 @@
 
 ## 2. 应用与回滚命令
 
-在干净的 `War3Launcher main@2411da0`（或兼容工作区）下执行：
+在干净的 `War3Launcher main@4099613`（或兼容工作区）下执行：
 
 ```powershell
 # 检查补丁（工作区与暂存区）
@@ -48,7 +48,7 @@ Remove-Item -Force `
 
 ## 3. 干净基线 `git apply` 与脚本重放原样输出
 
-测试环境：`git archive 2411da0` 检出于独立临时目录，`core.autocrlf=true`：
+测试环境：`git archive 4099613` 检出于独立临时目录，`core.autocrlf=true`：
 
 ```text
 === git apply --check ===

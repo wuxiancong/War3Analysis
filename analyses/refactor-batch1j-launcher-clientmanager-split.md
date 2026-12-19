@@ -7,7 +7,7 @@
 
 ## 结论
 
-基线 `War3Launcher main@2411da0`。`ClientManager.cpp` 留下连接、登录注册、套接字回调和报文分发。房间列表与 Ping、聊天频道、认证流程、BNFTP 下载分别进入四个新文件。
+基线 `War3Launcher main@4099613`。`ClientManager.cpp` 留下连接、登录注册、套接字回调和报文分发。房间列表与 Ping、聊天频道、认证流程、BNFTP 下载分别进入四个新文件。
 
 `applyDirectConnectForLocalHost` 去掉 `static`，声明放进 `managers/ClientManager_internal.h`。`displayedBotServerName` 保持 `static`，进入 Rooms 文件。
 

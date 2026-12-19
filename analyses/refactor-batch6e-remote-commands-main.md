@@ -11,8 +11,8 @@
 
 | 补丁 | 仓库与基线 | 原函数与行数 | 拆分后结构 |
 |---|---|---|---|
-| `E1-launcher-remote-commands.diff` | `War3Launcher main@307d92b` | `AiControlManager::handleRemoteCommand`（`AiControlManager.cpp:453-1623`，1,171 行） | 按原顺序抽为 5 个私有成员移入 `managers/AiRemoteCommands.cpp`（1,341 行）；`AiControlManager.cpp` 4,131 → 2,930 行；`aiControlWar3Window` 留原 TU 并经 `controlWar3Window` 共享进程级静态状态 |
-| `E2-bot-main.diff` | `War3Bot main@e0cf9bb` | `main()`（`src/main.cpp:383-1557`，1,175 行，含 472 行 `processCommand` lambda） | `processCommand` 抽至 `src/main_commands.cpp`（499 行）+ `include/main_commands.h`（`MainCommandContext`）；其余 8 个独立阶段抽为 `src/main.cpp` 文件内 `static` 函数；`main()` 栈对象生命周期、提前 `return` 与退出钩子顺序 100% 不变 |
+| `E1-launcher-remote-commands.diff` | `War3Launcher main@8b79a69` | `AiControlManager::handleRemoteCommand`（`AiControlManager.cpp:453-1623`，1,171 行） | 按原顺序抽为 5 个私有成员移入 `managers/AiRemoteCommands.cpp`（1,341 行）；`AiControlManager.cpp` 4,131 → 2,930 行；`aiControlWar3Window` 留原 TU 并经 `controlWar3Window` 共享进程级静态状态 |
+| `E2-bot-main.diff` | `War3Bot main@49d2f28` | `main()`（`src/main.cpp:383-1557`，1,175 行，含 472 行 `processCommand` lambda） | `processCommand` 抽至 `src/main_commands.cpp`（499 行）+ `include/main_commands.h`（`MainCommandContext`）；其余 8 个独立阶段抽为 `src/main.cpp` 文件内 `static` 函数；`main()` 栈对象生命周期、提前 `return` 与退出钩子顺序 100% 不变 |
 
 交付补丁与完整核对表位于 `D:\Qt\workspace\War3Analysis\patches\refactor-batch6e\`。
 

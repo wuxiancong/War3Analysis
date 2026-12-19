@@ -17,8 +17,8 @@
      - D3c：`m_launchState` + `m_isLaunchFailed` 折叠为 `LaunchSubState`，消除 `"Revert To InRoom"` 字符串判断。
   - **RF-12 其余各项不在本批**：`War3ProcessState`（`m_isGameRunning` / `m_isWar3Exiting`）、`ServerSwitchState`、`m_deferLaunchErrors` scope guard、`ClientManager::m_isRegistering`、`AiControlManager` 7 个守卫 bool —— 留到 Batch 4，**不要顺手改**。RF-06、RF-13、RF-15、RF-16 同样不在本批。
 - 基线（均已推送到 GitHub）：
-  - War3Bot `main` `b6296f4`
-  - War3Launcher `main` `e12d892`
+  - War3Bot `main` `f298129`
+  - War3Launcher `main` `335cc42`
   - workspace `main` `cd748b5`（`Scripts/Test-StateRefactor.ps1`、`Scripts/Test-Batch2Concurrency.ps1`、`Scripts/Invoke-BotCommand.ps1`、`Scripts/Sync-War3Run.ps1`）
   - War3Analysis `main` `0826945`（测试工具 `tools/fake_player.py`）
 - **审查报告里的行号已经偏移。** Claude 在上述基线上抽查的当前位置：
@@ -31,8 +31,8 @@
 
 1. **编译用独立 git worktree，放在 C: 盘**（D: 是慢速 U 盘）：
    ```
-   git -C D:\Qt\workspace\War3Bot      worktree add C:\War3Build\b3\War3Bot      b6296f4
-   git -C D:\Qt\workspace\War3Launcher worktree add C:\War3Build\b3\War3Launcher e12d892
+   git -C D:\Qt\workspace\War3Bot      worktree add C:\War3Build\b3\War3Bot      f298129
+   git -C D:\Qt\workspace\War3Launcher worktree add C:\War3Build\b3\War3Launcher 335cc42
    ```
    - 配置参照各自 `build\Desktop_Qt_5_15_2_VSCode_MSVC_32bit_Release\CMakeCache.txt`：Ninja，`CMAKE_PREFIX_PATH=D:/Qt/5.15.2/msvc2019`，MSVC x86（`C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvarsall.bat x86`）。
    - **每个 diff 叠完都要单独编译通过**（顺序见"交付"）。D2 要编两次：`-DENABLE_TEST_HOOKS=ON` 与 `OFF`。任何一步编译不过，停下写明原因。
@@ -84,7 +84,7 @@
 
 ### D3. RF-12 前 3 项：Launcher 生命周期状态收口第一段
 
-先交 `STATE-MAP.md`：本步涉及的每个 bool 的**全部**读写点（`文件:行`，以 `e12d892` 为准，含 QML），每处标读 / 写、所在流程（建房 / 取消 / 启动 / 启动失败回退 / 退出 / 切服）、改后形式。Claude 会自己 grep 核对。
+先交 `STATE-MAP.md`：本步涉及的每个 bool 的**全部**读写点（`文件:行`，以 `335cc42` 为准，含 QML），每处标读 / 写、所在流程（建房 / 取消 / 启动 / 启动失败回退 / 退出 / 切服）、改后形式。Claude 会自己 grep 核对。
 
 - **D3a（单独一个 diff）**：`m_isLaunchProtecting` 只保留一份，归 `RoomManager` 托管（或你论证更合适的唯一 owner），`NetworkManager` / `IpcManager` 改为读它或接收单向同步；列出原来两份可能失步的时序，说明新设计下为什么不会再失步。注意 `IpcManager` 可能在 IPC 线程上读——确认线程归属，跨线程读用现有机制（`m_stateLock` 或原子量），**不新增 `BlockingQueuedConnection`**。
 - **D3b（单独一个 diff）**：`m_isCreateProcessing` + `m_hostCreateValidationPending` / `m_hostCreateValidationPassed` 折叠为 `CreateSubState { Idle, Editing, Validating, Submitting }`（可按实际流程增删值，说明理由）。
@@ -102,8 +102,8 @@
 
 | 文件 | 内容 |
 |---|---|
-| `d1-bot-rf05.diff` | War3Bot，基于 `b6296f4` |
-| `d1-launcher-rf05.diff` | War3Launcher，基于 `e12d892` |
+| `d1-bot-rf05.diff` | War3Bot，基于 `f298129` |
+| `d1-launcher-rf05.diff` | War3Launcher，基于 `335cc42` |
 | `d1-tools-fakeplayer.diff` | War3Analysis，基于 `0826945`（`tools/fake_player.py`） |
 | `d1-workspace-tests.diff` | workspace，基于 `cd748b5`（脚本适配 + `S8 RoomIdStrict`） |
 | `d2-launcher-testhooks.diff` | War3Launcher，叠在 `d1-launcher-rf05.diff` 之上 |
@@ -136,8 +136,8 @@
 - **完成时间**：2026-12-08
 - **交付目录**：`D:\Qt\workspace\War3Analysis\patches\refactor-batch3\`（共 14 个文件：9 份 `-p1` 统一 diff + 5 份审计/设计/说明文档）
 - **各 diff 改动规模**：
-  - `d1-bot-rf05.diff`（War3Bot `b6296f4`）：135 行（4 文件：`include/protocol.h`、`src/client.cpp`、`src/netmanager.cpp`、`src/botmanager.cpp`）
-  - `d1-launcher-rf05.diff`（War3Launcher `e12d892`）：106 行（4 文件：`Protocol.h`、`hooker/war3hook_ipc.cpp`、`managers/RoomManager.h`、`managers/NetworkManager.cpp`）
+  - `d1-bot-rf05.diff`（War3Bot `f298129`）：135 行（4 文件：`include/protocol.h`、`src/client.cpp`、`src/netmanager.cpp`、`src/botmanager.cpp`）
+  - `d1-launcher-rf05.diff`（War3Launcher `335cc42`）：106 行（4 文件：`Protocol.h`、`hooker/war3hook_ipc.cpp`、`managers/RoomManager.h`、`managers/NetworkManager.cpp`）
   - `d1-tools-fakeplayer.diff`（War3Analysis `0826945`）：117 行（`tools/fake_player.py`，默认 `roomid auto`）
   - `d1-workspace-tests.diff`（workspace `cd748b5`）：102 行（`Scripts/Test-StateRefactor.ps1` G1-C + `Scripts/Test-Batch2Concurrency.ps1` S8 `RoomIdStrict`）
   - `d2-launcher-testhooks.diff`（War3Launcher 叠在 D1 上）：405 行（11 文件，含新增 `managers/AiTestCommands.cpp`）
@@ -147,7 +147,7 @@
   - `d3c-launcher-launchsubstate.diff`（叠在 D3b 上）：721 行（4 文件，`LaunchSubState` + `LaunchRevertPolicy`，彻底消除 `"Revert To InRoom"` 字符串判断）
 - **顺序应用与分步编译结果**（MSVC x86 Release + Ninja，均 0 新增 warning / 0 error）：
   - `War3Bot` `d1`：`git apply` 退出码 `0`，编译通过（0 warning / 0 error）。
-  - `War3Launcher` `d1 → d2 (OFF & ON) → d3a → d3b → d3c`：全序列在全新 `e12d892` 上 `git apply` 退出码全为 `0`；每个叠加态均单独编译通过。
+  - `War3Launcher` `d1 → d2 (OFF & ON) → d3a → d3b → d3c`：全序列在全新 `335cc42` 上 `git apply` 退出码全为 `0`；每个叠加态均单独编译通过。
   - `War3Analysis` `d1`：`py_compile` 通过，`git apply --check` 退出码 `0`。
   - `workspace` `d1 → d2`：3 个 PowerShell 脚本 PS 5.1 AST `ParseErrors=0`（保留 UTF-8 BOM + CRLF），顺序 `git apply` 退出码全为 `0`。
 - **OFF 构建字符串检查结果**：对 `ENABLE_TEST_HOOKS=OFF` 编译产出的 `War3Launcher.exe` 扫描 `testfault`、`testinject`、`testlaunch`、`testdetect`、`uileave`、`preciseinject`、`precise_inject_fail`（ASCII 与 UTF-16LE 双编码），**总计 0 命中**（`RoomComponent.qml` 中 `uileave` 日志字样已同步清除）。
@@ -165,7 +165,7 @@
 
 ## Claude 审核（2026-12-08）
 
-审核方式：在 C: 上新建四个 worktree（War3Bot `b6296f4`、War3Launcher `e12d892`、workspace `cd748b5`、War3Analysis `0826945`），按 README 顺序 `git apply` 全部 9 个 diff（全部干净应用），自行编译 War3Bot 与 War3Launcher（`ENABLE_TEST_HOOKS=ON` / `OFF` 各一次），逐个读 diff 并对照基线代码核对调用点。交付文件密钥扫描 0 命中；四个主仓库与 War3Launcher `stash@{0}` 未被改动。
+审核方式：在 C: 上新建四个 worktree（War3Bot `f298129`、War3Launcher `335cc42`、workspace `cd748b5`、War3Analysis `0826945`），按 README 顺序 `git apply` 全部 9 个 diff（全部干净应用），自行编译 War3Bot 与 War3Launcher（`ENABLE_TEST_HOOKS=ON` / `OFF` 各一次），逐个读 diff 并对照基线代码核对调用点。交付文件密钥扫描 0 命中；四个主仓库与 War3Launcher `stash@{0}` 未被改动。
 
 ### 通过的部分
 
@@ -239,7 +239,7 @@ D1、D2、D3a 通过；**D3b、D3c 退回**（R1、R2）。请在 D3a 之上重�
 
 3. **文档、顺序应用、编译与清理确认**：
    - 已同步更新 `STATE-MAP.md`、`DESIGN.md`、`README.md`。
-   - 全新 worktree（`War3Launcher e12d892`）按序 `git apply d1 → d2 → d3a → d3b → d3c` 全部干净通过（`RoomManager` 残余 `Revert To InRoom`/`m_launchState`/`m_isLaunchFailed` = 0，QML `isCreateProcessing =` = 0）。
+   - 全新 worktree（`War3Launcher 335cc42`）按序 `git apply d1 → d2 → d3a → d3b → d3c` 全部干净通过（`RoomManager` 残余 `Revert To InRoom`/`m_launchState`/`m_isLaunchFailed` = 0，QML `isCreateProcessing =` = 0）。
    - `D1+D2+D3a+D3b` 与 `D1+D2+D3a+D3b+D3c`（`ENABLE_TEST_HOOKS=ON`，MSVC x86 Release + Ninja）均单独编译通过（0 新增 warning / 0 error）。
    - 14 份交付文件密钥审计 **0 命中**；临时 worktree 与 `C:\War3Build\b3fix`、`C:\War3Build\b3check` 已彻底移除；四个主仓库与 `War3Launcher` `stash@{0}` 均未被改动。
 
@@ -247,7 +247,7 @@ D1、D2、D3a 通过；**D3b、D3c 退回**（R1、R2）。请在 D3a 之上重�
 
 ## Claude 复审（2026-12-08）
 
-在 C: 新 worktree（War3Launcher `e12d892`）按序 `git apply` d1 → d2 → d3a → d3b → d3c 全部干净；`ENABLE_TEST_HOOKS=ON` 全叠编译 0 error（仅 `AiControlManager.cpp:3158, 3180` 两条既有 `C4573`）。D1 / D2 / D3a 文件未变，沿用上轮结论。
+在 C: 新 worktree（War3Launcher `335cc42`）按序 `git apply` d1 → d2 → d3a → d3b → d3c 全部干净；`ENABLE_TEST_HOOKS=ON` 全叠编译 0 error（仅 `AiControlManager.cpp:3158, 3180` 两条既有 `C4573`）。D1 / D2 / D3a 文件未变，沿用上轮结论。
 
 ### 逐项结论
 

@@ -20,8 +20,8 @@
 
 ## 基线
 
-- War3Launcher `main@e93114e`（已推送）。
-- War3Bot `main@a068cfe`（已推送）。
+- War3Launcher `main@6b9b4bc`（已推送）。
+- War3Bot `main@95d0a23`（已推送）。
 - 两仓工作区里都有**别人的未提交改动**，不是你的、也不要带进补丁：Launcher 的 `hooker/war3hook_memhud.cpp`、`translations_new/*.ts`；War3Bot 的 `test/scripts/Check-ProtocolSync.ps1`、`updates/` 下的删除。用干净 worktree 从基线检出，别从主工作区复制文件。
 
 ## 硬性约束
@@ -74,8 +74,8 @@
 ## 交付
 
 - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6a\`：
-  - `L1-proto-bncs.diff`、`L2-proto-w3gs.diff`（基于 Launcher `e93114e`，按序可应用）；
-  - `B1-handle-w3gs.diff`、`B2-settle-match.diff`（基于 War3Bot `a068cfe`，按序可应用）；
+  - `L1-proto-bncs.diff`、`L2-proto-w3gs.diff`（基于 Launcher `6b9b4bc`，按序可应用）；
+  - `B1-handle-w3gs.diff`、`B2-settle-match.diff`（基于 War3Bot `95d0a23`，按序可应用）；
   - `README.md`：应用顺序、编译命令、各步编译结果；
   - `DESIGN.md`：拆分映射表（原 `case` / 原行号 → 新函数 / 新文件）、fall-through 与提前 `return` 清单、等价比对脚本及输出摘要、未合并项、疑似 bug 记录。
   - 等价比对脚本本身也放这个目录。
@@ -93,8 +93,8 @@
 四个巨型函数（`logBNCSPacketDetails`、`logW3GSPacketDetails`、`Client::handleW3GSPacket`、`Client::settleMatchResult`）已全部完成零可见行为变化的机械拆分，四份补丁在干净基线上按序 `git apply` 与全量编译（0 error / 0 新增 warning）及字符串/语句双维度等价验证均已通过。
 
 - **已核对基线**：
-  - `War3Launcher`：`e93114e`（L1 → L2 按序 `git apply` 通过；`ENABLE_TEST_HOOKS=ON` 与 `OFF` 双配置编译 `War3Hook` + `War3Launcher` 通过；`ENABLED_LOG` 关闭下三份 proto TU 独立编译通过，未改动的 `war3hook_process.cpp` 既有问题已记录于 `DESIGN.md`）
-  - `War3Bot`：`a068cfe`（B1 → B2 按序 `git apply` 通过；Release 全量编译 `War3Bot` 通过）
+  - `War3Launcher`：`6b9b4bc`（L1 → L2 按序 `git apply` 通过；`ENABLE_TEST_HOOKS=ON` 与 `OFF` 双配置编译 `War3Hook` + `War3Launcher` 通过；`ENABLED_LOG` 关闭下三份 proto TU 独立编译通过，未改动的 `war3hook_process.cpp` 既有问题已记录于 `DESIGN.md`）
+  - `War3Bot`：`95d0a23`（B1 → B2 按序 `git apply` 通过；Release 全量编译 `War3Bot` 通过）
 - **交付清单**（`D:\Qt\workspace\War3Analysis\patches\refactor-batch6a\`）：
   - `L1-proto-bncs.diff`（524,180 B）
   - `L2-proto-w3gs.diff`（151,293 B）

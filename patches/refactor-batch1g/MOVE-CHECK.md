@@ -1,6 +1,6 @@
 # Grok Batch 1g 搬移核对
 
-基线：War3Launcher `main@389f164`。干净源码从 `git archive 389f164` 解到 `C:\War3Build\g1g`，没有使用主工作区里未提交的 `hooker/` 和 `tester/` 改动。补丁在 `core.autocrlf=true` 的检出里用 `git diff` 生成。
+基线：War3Launcher `main@503ce7a`。干净源码从 `git archive 503ce7a` 解到 `C:\War3Build\g1g`，没有使用主工作区里未提交的 `hooker/` 和 `tester/` 改动。补丁在 `core.autocrlf=true` 的检出里用 `git diff` 生成。
 
 ## 方法表
 

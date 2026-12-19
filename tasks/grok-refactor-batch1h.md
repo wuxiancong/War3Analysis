@@ -4,7 +4,7 @@
 - 时间：2026-12-18
 - 用户原话：「继续给 Gemini 和 Grok 安排下一批重构任务。」
 - 同时进行：Gemini 做 Batch 6i（War3Launcher `hooker/war3hook_engine.cpp` 拆文件，见 `gemini-refactor-batch6i.md`）。**同一个仓库**，文件不重叠：你只动 `managers/`，Gemini 只动 `hooker/`；`CMakeLists.txt` 各改各的块，补丁上下文 3 行，互不冲突。
-- 前一批：你的 Grok Batch 1g（`RoomManager.cpp` 拆 6 个文件）已合入 `bfb0875`；Claude 独立复核 155 个方法逐字节一致，5 个房间 / 聊天测试全过。
+- 前一批：你的 Grok Batch 1g（`RoomManager.cpp` 拆 6 个文件）已合入 `303f902`；Claude 独立复核 155 个方法逐字节一致，5 个房间 / 聊天测试全过。
 - 编号：Grok 单独编号，本批是 **Grok Batch 1h**，提交标题会写「重构 Grok Batch 1h：…」。见 `refactor-batch-numbering.md`。
 - 风格同 1g：**纯机械搬移、零可见行为变化、每步编译与脚本校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
@@ -14,9 +14,9 @@
 
 ## 基线
 
-- War3Launcher `main@bfb0875`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai_*.inl`、`tester/...`），不要带进补丁。从基线取干净文件（`git archive bfb0875` 只解编译需要的目录到 `C:\War3Build\g1h`），**别从主工作区复制**。C: 只剩约 3 GB，结束删除临时目录。
-- `SettingsManager.cpp` 最近 14 天 9 次提交（最近一次 `afbbff1` 发送翻译重构），所以照旧交付**按方法名切分**的生成脚本。
+- War3Launcher `main@303f902`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai_*.inl`、`tester/...`），不要带进补丁。从基线取干净文件（`git archive 303f902` 只解编译需要的目录到 `C:\War3Build\g1h`），**别从主工作区复制**。C: 只剩约 3 GB，结束删除临时目录。
+- `SettingsManager.cpp` 最近 14 天 9 次提交（最近一次 `4a45368` 发送翻译重构），所以照旧交付**按方法名切分**的生成脚本。
 - 在 `core.autocrlf=true` 的检出里用 `git diff` 生成补丁（1g 就是这样做的，`git apply --cached` 可用）。
 
 ## 要做的
@@ -101,7 +101,7 @@
 
 ## 完成说明
 
-已完成。基线 War3Launcher `main@bfb0875`。主仓库未改、未提交、未推送。用户原有的 `hooker/`、`tester/` 未提交改动没有带进补丁。
+已完成。基线 War3Launcher `main@303f902`。主仓库未改、未提交、未推送。用户原有的 `hooker/`、`tester/` 未提交改动没有带进补丁。
 
 交付目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1h\`：
 
@@ -118,9 +118,9 @@
 
 ## Claude 复核与合入（2026-12-18）
 
-- 复核：干净基线 `bfb0875` 上 `git apply --cached --check` 与 `git apply` 都通过，与 Gemini 6i 依次应用不冲突。205 个顶层块逐字节各在一个文件，原文件没有丢行，1784 条字符串不变，`ENABLE_TEST_HOOKS` 守卫不变，三对 `[REPLAY-SPEED-UNLOCK]` 标记各自成对；8 个文件用真实 MSVC 参数单编 0 警告；`split_batch1h.py` 重放与交付 diff 逐字节相同。
+- 复核：干净基线 `303f902` 上 `git apply --cached --check` 与 `git apply` 都通过，与 Gemini 6i 依次应用不冲突。205 个顶层块逐字节各在一个文件，原文件没有丢行，1784 条字符串不变，`ENABLE_TEST_HOOKS` 守卫不变，三对 `[REPLAY-SPEED-UNLOCK]` 标记各自成对；8 个文件用真实 MSVC 参数单编 0 警告；`split_batch1h.py` 重放与交付 diff 逐字节相同。
 - 编译：MSVC 全量 0 警告；MinGW 8 个文件单编 0 警告。
-- 实机：新增 RemoteControl `setting get/set`（War3Launcher `d22b8b9`）代替点界面。设置页 7 个子页读入正常；`lockHeroCamera`、`inventory_Enabled` 改动立即写进 GameConfig.ini；`keySchemeIndex` 0→1→0 后 `[KeyModify]` 段与之前一致；改过的值重启后读回，之后恢复；`Start-AiGame` 进局；Test-RoomFlow 6/6、Test-ChatTranslateSend 10/10。测试后 GameConfig.ini 与测试前备份一致（登录时密码密文会重写，属正常）。
+- 实机：新增 RemoteControl `setting get/set`（War3Launcher `554b0ab`）代替点界面。设置页 7 个子页读入正常；`lockHeroCamera`、`inventory_Enabled` 改动立即写进 GameConfig.ini；`keySchemeIndex` 0→1→0 后 `[KeyModify]` 段与之前一致；改过的值重启后读回，之后恢复；`Start-AiGame` 进局；Test-RoomFlow 6/6、Test-ChatTranslateSend 10/10。测试后 GameConfig.ini 与测试前备份一致（登录时密码密文会重写，属正常）。
 - 未覆盖：hook 读共享内存设置不写日志，没法从日志确认；单个改键是只读属性，界面走 QML 自己的保存流程，没测到。
 - 另发现（与本批无关）：Launcher 退出时偶发崩溃，`NetworkManager::resetConnectionState` 写已被 IPC 线程释放的共享内存（线程间竞争），另开任务处理。
-- 合入：War3Launcher `2251e4e`。
+- 合入：War3Launcher `392089a`。

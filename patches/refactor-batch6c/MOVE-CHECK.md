@@ -4,7 +4,7 @@
 
 ---
 
-## 一、War3Launcher（基线 `main@b28fb3d`，`components/RoomComponent.qml` 11,877 → 7,253 行）
+## 一、War3Launcher（基线 `main@933405d`，`components/RoomComponent.qml` 11,877 → 7,253 行）
 
 > **C++ 注册单例（通过 `import War3Launcher.* 1.0` 直接可用）**：
 > `ThemeManager`、`SettingsManager`、`RoomManager`、`GameManager`、`ChatManager`、`NetworkManager`、`GlobalConfig`、`MessageType`。
@@ -81,7 +81,7 @@
 
 ---
 
-## 二、War3Bot（基线 `main@6d5aa81`，`main.qml` 2,906 → 1,808 行）
+## 二、War3Bot（基线 `main@cd5fe62`，`main.qml` 2,906 → 1,808 行）
 
 > **C++ 上下文属性（`setContextProperty` 注册）**：`war3bot`、`botListModel`、`portListModel`、`logger`、`matchStats`、`dbAdmin`、`testResults`。
 > **翻译策略**：War3Bot 无 `.ts`/`.qm` 文件，全部 `qsTr` 原样保留。

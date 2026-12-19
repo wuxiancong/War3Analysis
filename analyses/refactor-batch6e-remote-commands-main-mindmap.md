@@ -9,8 +9,8 @@
 flowchart LR
     B6E["Refactor Batch 6e\nC++ 巨型函数拆分\n(零行为变化)"]
 
-    B6E --> E1["E1 War3Launcher @ 307d92b\nAiControlManager::handleRemoteCommand\n1,171 行 -> 5 个有序分组"]
-    B6E --> E2["E2 War3Bot @ e0cf9bb\nmain() 1,175 行"]
+    B6E --> E1["E1 War3Launcher @ 8b79a69\nAiControlManager::handleRemoteCommand\n1,171 行 -> 5 个有序分组"]
+    B6E --> E2["E2 War3Bot @ 49d2f28\nmain() 1,175 行"]
     B6E --> G["verify_batch6e.py 四重门禁"]
 
     E1 --> E1A["handleRcSystemAndUi\nping/status/mode/ui/window/version"]

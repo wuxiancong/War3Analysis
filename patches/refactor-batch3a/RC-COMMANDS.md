@@ -1,6 +1,6 @@
 # Batch 3 D2（RF-14）：`AiControlManager::handleRemoteCommand` 全部命令分类表（RC-COMMANDS）
 
-- **基线**：`War3Launcher main@e12d892`（`managers/AiControlManager.cpp:418-1584`）
+- **基线**：`War3Launcher main@335cc42`（`managers/AiControlManager.cpp:418-1584`）
 - **说明**：
   - 本表列出 `handleRemoteCommand` 中全部 **30 个** `cmd == QLatin1String(...)` 顶层分支（以及内置的 AI 单位控制块），并按任务要求分为：
     - **测试钩子（本批移入 `#ifdef ENABLE_TEST_HOOKS`）**：`probe`、`testfault`、`uileave`、`testlaunch`、`testdetect`、`testinject`（共 6 条，拆入独立文件 `managers/AiTestCommands.cpp`）；
@@ -14,7 +14,7 @@
 
 ### A. `if (!m_enabled)` 门禁之前（439–1357 行，仅需 RemoteControl 启用）
 
-| # | 行号（`e12d892`） | 命令 / 别名 | 功能说明 | 分类与本批处理 |
+| # | 行号（`335cc42`） | 命令 / 别名 | 功能说明 | 分类与本批处理 |
 |---:|---|---|---|---|
 | 1 | `439-440` | `ping` | 返回 `OK pong`，健康探活 | 产品功能（保留） |
 | 2 | `441-442` | `status` / `state` | 返回 `statusLine()` 概览 | 产品功能（保留） |
@@ -47,7 +47,7 @@
 
 ### B. `if (!m_enabled)` 门禁之后（1362–1581 行）
 
-| # | 行号（`e12d892`） | 命令 / 别名 | 功能说明 | 分类与本批处理 |
+| # | 行号（`335cc42`） | 命令 / 别名 | 功能说明 | 分类与本批处理 |
 |---:|---|---|---|---|
 | 29 | `1363-1378` | `start` / `run` / `autostart`（含 `start hold` / `start nostart` / `hostonly`） | 启动自动登录/建房/开局流程 | 产品功能（保留） |
 | 30 | `1380-1427` | `swap`、`comps`、`comp`、`open`、`close` | 房内槽位换位、加电脑、开关槽 | 产品功能（保留） |
@@ -66,7 +66,7 @@
 
 ## 二、生产类中的测试钩子成员清单（全部纳入 `#ifdef ENABLE_TEST_HOOKS`）
 
-| 生产类 | 成员 / 信号 / 热路径位置（`e12d892`） | 处理方式 |
+| 生产类 | 成员 / 信号 / 热路径位置（`335cc42`） | 处理方式 |
 |---|---|---|
 | `IpcManager` | `managers/IpcManager.h:64`、`managers/IpcManager.cpp:131-146`（`connectRedirectProbe()`） | `#ifdef ENABLE_TEST_HOOKS` 包裹声明与定义 |
 | `MainUIFunction` | `functions/MainUIFunction.h:76-78, 138`（`armTestFault`/`testFault`/`m_testFault`）、`functions/MainUIFunction.cpp:746-751`（热路径 `"preciseinject"` 注入） | 全部 `#ifdef ENABLE_TEST_HOOKS` 包裹；OFF 构建启动热路径零额外字符串与分支 |

@@ -2,8 +2,8 @@
 
 - **批次**：Refactor Batch 6a（四个巨型函数机械拆分，零可见行为变化）
 - **基线**：
-  - `War3Launcher`：`main@e93114e`（L1 → L2 按序叠加）
-  - `War3Bot`：`main@a068cfe`（B1 → B2 按序叠加）
+  - `War3Launcher`：`main@6b9b4bc`（L1 → L2 按序叠加）
+  - `War3Bot`：`main@95d0a23`（B1 → B2 按序叠加）
 - **约束遵循**：仅修改白名单文件；零逻辑/日志/协议/信号顺序变更；无任何密钥或口令原文；疑似 bug 只记录不修复。
 
 ---

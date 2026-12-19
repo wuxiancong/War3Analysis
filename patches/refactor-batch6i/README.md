@@ -2,7 +2,7 @@
 
 `War3Launcher` `hooker/war3hook_engine.cpp` 的零行为变化按子系统拆分（1 → 5 文件）。
 
-基线：`War3Launcher main@bfb0875`。所有编辑、编译、符号导出与重放校验均在临时目录 `C:\War3Build\b6i*` 完成，未改动主仓库 `D:\Qt\workspace\War3Launcher`。
+基线：`War3Launcher main@303f902`。所有编辑、编译、符号导出与重放校验均在临时目录 `C:\War3Build\b6i*` 完成，未改动主仓库 `D:\Qt\workspace\War3Launcher`。
 
 ## `core.autocrlf` 设置说明
 
@@ -21,7 +21,7 @@
 
 ## 应用方式（二选一）
 
-### 方式 A：直接应用补丁（基线 `bfb0875`）
+### 方式 A：直接应用补丁（基线 `303f902`）
 
 ```powershell
 git apply --check D:\Qt\workspace\War3Analysis\patches\refactor-batch6i\I1-hook-engine-split.diff
@@ -37,7 +37,7 @@ python D:\Qt\workspace\War3Analysis\patches\refactor-batch6i\tools\split_batch6i
 
 ## `git apply`（含 `--cached`）与脚本重放原样输出
 
-在干净解出的 `bfb0875`（`core.autocrlf=true`）上执行：
+在干净解出的 `303f902`（`core.autocrlf=true`）上执行：
 
 ```text
 === git apply --check ===

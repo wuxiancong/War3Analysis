@@ -1,6 +1,6 @@
 # Batch 4a Design Document (RF-06 Step 1 + RF-08, Zero Behavioral Change)
 
-- **Baselines**: `War3Launcher@79e9cd5`, `War3Bot@af392f6`, `workspace@09fff31`
+- **Baselines**: `War3Launcher@e92697e`, `War3Bot@3c7deb8`, `workspace@09fff31`
 - **Date**: 2026-12-10
 - **Core Invariant**: **Zero behavioral change** — identical packet bytes, identical log lines, identical UI appearance/interactions, identical RemoteControl/IPC commands & replies, zero modifications to existing class/signal interfaces.
 
@@ -9,20 +9,20 @@
 ## 1. Per-Step Design & Trade-offs
 
 ### F1: `SettingsComponent.qml` Tab Extraction (`f1-launcher-settings-tabs.diff`)
-- `SettingsComponent.qml` (`79e9cd5`) has 7 tabs (`基本`, `显示`, `控制`, `高级`, `聊天`, `录像`, `更新`), with no literal "关于"/"路径" tab names. `basicSettingsComponent` (`L450–964`, Game Path + Language) and `updatesSettingsComponent` (`L10542–11314`, Current Version `GlobalConfig.buildNumber` + Auto-Update) were extracted into `components/settings/SettingsPathTab.qml` and `components/settings/SettingsAboutTab.qml`.
+- `SettingsComponent.qml` (`e92697e`) has 7 tabs (`基本`, `显示`, `控制`, `高级`, `聊天`, `录像`, `更新`), with no literal "关于"/"路径" tab names. `basicSettingsComponent` (`L450–964`, Game Path + Language) and `updatesSettingsComponent` (`L10542–11314`, Current Version `GlobalConfig.buildNumber` + Auto-Update) were extracted into `components/settings/SettingsPathTab.qml` and `components/settings/SettingsAboutTab.qml`.
 - Kept `Component { id: basicSettingsComponent; SettingsPathTab { ... } }` and `Component { id: updatesSettingsComponent; SettingsAboutTab { ... } }` so `contentLoader.sourceComponent`, `asynchronous: true`, `switchTabAnimation`, and `forceRefreshTab()` behave identically.
 - 0 implicit parent references; `qmllint` exit 0.
 
 ### F2: `RoomComponent.qml` Extractions (`f2-launcher-room-qml.diff`)
 - **`FloatingPulseButton.qml`**: Merged all 6 pulsing overlay buttons (`L5284–5328`, `L5995–6039`, `L6529–6572`, `L6575–6618`, `L7627–7672`, `L7674–7719`) into `components/room/FloatingPulseButton.qml`.
-- **`CreateRoomDialog.qml`**: Extracted `createRoomView` (`L7724–8499`) into `components/room/CreateRoomDialog.qml`, including `79e9cd5`'s 8 limit properties (`currentMinScore`, `minGameTime`, `minKda`, `minGpm`, `minWinRate`, `maxEscapeRate`, `minParticipation`, `minSocialScore`) and `readLimit`/`syncLimitInput`/`writeLimit` helpers via explicit properties/signals. All `RoomManager` bindings (`isCreating`, `isCreateProcessing`, etc.) preserved verbatim; reverse dependencies (`confirmCreateBtn`, `createRoomPasswordInput`, `createRoomNameInput`, `safetyTimeoutTimer`) exposed via `property alias`. 0 implicit parent references; `qmllint` exit 0.
+- **`CreateRoomDialog.qml`**: Extracted `createRoomView` (`L7724–8499`) into `components/room/CreateRoomDialog.qml`, including `e92697e`'s 8 limit properties (`currentMinScore`, `minGameTime`, `minKda`, `minGpm`, `minWinRate`, `maxEscapeRate`, `minParticipation`, `minSocialScore`) and `readLimit`/`syncLimitInput`/`writeLimit` helpers via explicit properties/signals. All `RoomManager` bindings (`isCreating`, `isCreateProcessing`, etc.) preserved verbatim; reverse dependencies (`confirmCreateBtn`, `createRoomPasswordInput`, `createRoomNameInput`, `safetyTimeoutTimer`) exposed via `property alias`. 0 implicit parent references; `qmllint` exit 0.
 
 ### F3: `NetworkManager.cpp` Split (`f3-launcher-network-split.diff`)
 - Moved `dispatchIpcBufferMessage` (`L8591–10165`) to `managers/NetworkManager_Ipc.cpp` and 16 TURN/STUN functions (`L10304–11138`, `L12545–12583`) to `managers/NetworkManager_Turn.cpp`, adding both to `CMakeLists.txt`.
 - `NetworkManager.cpp` shrank from 12,677 → 10,228 lines. Zero shared file-local statics, zero header changes, 17/17 moved functions verified by SHA-256 in `MOVE-CHECK.md`.
 
 ### F4: `War3Bot/main.qml` `DarkModalDialog.qml` (`f4-bot-darkmodal.diff`)
-- Unified all 5 dark modal dialogs (`L8632–9446` on `af392f6`) into `components/DarkModalDialog.qml` with explicit properties (`cardColor`, `borderColor`, `accentColor`, `accentHeight`, `cardRadius`, `animatedEnter`, `hostWindow`, `hideWhenHostHidden`). `main.qml` shrank by 182 lines; `qmllint` exit 0.
+- Unified all 5 dark modal dialogs (`L8632–9446` on `3c7deb8`) into `components/DarkModalDialog.qml` with explicit properties (`cardColor`, `borderColor`, `accentColor`, `accentHeight`, `cardRadius`, `animatedEnter`, `hostWindow`, `hideWhenHostHidden`). `main.qml` shrank by 182 lines; `qmllint` exit 0.
 
 ### F5: `War3Bot/src/client.cpp` Split (`f5-bot-client-split.diff`)
 - Moved `Client::handleBNETTcpPacket` (`L734–1261`) to `src/client_bncs.cpp` and 16 W3GS packet builders/chat helpers (`L4926–5376`) to `src/client_w3gs_codec.cpp`.
@@ -35,7 +35,7 @@
 
 ### F7: `NetManager::sendError` / `sendNotice` (`f7-bot-senderror.diff`)
 - Added `NetManager::sendError(...)` and `NetManager::sendNotice(...)` delegating directly to `sendMessageToClient(..., S_C_ERROR/S_C_MESSAGE, ...)`.
-- **Complete Site Table (`af392f6`)**:
+- **Complete Site Table (`3c7deb8`)**:
 
 | File | Sites | Type | Action | Notes |
 |---|---:|---|---|---|
@@ -61,11 +61,11 @@
 | IPv4-mapped IPv6 (`::ffff:x.x.x.x`) | `false` | `false` | `false` |
 | Empty / invalid string (`isNull()`) | **`false`** | **`true`** | **`true`** |
 
-- **Decision**: Because War3Bot's two implementations still **disagree on `isNull()`, IPv6 link-local, and IPv6 ULA** on `af392f6`, **`f8-bot-privateip.diff` is intentionally empty**.
+- **Decision**: Because War3Bot's two implementations still **disagree on `isNull()`, IPv6 link-local, and IPv6 ULA** on `3c7deb8`, **`f8-bot-privateip.diff` is intentionally empty**.
 
 ### F9: `Check-ProtocolSync.ps1` Extension (`f9-workspace-protocolsync.diff`)
 - Extended `Scripts/Check-ProtocolSync.ps1` (`09fff31`) to parse and compare `commandNeedInRoom` from `War3Bot/src/client.cpp` (`L6940–6979`) and `War3Launcher/managers/NetworkManager.cpp` (`L11322–11360`).
-- **Verification on New Baselines (`af392f6` / `79e9cd5`)**:
+- **Verification on New Baselines (`3c7deb8` / `e92697e`)**:
   - `commandNeedInRoom`: **100% identical (22 commands)** → `COMMAND_NEED_IN_ROOM SYNC OK (22 commands)`.
   - `protocol.h`: Pre-existing 2-enum diff (`LSC_CHECK_DISK_SPACE = 14`, `LSC_ERR_DISK_SPACE_LOW = 108` in `War3Bot/include/protocol.h` only) → `PROTOCOL SYNC MISMATCH`, exits `1`.
 

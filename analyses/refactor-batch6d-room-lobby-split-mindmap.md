@@ -7,7 +7,7 @@
 
 ```mermaid
 flowchart LR
-    B6D["Refactor Batch 6d\nRoomComponent.qml @ e57ce81\n7,279 -> 3,560 行 (-51.1%)"]
+    B6D["Refactor Batch 6d\nRoomComponent.qml @ 5da50ff\n7,279 -> 3,560 行 (-51.1%)"]
 
     B6D --> RL["RoomListView (D2, 601 行)\nalias: listView, chatCommandInput"]
     RL --> AB["RoomListActionBar (D1, 1,089 行)\nalias: chatCommandInput"]

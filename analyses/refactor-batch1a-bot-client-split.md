@@ -7,7 +7,7 @@
 
 ## 结论
 
-基线 `War3Bot main@e9a1714` 的 `src/client.cpp` 有 7650 行、212 个 `Client::*` 定义。按名单拆出四个实现文件后，主文件剩 3427 行、84 个定义。函数签名与函数体逐行差异为 0，字符串字面量 1382 个全等，预处理守卫没有变化。`commandNeedInRoom` 仍在 `client.cpp`，`Check-RoomCommandSync.ps1` 输出 `COMMAND_NEED_IN_ROOM SYNC OK (23 commands)`。
+基线 `War3Bot main@ab912b7` 的 `src/client.cpp` 有 7650 行、212 个 `Client::*` 定义。按名单拆出四个实现文件后，主文件剩 3427 行、84 个定义。函数签名与函数体逐行差异为 0，字符串字面量 1382 个全等，预处理守卫没有变化。`commandNeedInRoom` 仍在 `client.cpp`，`Check-RoomCommandSync.ps1` 输出 `COMMAND_NEED_IN_ROOM SYNC OK (23 commands)`。
 
 | 补丁 | 新文件 | 行数 | 定义数 | 基线行号 |
 |---|---|---:|---:|---|

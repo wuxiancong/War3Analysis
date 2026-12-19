@@ -4,7 +4,7 @@
 - 时间：2026-12-18
 - 用户原话：「继续给 Gemini 和 Grok 安排下一批重构任务。」
 - 同时进行：Grok 做 Grok Batch 1h（War3Launcher `managers/SettingsManager.cpp` 拆分，见 `grok-refactor-batch1h.md`）。**同一个仓库**，文件不重叠：你只动 `hooker/`，Grok 只动 `managers/`；`CMakeLists.txt` 各改各的块（你在 `War3Hook` 目标，Grok 在主程序 `PROJECT_SOURCES`），补丁上下文 3 行，互不冲突。
-- 前一批：6h（`war3hook_jass.cpp` 按钩子拆 4 个文件）已合入 `1ed779e`。你的补丁这次在 `core.autocrlf=true` 下生成，`git apply --cached` 直接可用，Claude 就是这样分批暂存提交的，**本批照旧**。
+- 前一批：6h（`war3hook_jass.cpp` 按钩子拆 4 个文件）已合入 `486a682`。你的补丁这次在 `core.autocrlf=true` 下生成，`git apply --cached` 直接可用，Claude 就是这样分批暂存提交的，**本批照旧**。
 - 编号：Gemini 自己的序列（… 6g、6h、**6i**）；Grok 单独 `Grok Batch 1a…`。见 `refactor-batch-numbering.md`。
 - 风格同 6f / 6h：**纯机械搬移、零可见行为变化、每步编译校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
@@ -14,8 +14,8 @@
 
 ## 基线
 
-- War3Launcher `main@bfb0875`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai_jungle_axe*.inl`、`war3hook_ai_tranquil.inl`、`war3hook_ai_treecut.inl`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive bfb0875` 只解编译需要的目录到 `C:\War3Build\b6i`），**别从主工作区复制**。C: 只剩约 3 GB，结束删除临时目录。
+- War3Launcher `main@303f902`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai_jungle_axe*.inl`、`war3hook_ai_tranquil.inl`、`war3hook_ai_treecut.inl`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 303f902` 只解编译需要的目录到 `C:\War3Build\b6i`），**别从主工作区复制**。C: 只剩约 3 GB，结束删除临时目录。
 - 在 `core.autocrlf=true` 的检出里用 `git diff` 生成补丁，`README.md` 写明设置。
 
 ## 要做的
@@ -95,7 +95,7 @@
 
 ## 完成说明
 
-已完成（Gemini 4 Neon）。基线 `War3Launcher main@bfb0875`（`core.autocrlf=true`）。零可见行为变化，未改主仓库，未提交、未推送，未启动 bnetd / War3Bot / War3Launcher / war3，主工作区原有未提交改动未带入补丁，临时目录 `C:\War3Build\b6i*` 已全部清理。
+已完成（Gemini 4 Neon）。基线 `War3Launcher main@303f902`（`core.autocrlf=true`）。零可见行为变化，未改主仓库，未提交、未推送，未启动 bnetd / War3Bot / War3Launcher / war3，主工作区原有未提交改动未带入补丁，临时目录 `C:\War3Build\b6i*` 已全部清理。
 
 交付清单（字节大小）：
 
@@ -111,15 +111,15 @@
 校验结果摘要：
 - `war3hook_engine.cpp`（4,453 行）拆为 5 个子系统文件（`war3hook_engine.cpp` 1,221 行、`offsets` 614 行、`offsettest` 1,084 行、`battlenet` 696 行、`actions` 858 行）；匿名命名空间整块迁入 `war3hook_engine_offsets.cpp`，`#ifndef DISABLED_TEST` 整块迁入 `war3hook_engine_offsettest.cpp`，`war3hook_internal_engine.h` 零改动。
 - `verify_batch6i.py` 全门禁 PASS：行多重集 PASS（仅更新保留文件第 1 行标题 + 4 个新文件头 2 行注释与 `#include`）、68/68 顶层块（含匿名命名空间）与 `#ifndef DISABLED_TEST` 整块逐字节匹配、68/68 预处理守卫栈一致、真实 COFF `dumpbin /symbols` 外部符号 `288 -> 288`（`missing=0, extra=0`，匿名命名空间符号零外泄）、字符串字面量 `661/661`、全部 5 个文件 UTF-8 无 BOM + CRLF。
-- 在 `core.autocrlf=true` 干净基线 `bfb0875` 上，`I1-hook-engine-split.diff`（标准 LF，`crlf=0`）同时通过 `git apply --check`、`git apply --cached --check` 与 `git apply`（均 exit 0），应用后 6 个文件与生成树逐字节一致；`split_batch6i.py` 重放产出的 diff 与交付文件（254,943 B）逐字节 100% 相同。
+- 在 `core.autocrlf=true` 干净基线 `303f902` 上，`I1-hook-engine-split.diff`（标准 LF，`crlf=0`）同时通过 `git apply --check`、`git apply --cached --check` 与 `git apply`（均 exit 0），应用后 6 个文件与生成树逐字节一致；`split_batch6i.py` 重放产出的 diff 与交付文件（254,943 B）逐字节 100% 相同。
 - MSVC 32-bit Release（Ninja `-j2`，`ENABLED_AI_CONTROL=ON` + `ENABLE_TEST_HOOKS=ON`）全量编过整个 `War3Launcher`，0 error、0 新增 `warning C`。
 - MinGW 32-bit Release（Ninja `-j2`）全量编过整个 `War3Hook` 目标（49/49，链接生成 `hook.dll`），0 error、`war3hook_engine*.cpp` 0 warning。
 - 实机回归清单已写入 `DESIGN.md`，留待 Claude 复核与合入。
 
 ## Claude 复核与合入（2026-12-18）
 
-- 复核：干净基线 `bfb0875`（CRLF、`core.autocrlf=true`）上 `git apply --cached --check` 与 `git apply` 都通过，与 Grok 1h 依次应用不冲突。84 个顶层块逐字节各在一个文件，`#if` 守卫一致（唯一差别是改写的第 1 行标题），664 条字符串不变；匿名命名空间整块在 offsets，`#ifndef DISABLED_TEST` 整块在 offsettest；5 个文件用真实 MSVC 参数单编 0 警告；`split_batch6i.py` 重放与交付 diff 逐字节相同。
+- 复核：干净基线 `303f902`（CRLF、`core.autocrlf=true`）上 `git apply --cached --check` 与 `git apply` 都通过，与 Grok 1h 依次应用不冲突。84 个顶层块逐字节各在一个文件，`#if` 守卫一致（唯一差别是改写的第 1 行标题），664 条字符串不变；匿名命名空间整块在 offsets，`#ifndef DISABLED_TEST` 整块在 offsettest；5 个文件用真实 MSVC 参数单编 0 警告；`split_batch6i.py` 重放与交付 diff 逐字节相同。
 - 编译：MSVC 全量 0 警告；MinGW `War3Hook` 全量编过并链接。
 - 实机：1.27 / 1.24.4 / 1.26 各 98 个钩子、0 失败、「全部成功」（1.24.4 第一次 97 个：`IX86ver1.dll` 等待 3 秒超时跳过一个钩子，那段在 `war3hook_process.cpp`、本批没动，重跑 98 个）；`Start-AiGame -Hero cm` 进局，`say` 一句经游戏聊天事件分派；Test-RoomCommands 25/25、Test-ChatTranslateSend 10/10。
 - 未覆盖：卸载段只在 war3 正常退出时写，本次未核。
-- 合入：War3Launcher `a8f1672`。
+- 合入：War3Launcher `931b073`。

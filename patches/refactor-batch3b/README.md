@@ -1,7 +1,7 @@
 # Batch 3b Patch Stack — Apply, Build & Verification Guide
 
 - **Target Baselines**:
-  - `War3Launcher`: `main@2b35853` (`e1`–`e5`, stacked `-p1` diffs)
+  - `War3Launcher`: `main@1a473f9` (`e1`–`e5`, stacked `-p1` diffs)
   - `workspace`: `main@6d750d5` (`e6`, `-p1` diff)
   - `War3Bot`: untouched
 

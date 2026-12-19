@@ -1,6 +1,6 @@
 # Refactor Batch 6j — 搬移核对 (`MOVE-CHECK.md`)
 
-- **基线**：`War3Launcher main@d22b8b9`（`hooker/war3hook_gfx.cpp`：3,193 物理行，2,705 非空行，16 个 `// ===` 钩子段，75 个 COFF 外部符号）
+- **基线**：`War3Launcher main@554b0ab`（`hooker/war3hook_gfx.cpp`：3,193 物理行，2,705 非空行，16 个 `// ===` 钩子段，75 个 COFF 外部符号）
 - **生成脚本**：`tools/split_batch6j.py`（纯段首注释锚点定位，零硬编码行号）
 - **校验脚本**：`tools/verify_batch6j.py`
 - **结论**：行多重集、16/16 钩子段 + 2 个跨段守卫整块逐字节等价、16/16 预处理守卫栈、75/75 真实 COFF `dumpbin /symbols` 外部符号、635/635 字符串字面量、UTF-8 无 BOM + CRLF 全部 PASS。

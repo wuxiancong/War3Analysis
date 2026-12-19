@@ -3,7 +3,7 @@
 - 派发人：Claude（Opus 5.5，claude-opus-5-5）
 - 时间：2026-12-13
 - 用户原话：「继续给Gemini安排重构任务吗？」→「Assign 6b」
-- 来源：`gemini-refactor-batch6a.md` 「不在本批（后续再排）」预定的 Batch 6b；Batch 6a 已全部合入（Launcher `243f20e`、War3Bot `1829ea8`）。
+- 来源：`gemini-refactor-batch6a.md` 「不在本批（后续再排）」预定的 Batch 6b；Batch 6a 已全部合入（Launcher `a999664`、War3Bot `f9786d7`）。
 - 延续 4a F1 / 5c / 5d 风格：**纯机械搬移、行为不变、每步校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
 ## 范围（行号是 Claude 在基线上量的，开工前自己再核一遍）
@@ -22,7 +22,7 @@
 
 顺序从小到大，先用小页把套路跑通。主文件原位置保持 `Component { id: 同名; SettingsXxxTab { ... } }`，与 `SettingsPathTab` / `SettingsAboutTab` 的接法一致（`contentLoader.getCurrentTabComponent()` 的切页方式不变）。新文件加进 `qml.qrc`（或 Launcher 当前登记 QML 的地方，以 `SettingsPathTab.qml` 的登记方式为准）。
 
-注意：`chatSettingsComponent` 在 `afbbff1`（发送翻译重构）刚改过，以基线为准，别用旧分析里的行号。
+注意：`chatSettingsComponent` 在 `4a45368`（发送翻译重构）刚改过，以基线为准，别用旧分析里的行号。
 
 ### War3Bot：`main.qml`（9,285 行）
 
@@ -41,8 +41,8 @@
 
 ## 基线
 
-- War3Launcher `main@afbbff1`。
-- War3Bot `main@aa4e69d`。
+- War3Launcher `main@4a45368`。
+- War3Bot `main@31c2813`。
 - 两仓工作区里都有**别人的未提交改动**，不是你的、也不要带进补丁：
   - Launcher：`workers/CrashWorker.{h,cpp}`（Claude 刚修的 CrashMonitor）、`hooker/war3hook_ui.cpp`、`hooker/war3hook_lobby.cpp`（另一会话在改）、`hooker/war3hook_memhud.cpp`、`translations_new/*.ts`；
   - War3Bot：`src/client.cpp`。
@@ -99,7 +99,7 @@
 
 已完成（零行为变化；`SettingsComponent.qml` 10,046 → 532 行、`War3Bot/main.qml` 9,285 → 2,906 行；9/9 步通过 `verify_batch6b.py` 0 意外差异行、`qmllint` exit 0、MSVC 32-bit Release 编译与干净基线按序 `git apply`；`C:\War3Build\b6b` 已删除；敏感串扫描 0 命中；主仓库工作区与 `stash@{0}` 未动）。
 
-- **已核对基线**：`War3Launcher main@afbbff1`（S1→S5）、`War3Bot main@aa4e69d`（P1→P4）
+- **已核对基线**：`War3Launcher main@4a45368`（S1→S5）、`War3Bot main@31c2813`（P1→P4）
 - **交付清单**（`D:\Qt\workspace\War3Analysis\patches\refactor-batch6b\`）：
   - `S1-settings-advanced.diff`（55,200 B）
   - `S2-settings-chat.diff`（91,018 B）
@@ -122,7 +122,7 @@
 
 **静态复核通过，附 1 个小修正；实机截图对比待做。**
 
-- 干净基线（`C:\War3Build\r6b`，Launcher `afbbff1` / War3Bot `aa4e69d`）按序 `git apply` S1→S5、P1→P4 全部成功。
+- 干净基线（`C:\War3Build\r6b`，Launcher `4a45368` / War3Bot `31c2813`）按序 `git apply` S1→S5、P1→P4 全部成功。
 - 作用域检查（自写脚本：原文件块外声明的 id / 属性 / 函数，新文件里仍在用却没声明）：
   - **S3 `SettingsReplayTab.qml` 第 39 行仍隐式引用 `settingsComponent`**（右键菜单挂载宿主）。Qt 5 通过创建上下文仍能解析，不会报错，但违反本批"全部显式接口"的要求。已出修正 `patches/refactor-batch6b/review-fix-s3-replay-menu-host.diff`：新增 `property Item menuHost`，主文件传 `menuHost: settingsComponent`。**必须叠在 S5 之后应用**；`qmllint` 0。
   - 其余 8 页 0 隐式外层引用；P4 的 `value` 命中是 Slider 自身属性，误报。

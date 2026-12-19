@@ -7,7 +7,7 @@
 
 ## 拆分总览
 
-基线：`War3Launcher main@bfb0875`（`core.autocrlf=true`）。
+基线：`War3Launcher main@303f902`（`core.autocrlf=true`）。
 
 | 文件 | 物理行数 | 字节数 | 职责 |
 |---|---:|---:|---|

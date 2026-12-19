@@ -1,7 +1,7 @@
 # Batch 6k 拆分设计文档（`DESIGN.md`）
 
 - 任务：`K1` — 将 `War3Launcher/hooker/war3hook_proto_bncs.cpp`（6,477 行）按 BNCS（`0xFF`）协议包号区间拆分为 5 个 `.cpp` 与 1 个内部头文件 `hooker/war3hook_internal_bncs.h`
-- 基线：`War3Launcher main@2411da0`
+- 基线：`War3Launcher main@4099613`
 - 原则：纯机械搬移、零可见行为变化、不改公共头 `war3hook.h`、不顺手修逻辑
 
 ---
@@ -69,7 +69,7 @@
 
 1. **三版本注入与钩子安装验证**：
    - 分别启动 War3 **1.27**、**1.24.4**、**1.26** 各一次；
-   - 检查启动器 / `hook.dll` 日志：钩子安装段均显示「全部成功」、**0 失败**（与 `2411da0` 基线一致）。
+   - 检查启动器 / `hook.dll` 日志：钩子安装段均显示「全部成功」、**0 失败**（与 `4099613` 基线一致）。
 2. **BNCS 协议日志回归比对**：
    - 依次执行登录、进大厅、建房 / 进房、频道与房间聊天（可运行 `War3Bot\test\scripts\Test-RoomFlow.ps1`、`Test-RoomCommands.ps1`）；
    - 检查 BNCS 协议日志，确认关键包名与字段解析行均正常输出：

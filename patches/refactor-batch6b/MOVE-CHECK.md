@@ -4,7 +4,7 @@
 
 ---
 
-## 一、War3Launcher（基线 `main@afbbff1`，`components/SettingsComponent.qml` 10,046 → 532 行）
+## 一、War3Launcher（基线 `main@4a45368`，`components/SettingsComponent.qml` 10,046 → 532 行）
 
 > **C++ 单例 / 上下文属性（通过 `import War3Launcher.* 1.0` 直接可用）**：
 > `ThemeManager`、`SettingsManager`、`MessageType`、`GlobalConfig`、`ProcessHelper`、`VersionManager`、`LanguageManager`、`AnimationManager`、`TranslateManager`、`ReplayManager`、`Base64Images`、`KeyboardHelper`。
@@ -23,7 +23,7 @@
 - **等价比对结果**：`Translated strings: 12/12 (12 unique)`；`Non-empty lines: before=537, after=537, tr_lines=12, ref_lines=14, unexpected_diff_lines=0`；`qmllint` 新/主均 exit 0。
 
 ### S2：`chatSettingsComponent` → `components/settings/SettingsChatTab.qml`
-- **原行范围**：`components/SettingsComponent.qml:7397-8334`（938 行，含 `afbbff1` 发送翻译重构）→ 新文件 949 行
+- **原行范围**：`components/SettingsComponent.qml:7397-8334`（938 行，含 `4a45368` 发送翻译重构）→ 新文件 949 行
 - **根元素 id**：`id: root`（原 `Column` 无 id，单一根 id）
 - **外部引用清单**：
   | 原隐式引用 | 新接口（`SettingsChatTab.qml`） | 主文件传参（`SettingsComponent.qml`） |
@@ -75,7 +75,7 @@
 
 ---
 
-## 二、War3Bot（基线 `main@aa4e69d`，`main.qml` 9,285 → 2,906 行）
+## 二、War3Bot（基线 `main@31c2813`，`main.qml` 9,285 → 2,906 行）
 
 > **C++ 上下文属性（`setContextProperty` 注册，全局可直接访问）**：
 > `war3bot`、`botListModel`、`portListModel`、`logger`、`matchStats`、`dbAdmin`、`testResults`。

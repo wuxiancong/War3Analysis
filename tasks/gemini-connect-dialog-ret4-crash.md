@@ -23,7 +23,7 @@
   - 连接失败后，游戏会调用这个窗口的 `+0x24` 槽，而且用到了它的**返回值**，或者参数个数和 `ret 4` 不符。`ret4` 不设 EAX，调用方拿 EAX 里的残值当对象或函数指针，于是跳到 `0x1`。
   - 也可能是 `+0x24` 在不同版本里不是同一个函数，或者参数个数不同。
 - Batch 5a 新增的看门狗（`hooker/war3hook_watchdog.cpp`）在卡住 15 s 后会还原这个槽位并上报 `LSC_ERR_TIMEOUT`。但崩溃发生在第 2 s，看门狗来不及。**本任务要让连接失败时不崩**；看门狗保留，作为其它卡住情况的兜底。
-- 基线：War3Launcher `main` **`faad099`**（Batch 5a，**本地已提交，尚未推送**；worktree 直接从本地仓库建）。War3Bot、workspace 本任务不改。
+- 基线：War3Launcher `main` **`9bd18b3`**（Batch 5a，**本地已提交，尚未推送**；worktree 直接从本地仓库建）。War3Bot、workspace 本任务不改。
 
 ## 硬性约束（先读）
 
@@ -31,9 +31,9 @@
 2. **分析文档保存到 `D:\Qt\workspace\War3Analysis\analyses`**：正文 `connect-dialog-ret4-crash.md`，导图 `connect-dialog-ret4-crash-mindmap.md`。文档开头注明模型、目的、命名、时间（规则 `war3-analysis-save.md`、`war3-reverse-toolkit.md`）。
 3. **编译用独立的 sparse worktree，放在 C: 盘，在 PowerShell 里建**（`'!/versions/'` 在 Git Bash 里会被改写）：
    ```powershell
-   git -C D:\Qt\workspace\War3Launcher worktree add --no-checkout --detach C:\War3Build\r305\War3Launcher faad099
+   git -C D:\Qt\workspace\War3Launcher worktree add --no-checkout --detach C:\War3Build\r305\War3Launcher 9bd18b3
    git -C C:\War3Build\r305\War3Launcher sparse-checkout set --no-cone '/*' '!/versions/'
-   git -C C:\War3Build\r305\War3Launcher checkout --detach faad099
+   git -C C:\War3Build\r305\War3Launcher checkout --detach 9bd18b3
    ```
    - 逆向读 `versions/` 直接读主工作区 `D:\Qt\workspace\War3Launcher\versions`（只读）。
    - 配置参照 `build\Desktop_Qt_5_15_2_VSCode_MSVC_32bit_Release\CMakeCache.txt`（Ninja、`CMAKE_PREFIX_PATH=D:/Qt/5.15.2/msvc2019`、MSVC x86）。先 `-DENABLE_TEST_HOOKS=ON`，全部改完再删目录以 OFF 编一次；`hook.dll` 必须编出来。
@@ -112,7 +112,7 @@
 |---|---|
 | `analyses\connect-dialog-ret4-crash.md` | 全版本逆向分析（含全版本表、崩溃成因、其它 4 个 `ret4` 界面结论） |
 | `analyses\connect-dialog-ret4-crash-mindmap.md` | 导图 |
-| `g1-launcher-connect-dialog.diff` | 基于 `faad099` |
+| `g1-launcher-connect-dialog.diff` | 基于 `9bd18b3` |
 | `g2-launcher-launch-failed-spinner.diff` | 叠在 G1 之上 |
 | `g3-launcher-match-server-error.diff` | 叠在 G2 之上 |
 | `DESIGN.md` | 方案选择与理由、新增状态码（如有）、线程说明、`isLaunchFailed` 复位分析、G3 错误码对照、**未合并项**、受影响文件、残留风险 |
@@ -139,7 +139,7 @@
 - **完成时间**：2026-12-11 06:33
 - **交付目录**：`D:\Qt\workspace\War3Analysis\patches\connect-dialog-ret4\`
 - **分析文档**：`D:\Qt\workspace\War3Analysis\analyses\connect-dialog-ret4-crash.md`、`D:\Qt\workspace\War3Analysis\analyses\connect-dialog-ret4-crash-mindmap.md`
-- **基线核对**：`War3Launcher main@faad099`（主工作区与 `stash@{0}` 均未改动）
+- **基线核对**：`War3Launcher main@9bd18b3`（主工作区与 `stash@{0}` 均未改动）
 
 ### 逆向结论与编译验证
 1. **全 11 版本逆向结论**：
@@ -147,10 +147,10 @@
    - `ConnectDialog` 及另 4 个 `ret4` 界面（150/175/210/245）在全部 11 个版本的 `+0x24` 均为同源 `CLayoutFrame::UpdatePosition / Render`（`void __thiscall (void *)`, `ret 4`, 调用方不使用 `EAX`），`ret4` 本身 ABI 安全。
    - 真实根因是 `hookGameBnetBadPassDialog__()`（`war3hook_lobby.cpp:1045`）对 `DialogShow` 硬编码了 **5 字节**钩子，在 `1.22.0.6328`–`1.26.0.6401`（入口 `56 57 8B FA 85 FF`，6 字节）上截断了 `test edi, edi`（`85 FF`），跳板变为 `56 57 8B FA 85 E9 <rel32>`，导致任意非密码错误弹窗（如停掉 bnetd 后的连接失败弹窗）崩溃在 `EIP=0x1`。
 2. **逐步编译与顺序应用**：
-   - `g1-launcher-connect-dialog.diff`（基于 `faad099`）：`hookGameBnetBadPassDialog__` 按入口首字节自适应 5/6 字节；非 BadPassword 战网错误弹窗触发且 `g_gameConnectDialogVtablePatched` 为真时还原连接弹窗虚表并上报 `LSC_ERR_BATTLENET_CONNECT_FAILED = 439`（同步解除看门狗）。`ENABLE_TEST_HOOKS=ON` 编出 `hook.dll`（2,590,720 字节）与 `War3Launcher.exe`（0 error / 0 新增 warning）。
+   - `g1-launcher-connect-dialog.diff`（基于 `9bd18b3`）：`hookGameBnetBadPassDialog__` 按入口首字节自适应 5/6 字节；非 BadPassword 战网错误弹窗触发且 `g_gameConnectDialogVtablePatched` 为真时还原连接弹窗虚表并上报 `LSC_ERR_BATTLENET_CONNECT_FAILED = 439`（同步解除看门狗）。`ENABLE_TEST_HOOKS=ON` 编出 `hook.dll`（2,590,720 字节）与 `War3Launcher.exe`（0 error / 0 新增 warning）。
    - `g2-launcher-launch-failed-spinner.diff`（叠在 G1 上）：`RoomComponent.qml` `animationType` 优先判 `RoomManager.isLaunchFailed` 返回 `0`。ON 编出 `hook.dll` + `War3Launcher.exe`（0 error / 0 新增 warning）。
    - `g3-launcher-match-server-error.diff`（叠在 G2 上）：`NetworkManager::handleErrorResponse` 在 `ERR_DUPLICATE_CLIENTID`/`ERR_INVALID_SESSION` 提前返回前发射 `emit errorReceived(static_cast<int>(code), errorMsg)`。ON 编出 `hook.dll` + `War3Launcher.exe`；删除 ON 构建目录后全量 `ENABLE_TEST_HOOKS=OFF` 编出 `hook.dll`（2,590,720 字节）与 `War3Launcher.exe`（11,044,352 字节，142/142，0 error / 0 新增 warning）。
-   - 重置到 `faad099` 后顺序 `git apply g1 → g2 → g3` 全部零错误通过。
+   - 重置到 `9bd18b3` 后顺序 `git apply g1 → g2 → g3` 全部零错误通过。
 3. **合规与安全核查**：敏感信息扫描命中 `0`；AI 文件修改数 `0`。
 
 ### 未合并项摘要
@@ -187,7 +187,7 @@ D:\Qt\workspace\War3Analysis\analyses\connect-dialog-ret4-crash-mindmap.md   185
 ### 结论核对
 - 根因成立，Claude 独立复核：
   - `DialogShow` 入口字节：1.22.0.6328、1.24.4.6387、1.25.1.6397、1.26.0.6401 为 `56 57 8B FA 85 FF`；1.0.17.5988、1.21.0.6263、1.27.0.52240 为 `55 8B EC 56 57`。
-  - `hookGameBnetBadPassDialog__` 在 `faad099` 硬编码 5 字节（安装长度与保存缓冲区都是 5）。
+  - `hookGameBnetBadPassDialog__` 在 `9bd18b3` 硬编码 5 字节（安装长度与保存缓冲区都是 5）。
   - 两份转储 game.dll `SizeOfImage=0xBB5000`，ESI 均为 `game.dll+0x5B01EF`；1.26.0.6401 `0x5B01EA` 处为 `call 0x55CEB0`（`DialogShow`），前面压入 `1,4,0,0,0`。
   - `C:\War3Run` 运行的 iCCup 客户端是 1.26.0.6401，任务文档里写的 1.27.0.52240 有误。
 - 影响面：1.22–1.26 共 6 个版本上，任何非「密码错误」的战网错误弹窗都会崩溃，不只是连接失败。

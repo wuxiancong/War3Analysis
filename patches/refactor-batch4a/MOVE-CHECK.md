@@ -1,11 +1,11 @@
 # Batch 4a Move & Extraction Verification (`MOVE-CHECK.md`)
 
-- **Baselines**: `War3Launcher@79e9cd5`, `War3Bot@af392f6`, `workspace@09fff31`
+- **Baselines**: `War3Launcher@e92697e`, `War3Bot@3c7deb8`, `workspace@09fff31`
 - **Hash Normalization**: Per-line `TrimEnd()`, joined by `\n`, UTF-8 SHA-256 (lowercase hex).
 
 ---
 
-## 1. F3: `War3Launcher/managers/NetworkManager.cpp` Split (`79e9cd5`)
+## 1. F3: `War3Launcher/managers/NetworkManager.cpp` Split (`e92697e`)
 
 - **File-local `static` / anonymous-namespace audit**:
   - `namespace { void relayShopEvent(...); }` (`L47–56`): only used in `handleMessageResponse` (`L5379–5423`), NOT referenced in moved functions.
@@ -42,7 +42,7 @@
 
 ---
 
-## 2. F5: `War3Bot/src/client.cpp` Split (`af392f6`)
+## 2. F5: `War3Bot/src/client.cpp` Split (`3c7deb8`)
 
 - **File-local `static` audit**: **None (0)** shared with moved functions.
 - **Header `include/client.h`**: **0 lines modified**.
@@ -82,21 +82,21 @@
 
 ## 3. F1 / F2 / F4 QML Extractions & Explicit External-Reference Lists
 
-### 3.1 F1: `War3Launcher/components/SettingsComponent.qml` (`79e9cd5`)
+### 3.1 F1: `War3Launcher/components/SettingsComponent.qml` (`e92697e`)
 
 | Extracted Block | Original Lines | New File | Explicit Interface / External References |
 |---|---:|---|---|
 | `basicSettingsComponent` ("基本" tab: Language + Game Path) | 450–964 | `components/settings/SettingsPathTab.qml` | **Explicit props**: `compactMode`, `windowOverlay`. **Singletons**: `ThemeManager`, `PathHelper`, `SettingsManager`, `RoomManager`, `AnimationManager`, `MessageType`. **Sibling QML (`import ".."`)**: `SettingLabelComponent`, `LanguageComponent`. **Qt modules**: `Platform.StandardPaths`, `Platform.FileDialog`, `DropShadow`. **Dynamic parent refs**: **0**. |
 | `updatesSettingsComponent` ("更新" tab: Auto-update + Current Version `GlobalConfig.buildNumber` + Progress) | 10542–11314 | `components/settings/SettingsAboutTab.qml` | **Explicit props**: `compactMode`, `updatesSettings`, `settingsObj`, `viewportHeight` (`flickableForSettingsComponent.height`). **Singletons**: `ThemeManager`, `UpdatesManager`, `GlobalConfig`. **Sibling QML (`import ".."`, `import "../../animations"`)**: `SettingLabelComponent`, `HelpIconComponent`, `CustomSwitchComponent`, `CustomScrollBarComponent`, `ClickAnimation`. **Dynamic parent refs**: **0**. |
 
-### 3.2 F2: `War3Launcher/components/RoomComponent.qml` (`79e9cd5`)
+### 3.2 F2: `War3Launcher/components/RoomComponent.qml` (`e92697e`)
 
 | Extracted Block | Original Lines | New File | Explicit Interface / External References |
 |---|---:|---|---|
 | 6 Pulsing Floating Buttons (`roomScorePopupBtn`, `roomChatBtn`, `gameScorePopupBtn`, `gameChatBtn`, `pickScorePopupBtn`, `pickChatBtn`) | 5284–5328, 5995–6039, 6529–6572, 6575–6618, 7627–7672, 7674–7719 | `components/room/FloatingPulseButton.qml` | **Explicit props**: `iconText`, `iconPixelSize`, `normalColor`, `hoverColor`, `borderNormalColor`, `minOpacity`, `maxOpacity`, `pulseDuration`. **Signal**: `clicked()`. **Singleton**: `ThemeManager`. **Dynamic parent refs**: **0**. |
 | `createRoomView` (Create Room Modal Dialog) | 7724–8499 | `components/room/CreateRoomDialog.qml` | **Explicit props**: `serverRegionOptions`, `serverRegionSwitching`, `muteModeIndex`, `createPasswordEnabled`, `createPasswordDraft`, `isVip`, `onlyAuthenticated`, `authConditionsDesc`, `limitConfig`, 8 limit fields (`currentMinScore`, `minGameTime`, `minKda`, `minGpm`, `minWinRate`, `maxEscapeRate`, `minParticipation`, `minSocialScore`), `currentRankIndex`, `rankScoreMap`, `mapAliasResolver`, `readLimitFn`, `syncLimitInputFn`, `writeLimitFn`. **Explicit signals**: `pushFocusRequested`, `popAndRestoreFocusRequested`, `debugFocusRequested`, `exitRoomRequested(int)`, `createRoomRequested`, `serverRegionSwitchStarted`, `createPasswordEnabledChangedByUser(bool)`, `createPasswordDraftChangedByUser(string)`, `onlyAuthenticatedChangedByUser(bool)`, `rankIndexChangedByUser(int)`. **Exposed aliases (reverse deps)**: `confirmCreateBtn`, `createRoomPasswordInput`, `createRoomNameInput`, `safetyTimeoutTimer`. **Singletons**: `RoomManager`, `NetworkManager`, `NetworkDetector`, `AnimationManager`, `SettingsManager`, `GlobalConfig`, `ThemeManager`, `MessagePopupComponent`, `MessageType`. **Sibling QML (`import ".."`)**: `ScrollingLabelComponent`, `CustomComboBoxComponent`, `CustomSwitchComponent`, `CustomScrollBarComponent`, `VipLogoComponent`, `VipLimitedSwitchComponent`, `VipMaskComponent`, `NumberInputComponent`, `RippleButtonComponent`. **Dynamic parent refs**: **0**. |
 
-### 3.3 F4: `War3Bot/main.qml` (`af392f6`)
+### 3.3 F4: `War3Bot/main.qml` (`3c7deb8`)
 
 | Extracted Shell | Original Lines (5 Dialogs) | New File | Explicit Interface / External References |
 |---|---:|---|---|

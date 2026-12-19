@@ -1,6 +1,6 @@
 # Batch 3b Design Document (RF-12 Remaining 5 Lifecycle State Groups)
 
-- **Baseline**: `War3Launcher main@2b35853`, `workspace main@6d750d5` (`War3Bot` untouched)
+- **Baseline**: `War3Launcher main@1a473f9`, `workspace main@6d750d5` (`War3Bot` untouched)
 - **Date**: 2026-12-08
 - **Scope**: E1–E5 (`War3Launcher` 5 lifecycle flag groups + test hooks) and E6 (`Scripts/Test-Batch3b.ps1`)
 - **Full Audit Matrix**: see `STATE-MAP.md` in this directory

@@ -1,8 +1,8 @@
 # Batch 4a Patch Stack — Apply, Build, Screenshot & Regression Guide
 
 - **Target Baselines**:
-  - `War3Launcher`: `main@79e9cd5` (`f1`–`f3`)
-  - `War3Bot`: `main@af392f6` (`f4`–`f8`)
+  - `War3Launcher`: `main@e92697e` (`f1`–`f3`)
+  - `War3Bot`: `main@3c7deb8` (`f4`–`f8`)
   - `workspace`: `main@09fff31` (`f9`)
 
 ---
@@ -11,10 +11,10 @@
 
 | File | Target Repo | Description |
 |---|---|---|
-| `f1-launcher-settings-tabs.diff` | `War3Launcher` (`79e9cd5`) | Extract `SettingsPathTab.qml` & `SettingsAboutTab.qml` from `SettingsComponent.qml` |
+| `f1-launcher-settings-tabs.diff` | `War3Launcher` (`e92697e`) | Extract `SettingsPathTab.qml` & `SettingsAboutTab.qml` from `SettingsComponent.qml` |
 | `f2-launcher-room-qml.diff` | `War3Launcher` (on F1) | Extract `FloatingPulseButton.qml` (6 sites) & `CreateRoomDialog.qml` from `RoomComponent.qml` |
 | `f3-launcher-network-split.diff` | `War3Launcher` (on F2) | Split `NetworkManager.cpp` → `NetworkManager_Turn.cpp` (16 fns) + `NetworkManager_Ipc.cpp` (1 fn) |
-| `f4-bot-darkmodal.diff` | `War3Bot` (`af392f6`) | Extract `components/DarkModalDialog.qml` across 5 dialogs in `main.qml` |
+| `f4-bot-darkmodal.diff` | `War3Bot` (`3c7deb8`) | Extract `components/DarkModalDialog.qml` across 5 dialogs in `main.qml` |
 | `f5-bot-client-split.diff` | `War3Bot` (on F4) | Split `client.cpp` → `client_bncs.cpp` (1 fn) + `client_w3gs_codec.cpp` (16 fns); sensitive signing blocks untouched |
 | `f6-bot-w3gswriter.diff` | `War3Bot` (on F5) | Add `include/w3gswriter.h`, replace 9 backfill builders in `client_w3gs_codec.cpp` |
 | `f7-bot-senderror.diff` | `War3Bot` (on F6) | Add `NetManager::sendError`/`sendNotice`, unify 56 equivalent call sites (`netmanager.cpp` 7 + `botmanager.cpp` 49) |
@@ -33,12 +33,12 @@
 ```powershell
 $p = 'D:\Qt\workspace\War3Analysis\patches\refactor-batch4a'
 
-# 1. War3Launcher (f1 -> f2 -> f3 on 79e9cd5)
+# 1. War3Launcher (f1 -> f2 -> f3 on e92697e)
 git -C D:\Qt\workspace\War3Launcher apply "$p\f1-launcher-settings-tabs.diff"
 git -C D:\Qt\workspace\War3Launcher apply "$p\f2-launcher-room-qml.diff"
 git -C D:\Qt\workspace\War3Launcher apply "$p\f3-launcher-network-split.diff"
 
-# 2. War3Bot (f4 -> f5 -> f6 -> f7 on af392f6; f8 is intentionally empty)
+# 2. War3Bot (f4 -> f5 -> f6 -> f7 on 3c7deb8; f8 is intentionally empty)
 git -C D:\Qt\workspace\War3Bot apply "$p\f4-bot-darkmodal.diff"
 git -C D:\Qt\workspace\War3Bot apply "$p\f5-bot-client-split.diff"
 git -C D:\Qt\workspace\War3Bot apply "$p\f6-bot-w3gswriter.diff"
@@ -60,14 +60,14 @@ cmake --build <build-dir> --target War3Launcher -j 8
 cmake -S <launcher-src> -B <build-dir> -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=D:/Qt/5.15.2/msvc2019 -DENABLE_TEST_HOOKS=OFF
 cmake --build <build-dir> --target War3Launcher -j 8
 ```
-- Verified in sparse worktree (`79e9cd5`, excluding `versions/`): F1 (ON), F2 (ON), F3 (ON), and full F1–F3 (OFF) all **PASS (0 errors, 0 new warnings)**; `qmllint` exit **0**; sequential `git apply` exit **0** with 0 whitespace warnings.
+- Verified in sparse worktree (`e92697e`, excluding `versions/`): F1 (ON), F2 (ON), F3 (ON), and full F1–F3 (OFF) all **PASS (0 errors, 0 new warnings)**; `qmllint` exit **0**; sequential `git apply` exit **0** with 0 whitespace warnings.
 
 ### War3Bot
 ```powershell
 cmake -S <bot-src> -B <build-dir> -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=D:/Qt/5.15.2/msvc2019
 cmake --build <build-dir> -j 8
 ```
-- Verified in sparse worktree (`af392f6`, excluding `updates/` & `deploy/`): F4, F5, F6, F7 all **PASS (0 errors, 0 new warnings)**; `qmllint` exit **0**; `tools/test_w3gs_bytes.cpp` **17/17 byte-for-byte match**; sequential `git apply` exit **0**.
+- Verified in sparse worktree (`3c7deb8`, excluding `updates/` & `deploy/`): F4, F5, F6, F7 all **PASS (0 errors, 0 new warnings)**; `qmllint` exit **0**; `tools/test_w3gs_bytes.cpp` **17/17 byte-for-byte match**; sequential `git apply` exit **0**.
 
 ---
 

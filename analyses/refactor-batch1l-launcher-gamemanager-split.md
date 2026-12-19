@@ -7,7 +7,7 @@
 
 ## 结论
 
-基线 `War3Launcher main@d904e68`。`GameManager.cpp` 留下单例、生命周期、刷新与等待计时器，以及静态成员 `ZH_HERO_NAMES`。DLL 通知、选英雄查询、战绩 getter、英雄名字与图标分别进入四个新文件。
+基线 `War3Launcher main@108ca55`。`GameManager.cpp` 留下单例、生命周期、刷新与等待计时器，以及静态成员 `ZH_HERO_NAMES`。DLL 通知、选英雄查询、战绩 getter、英雄名字与图标分别进入四个新文件。
 
 基线有 121 个 `GameManager::` 定义和 1 个 `ZH_HERO_NAMES`。拆分后数量不变，函数体差异 0，字符串字面量 352 条保持不变。`GameManager.h` 没有改。MSVC 32-bit Release 编出 `War3Launcher.exe`。五个动过的源文件在 MinGW 下编成 `.obj`，没有新增警告。干净基线上补丁可以 `git apply`，重跑 `split_batch1l.py` 得到同一份 diff。
 

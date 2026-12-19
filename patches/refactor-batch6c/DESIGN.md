@@ -2,8 +2,8 @@
 
 - **批次**：Refactor Batch 6c（`RoomComponent.qml` 4 视图拆出 + `War3Bot/main.qml` 收尾，零可见行为变化）
 - **基线**：
-  - `War3Launcher`：`main@b28fb3d`（`R1` → `R4` 按序叠加）
-  - `War3Bot`：`main@6d5aa81`（`W1` → `W3` 按序叠加）
+  - `War3Launcher`：`main@933405d`（`R1` → `R4` 按序叠加）
+  - `War3Bot`：`main@cd5fe62`（`W1` → `W3` 按序叠加）
 
 ---
 

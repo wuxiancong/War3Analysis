@@ -4,7 +4,7 @@
 - 时间：2026-12-18
 - 用户原话：「继续给 Gemini 和 Grok 安排下一批重构任务。」
 - 同时进行：Grok 做 Grok Batch 1k（War3Launcher `managers/NetworkManager_Responses.cpp` 拆分，见 `grok-refactor-batch1k.md`）。**同一个仓库**，文件不重叠：你只动 `hooker/`，Grok 只动 `managers/`；`CMakeLists.txt` 各改各的块（你在 `War3Hook` 目标，Grok 在主程序 `PROJECT_SOURCES`），补丁上下文 3 行，互不冲突。
-- 前一批：6k（`war3hook_proto_bncs.cpp` 按包号拆 5 个文件）已合入 `7995c7a`；1.27 / 1.24.4 / 1.26 均 98 个钩子安装成功，协议日志包名与拆分前一致。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
+- 前一批：6k（`war3hook_proto_bncs.cpp` 按包号拆 5 个文件）已合入 `9baad70`；1.27 / 1.24.4 / 1.26 均 98 个钩子安装成功，协议日志包名与拆分前一致。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
 - 编号：Gemini 自己的序列（… 6j、6k、**6l**）；Grok 单独 `Grok Batch 1a…`。见 `refactor-batch-numbering.md`。
 - 做法**完全照 6k**（脚本、头文件生成、校验项都可以从 `patches/refactor-batch6k/tools/` 改过来）：纯机械搬移、零可见行为变化、每步编译校验；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
@@ -19,8 +19,8 @@
 
 ## 基线
 
-- War3Launcher `main@1d562b3`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`scripts/axe_test_game.ps1`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 1d562b3` 只解编译需要的目录到 `C:\War3Build\b6l`），**别从主工作区复制**。C: 只剩约 1.6 GB，结束删除临时目录。
+- War3Launcher `main@2b5bc73`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`scripts/axe_test_game.ps1`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 2b5bc73` 只解编译需要的目录到 `C:\War3Build\b6l`），**别从主工作区复制**。C: 只剩约 1.6 GB，结束删除临时目录。
 - 在 `core.autocrlf=true` 的检出里用 `git diff` 生成补丁，`README.md` 写明设置。
 
 ## 要做的
@@ -95,7 +95,7 @@
 ## 完成说明
 
 - **状态**：已完成（2026-12-18，Gemini 4 Neon），主仓库 `D:\Qt\workspace\War3Launcher` 零改动、零提交、零推送，临时构建目录 `C:\War3Build\b6l*` 已全部清理。
-- **基线**：`War3Launcher main@1d562b3`（在 `core.autocrlf=true` 下生成 LF 补丁，`git apply` 与 `git apply --cached` 均直接通过）。
+- **基线**：`War3Launcher main@2b5bc73`（在 `core.autocrlf=true` 下生成 LF 补丁，`git apply` 与 `git apply --cached` 均直接通过）。
 - **交付文件与精确字节数**：
   - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6l\L1-hook-proto-w3gs-split.diff`（128,910 字节，SHA-256 `B96A844F12584FFF9C8D8ACE71020499A22EDF3CC8232B8038BC91EFFB60BE0D`）
   - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6l\tools\split_batch6l.py`（8,743 字节）
@@ -117,12 +117,12 @@
     - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`，`-j2`）全量编过 `War3Launcher` / `War3Hook` / `War3Load` / `War3Tester`，0 error、0 新增警告；
     - 禁用 `ENABLED_LOG` 单编 3 个 `.cpp` 通过，0 error、0 warning；
     - MinGW 32-bit Release（`-j2`）全量编过 `War3Hook`（`hook.dll`），0 error、3 个 W3GS `.cpp` 0 警告。
-  - 补丁与重放校验 **PASS**：干净 `1d562b3` 基线（`core.autocrlf=true`）上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0；`split_batch6l.py` 重放 diff 与全部 5 个文件逐字节完全一致。
+  - 补丁与重放校验 **PASS**：干净 `2b5bc73` 基线（`core.autocrlf=true`）上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0；`split_batch6l.py` 重放 diff 与全部 5 个文件逐字节完全一致。
 
 
 ## Claude 复核（2026-12-18）
 
-- 基线 `1d562b3`，与 Grok 1k 补丁叠加：两份补丁的 `CMakeLists.txt` 改动互不重叠，`git apply --cached --check` 与 `git apply` 都通过。
+- 基线 `2b5bc73`，与 Grok 1k 补丁叠加：两份补丁的 `CMakeLists.txt` 改动互不重叠，`git apply --cached --check` 与 `git apply` 都通过。
 - 搬移核对（原文件里 51 个搬走的定义先去掉 `static` 再比）：63 个顶层块各只出现一次，丢行只有改写过的第一行标题，字符串 299 → 299，3 个 `.cpp` 都是无 BOM + CRLF。
 - 放置与任务一致：保留文件 0x01…0x0B 共 11 个函数加分派器，`_game` 0x0C…0x2E 共 26 个，`_net` 0x2F…0x48 共 25 个；`war3hook_internal_w3gs.h` 51 条声明，全在 `#ifdef ENABLED_LOG` 里。
 - MSVC 用compile_commands 里的真实参数（`/GL-`）单编 3 个文件，0 警告。`dumpbin /symbols`：保留文件 51 个 `UNDEF logW3GS_*`，与 `_game` 26 + `_net` 25 个外部定义一一对应。仓库其他源文件没有同名 `logW3GS_*`，去掉 `static` 不会撞名。

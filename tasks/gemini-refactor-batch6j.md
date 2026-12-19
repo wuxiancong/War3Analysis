@@ -4,7 +4,7 @@
 - 时间：2026-12-18
 - 用户原话：「继续给 Gemini 和 Grok 安排下一批重构任务。」
 - 同时进行：Grok 做 Grok Batch 1i（War3Launcher `managers/ReplayManager.cpp` 拆分，见 `grok-refactor-batch1i.md`）。**同一个仓库**，文件不重叠：你只动 `hooker/`，Grok 只动 `managers/`；`CMakeLists.txt` 各改各的块（你在 `War3Hook` 目标，Grok 在主程序 `PROJECT_SOURCES`），补丁上下文 3 行，互不冲突。
-- 前一批：6i（`war3hook_engine.cpp` 按子系统拆 5 个文件）已合入 `a8f1672`；1.27 / 1.24.4 / 1.26 均 98 个钩子安装成功。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
+- 前一批：6i（`war3hook_engine.cpp` 按子系统拆 5 个文件）已合入 `931b073`；1.27 / 1.24.4 / 1.26 均 98 个钩子安装成功。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
 - 编号：Gemini 自己的序列（… 6h、6i、**6j**）；Grok 单独 `Grok Batch 1a…`。见 `refactor-batch-numbering.md`。
 - 风格同 6f / 6h：**纯机械搬移、零可见行为变化、每步编译校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
@@ -14,8 +14,8 @@
 
 ## 基线
 
-- War3Launcher `main@d22b8b9`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai_jungle_axe*.inl`、`war3hook_ai_tranquil.inl`、`war3hook_ai_treecut.inl`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive d22b8b9` 只解编译需要的目录到 `C:\War3Build\b6j`），**别从主工作区复制**。C: 只剩约 2.5 GB，结束删除临时目录。
+- War3Launcher `main@554b0ab`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai_jungle_axe*.inl`、`war3hook_ai_tranquil.inl`、`war3hook_ai_treecut.inl`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 554b0ab` 只解编译需要的目录到 `C:\War3Build\b6j`），**别从主工作区复制**。C: 只剩约 2.5 GB，结束删除临时目录。
 - 在 `core.autocrlf=true` 的检出里用 `git diff` 生成补丁，`README.md` 写明设置。
 
 ## 要做的
@@ -94,7 +94,7 @@
 
 ## 完成说明
 
-已完成（Gemini 4 Neon）。基线 `War3Launcher main@d22b8b9`（`core.autocrlf=true`）。零可见行为变化，未改主仓库，未提交、未推送，未启动 bnetd / War3Bot / War3Launcher / war3，主工作区原有未提交改动未带入补丁，临时目录 `C:\War3Build\b6j*` 已全部清理。
+已完成（Gemini 4 Neon）。基线 `War3Launcher main@554b0ab`（`core.autocrlf=true`）。零可见行为变化，未改主仓库，未提交、未推送，未启动 bnetd / War3Bot / War3Launcher / war3，主工作区原有未提交改动未带入补丁，临时目录 `C:\War3Build\b6j*` 已全部清理。
 
 交付清单（字节大小）：
 
@@ -110,16 +110,16 @@
 校验结果摘要：
 - `war3hook_gfx.cpp`（3,193 行 / 16 个 `// ===` 钩子段）拆为 3 个文件（`war3hook_gfx.cpp` 1,412 行 / 8 段、`limits` 699 行 / 3 段、`draw` 1,092 行 / 5 段）；无 `static`、无匿名命名空间，无需新建 `war3hook_internal_gfx.h`。
 - `verify_batch6j.py` 全门禁 PASS：行多重集 PASS（仅更新保留文件第 1 行标题 + 2 个新文件头 2 行注释与 `#include`）、16/16 段 + 2 个跨段守卫块（`#ifndef DISABLED_DRAW` 6 段、`#ifndef DISABLED_HOOK` 2 段）连续逐字节匹配、16/16 预处理守卫栈一致、真实 COFF `dumpbin /symbols` 外部符号 `75 -> 75`（`missing=0, extra=0`）、字符串字面量 `635/635`、全部 3 个文件 UTF-8 无 BOM + CRLF。
-- 在 `core.autocrlf=true` 干净基线 `d22b8b9` 上，`J1-hook-gfx-split.diff`（标准 LF，`crlf=0`）同时通过 `git apply --check`、`git apply --cached --check` 与 `git apply`（均 exit 0），应用后 4 个文件与生成树逐字节一致；`split_batch6j.py` 重放产出的 diff 与交付文件（145,642 B）逐字节 100% 相同。
+- 在 `core.autocrlf=true` 干净基线 `554b0ab` 上，`J1-hook-gfx-split.diff`（标准 LF，`crlf=0`）同时通过 `git apply --check`、`git apply --cached --check` 与 `git apply`（均 exit 0），应用后 4 个文件与生成树逐字节一致；`split_batch6j.py` 重放产出的 diff 与交付文件（145,642 B）逐字节 100% 相同。
 - MSVC 32-bit Release（Ninja `-j2`，`ENABLED_AI_CONTROL=ON` + `ENABLE_TEST_HOOKS=ON`）全量编过整个 `War3Launcher`，0 error、0 新增 `warning C`。
 - MinGW 32-bit Release（Ninja `-j2`）全量编过整个 `War3Hook` 目标（51/51，链接生成 `hook.dll`），0 error、`war3hook_gfx*.cpp` 0 warning。
 - 实机回归清单与 D3D/OpenGL 场景钩子合并可行性分析已写入 `DESIGN.md`，留待 Claude 复核与合入。
 
 ## Claude 复核与合入（2026-12-18）
 
-- 复核：基线 `d22b8b9`（CRLF、`core.autocrlf=true`），在当前 `main@6c69a28`（多了只改 `main.cpp` 的退出崩溃修复）上 `git apply --cached --check` 与 `git apply` 都通过，与 Grok 1i 依次应用不冲突。96 个顶层块逐字节各在一个文件，`#if` 守卫一致（唯一差异是改写的第 1 行标题），635 条字符串不变，无 BOM、全 CRLF；`split_batch6j.py` 在干净树上重跑与交付补丁逐字节相同。
+- 复核：基线 `554b0ab`（CRLF、`core.autocrlf=true`），在当前 `main@39d0b7c`（多了只改 `main.cpp` 的退出崩溃修复）上 `git apply --cached --check` 与 `git apply` 都通过，与 Grok 1i 依次应用不冲突。96 个顶层块逐字节各在一个文件，`#if` 守卫一致（唯一差异是改写的第 1 行标题），635 条字符串不变，无 BOM、全 CRLF；`split_batch6j.py` 在干净树上重跑与交付补丁逐字节相同。
 - 段数：任务书写了 17 段，实际 16 段（任务表本身列的也是 16 个），Gemini 已在 `DESIGN.md` 注明，按 16 段归位无误。
 - 编译：3 个文件用真实 MSVC 参数单编 0 警告；MSVC 全量通过，MinGW `War3Hook` 编过并链接。
 - 实机：1.27 / 1.24.4 / 1.26 各 98 个钩子、0 失败，含 `GameReplayPlaySpeedLimit`（1.24.4 第一次 97 个，又是 `IX86ver1.dll` 等待超时，重跑 98）。`Start-AiGame -Hero cm` 进局，英雄在场、镜头跟随，`borderless on / off` 切换正常。
 - 未覆盖：没截到游戏画面本身（启动器最大化挡在前面）。
-- 合入：War3Launcher `e5eac79`。
+- 合入：War3Launcher `abe3e86`。

@@ -10,10 +10,10 @@
 - Batch 1 的经过与教训：`tasks/gemini-refactor-batch1.md`、`tasks/gemini-refactor-batch1-fix.md`（B2 曾因 `destroyed` 回调按 id 清理误伤复用同号 Bot 而返工，本批涉及 Bot 生命周期时同样要注意 id 复用）。
 - **本批只动 War3Bot。** War3Launcher、workspace 的现有脚本、协议头都不改（新增测试脚本除外，见 C4）。RF-05 及以后不在本批，不要顺手改。
 - 基线（已推送到 GitHub）：
-  - War3Bot `main` `957c878`（含 Batch 1：`PlatformCodec`、`purgeBotFromAllPools`、隔离机制、IPC 测试命令 `botlogin` / `botlogout` / `reconnectdropped` / `service stop|start` / `poolstatus` / `ui ...`）
+  - War3Bot `main` `b8653e4`（含 Batch 1：`PlatformCodec`、`purgeBotFromAllPools`、隔离机制、IPC 测试命令 `botlogin` / `botlogout` / `reconnectdropped` / `service stop|start` / `poolstatus` / `ui ...`）
   - workspace `main` `c1b9f2e`（`Scripts/Test-StateRefactor.ps1`、`Scripts/Invoke-BotCommand.ps1`、`Scripts/Test-Batch1Refactor.ps1`）
   - 测试工具 `War3Analysis/tools/fake_player.py`
-- **审查报告里的行号是 Batch 1 之前的，已经偏移。** 先在 `957c878` 上重新定位。Claude 抽查的当前位置：
+- **审查报告里的行号是 Batch 1 之前的，已经偏移。** 先在 `b8653e4` 上重新定位。Claude 抽查的当前位置：
   - `src/netmanager.cpp:1927, 1943` `->client->relayPlayerMessage(...)`
   - `src/war3bot.cpp:335, 533, 1090` `bot->client->getListenAddr(false)`；`src/war3bot.cpp:1466` `bot->client->onClientUpdateGameList(nullptr)`
   - `src/botmanager.cpp:2581-2584` 主线程写 `bot->gameCreateInfo.{roomName,passWord,gameMode,isSolo}`
@@ -33,7 +33,7 @@
 
 1. **编译用独立 git worktree，放在 C: 盘**（D: 是慢速 U 盘）：
    ```
-   git -C D:\Qt\workspace\War3Bot worktree add C:\War3Build\b2\War3Bot 957c878
+   git -C D:\Qt\workspace\War3Bot worktree add C:\War3Build\b2\War3Bot b8653e4
    ```
    - 配置参照 `D:\Qt\workspace\War3Bot\build\Desktop_Qt_5_15_2_VSCode_MSVC_32bit_Release\CMakeCache.txt`：Ninja，`CMAKE_PREFIX_PATH=D:/Qt/5.15.2/msvc2019`，MSVC x86（`C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvarsall.bat x86`）。
    - **C1、C2、C3 每一步叠完都要单独编译通过**（C2 叠在 C1 上，C3 叠在 C2 上）。任何一步编译不过，停下写明原因。
@@ -106,15 +106,15 @@
 
 | 文件 | 内容 |
 |---|---|
-| `c1-bot-crossthread-io.diff` | 基于 `957c878` |
+| `c1-bot-crossthread-io.diff` | 基于 `b8653e4` |
 | `c2-bot-mirror-writes.diff` | 叠在 C1 之上 |
 | `c3-bot-mirror-reads.diff` | 叠在 C2 之上 |
 | `c4-workspace-concurrency-test.diff` | 基于 workspace `c1b9f2e`，新增 `Scripts/Test-Batch2Concurrency.ps1` |
-| `ACCESS-MAP.md` | 主线程对 `Bot` / `Client` 的**全部**访问清单（`文件:行`，以 `957c878` 为准），每条标：类别（写 IO / 写字段 / 读可变 / 白名单）、处理在 C1 / C2 / C3 哪一步、处理后的形式。末尾给出改完后的 grep 复核命令与预期结果（0 处或仅白名单）。 |
+| `ACCESS-MAP.md` | 主线程对 `Bot` / `Client` 的**全部**访问清单（`文件:行`，以 `b8653e4` 为准），每条标：类别（写 IO / 写字段 / 读可变 / 白名单）、处理在 C1 / C2 / C3 哪一步、处理后的形式。末尾给出改完后的 grep 复核命令与预期结果（0 处或仅白名单）。 |
 | `DESIGN.md` | `BotMirror` / `BotSnapshot` 结构与字段来源；快照发射点清单；代次与序号规则；过渡态设计；7 类竞态逐条说明；C2 时间戳迁移表；`BlockingQueuedConnection` 评估；受影响日志文本；已知残留风险。 |
 | `README.md` | 应用顺序（`git apply` 命令）、编译命令、实机验证步骤（`Test-StateRefactor.ps1` 全套 + `Test-Batch2Concurrency.ps1` + 预期结果）、回滚方法。 |
 
-每个 diff 在 `957c878`（C4 为 `c1b9f2e`）上按顺序 `git apply --check` 必须通过。
+每个 diff 在 `b8653e4`（C4 为 `c1b9f2e`）上按顺序 `git apply --check` 必须通过。
 
 ## 验收标准（Claude 审核时会逐条检查）
 
@@ -140,7 +140,7 @@
   - **C3 (`c3-bot-mirror-reads.diff`)**：7 文件（`include/bot.h`、`src/bot.cpp`、`include/botmanager.h`、`src/botmanager.cpp`、`src/main.cpp`、`src/netmanager.cpp`、`src/war3bot.cpp`），+751/-275 行；新增 `BotSnapshot`（`Q_DECLARE_METATYPE` + `qRegisterMetaType`、同事件循环 `singleShot(0)` 去重合并 + 5s RAM 节流）与完整 `BotMirror`（含 `PendingCommand` 过渡态与主线程意图优先合并规则，保证 `handlePreJoinRoom` 建房/改设置瞬间密码/房主一致），迁移全部 323 处扫描点中的非白名单访问消除 7 类逻辑竞态，顺带修正 UI 在线/离线统计（排除已隔离/已断开但 TCP 未关闭的 Bot），并新增只读 IPC 命令 `mirrordump`（无 `processEvents`）。
   - **C4 (`c4-workspace-concurrency-test.diff`)**：1 新文件（`Scripts/Test-Batch2Concurrency.ps1`，316 行，UTF-8 带 BOM + CRLF，PS 5.1 AST 语法解析 `ParseErrors=0`），覆盖 5 类并发场景与全局 Qt 跨线程警告 / PID / 幽灵误拆 / `mirrordump mismatch=0` 断言，不启停任何服务。
 - **顺序应用与编译结果**：
-  - 干净基线 `War3Bot@957c878` 顺序 `git apply`：`c1`（0）→ `c2`（0）→ `c3`（0）；`workspace@c1b9f2e` `git apply --check c4`（0）。
+  - 干净基线 `War3Bot@b8653e4` 顺序 `git apply`：`c1`（0）→ `c2`（0）→ `c3`（0）；`workspace@c1b9f2e` `git apply --check c4`（0）。
   - MSVC x86 Release + Ninja 分步编译：C1（**0 warnings / 0 errors**）、C1+C2（**0 warnings / 0 errors**）、C1+C2+C3（**0 warnings / 0 errors**）。
   - C3 完成后复核扫描确认主线程文件跨线程读写仅剩既有 `dissolveMatchRoom` 的 `BlockingQueuedConnection` 线程检查（2 行白名单），其余非白名单访问为 **0 处**。
   - 全部 7 份交付文件密钥扫描均 **0 处**命中。
@@ -255,7 +255,7 @@
   - **F5（小问题，C4 编码与文档对齐）**：
     - 重新生成的 `c4-workspace-concurrency-test.diff` 逐行验证确认包含 UTF-8 BOM（`+\xef\xbb\xbf`）且 381/381 行均为 CRLF；`README.md` 与 `DESIGN.md` 已同步更新。
 - **验证与清理确认**：
-  - 干净基线 `War3Bot@957c878` 顺序 `git apply`：`c1`（0）→ `c2`（0）→ `c3`（0）；`workspace@c1b9f2e` `git apply --check c4`（0），PS 5.1 AST 语法解析 `ParseErrors=0`。
+  - 干净基线 `War3Bot@b8653e4` 顺序 `git apply`：`c1`（0）→ `c2`（0）→ `c3`（0）；`workspace@c1b9f2e` `git apply --check c4`（0），PS 5.1 AST 语法解析 `ParseErrors=0`。
   - `C:\War3Build\b2fix\build-bot` MSVC x86 Release + Ninja 全量编译通过：**0 warnings / 0 errors**。
   - 7 份交付文件密钥扫描均 **0 处**命中。
   - 临时 worktree `C:\War3Build\b2fix\War3Bot` 已通过 `git worktree remove --force` 移除且 `C:\War3Build\b2fix` 已删除；`War3Bot`、`War3Launcher`（含 `stash@{0}`）与 `workspace` 三个主仓库 `git status --short` 均为空。
@@ -341,7 +341,7 @@
 
 3. **文档与全量构建 / 洁净度验证**：
    - 已更新 `DESIGN.md`（补充 `appliedCreateGen` 与 `roomGeneration` 语义分离、`afterGameCreateFail → resetGame` 时序与超时脏字段清理）和 `README.md`（补充 S5 `CreateFailRecovery` 预期输出与 F6 构建记录）。
-   - 在临时 worktree `C:\War3Build\b2fix2\War3Bot`（基于 `957c878` 依次 `git apply c1 → c2 → c3`，退出码均为 `0`）全量编译 MSVC x86 Release + Ninja：**0 warning / 0 error**。
+   - 在临时 worktree `C:\War3Build\b2fix2\War3Bot`（基于 `b8653e4` 依次 `git apply c1 → c2 → c3`，退出码均为 `0`）全量编译 MSVC x86 Release + Ninja：**0 warning / 0 error**。
    - 7 份交付文件密钥审计 **0 命中**；临时 worktree 与 `C:\War3Build\b2fix2` 已彻底删除；`War3Bot`、`War3Launcher`（含 `stash@{0}`）、`workspace` 主工作区均保持完全干净。
 
 ---

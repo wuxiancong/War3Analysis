@@ -2,7 +2,7 @@
 
 `War3Launcher` `hooker/war3hook_process.cpp` 的零行为变化按主题拆分（1 → 6 文件）。
 
-基线：`War3Launcher main@04c2b28`。所有编辑、编译、符号导出与重放校验均在临时目录 `C:\War3Build\b6g*` 完成，未改动主仓库 `D:\Qt\workspace\War3Launcher`。
+基线：`War3Launcher main@7eb7b1b`。所有编辑、编译、符号导出与重放校验均在临时目录 `C:\War3Build\b6g*` 完成，未改动主仓库 `D:\Qt\workspace\War3Launcher`。
 
 ## 交付清单
 
@@ -16,7 +16,7 @@
 
 ## 应用方式（二选一）
 
-### 方式 A：直接应用补丁（基线 `04c2b28`）
+### 方式 A：直接应用补丁（基线 `7eb7b1b`）
 
 ```powershell
 git apply --check D:\Qt\workspace\War3Analysis\patches\refactor-batch6g\G1-hook-process-split.diff
@@ -31,7 +31,7 @@ python D:\Qt\workspace\War3Analysis\patches\refactor-batch6g\tools\split_batch6g
 
 ## `git apply --check` / `git apply` 与脚本重放原样输出
 
-在干净解出的 `04c2b28` 上执行：
+在干净解出的 `7eb7b1b` 上执行：
 
 ```text
 === git apply --check ===

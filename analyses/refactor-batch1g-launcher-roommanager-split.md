@@ -7,7 +7,7 @@
 
 ## 结论
 
-基线 `War3Launcher main@389f164`。`RoomManager.cpp` 留下生命周期与清理。进房和建房请求、房间收包、玩家与战绩、启动状态机、属性 setter 分别进入五个新文件。
+基线 `War3Launcher main@503ce7a`。`RoomManager.cpp` 留下生命周期与清理。进房和建房请求、房间收包、玩家与战绩、启动状态机、属性 setter 分别进入五个新文件。
 
 基线实际有 155 个 `RoomManager::` 定义，拆分后仍是 155 个，函数体差异 0，字符串字面量 869 条保持不变。`RoomManager.h` 没有改。MSVC 32-bit Release 编出 `War3Launcher.exe`。六个动过的源文件在 MinGW 下编成 `.obj`，没有新增警告。干净基线上补丁可以 `git apply`，重跑 `split_batch1g.py` 得到同一份 diff。
 

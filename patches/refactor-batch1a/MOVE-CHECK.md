@@ -1,6 +1,6 @@
 # Refactor Grok Batch 1a — 搬移核对 (`MOVE-CHECK.md`)
 
-- **基线**：`War3Bot main@e9a1714`（`src/client.cpp` 7650 行，212 个 `Client::*` 定义）
+- **基线**：`War3Bot main@ab912b7`（`src/client.cpp` 7650 行，212 个 `Client::*` 定义）
 - **校验脚本**：`tools/verify_batch1a.py`
 - **结果**：函数集合、函数体、字符串字面量、预处理守卫、`commandNeedInRoom` 契约全部通过
 

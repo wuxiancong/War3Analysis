@@ -4,7 +4,7 @@
 - 时间：2026-12-18
 - 用户原话：「继续给 Gemini 和 Grok 安排下一批重构任务。」
 - 同时进行：Gemini 做 Batch 6j（War3Launcher `hooker/war3hook_gfx.cpp` 拆文件，见 `gemini-refactor-batch6j.md`）。**同一个仓库**，文件不重叠：你只动 `managers/`，Gemini 只动 `hooker/`；`CMakeLists.txt` 各改各的块，补丁上下文 3 行，互不冲突。
-- 前一批：你的 Grok Batch 1h（`SettingsManager.cpp` 拆 8 个文件）已合入 `2251e4e`；Claude 独立复核 205 块逐字节一致，设置读写、改键方案切换、重启读回与房间测试全过。
+- 前一批：你的 Grok Batch 1h（`SettingsManager.cpp` 拆 8 个文件）已合入 `392089a`；Claude 独立复核 205 块逐字节一致，设置读写、改键方案切换、重启读回与房间测试全过。
 - 编号：Grok 单独编号，本批是 **Grok Batch 1i**，提交标题会写「重构 Grok Batch 1i：…」。见 `refactor-batch-numbering.md`。
 - 风格同 1h：**纯机械搬移、零可见行为变化、每步编译与脚本校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
@@ -14,8 +14,8 @@
 
 ## 基线
 
-- War3Launcher `main@d22b8b9`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai_*.inl`、`tester/...`），不要带进补丁。从基线取干净文件（`git archive d22b8b9` 只解编译需要的目录到 `C:\War3Build\g1i`），**别从主工作区复制**。C: 只剩约 2.5 GB，结束删除临时目录。
+- War3Launcher `main@554b0ab`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai_*.inl`、`tester/...`），不要带进补丁。从基线取干净文件（`git archive 554b0ab` 只解编译需要的目录到 `C:\War3Build\g1i`），**别从主工作区复制**。C: 只剩约 2.5 GB，结束删除临时目录。
 - 在 `core.autocrlf=true` 的检出里用 `git diff` 生成补丁（1h 就是这样做的，`git apply --cached` 可用）。
 
 ## 要做的
@@ -94,7 +94,7 @@
 
 ## 完成说明
 
-已完成。基线 War3Launcher `main@d22b8b9`。本批没有改主仓库、没有提交、没有推送。工作区里原有的 `hooker/`、`tester/` 以及 `main.cpp` 未提交改动没有带进补丁。
+已完成。基线 War3Launcher `main@554b0ab`。本批没有改主仓库、没有提交、没有推送。工作区里原有的 `hooker/`、`tester/` 以及 `main.cpp` 未提交改动没有带进补丁。
 
 交付目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1i\`：
 
@@ -111,9 +111,9 @@
 
 ## Claude 复核与合入（2026-12-18）
 
-- 复核：基线 `d22b8b9`，在当前 `main@6c69a28` 上 `git apply --cached --check` 与 `git apply` 都通过，在 Gemini 6j 之后应用不冲突。83 个顶层块逐字节各在一个文件，`#ifdef Q_OS_WIN` 块完整，277 条字符串不变，无 BOM、全 CRLF；`ReplayManager.h` 未改；`split_batch1i.py` 重跑与交付补丁逐字节相同。
+- 复核：基线 `554b0ab`，在当前 `main@39d0b7c` 上 `git apply --cached --check` 与 `git apply` 都通过，在 Gemini 6j 之后应用不冲突。83 个顶层块逐字节各在一个文件，`#ifdef Q_OS_WIN` 块完整，277 条字符串不变，无 BOM、全 CRLF；`ReplayManager.h` 未改；`split_batch1i.py` 重跑与交付补丁逐字节相同。
 - 任务书更正：直接用匿名命名空间的是 `finalizeAndRepairW3gFile` 和 `parseW3gHeader`（不是 `copyReplayFileShared`），三者都在 `ReplayManager_W3g.cpp`，无需提成共享声明。
 - 编译：5 个文件 MSVC 单编与 MinGW 单编都 0 警告；MSVC 全量通过。
 - 实机：录像设置页列出 216 个录像，版本与时长解析正确；局中 `setting set replaySaveIntervalMinutes 10` 后间隔计时器启动，10 分钟后按时保存 `TempReplay.w3g`（469 KB）；`killgame` 后游戏结束保存按 800 ms…7 s 重试等待（进程被杀，war3 不写 LastReplay，属预期）。测试后间隔已恢复 0。
 - 未覆盖：正常结束一局后的自动保存。
-- 合入：War3Launcher `2411da0`。
+- 合入：War3Launcher `4099613`。

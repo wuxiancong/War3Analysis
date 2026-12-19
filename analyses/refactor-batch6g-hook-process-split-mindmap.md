@@ -7,7 +7,7 @@
 
 ```mermaid
 flowchart LR
-    B6G["Batch 6g\nWar3Launcher main@04c2b28\nwar3hook_process.cpp 5112 行 / 156 块"]
+    B6G["Batch 6g\nWar3Launcher main@7eb7b1b\nwar3hook_process.cpp 5112 行 / 156 块"]
 
     B6G --> P0["war3hook_process.cpp (799 行)\n内存管理 / Ix86ver1 跳板 / 进程模块"]
     B6G --> P1["war3hook_process_commands.cpp (1206 行)\n聊天命令 / -buy / -move / 全部 25 static"]

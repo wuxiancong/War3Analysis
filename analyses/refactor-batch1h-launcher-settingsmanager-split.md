@@ -7,7 +7,7 @@
 
 ## 结论
 
-基线 `War3Launcher main@bfb0875`。`SettingsManager.cpp` 留下生命周期、全部设置读写、恢复默认和显示模式。属性 setter、游戏设置同步、改键方案、语言与路径、共享内存、喊话、启动期静态读写分别进入七个新文件。
+基线 `War3Launcher main@303f902`。`SettingsManager.cpp` 留下生命周期、全部设置读写、恢复默认和显示模式。属性 setter、游戏设置同步、改键方案、语言与路径、共享内存、喊话、启动期静态读写分别进入七个新文件。
 
 基线实际有 203 个 `SettingsManager::` 定义，拆分后仍是 203 个，函数体差异 0，字符串字面量 1781 条保持不变。`SettingsManager.h` 没有改。MSVC 32-bit Release 编出 `War3Launcher.exe`。八个动过的源文件在 MinGW 下编成 `.obj`，没有新增警告。干净基线上补丁可以 `git apply`，重跑 `split_batch1h.py` 得到同一份 diff。
 

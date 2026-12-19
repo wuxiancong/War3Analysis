@@ -2,7 +2,7 @@
 
 `War3Launcher` `hooker/war3hook_lobby.cpp`（J1）与 `hooker/war3hook_ui.cpp`（J2）的零行为变化拆分。两个补丁按 `J1 -> J2` 顺序 `git apply`（J2 基于 J1 应用后的 `CMakeLists.txt`）。
 
-基线：`War3Launcher main@c3b00a3`。请勿在含未提交 `hooker/war3hook_ai_*` 改动的主工作区直接混用；以下应用与编译记录均来自干净 worktree `C:\War3Build\b6j` 与 `C:\War3Build\b6j_apply`。
+基线：`War3Launcher main@58e723c`。请勿在含未提交 `hooker/war3hook_ai_*` 改动的主工作区直接混用；以下应用与编译记录均来自干净 worktree `C:\War3Build\b6j` 与 `C:\War3Build\b6j_apply`。
 
 ## 交付清单
 
@@ -16,7 +16,7 @@
 
 ## 应用顺序
 
-在 `War3Launcher` 仓库根目录、基线 `main@c3b00a3` 上：
+在 `War3Launcher` 仓库根目录、基线 `main@58e723c` 上：
 
 ```powershell
 git apply --check D:\Qt\workspace\War3Analysis\patches\refactor-batch6f\J1-hook-lobby-split.diff
@@ -27,7 +27,7 @@ git apply D:\Qt\workspace\War3Analysis\patches\refactor-batch6f\J2-hook-ui-split
 
 ## `git apply --check` / `git apply` 原样输出
 
-干净检出 `c3b00a3`（`C:\War3Build\b6j_apply`），应用后的 10 个文件与生成树逐字节 100% 一致：
+干净检出 `58e723c`（`C:\War3Build\b6j_apply`），应用后的 10 个文件与生成树逐字节 100% 一致：
 
 ```text
 git apply --check D:\Qt\workspace\War3Analysis\patches\refactor-batch6f\J1-hook-lobby-split.diff

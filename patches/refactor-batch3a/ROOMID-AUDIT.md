@@ -1,6 +1,6 @@
 # Batch 3 D1（RF-05）：War3Launcher 在房命令 `roomId` 全量审计（ROOMID-AUDIT）
 
-- **基线**：`War3Launcher main@e12d892`、`War3Bot main@b6296f4`
+- **基线**：`War3Launcher main@335cc42`、`War3Bot main@f298129`
 - **审计目标**：确认 War3Launcher 每一条发出 `C_S_COMMAND` 的路径在触发在房命令（`commandNeedInRoom`）时 `RoomManager::instance().currentRoomId()` 是否一定非 `0`；识别全部合法或异常的 `roomId == 0` 窗口并给出双端封堵方案。
 
 ---

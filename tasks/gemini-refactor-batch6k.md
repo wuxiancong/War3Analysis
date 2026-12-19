@@ -4,7 +4,7 @@
 - 时间：2026-12-18
 - 用户原话：「继续给 Gemini 和 Grok 安排下一批重构任务。」
 - 同时进行：Grok 做 Grok Batch 1j（War3Launcher `managers/ClientManager.cpp` 拆分，见 `grok-refactor-batch1j.md`）。**同一个仓库**，文件不重叠：你只动 `hooker/`，Grok 只动 `managers/`；`CMakeLists.txt` 各改各的块（你在 `War3Hook` 目标，Grok 在主程序 `PROJECT_SOURCES`），补丁上下文 3 行，互不冲突。
-- 前一批：6j（`war3hook_gfx.cpp` 按钩子拆 3 个文件）已合入 `e5eac79`；1.27 / 1.24.4 / 1.26 均 98 个钩子安装成功。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
+- 前一批：6j（`war3hook_gfx.cpp` 按钩子拆 3 个文件）已合入 `abe3e86`；1.27 / 1.24.4 / 1.26 均 98 个钩子安装成功。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
 - 编号：Gemini 自己的序列（… 6i、6j、**6k**）；Grok 单独 `Grok Batch 1a…`。见 `refactor-batch-numbering.md`。
 - 风格同 6h / 6j：**纯机械搬移、零可见行为变化、每步编译校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
@@ -20,8 +20,8 @@
 
 ## 基线
 
-- War3Launcher `main@2411da0`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 2411da0` 只解编译需要的目录到 `C:\War3Build\b6k`），**别从主工作区复制**。C: 只剩约 2.5 GB，结束删除临时目录。
+- War3Launcher `main@4099613`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 4099613` 只解编译需要的目录到 `C:\War3Build\b6k`），**别从主工作区复制**。C: 只剩约 2.5 GB，结束删除临时目录。
 - 在 `core.autocrlf=true` 的检出里用 `git diff` 生成补丁，`README.md` 写明设置。
 
 ## 要做的
@@ -99,7 +99,7 @@
 ## 完成说明
 
 - **状态**：已完成（2026-12-18，Gemini 4 Neon），主仓库 `D:\Qt\workspace\War3Launcher` 零改动、零提交、零推送，临时构建目录 `C:\War3Build\b6k*` 已全部清理。
-- **基线**：`War3Launcher main@2411da0`（在 `core.autocrlf=true` 下生成 LF 补丁，`git apply` 与 `git apply --cached` 均直接通过）。
+- **基线**：`War3Launcher main@4099613`（在 `core.autocrlf=true` 下生成 LF 补丁，`git apply` 与 `git apply --cached` 均直接通过）。
 - **交付文件与精确字节数**：
   - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6k\K1-hook-proto-bncs-split.diff`（431,029 字节，SHA-256 `A80068FB3E180E7C5A3B915A4EE26856DF35989C5A6CE7AF1578E70D4895CD8B`）
   - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6k\tools\split_batch6k.py`（10,204 字节）
@@ -121,14 +121,14 @@
     - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`，`-j2`）全量构建 `War3Launcher` / `War3Hook` / `War3Load` / `War3Tester` 通过，0 error、0 新增警告；
     - 禁用 `ENABLED_LOG` 单编 5 个 `.cpp` 通过，0 error、0 warning；
     - MinGW 32-bit Release（`-j2`）全量构建 `War3Hook`（`hook.dll`）通过，0 error、5 个 BNCS `.cpp` 0 警告。
-  - 补丁与重放校验 **PASS**：干净 `2411da0` 基线（`core.autocrlf=true`）上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0；`split_batch6k.py` 重放产物与交付补丁及全部 7 个文件逐字节完全一致。
+  - 补丁与重放校验 **PASS**：干净 `4099613` 基线（`core.autocrlf=true`）上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0；`split_batch6k.py` 重放产物与交付补丁及全部 7 个文件逐字节完全一致。
 
 
 ## Claude 复核与合入（2026-12-18）
 
-- 复核：基线 `2411da0`（CRLF、`core.autocrlf=true`）上 `git apply --cached --check` 与 `git apply` 都通过，与 Grok 1j 依次应用不冲突。把原文件 82 个被搬函数定义行的 `static` 去掉后，107 个块（106 个函数 + 分派器）逐字节各在一个文件，`ENABLED_LOG` 守卫一致（唯一差异是改写的第 1 行标题），1,185 条字符串不变，无 BOM、全 CRLF；`split_batch6k.py` 重放与交付补丁逐字节相同。
+- 复核：基线 `4099613`（CRLF、`core.autocrlf=true`）上 `git apply --cached --check` 与 `git apply` 都通过，与 Grok 1j 依次应用不冲突。把原文件 82 个被搬函数定义行的 `static` 去掉后，107 个块（106 个函数 + 分派器）逐字节各在一个文件，`ENABLED_LOG` 守卫一致（唯一差异是改写的第 1 行标题），1,185 条字符串不变，无 BOM、全 CRLF；`split_batch6k.py` 重放与交付补丁逐字节相同。
 - 任务书更正：搬走的是 82 个（106 − 24），不是 84，Gemini 已在完成说明里指出。
 - 编译：5 个文件用真实 MSVC 参数单编 0 警告；另加 `/GL-` 单编读符号表：保留文件引用 82 个 `logBNCS_*`，4 个新文件定义 26 + 18 + 16 + 22 = 82 个，一一对应。MSVC 全量通过，MinGW `War3Hook` 0 警告。
 - 实机：1.27 / 1.24.4 / 1.26 各 98 个钩子、0 失败（1.24.4 第一次 97 个，又是 `IX86ver1.dll` 等待超时，重跑 98）。登录、建房、聊天后 hook 协议日志出现的 13 种包名（`SID_AUTH_*`、`SID_ENTERCHAT`、`SID_GETADVLISTEX`、`SID_WARCRAFTGENERAL`、`SID_NEWS_INFO`、`SID_GETFILETIME` 等）与拆分前一致，覆盖保留、logon、realm、auth 四个文件。
 - 未覆盖：好友 / 战队包（`_social`）在这些流程里不出现；逐字段对比没做成（新日志复用了旧日志文件名，旧的完整样本不够），以函数体逐字节相同为准。
-- 合入：War3Launcher `7995c7a`。
+- 合入：War3Launcher `9baad70`。

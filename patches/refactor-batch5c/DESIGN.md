@@ -1,6 +1,6 @@
 # Refactor Batch 5c Design Document (RF-16 Batches 2 & 3)
 
-- **Baseline**: `War3Launcher main@1f747f1` (`War3Bot` untouched; all `hooker/war3hook_ai*` files untouched).
+- **Baseline**: `War3Launcher main@3a1a76a` (`War3Bot` untouched; all `hooker/war3hook_ai*` files untouched).
 - **Principle**: **Zero visible behavior change** across all 5 stacked patches (G0–G4). Every resolved offset, signature string, patch byte, hook install order, log message, and launch progress code is preserved verbatim.
 
 ---
@@ -15,7 +15,7 @@
   - `[OFFSETS_VEC_DWORD]`: `g_offsetsForGameCameraZoomLevelImm4|<version>=0x...,...`.
   - `[SIGNATURES]`: all 125 `war3hook_offsets.cpp` + 1 `war3hook_jass.cpp` `g_signFor*` entries as `<sigName>[<idx>]=<exact_string>`.
   - `[RESOLVED_CURRENT_VERSION]`: `detected_version=<g_detectedWar3Version>` + all 142 `g_offsetFor*` resolved `DWORD` values (`war3hook_offsets.cpp` + 4 in `war3hook_globals.cpp`).
-- Standalone on `1f747f1`; in G1, the dump lambdas switch to iterating `VersionOffsetTable` / `VersionMultiLevelRvaTable` with the exact same output format, guaranteeing byte-for-byte identical dumps before and after G1–G4.
+- Standalone on `3a1a76a`; in G1, the dump lambdas switch to iterating `VersionOffsetTable` / `VersionMultiLevelRvaTable` with the exact same output format, guaranteeing byte-for-byte identical dumps before and after G1–G4.
 
 ---
 

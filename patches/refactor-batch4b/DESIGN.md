@@ -1,6 +1,6 @@
 # Refactor Batch 4b Design Document (`DESIGN.md`)
 
-- **Base Commits**: `War3Bot main@06b133e`, `War3Launcher main@f54fa5d` (`workspace` untouched)
+- **Base Commits**: `War3Bot main@d4c2cc3`, `War3Launcher main@e37df1e` (`workspace` untouched)
 - **Scope**:
   - **G1**: War3Bot `Client` broadcast signals → targeted dispatch (`g1-bot-targeted-dispatch.diff`)
   - **G2**: War3Bot `isPrivateOrLocalIp` unification (`g2-bot-private-ip.diff`, `PRIVATE-IP.md`, `tools/test_private_ip.cpp`)
@@ -21,7 +21,7 @@ Previously, `BotManager` (20 signals) and `NetManager` (2 signals) broadcast com
 
 ### Complete G1 Audit Table (All 23 `this != targetClient` Sites, 25 Active `emit` Sites)
 
-| # | Original Signal / Method | `Client` Target Method | `emit` / Call Site (`file:line` @ `06b133e`) | Target Source | Nullable? (Proof) | Caller Thread | Handling |
+| # | Original Signal / Method | `Client` Target Method | `emit` / Call Site (`file:line` @ `d4c2cc3`) | Target Source | Nullable? (Proof) | Caller Thread | Handling |
 |---|---|---|---|---|---|---|---|
 | 1 | `BotManager::updateRoomSettings` | `onClientUpdateRoomSettings` | *(none — 0 emit sites)* | N/A | N/A | N/A | Signal removed; `connect` removed; method kept without `targetClient` param |
 | 2 | `BotManager::startGame` | `onClientStartGame` | `src/botmanager.cpp:2301` (`handleStartWar3`) | `bot->client` | **YES** (`bot` checked non-null at `:2293`, `bot->client` NOT checked) | Main (`BotManager`) | **`dispatchToClientOrAll`** (preserves legacy broadcast-on-null) |
@@ -253,7 +253,7 @@ Comparing all unique keys passed to `saveRequest(...)` (74 keys across `Settings
 
 ## Affected Files
 
-### War3Bot (`06b133e` + G1 + G2)
+### War3Bot (`d4c2cc3` + G1 + G2)
 - `CMakeLists.txt` (G2: add `include/netaddress.h`, `src/netaddress.cpp`)
 - `include/botmanager.h` (G1: `dispatchToClient`, `dispatchToClientOrAll`, remove 20 signals)
 - `include/client.h` (G1: remove `targetClient` param from 23 methods; G2: remove `isPrivateOrLocalIp`)
@@ -267,7 +267,7 @@ Comparing all unique keys passed to `saveRequest(...)` (74 keys across `Settings
 - `src/netmanager.cpp` (G1: 2 targeted dispatch replacements)
 - `src/war3bot.cpp` (G1: 2 targeted dispatch replacements)
 
-### War3Launcher (`f54fa5d` + G4a + G3 + G4b)
+### War3Launcher (`e37df1e` + G4a + G3 + G4b)
 - `managers/AiControlManager.cpp` (G4a: `settingsdump` in `#ifdef ENABLE_TEST_HOOKS` help text)
 - `managers/AiTestCommands.cpp` (G4a: `settingsdump [path]` command under `#ifdef ENABLE_TEST_HOOKS`)
 - `managers/SettingsManager.h` (G4a: test hook declarations; G3: `applySetting` template; G4b: `SettingGetter` + `settingValueTable`)

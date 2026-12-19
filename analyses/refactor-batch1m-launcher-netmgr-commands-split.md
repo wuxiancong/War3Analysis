@@ -7,7 +7,7 @@
 
 ## 结论
 
-基线 `War3Launcher main@9a17f2e`。`NetworkManager_Commands.cpp` 留下注册、心跳和通用指令。房间、商店与匹配、局内进度与聊天分别进入三个新文件。
+基线 `War3Launcher main@b06a5dc`。`NetworkManager_Commands.cpp` 留下注册、心跳和通用指令。房间、商店与匹配、局内进度与聊天分别进入三个新文件。
 
 基线有 30 个 `NetworkManager::` 定义。拆分后数量不变，函数体差异 0，字符串字面量 248 条保持不变。`NetworkManager.h` 没有改。MSVC 32-bit Release 编出 `War3Launcher.exe`。四个动过的源文件在 MinGW 下编成 `.obj`，没有新增警告。干净基线上补丁可以 `git apply`，重跑 `split_batch1m.py` 得到同一份 diff。
 

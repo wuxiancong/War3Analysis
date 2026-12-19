@@ -6,8 +6,8 @@
 
 | 补丁 / 文件 | 适用仓库与基线 | 说明 |
 |---|---|---|
-| `E1-launcher-remote-commands.diff` | `War3Launcher` (`main@307d92b`) | 拆分 `AiControlManager::handleRemoteCommand` 至 `managers/AiRemoteCommands.cpp`（5 个按序分组私有成员） |
-| `E2-bot-main.diff` | `War3Bot` (`main@e0cf9bb`) | 拆分 `processCommand` 至 `src/main_commands.cpp` + `include/main_commands.h`，其余阶段抽为 `src/main.cpp` 8 个 `static` 函数 |
+| `E1-launcher-remote-commands.diff` | `War3Launcher` (`main@8b79a69`) | 拆分 `AiControlManager::handleRemoteCommand` 至 `managers/AiRemoteCommands.cpp`（5 个按序分组私有成员） |
+| `E2-bot-main.diff` | `War3Bot` (`main@49d2f28`) | 拆分 `processCommand` 至 `src/main_commands.cpp` + `include/main_commands.h`，其余阶段抽为 `src/main.cpp` 8 个 `static` 函数 |
 | `tools/verify_batch6e.py` | 通用 | 四重门禁验证脚本（搬移等价 / 字符串字面量多重集 / 分支顺序 / 预处理块守卫） |
 | `MOVE-CHECK.md` | — | 原行范围、新函数清单、四重门禁输出、多处出现命令顺序表 |
 | `DESIGN.md` | — | 接口设计、`MainCommandContext` 说明、未合并项、疑似 bug 与实机验证清单 |
@@ -16,14 +16,14 @@
 
 ## 应用顺序
 
-### 1. War3Launcher（基于 `main@307d92b`）
+### 1. War3Launcher（基于 `main@8b79a69`）
 
 ```powershell
 cd D:\Qt\workspace\War3Launcher
 git apply D:\Qt\workspace\War3Analysis\patches\refactor-batch6e\E1-launcher-remote-commands.diff
 ```
 
-### 2. War3Bot（基于 `main@e0cf9bb`）
+### 2. War3Bot（基于 `main@49d2f28`）
 
 ```powershell
 cd D:\Qt\workspace\War3Bot
@@ -34,10 +34,10 @@ git apply D:\Qt\workspace\War3Analysis\patches\refactor-batch6e\E2-bot-main.diff
 
 ## 干净基线 `git apply --check` / `git apply` 原样输出
 
-### War3Launcher（`307d92b`）
+### War3Launcher（`8b79a69`）
 
 ```text
-HEAD is now at 307d92b 房间聊天弹窗：「发送给」只在游戏内可选，房间内固定发给所有人
+HEAD is now at 8b79a69 房间聊天弹窗：「发送给」只在游戏内可选，房间内固定发给所有人
 E1 apply --check exit: 0
 E1 apply exit: 0
  M CMakeLists.txt
@@ -46,10 +46,10 @@ E1 apply exit: 0
 ?? managers/AiRemoteCommands.cpp
 ```
 
-### War3Bot（`e0cf9bb`）
+### War3Bot（`49d2f28`）
 
 ```text
-HEAD is now at e0cf9bb 游戏内聊天发不出去：PLAYERINFO 不再下发玩家地址，禁止 war3 之间建 P2P
+HEAD is now at 49d2f28 游戏内聊天发不出去：PLAYERINFO 不再下发玩家地址，禁止 war3 之间建 P2P
 E2 apply --check exit: 0
 E2 apply exit: 0
  M src/main.cpp

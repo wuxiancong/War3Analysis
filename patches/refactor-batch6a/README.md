@@ -6,9 +6,9 @@
 
 | 文件 | 适用仓库与基线 | 说明 |
 |---|---|---|
-| `L1-proto-bncs.diff` | `War3Launcher` (`main@e93114e`) | 拆分 `logBNCSPacketDetails` 至 `hooker/war3hook_proto_bncs.cpp`（106 个静态函数） |
+| `L1-proto-bncs.diff` | `War3Launcher` (`main@6b9b4bc`) | 拆分 `logBNCSPacketDetails` 至 `hooker/war3hook_proto_bncs.cpp`（106 个静态函数） |
 | `L2-proto-w3gs.diff` | `War3Launcher`（叠在 L1 上） | 拆分 `logW3GSPacketDetails` 至 `hooker/war3hook_proto_w3gs.cpp`（62 个静态函数，保留 4 组 fall-through） |
-| `B1-handle-w3gs.diff` | `War3Bot` (`main@a068cfe`) | 拆分 `Client::handleW3GSPacket` 至 `src/client_w3gs_join.cpp` + `src/client_w3gs.cpp` |
+| `B1-handle-w3gs.diff` | `War3Bot` (`main@95d0a23`) | 拆分 `Client::handleW3GSPacket` 至 `src/client_w3gs_join.cpp` + `src/client_w3gs.cpp` |
 | `B2-settle-match.diff` | `War3Bot`（叠在 B1 上） | 拆分 `Client::settleMatchResult` 为 5 个阶段私有成员 |
 | `tools/verify_batch6a.py` | 通用 | 字符串字面量多重集 + 语句多重集行为等价验证脚本 |
 | `DESIGN.md` | — | 映射表、fall-through/提前 return 清单、等价校验输出、疑似 bug 与实机验证点 |
@@ -17,7 +17,7 @@
 
 ## 应用顺序
 
-### 1. War3Launcher（基于 `e93114e`）
+### 1. War3Launcher（基于 `6b9b4bc`）
 
 ```powershell
 cd D:\Qt\workspace\War3Launcher
@@ -25,7 +25,7 @@ git apply D:\Qt\workspace\War3Analysis\patches\refactor-batch6a\L1-proto-bncs.di
 git apply D:\Qt\workspace\War3Analysis\patches\refactor-batch6a\L2-proto-w3gs.diff
 ```
 
-### 2. War3Bot（基于 `a068cfe`）
+### 2. War3Bot（基于 `95d0a23`）
 
 ```powershell
 cd D:\Qt\workspace\War3Bot
@@ -74,10 +74,10 @@ cmake --build <build_dir> --parallel 2
 | L1 + L2 叠加 | `War3Hook` + `War3Launcher` (`ENABLE_TEST_HOOKS=ON`, `-j2`) | **通过（0 error，0 新增 warning）** |
 | L1 + L2 叠加 | `War3Hook` + `War3Launcher` (`ENABLE_TEST_HOOKS=OFF`, `-j2`) | **通过（0 error，0 新增 warning）** |
 | L1 + L2 `ENABLED_LOG` 关闭 | `war3hook_proto.cpp` / `war3hook_proto_bncs.cpp` / `war3hook_proto_w3gs.cpp` 三 TU 单独编译 | **通过（0 error，0 warning）**（未改动的 `war3hook_process.cpp` 存在既有 `logMemoryHex` 未守卫问题，见 `DESIGN.md`） |
-| L1 → L2 干净基线 `git apply` | `War3Launcher@e93114e` 按序应用 | **通过（exit 0）** |
+| L1 → L2 干净基线 `git apply` | `War3Launcher@6b9b4bc` 按序应用 | **通过（exit 0）** |
 | B1 单独应用 | `War3Bot` (`Release`, `-j2`) | **通过（0 error，0 新增 warning）** |
 | B1 + B2 叠加 | `War3Bot` (`Release`, `-j2`) | **通过（0 error，0 新增 warning）** |
-| B1 → B2 干净基线 `git apply` | `War3Bot@a068cfe` 按序应用 | **通过（exit 0）** |
+| B1 → B2 干净基线 `git apply` | `War3Bot@95d0a23` 按序应用 | **通过（exit 0）** |
 
 ---
 

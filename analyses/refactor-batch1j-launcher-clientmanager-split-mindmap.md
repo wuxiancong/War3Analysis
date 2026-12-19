@@ -7,7 +7,7 @@
 
 ```mermaid
 flowchart LR
-    B1J["Grok Batch 1j\nWar3Launcher main@2411da0\nClientManager.cpp"]
+    B1J["Grok Batch 1j\nWar3Launcher main@4099613\nClientManager.cpp"]
 
     B1J --> Keep["ClientManager.cpp\n连接、登录、收包分发"]
     B1J --> Rooms["ClientManager_Rooms.cpp\n房间列表、Ping、状态"]

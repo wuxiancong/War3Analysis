@@ -1,7 +1,7 @@
 # Batch 6n 拆分设计文档（`DESIGN.md`）
 
 - 任务：`N1` — 将 `War3Launcher/hooker/war3hook_overlay.cpp`（3,528 行）按子系统拆分为 6 个 `.cpp` 文件
-- 基线：`War3Launcher main@9a17f2e`
+- 基线：`War3Launcher main@b06a5dc`
 - 原则：纯机械搬移、零可见行为变化、**不新建头文件**、不改 `war3hook_internal*.h` / `war3hook.h`、不顺手修逻辑
 
 ---
@@ -36,7 +36,7 @@
 
 1. **三版本注入与钩子安装验证**：
    - 分别启动 War3 **1.27**、**1.24.4**、**1.26** 各一次；
-   - 检查启动器 / `hook.dll` 日志：钩子安装段 **0 失败**，钩子个数与 `9a17f2e` 基线一致。
+   - 检查启动器 / `hook.dll` 日志：钩子安装段 **0 失败**，钩子个数与 `b06a5dc` 基线一致。
 2. **局内叠加层渲染回归验证**：
    - 运行 `Scripts\Start-AiGame.ps1 -Hero cm` 进局；
    - 验证局内叠加层面板、按钮、文字、贴图正常显示（与拆分前同场景截图对比，无贴图丢失、错位或字体异常）。

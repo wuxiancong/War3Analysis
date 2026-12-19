@@ -7,7 +7,7 @@
 
 ## 结论
 
-基线 `War3Launcher main@1d562b3`。`NetworkManager_Responses.cpp` 留下注册、心跳、Ping、更新进度和机器人信息。进房与房间内动作、消息回包、错误与命令回包分别进入三个新文件。
+基线 `War3Launcher main@2b5bc73`。`NetworkManager_Responses.cpp` 留下注册、心跳、Ping、更新进度和机器人信息。进房与房间内动作、消息回包、错误与命令回包分别进入三个新文件。
 
 匿名命名空间整块进入 Message 文件。`relayShopEvent` 的 9 处调用都在 `handleMessageResponse` 里。
 

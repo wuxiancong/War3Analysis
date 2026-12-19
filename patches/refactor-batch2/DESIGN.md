@@ -1,7 +1,7 @@
 # Batch 2 重构设计说明（DESIGN）：War3Bot 跨线程根治（RF-01 → RF-02 → RF-03）
 
 - **任务来源**：`D:\Qt\workspace\War3Analysis\tasks\gemini-refactor-batch2.md`
-- **基线提交**：`War3Bot main@957c878`、`workspace main@c1b9f2e`
+- **基线提交**：`War3Bot main@b8653e4`、`workspace main@c1b9f2e`
 - **架构原则**：
   - 不新增 `Qt::BlockingQueuedConnection`，不新增锁 `Bot`/`Client` 成员的 `QMutex`；
   - **主线程只读 `BotMirror` 快照，所有跨线程写与 IO 全部经 Qt 队列投递（参数全值拷贝 + `QPointer` 守卫）**；
@@ -12,7 +12,7 @@
 ## 一、C1（RF-01 写 / IO 部分）设计与时序分析
 
 ### 1. 修改点汇总
-| 位置（`957c878`） | 原调用 | 新实现 | 时序变化与影响 |
+| 位置（`b8653e4`） | 原调用 | 新实现 | 时序变化与影响 |
 |---|---|---|---|
 | `src/netmanager.cpp:1927, 1943` | `targetBot->client->relayPlayerMessage(...)` / `bot->client->relayPlayerMessage(...)` | `QMetaObject::invokeMethod(client, [safeClient, pidVal, translatedMessage, extraScopeVal]{ ... }, Qt::QueuedConnection)` | 翻译转发为单向发送（fire-and-forget），调用方无后续依赖其同步完成；延迟增加 < 1 ms。 |
 | `src/war3bot.cpp:1466` | `bot->client->onClientUpdateGameList(nullptr)` | `emit BotManager::instance()->updateGameList(bot->client)` | 复用既有 queued 信号，结果本就经 `gameListUpdated` 信号异步回传。 |
@@ -33,7 +33,7 @@
 
 `authenticatedStartTime`、`lastBnetKeepAliveTime`、`finishingStartTime` 已从 `Bot` 彻底删除，由主线程独占 `BotMirror` 维护：
 
-| 原写入位置（`957c878`） | 原语义 | 新打点位置（主线程） | 时间差与影响评估 |
+| 原写入位置（`b8653e4`） | 原语义 | 新打点位置（主线程） | 时间差与影响评估 |
 |---|---|---|---|
 | `src/bot.cpp:915` (`afterAuthenticated`) | 认证通过进入 `Authenticated`，开启 10s 入池缓冲 | `BotManager::onBotStateChanged`（`newState == Authenticated`） | 晚 1 个 queued 事件循环（< 2 ms），相对 10,000 ms 冷却占比 < 0.02%，无感知。 |
 | `src/bot.cpp:981` (`afterEnteredChat`, `!pendingTask.hasTask`) | 进入大厅无待处理任务时重置 10s 缓冲起点 | `BotManager::onBotEnteredChat`（`!hasPendingTask`） | 晚 < 2 ms，与原逻辑完全等价。 |
@@ -86,7 +86,7 @@
 
 ### 3. 7 类逻辑竞态逐条消除对照表
 
-| # | 竞态类别 | 原代码位置（`957c878`） | 原竞态时序 | 新代码判断（基于 `BotMirror` + `PendingCommand`） | 为什么不再出错 |
+| # | 竞态类别 | 原代码位置（`b8653e4`） | 原竞态时序 | 新代码判断（基于 `BotMirror` + `PendingCommand`） | 为什么不再出错 |
 |---|---|---|---|---|---|
 | **1** | **派单** | `botmanager.cpp:963-974, 2895-2901` | `takeFirst()` 读工作线程 `candidate->state` / `pendingTask`；工作线程刚断开而 `stateChanged` 未到或前序 `createGame` 仍在队列时误派/漏派 | 统一判 `m.state == Idle && !m.hasPendingTask && m.pendingCommand == None`；选中后立即 `recordCreateGameIntent()` 置 `PendingCommand::CreateGame` | 主线程在发出 `createGame` 瞬间即锁定 Mirror 过渡态，绝不会被重复选中。 |
 | **2** | **幽灵房清理** | `botmanager.cpp:1450-1599, 4416-4465` | 周期巡检读活 `bot->state` / `gameCreateInfo` 时，主线程刚发 `createGame` / `unhost` / `resetGame` 尚未在工作线程执行，误判为脏数据或幽灵房并重复发 `resetGame + unbindRoom` | `isGhostBot` / `classifyGhostRoom` 全部改读 `BotMirror`，对 15s 内处于 `CreateGame` / `Unhost` / `ResetGame` 过渡态的 Bot 直接返回非幽灵 | 过渡态保护期内不再误拆在途房间或把刚写意图房名的 `Idle` Bot 当脏数据。 |

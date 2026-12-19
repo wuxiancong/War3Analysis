@@ -1,8 +1,8 @@
 # Refactor Batch 5b Design Document (RF-15 & RF-06 Follow-up)
 
 - **Baselines**:
-  - `War3Bot`: `main@0d9ea61`
-  - `War3Launcher`: `main@f05dd3b`
+  - `War3Bot`: `main@a6bb7d0`
+  - `War3Launcher`: `main@a61e3f3`
   - `workspace`: untouched
 - **Principle**: **Zero visible behavior change** across all 5 goals (G1–G5). All conflicting defaults, per-call re-read semantics, `sync()` timing, and 3-tier storage orders are preserved verbatim and documented under **未合并项**.
 

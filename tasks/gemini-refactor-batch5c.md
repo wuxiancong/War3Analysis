@@ -14,9 +14,9 @@
   - 打野 / 对线 AI（`hooker/war3hook_ai*.cpp`、`hooker/war3hook_ai*.inl`）**一行都不改**；
   - 任何偏移值、特征码、补丁长度的"修正"（发现疑似错误只列进 `DESIGN.md`）；
   - 安全相关；War3Bot。
-- 基线（已推送到 GitHub）：War3Launcher `main` **`1f747f1`**。
+- 基线（已推送到 GitHub）：War3Launcher `main` **`3a1a76a`**。
 
-## Claude 已核实的现状（2026-12-11，基于 `1f747f1`）
+## Claude 已核实的现状（2026-12-11，基于 `3a1a76a`）
 
 - **支持的版本**：`War3Launcher/versions/` 下 11 个：`1.0.17.5988`、`1.0.20.6048`、`1.20.4.6074`、`1.21.0.6263`、`1.22.0.6328`、`1.23.0.6352`、`1.24.1.6374`、`1.24.4.6387`、`1.25.1.6397`、`1.26.0.6401`、`1.27.0.52240`。版本串在运行时存在 `std::string g_detectedWar3Version`。
 - **偏移表**：`std::map<std::string, DWORD>` / `std::map<std::string, MultiLevelRVA>`，键是版本串。
@@ -26,7 +26,7 @@
   - 有的表某些版本没有条目，有的表多个版本值相同；"没有条目"与"值为 0"在查找时的行为要分清（你要先查清现有代码怎么区分）。
 - **查找函数**（`war3hook_engine.cpp`）：`findVersionOffsetOrAlternative`（约 1405）、`findVersionOffset` 的 `MultiLevelRVA` 版（约 1532）、两个 `DWORD` 重载（约 1552、1657，分别接 `std::string` 和 `std::vector<std::string>` 特征码）、`findVersionOffsetEx`（约 1760），还有无参的 `void findVersionOffset()`（约 2115，启动自检，调用 `performOffsetTest` 共 119 次）。另有 `readWar3Data(const std::map<std::string, MultiLevelRVA>&, DWORD)`。
 - **Inline Hook**：`war3hook_lobby.cpp` 有 34 个 `bool hook*()` 函数、68 处 `installInlineHook(` / `uninstallInlineHook(`。典型写法：取基址 → `if (g_offsetForX == 0) g_offsetForX = findVersionOffset(g_offsetsForX, g_detectedWar3Version, g_signForX);` → 可读性检查 → `installInlineHook("game.dll", "game.dll", "<名字>", 跳板, rva, rva + N, 0, g_originalBytesForX, …)`。
-  - **注意 Code:305 的教训**（`analyses` 里 Code:305 分析、War3Launcher `cc787ce`）：`DialogShow` 在 1.22–1.26 开头是 `56 57 8B FA 85 FF`，5 字节钩子会截断 `test edi,edi`，现在按版本用 5 或 6 字节。**描述符表必须能按版本表达补丁长度**，并原样保留这一处。
+  - **注意 Code:305 的教训**（`analyses` 里 Code:305 分析、War3Launcher `1b4d483`）：`DialogShow` 在 1.22–1.26 开头是 `56 57 8B FA 85 FF`，5 字节钩子会截断 `test edi,edi`，现在按版本用 5 或 6 字节。**描述符表必须能按版本表达补丁长度**，并原样保留这一处。
 - **AI 代码依赖（这些名字、类型、签名一律不能变）**：
   - `g_offsetForGameEnumWidgetsInRect`、`g_offsetForGameGetWidgetWorldPos`、`g_offsetForGameHandleToItem`（`DWORD` 全局）；
   - `g_detectedWar3Version`（`std::string`）；
@@ -38,9 +38,9 @@
 
 1. **编译用独立的 sparse worktree，放在 C: 盘，在 PowerShell 里建**（Git Bash 会改写 `'!/versions/'`；非用不可时先 `export MSYS_NO_PATHCONV=1`）：
    ```powershell
-   git -C D:\Qt\workspace\War3Launcher worktree add --no-checkout --detach C:\War3Build\b5c\War3Launcher 1f747f1
+   git -C D:\Qt\workspace\War3Launcher worktree add --no-checkout --detach C:\War3Build\b5c\War3Launcher 3a1a76a
    git -C C:\War3Build\b5c\War3Launcher sparse-checkout set --no-cone '/*' '!/versions/'
-   git -C C:\War3Build\b5c\War3Launcher checkout --detach 1f747f1
+   git -C C:\War3Build\b5c\War3Launcher checkout --detach 3a1a76a
    ```
    - 建好后用 `git sparse-checkout list` 确认规则原样，确认 `versions/` 不存在。
    - **不要在 worktree 里用 `git stash`**：stash 列表和主仓库共用，会压到用户的 `stash@{0}` 上。回到基线用 `git checkout -- .` 或重建 worktree。
@@ -60,10 +60,10 @@
 ### G0. 测试用偏移转储（先做；Claude 用它在旧代码和新代码上各跑一次）
 
 - 只在 `ENABLE_TEST_HOOKS` 下编译。Hooker 初始化、版本识别之后，把**所有偏移表的全部条目**（表名、版本串、值；`MultiLevelRVA` 写全部层级）和**所有特征码**（表名、逐项字符串）写到 `C:\War3Run\War3Launcher\logs\offsets_dump.log`，每行一条，按表名 + 版本排序，覆盖写。同时写出"当前版本解析结果"一节（每个 `g_offsetFor*` 在 `findVersionOffset()` 自检之后的值）。
-- 这个 diff **基于 `1f747f1` 单独可用**：Claude 会先把 G0 单独应用到基线，跑一次得到"旧"转储；再在全部 diff 叠完后跑一次得到"新"转储，两份必须逐字节相同。所以 G0 的输出格式不能依赖 G1 之后的新结构（它在 G1 之后要改成从新表读，但输出必须一样）。
+- 这个 diff **基于 `3a1a76a` 单独可用**：Claude 会先把 G0 单独应用到基线，跑一次得到"旧"转储；再在全部 diff 叠完后跑一次得到"新"转储，两份必须逐字节相同。所以 G0 的输出格式不能依赖 G1 之后的新结构（它在 G1 之后要改成从新表读，但输出必须一样）。
 - 另外写一个 Python 静态比对脚本（`tools/compare_offsets.py`）：从基线源码解析出全部表与特征码，从新源码解析出全部表与特征码，逐项比对，作为第二道证明。
 
-交付：`g0-offset-dump.diff`（基于 `1f747f1`）
+交付：`g0-offset-dump.diff`（基于 `3a1a76a`）
 
 ### G1. 偏移表改静态 `VersionProfile`（RF-16 第二批）
 
@@ -123,7 +123,7 @@
 
 | 文件 | 内容 |
 |---|---|
-| `g0-offset-dump.diff` | 基于 `1f747f1`，可单独应用 |
+| `g0-offset-dump.diff` | 基于 `3a1a76a`，可单独应用 |
 | `g1-version-profile.diff` | 叠在 G0 之上 |
 | `g2-find-version-offset.diff` | 叠在 G1 之上 |
 | `g3-inline-hook-table.diff` | 叠在 G2 之上 |
@@ -151,7 +151,7 @@
 ## 完成说明
 
 - **完成时间**：2026-12-11
-- **基线**：`War3Launcher main@1f747f1`（`War3Bot` 与全部 `hooker/war3hook_ai*` 文件 0 改动）
+- **基线**：`War3Launcher main@3a1a76a`（`War3Bot` 与全部 `hooker/war3hook_ai*` 文件 0 改动）
 
 ### 交付清单（`Get-ChildItem -Recurse` 原样输出）
 
@@ -176,7 +176,7 @@ D:\Qt\workspace\War3Analysis\patches\refactor-batch5c\tools\verify_header_split.
 - **G2 (`g2-find-version-offset.diff`)**：`ENABLE_TEST_HOOKS=ON` 编译 `War3Hook`（`hook.dll` 生成）通过；5 个 `findVersionOffset*` 收口至 `findVersionOffsetCore`，AI 用 `std::map` 重载保留。
 - **G3 (`g3-inline-hook-table.diff`)**：`ENABLE_TEST_HOOKS=ON` 编译 `War3Hook`（`hook.dll` 生成）通过；30 个统一模式钩子迁入 `LobbyInlineHookDesc`（`war3hook_lobby.cpp` 7,224 → 6,067 行），4 个特殊钩子（含 Code:305 `DialogShow`）原样保留。
 - **G4 (`g4-internal-header-split.diff`)**：`ENABLE_TEST_HOOKS=ON` 与 `ENABLE_TEST_HOOKS=OFF` 双配置全叠编译 `War3Hook`（`hook.dll` 生成）+ `War3Launcher` 均通过；`war3hook_internal.h`（4,234 → 46 行）拆为 5 个子头文件，去重 708 处与 `war3hook.h` 完全一致的声明，`tools/verify_header_split.py` 校验合并声明集合 3,099 / 3,099 100% 一致；`.cpp`/`.inl` 未改任何 `#include`。
-- **顺序应用**：在干净 `1f747f1` 上顺序 `git apply g0 → g1 → g2 → g3 → g4` 全部通过。
+- **顺序应用**：在干净 `3a1a76a` 上顺序 `git apply g0 → g1 → g2 → g3 → g4` 全部通过。
 
 ### 未合并项摘要
 1. G1：`g_offsetsForGameLogPasswordMixedCase[1]` 与 `g_offsetsForGameRegPasswordMixedCase[1]` 数据相同但保持分表；`g_offsetsForGameCameraZoomLevelImm4`（`std::map<std::string, std::vector<DWORD>>`）未转换。
@@ -190,4 +190,4 @@ D:\Qt\workspace\War3Analysis\patches\refactor-batch5c\tools\verify_header_split.
 ### 清理与安全确认
 - `war3hook_ai*` 补丁触碰数：`0`；敏感密钥/口令扫描命中数：`0`。
 - worktree 已移除，`C:\War3Build\b5c` 已删除（`Test-Path C:\War3Build\b5c == False`，C: 剩余 `8.96 GB`）。
-- 主仓库 `D:\Qt\workspace\War3Launcher`（`1f747f1`）与 `stash@{0}` 均未被改动。
+- 主仓库 `D:\Qt\workspace\War3Launcher`（`3a1a76a`）与 `stash@{0}` 均未被改动。

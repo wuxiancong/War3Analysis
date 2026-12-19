@@ -9,7 +9,7 @@
 
 ## 为什么是这两个
 
-这两个文件原来等启动弹窗过滤做完再拆，现在已经做完了（`4f0a200`，改的是 `war3hook_lobby.cpp` 的 `GameBnetBadPassDialog__` 段）。它们是 Launcher 里除 AI、协议日志、偏移表以外最大的两个手写文件，而且每个钩子各自成段，段首都有 `// <钩子名> Hook 实现` 注释，边界清楚。
+这两个文件原来等启动弹窗过滤做完再拆，现在已经做完了（`8280ac1`，改的是 `war3hook_lobby.cpp` 的 `GameBnetBadPassDialog__` 段）。它们是 Launcher 里除 AI、协议日志、偏移表以外最大的两个手写文件，而且每个钩子各自成段，段首都有 `// <钩子名> Hook 实现` 注释，边界清楚。
 
 | 文件 | 行数 | 钩子段数 | 段首注释位置（基线） |
 |---|---|---|---|
@@ -20,7 +20,7 @@
 
 ## 基线
 
-- War3Launcher `main@c3b00a3`（已推送）。
+- War3Launcher `main@58e723c`（已推送）。
 - 工作区里有**用户自己的未提交改动**：`hooker/war3hook_ai_jungle_axe*.inl`、`war3hook_ai_tranquil.inl`、`war3hook_ai_treecut.inl` 等，不是你的，不要带进补丁。用干净 worktree / 浅检出从基线取文件（`C:\War3Build\b6j`），**别从主工作区复制**。
 
 ## 要做的
@@ -107,7 +107,7 @@
 
 ## 完成说明
 
-已完成（Gemini 4 Neon）。基线 `War3Launcher main@c3b00a3`。零可见行为变化，未改主仓库，未提交、未推送，未启动 bnetd / War3Bot / War3Launcher / war3，主工作区原有的 `hooker/war3hook_ai_*.inl` 未提交改动未带入补丁，临时目录 `C:\War3Build\b6j*` 已全部清理。
+已完成（Gemini 4 Neon）。基线 `War3Launcher main@58e723c`。零可见行为变化，未改主仓库，未提交、未推送，未启动 bnetd / War3Bot / War3Launcher / war3，主工作区原有的 `hooker/war3hook_ai_*.inl` 未提交改动未带入补丁，临时目录 `C:\War3Build\b6j*` 已全部清理。
 
 交付清单（字节大小）：
 
@@ -124,14 +124,14 @@
 - `verify_batch6f.py` 全门禁 PASS：
   - J1 `war3hook_lobby.cpp`（6,150 → 2,126 行 + 3 个新 `.cpp` + `war3hook_internal_lobby.h`）：行多重集 PASS（仅移出 `namespace {` / `} // namespace`）、34/34 段连续逐字节匹配、34/34 段预处理守卫栈一致（含跨 6 段的 `#ifndef DISABLED_HOOK` 双文件完整包裹）、146/146 源函数定义一致、真实 COFF `dumpbin /symbols` 外部符号 `143 -> 145`（仅多出 `installLobbyInlineHook` 与 `uninstallLobbyInlineHook`）、字符串字面量 `1212/1212`、全部 UTF-8 无 BOM + CRLF。
   - J2 `war3hook_ui.cpp`（5,741 → 1,041 行 + 3 个新 `.cpp`）：行多重集 PASS、30/30 段连续逐字节匹配、30/30 段预处理守卫栈一致、136/136 源函数定义一致、真实 COFF `dumpbin /symbols` 外部符号 `154 -> 154`（0 增量）、字符串字面量 `1238/1238`、全部 UTF-8 无 BOM + CRLF。
-- 干净基线 `c3b00a3` 按 `J1 -> J2` 执行 `git apply --check` 与 `git apply` 均 exit 0，应用后的 10 个文件与生成树逐字节 100% 一致。
+- 干净基线 `58e723c` 按 `J1 -> J2` 执行 `git apply --check` 与 `git apply` 均 exit 0，应用后的 10 个文件与生成树逐字节 100% 一致。
 - MSVC 32-bit Release（Ninja `-j2`，`ENABLED_AI_CONTROL=ON` + `ENABLE_TEST_HOOKS=ON`）全量编过整个 `War3Launcher`（含 `War3Hook` / `War3Load`），0 error、0 新增 `warning C`。
 - MinGW 32-bit Release（Ninja `-j2`）单独编译全部 8 个改动 `.cpp.obj`，全部 0 error、0 warning 通过。
 - 实机回归清单已写入 `DESIGN.md`，留待 Claude 合入后执行。
 
 ## Claude 复核与合入（2026-12-17）
 
-- 复核：J1、J2 在 `c3b00a3` 上干净应用；自写脚本核对 34 + 30 段各出现一次且逐字节一致，丢失行只有 `namespace {` / `} // namespace`，字符串 0 丢失；8 个改动 `.cpp` 用真实 MSVC 参数编译无警告。
+- 复核：J1、J2 在 `58e723c` 上干净应用；自写脚本核对 34 + 30 段各出现一次且逐字节一致，丢失行只有 `namespace {` / `} // namespace`，字符串 0 丢失；8 个改动 `.cpp` 用真实 MSVC 参数编译无警告。
 - 合入 War3Launcher，MSVC 全量 + MinGW 8 个文件编译通过。
 - 实机：1.27、1.24.4、1.26 各启动一次，均 98 个钩子安装成功、0 失败、「全部成功」，退出时 98 个卸载成功；`Start-AiGame -Hero cm` 开局正常；RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7、ChatTranslate 8/8、ChatTranslateSend 10/10、RoomFlow 0 失败；无新崩溃转储。
 - 编号：原 Batch 6j 改为 Batch 6f（见 `refactor-batch-numbering.md`）。

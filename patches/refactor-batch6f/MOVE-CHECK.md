@@ -1,6 +1,6 @@
 # Refactor Batch 6f — 搬移核对 (`MOVE-CHECK.md`)
 
-- **基线**：`War3Launcher main@c3b00a3`
+- **基线**：`War3Launcher main@58e723c`
   - `hooker/war3hook_lobby.cpp`：6,150 行（含空行），5,127 非空行，34 个钩子段，146 个顶层函数定义
   - `hooker/war3hook_ui.cpp`：5,741 行（含空行），4,724 非空行，30 个钩子段，136 个顶层函数定义
 - **校验脚本**：`tools/verify_batch6f.py`

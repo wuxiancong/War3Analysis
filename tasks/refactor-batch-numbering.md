@@ -18,8 +18,46 @@
 
 ## 提交标题
 
-- War3Bot 已按新号改写提交标题（2026-12-17 强推，只改说明、代码不变）：`a769c5e` Grok Batch 1a、`69d6de2` 1b、`945481a` 1c、`c92dc1f` 1d、`98a2dc2` 1e。改写前的旧 ID 依次是 `d672594`、`7c736e5`、`7d1e3fc`、`3a3f813`、`0ec3688`。
+- War3Bot 已按新号改写提交标题（2026-12-17 强推，只改说明、代码不变）：`f031df7` Grok Batch 1a、`b39c70b` 1b、`57a32a7` 1c、`791cdff` 1d、`19f7984` 1e。改写前的旧 ID 依次是 `d672594`、`7c736e5`、`7d1e3fc`、`3a3f813`、`0ec3688`。
 - War3Analysis 派发任务的提交标题也改成「Gemini Batch 6f、Grok Batch 1e」。
+- 2026-12-19 用户要求 Gemini 提交标题与 Grok 一样写上代理名：War3Launcher 23 个、War3Bot 10 个提交的说明改写为「重构 Gemini Batch …」并强推（只改说明，树、作者、时间不变）。之后的提交哈希全部变了：War3Launcher `main` `cb8cddc` → `1a15247`，War3Bot `main` `98a2dc2` → `19f7984`；本仓库文档里引用的旧短哈希已一并替换为新哈希。两个仓库本地留有 `refs/backup/before-gemini-titles` 指向改写前的 `main`。
+
+| 仓库 | 旧 | 新 | 新标题 |
+|---|---|---|---|
+| War3Launcher | `e12d892` | `335cc42` | 重构 Gemini Batch 1 / b4 |
+| War3Launcher | `2b35853` | `1a473f9` | 重构 Gemini Batch 3 |
+| War3Launcher | `b4c4896` | `e3890dc` | 重构 Gemini Batch 3b |
+| War3Launcher | `3646879` | `88153e6` | 重构 Gemini Batch 4a |
+| War3Launcher | `3c18620` | `ae29fca` | 重构 Gemini Batch 4b |
+| War3Launcher | `faad099` | `9bd18b3` | 重构 Gemini Batch 5a |
+| War3Launcher | `14d91c2` | `a9e780e` | 重构 Gemini Batch 5b |
+| War3Launcher | `8e2aaa1` | `0203de5` | 重构 Gemini Batch 5c |
+| War3Launcher | `df5e224` | `d1a5755` | 重构 Gemini Batch 5d |
+| War3Launcher | `243f20e` | `a999664` | 重构 Gemini Batch 6a |
+| War3Launcher | `b28fb3d` | `933405d` | 重构 Gemini Batch 6b |
+| War3Launcher | `e57ce81` | `5da50ff` | 重构 Gemini Batch 6c |
+| War3Launcher | `219230d` | `7feee17` | 重构 Gemini Batch 6d |
+| War3Launcher | `04c2b28` | `7eb7b1b` | 重构 Gemini Batch 6f |
+| War3Launcher | `0d60e84` | `f08370b` | 重构 Gemini Batch 6g |
+| War3Launcher | `1ed779e` | `486a682` | 重构 Gemini Batch 6h |
+| War3Launcher | `a8f1672` | `931b073` | 重构 Gemini Batch 6i |
+| War3Launcher | `e5eac79` | `abe3e86` | 重构 Gemini Batch 6j |
+| War3Launcher | `7995c7a` | `9baad70` | 重构 Gemini Batch 6k |
+| War3Launcher | `c597910` | `92999c5` | 重构 Gemini Batch 6l |
+| War3Launcher | `133cf61` | `c9abe65` | 重构 Gemini Batch 6m |
+| War3Launcher | `02a2956` | `5b02d2e` | 重构 Gemini Batch 6n |
+| War3Launcher | `db522e2` | `f0a2d70` | 重构 Gemini Batch 6o |
+| War3Bot | `957c878` | `b8653e4` | 重构 Gemini Batch 1 |
+| War3Bot | `979135b` | `db55650` | 重构 Gemini Batch 2 |
+| War3Bot | `2a726f6` | `f0974e5` | 重构 Gemini Batch 4a |
+| War3Bot | `489fa9c` | `ba53163` | 重构 Gemini Batch 4b |
+| War3Bot | `0d9ea61` | `a6bb7d0` | 重构 Gemini Batch 5a |
+| War3Bot | `26018b6` | `45f83f5` | 重构 Gemini Batch 5b |
+| War3Bot | `1829ea8` | `f9786d7` | 重构 Gemini Batch 6a |
+| War3Bot | `6d5aa81` | `cd5fe62` | 重构 Gemini Batch 6b |
+| War3Bot | `9e0b80a` | `42f65e1` | 重构 Gemini Batch 6c |
+| War3Bot | `e9a1714` | `ab912b7` | 修复窗口拖拽缩放与匹配房间回调，完善测试项目分类、批量运行与 8 项新增测试 |
+
 - 补丁目录 `README.md` / `MOVE-CHECK.md` 里记录的原样命令输出（例如临时目录 `C:\War3Build\b6f`、`b6k`）保留旧号，那是当时实际跑过的路径。
 
 ## 以后

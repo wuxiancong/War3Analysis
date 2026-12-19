@@ -1,7 +1,7 @@
 # Refactor Batch 6d：`RoomComponent.qml` 房间列表与游戏大厅拆页分析总结
 
 - **分析模型**：Gemini（Antigravity Agent）
-- **目的**：总结 Refactor Batch 6d 对 `War3Launcher/components/RoomComponent.qml`（基线 `e57ce81`，7,279 行）最核心的 4 个组件（`RoomListActionBar`、`RoomListView`、`RoomRefereeArea`、`RoomLobbyView`）进行零行为变化机械拆分的接口设计、六重防回归门禁与校验结果。
+- **目的**：总结 Refactor Batch 6d 对 `War3Launcher/components/RoomComponent.qml`（基线 `5da50ff`，7,279 行）最核心的 4 个组件（`RoomListActionBar`、`RoomListView`、`RoomRefereeArea`、`RoomLobbyView`）进行零行为变化机械拆分的接口设计、六重防回归门禁与校验结果。
 - **命名**：`refactor-batch6d-room-lobby-split.md`（思维导图：`refactor-batch6d-room-lobby-split-mindmap.md`）
 - **时间**：2026-12-13
 
@@ -9,7 +9,7 @@
 
 ## 1. 拆分成果总览
 
-| 补丁 | 原块与行号（`e57ce81`） | 新文件 | 新行数 | 核心暴露 `property alias` |
+| 补丁 | 原块与行号（`5da50ff`） | 新文件 | 新行数 | 核心暴露 `property alias` |
 |---|---|---|---|---|
 | `D1-room-list-action-bar.diff` | `bottomActionBarContainer` (`3593-4667`) | `components/room/RoomListActionBar.qml` | 1,089 | `chatCommandInput` |
 | `D2-room-list-view.diff` | `roomListView` (`3011-4668` 剩余) | `components/room/RoomListView.qml` | 601 | `listView`, `chatCommandInput`, `bottomActionBarContainer` |

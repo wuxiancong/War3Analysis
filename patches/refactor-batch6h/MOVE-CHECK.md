@@ -1,6 +1,6 @@
 # Refactor Batch 6h — 搬移核对 (`MOVE-CHECK.md`)
 
-- **基线**：`War3Launcher main@389f164`（`hooker/war3hook_jass.cpp`：5,119 物理行，4,471 非空行，21 个钩子段，144 个 COFF 外部符号）
+- **基线**：`War3Launcher main@503ce7a`（`hooker/war3hook_jass.cpp`：5,119 物理行，4,471 非空行，21 个钩子段，144 个 COFF 外部符号）
 - **生成脚本**：`tools/split_batch6h.py`（纯段首注释锚点定位，零硬编码行号）
 - **校验脚本**：`tools/verify_batch6h.py`
 - **结论**：行多重集、21/21 段连续逐字节等价、21/21 段预处理守卫栈、144/144 真实 COFF `dumpbin /symbols` 外部符号、948/948 字符串字面量、UTF-8 无 BOM + CRLF 全部 PASS。

@@ -1,6 +1,6 @@
 # Grok Batch 1m 交付说明
 
-基线 War3Launcher main@9a17f2e。主仓库没有改，没有提交，没有推送。
+基线 War3Launcher main@b06a5dc。主仓库没有改，没有提交，没有推送。
 
 补丁在 `core.autocrlf=true` 的检出里生成：工作区是 CRLF，`git diff` 写出 LF 补丁。
 

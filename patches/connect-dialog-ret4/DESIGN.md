@@ -1,6 +1,6 @@
 # Design Document: `Code:305` Connect-Failure Crash Fix, Launch-Failed Spinner, & Match Server Error (`DESIGN.md`)
 
-- **Base Commit**: `War3Launcher main@faad099` (`War3Bot` and `workspace` untouched)
+- **Base Commit**: `War3Launcher main@9bd18b3` (`War3Bot` and `workspace` untouched)
 - **Full Reverse-Engineering Report**: [connect-dialog-ret4-crash.md](file:///D:/Qt/workspace/War3Analysis/analyses/connect-dialog-ret4-crash.md) & [connect-dialog-ret4-crash-mindmap.md](file:///D:/Qt/workspace/War3Analysis/analyses/connect-dialog-ret4-crash-mindmap.md)
 
 ---
@@ -92,7 +92,7 @@ Added `emit errorReceived(static_cast<int>(code), errorMsg);` in `NetworkManager
 
 ---
 
-## Affected Files (`War3Launcher@faad099`)
+## Affected Files (`War3Launcher@9bd18b3`)
 - `hooker/war3hook_internal.h` (G1)
 - `hooker/war3hook_offsets.cpp` (G1)
 - `hooker/war3hook_lobby.cpp` (G1)

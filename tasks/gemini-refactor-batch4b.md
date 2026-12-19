@@ -24,8 +24,8 @@
 
   **不要顺手改。**
 - 基线（均已推送到 GitHub）：
-  - War3Bot `main` **`06b133e`**
-  - War3Launcher `main` **`f54fa5d`**
+  - War3Bot `main` **`d4c2cc3`**
+  - War3Launcher `main` **`e37df1e`**
   - workspace `main` `c644a4f`：本批不改 workspace。
 - **测试脚本已搬家**：现在在 `War3Bot/test/scripts/`（`Test-StateRefactor.ps1`、`Test-Batch2Concurrency.ps1`、`Test-Batch3b.ps1`、`Test-RoomFlow.ps1`、`Test-Batch1Refactor.ps1`、`Check-ProtocolSync.ps1`）。运行时位于 `C:\War3Run\War3Bot\test\scripts`，结果写 `C:\War3Run\War3Bot\test\results`，在 War3Bot「测试项目」页显示。
 
@@ -33,13 +33,13 @@
 
 1. **编译用独立的 sparse worktree，放在 C: 盘，在 PowerShell 里建**。在 Git Bash 里 `'!/versions/'` 会被改写；非用不可时，先 `export MSYS_NO_PATHCONV=1`。
    ```powershell
-   git -C D:\Qt\workspace\War3Launcher worktree add --no-checkout --detach C:\War3Build\b4b\War3Launcher f54fa5d
+   git -C D:\Qt\workspace\War3Launcher worktree add --no-checkout --detach C:\War3Build\b4b\War3Launcher e37df1e
    git -C C:\War3Build\b4b\War3Launcher sparse-checkout set --no-cone '/*' '!/versions/'
-   git -C C:\War3Build\b4b\War3Launcher checkout --detach f54fa5d
+   git -C C:\War3Build\b4b\War3Launcher checkout --detach e37df1e
 
-   git -C D:\Qt\workspace\War3Bot worktree add --no-checkout --detach C:\War3Build\b4b\War3Bot 06b133e
+   git -C D:\Qt\workspace\War3Bot worktree add --no-checkout --detach C:\War3Build\b4b\War3Bot d4c2cc3
    git -C C:\War3Build\b4b\War3Bot sparse-checkout set --no-cone '/*' '!/updates/' '!/deploy/'
-   git -C C:\War3Build\b4b\War3Bot checkout --detach 06b133e
+   git -C C:\War3Build\b4b\War3Bot checkout --detach d4c2cc3
    ```
    - 建好后用 `git sparse-checkout list` 确认规则原样，并确认 `versions/`、`updates/`、`deploy/` 不存在。
    - 配置参照各自 `build\Desktop_Qt_5_15_2_VSCode_MSVC_32bit_Release\CMakeCache.txt`（Ninja、`CMAKE_PREFIX_PATH=D:/Qt/5.15.2/msvc2019`、MSVC x86）。
@@ -49,7 +49,7 @@
    - C: 当前约 9.9 GB 可用。开工前和每次编译前看一下，**低于 1 GB 就停下报告**。不要清理任何不是你创建的文件（`C:\War3Build` 下已有别人的文件）。
    - 完成后两个 worktree 都 `git worktree remove`，删掉 `C:\War3Build\b4b`。
 2. **不碰主工作区**：
-   - War3Launcher 主工作区有别人未提交的 `hooker/*` 改动（打野 AI）和用户的 `stash@{0}`：都**不要碰**，worktree 从 `f54fa5d` 建。
+   - War3Launcher 主工作区有别人未提交的 `hooker/*` 改动（打野 AI）和用户的 `stash@{0}`：都**不要碰**，worktree 从 `e37df1e` 建。
    - 不在 `D:\Qt\workspace\War3Launcher`、`D:\Qt\workspace\War3Bot` 里做任何 git 写操作。
 3. **密钥与口令**：签名密钥不得打印，也不得出现在任何交付文件、diff、日志或终端输出里。账号密码（ini 里的 `Password`、`TestPassword` 等）同理。G4 的设置转储必须屏蔽这些键（见 G4）。
 4. **不启动、停止、重启 bnetd / War3Bot / War3Launcher / war3，不跑实机测试，不截图。** 实机验证由 Claude 做；你写出步骤、命令和预期结果。
@@ -66,7 +66,7 @@
 
 ## 要做的步骤（每步一个 diff，按顺序叠加）
 
-### A. War3Bot（基于 `06b133e`）
+### A. War3Bot（基于 `d4c2cc3`）
 
 #### G1. `Client` 广播槽改定向派发（RF-09 第 1 条）
 
@@ -144,7 +144,7 @@ War3Bot 现在有两份，结果不一致：
 3. **判定测试（必交）**：写一个不进仓库的独立测试程序（源码放交付目录 `tools/`），链接新实现，对上表每一行至少 2 个输入断言结果。同时把**旧的两份实现**原样拷进测试程序跑同一组输入，输出"旧 Client / 旧 main / 新"三列对照表写进 `PRIVATE-IP.md`，让变化一目了然。
 4. War3Launcher 的 `NetworkManager::isPrivateOrLocalIp` **不改**，只在 `PRIVATE-IP.md` 里加一列对照，并在 `DESIGN.md` 列出它和新语义的差别（以后是否跟进由用户决定）。
 
-### B. War3Launcher（基于 `f54fa5d`）
+### B. War3Launcher（基于 `e37df1e`）
 
 #### G3. `SettingsManager` setter 收口（RF-09 第 2 条）
 
@@ -233,9 +233,9 @@ void SettingsManager::setFpsLimit(int v)
 
 | 文件 | 内容 |
 |---|---|
-| `g1-bot-targeted-dispatch.diff` | War3Bot，基于 `06b133e` |
+| `g1-bot-targeted-dispatch.diff` | War3Bot，基于 `d4c2cc3` |
 | `g2-bot-private-ip.diff` | 叠在 G1 之上 |
-| `g4a-launcher-settingsdump.diff` | War3Launcher，基于 `f54fa5d`（只加测试命令） |
+| `g4a-launcher-settingsdump.diff` | War3Launcher，基于 `e37df1e`（只加测试命令） |
 | `g3-launcher-setters.diff` | 叠在 G4a 之上 |
 | `g4b-launcher-setting-lookup.diff` | 叠在 G3 之上 |
 | `PRIVATE-IP.md` | G2 三列 + Launcher 列对照表 |
@@ -276,18 +276,18 @@ void SettingsManager::setFpsLimit(int v)
 
 - **完成时间**：2026-12-11 03:02
 - **交付目录**：`D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\`
-- **基线核对**：`War3Bot main@06b133e`、`War3Launcher main@f54fa5d`（主工作区与 `stash@{0}` 均未改动）
+- **基线核对**：`War3Bot main@d4c2cc3`、`War3Launcher main@e37df1e`（主工作区与 `stash@{0}` 均未改动）
 
 ### 编译与验证结果
 1. **War3Bot**：
-   - `g1-bot-targeted-dispatch.diff`（基于 `06b133e`）：单独编译通过（0 error / 0 warning），`src/` 下 `this != targetClient` 守卫归零，22 个已替换信号无残留引用，仅 `handleStartWar3`（`botmanager.cpp:2301`）保留 `dispatchToClientOrAll` 空目标广播语义。
+   - `g1-bot-targeted-dispatch.diff`（基于 `d4c2cc3`）：单独编译通过（0 error / 0 warning），`src/` 下 `this != targetClient` 守卫归零，22 个已替换信号无残留引用，仅 `handleStartWar3`（`botmanager.cpp:2301`）保留 `dispatchToClientOrAll` 空目标广播语义。
    - `g2-bot-private-ip.diff`（叠在 G1 上）：编译通过（0 error / 0 warning）；独立测试程序 `tools/test_private_ip.cpp` 链接 `netaddress.cpp` 运行 **34 / 34 PASS**，四列对照表已写入 `PRIVATE-IP.md`。
-   - 从 `06b133e` 重置后按 `g1 → g2` 顺序 `git apply` 全部零错误通过。
+   - 从 `d4c2cc3` 重置后按 `g1 → g2` 顺序 `git apply` 全部零错误通过。
 2. **War3Launcher**：
-   - `g4a-launcher-settingsdump.diff`（基于 `f54fa5d`，仅 `#ifdef ENABLE_TEST_HOOKS`）：`ENABLE_TEST_HOOKS=ON` 编译通过（0 error / 0 新增 warning）。
+   - `g4a-launcher-settingsdump.diff`（基于 `e37df1e`，仅 `#ifdef ENABLE_TEST_HOOKS`）：`ENABLE_TEST_HOOKS=ON` 编译通过（0 error / 0 新增 warning）。
    - `g3-launcher-setters.diff`（叠在 G4a 上）：合并 55 个 setter（39 纯样板 + 16 复用 `applySetting` 的夹取/后置副作用 setter），`ENABLE_TEST_HOOKS=ON` 编译通过（0 error / 0 新增 warning）。
    - `g4b-launcher-setting-lookup.diff`（叠在 G3 上）：106 键表驱动 `getSettingValueByName` + `testKnownSettingKeys()` 同源，`ENABLE_TEST_HOOKS=ON` 编译通过；删除 ON 构建目录后全量 `ENABLE_TEST_HOOKS=OFF` 编译通过（141/141，0 error / 0 新增 warning），扫描 OFF 产物 `War3Launcher.exe` 确认 `settingsdump` 为 `ASCII=0 UTF-16LE=0`。
-   - 从 `f54fa5d` 重置后按 `g4a → g3 → g4b` 顺序 `git apply` 全部零错误通过。
+   - 从 `e37df1e` 重置后按 `g4a → g3 → g4b` 顺序 `git apply` 全部零错误通过。
 3. **敏感信息审计**：全部交付文件扫描密钥/密码命中数为 **0**。
 
 ### 未合并项摘要
@@ -320,7 +320,7 @@ D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\tools\test_private_ip.cpp 
 
 ## Claude 复审（2026-12-11，Claude Opus 5.5）
 
-基线 War3Bot `06b133e` / War3Launcher `f54fa5d`。交付物已落盘（9 个文件，与完成说明一致）。
+基线 War3Bot `d4c2cc3` / War3Launcher `e37df1e`。交付物已落盘（9 个文件，与完成说明一致）。
 
 ### 结论
 

@@ -6,7 +6,7 @@
 
 ## 一、E1：`War3Launcher` — `AiControlManager::handleRemoteCommand`
 
-- **基线**：`War3Launcher main@307d92b`
+- **基线**：`War3Launcher main@8b79a69`
 - **原函数范围**：`managers/AiControlManager.cpp:453-1623`（1,171 行）+ 仅被其调用的窗口输入辅助 `aiFocusWar3Window`（L78–95）与 `aiParseVirtualKey`..`aiPostClickToWar3`（L216–282）
 - **拆分后文件与行数**：
   - `managers/AiControlManager.cpp`：4,131 → 2,930 行（`handleRemoteCommand` 仅保留前置脱敏/日志 + 按原序调用 5 组 + `m_enabled` 守卫 + 兜底错误）
@@ -44,7 +44,7 @@
 
 ## 二、E2：`War3Bot` — `main()` 与 `processCommand`
 
-- **基线**：`War3Bot main@e0cf9bb`
+- **基线**：`War3Bot main@49d2f28`
 - **原函数范围**：`src/main.cpp:383-1557`（1,175 行，其中 `processCommand` lambda 占 L909–1380 共 472 行）
 - **拆分后文件与行数**：
   - `include/main_commands.h`（新建，19 行）：定义 `MainCommandContext` 与 `processMainCommand`

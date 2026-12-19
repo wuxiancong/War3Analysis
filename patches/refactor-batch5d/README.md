@@ -1,7 +1,7 @@
 # Refactor Batch 5d — Apply, Build, Verify & Rollback Guide
 
-- **Target Repo**: `War3Launcher` only (baseline `main@576fa8e`).
-- **Note on D2**: Both stale declarations (`resolveAxisPush` 6-param and `applyRigidPhysics` 12-param) in `hooker/war3hook.h` were already removed in commit `982528a` (prior to `576fa8e`), leaving the exact 7-param / 13-param declarations in `hooker/war3hook_internal_runtime.h`. Hence only `d1-overlay-split.diff` is required.
+- **Target Repo**: `War3Launcher` only (baseline `main@cc174ad`).
+- **Note on D2**: Both stale declarations (`resolveAxisPush` 6-param and `applyRigidPhysics` 12-param) in `hooker/war3hook.h` were already removed in commit `56890f7` (prior to `cc174ad`), leaving the exact 7-param / 13-param declarations in `hooker/war3hook_internal_runtime.h`. Hence only `d1-overlay-split.diff` is required.
 
 ---
 

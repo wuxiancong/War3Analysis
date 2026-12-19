@@ -28,7 +28,7 @@ Grok Batch 1a 合入后，`src/botmanager.cpp` 已成为整个 `War3Bot` 体积�
 ## 基线
 
 - War3Bot：`main@d672594`（已推送，工作区干净）。
-- War3Launcher：`main@c3b00a3`（仅作只读参考，**不改**）。
+- War3Launcher：`main@58e723c`（仅作只读参考，**不改**）。
 - 请使用干净的 `git worktree` 或浅检出到临时目录 `C:\War3Build\b6g` 进行编辑与编译，**不要直接修改主工作区 `D:\Qt\workspace\War3Bot`**。
 
 ## 要做的

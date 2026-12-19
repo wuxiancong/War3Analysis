@@ -7,7 +7,7 @@
 
 ```mermaid
 flowchart LR
-    B1M["Grok Batch 1m\nWar3Launcher main@9a17f2e\nNetworkManager_Commands.cpp"]
+    B1M["Grok Batch 1m\nWar3Launcher main@b06a5dc\nNetworkManager_Commands.cpp"]
 
     B1M --> Keep["NetworkManager_Commands.cpp\n注册、心跳、通用指令"]
     B1M --> Room["NetworkManager_Commands_Room.cpp\n房间 Ping、预进房、换位、CRC、启动 War3"]

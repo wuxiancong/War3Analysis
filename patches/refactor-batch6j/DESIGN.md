@@ -1,7 +1,7 @@
 # Refactor Batch 6j — 设计说明 (`DESIGN.md`)
 
 - **批次**：`War3Launcher` `hooker/war3hook_gfx.cpp` 按钩子拆成 3 个实现文件，零可见行为变化
-- **基线**：`War3Launcher main@d22b8b9`
+- **基线**：`War3Launcher main@554b0ab`
 - **不改**：`managers/`、`hooker/war3hook_ai*`、`war3hook.cpp`、`war3hook.h`、`war3hook_internal*.h`、`war3hook_offsets.cpp`、`war3hook_proto_*.cpp`、`war3hook_engine*.cpp`、`war3hook_jass*.cpp`、`war3hook_process*.cpp`、`war3hook_overlay.cpp`、`loader/`、`components/`、`tester/`、`translations*/`
 
 ## 1. 模块划分

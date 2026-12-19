@@ -4,7 +4,7 @@
 - 时间：2026-12-18
 - 用户原话：「继续给 Gemini 和 Grok 安排下一批重构任务。」
 - 同时进行：Gemini 做 Batch 6k（War3Launcher `hooker/war3hook_proto_bncs.cpp` 拆分，见 `gemini-refactor-batch6k.md`）。**同一个仓库**，文件不重叠：你只动 `managers/`，Gemini 只动 `hooker/`；`CMakeLists.txt` 各改各的块（你在主程序 `PROJECT_SOURCES`，Gemini 在 `War3Hook` 目标），补丁上下文 3 行，互不冲突。
-- 前一批：Grok 1i（`ReplayManager.cpp` 拆 5 个文件）已合入 `2411da0`；实机录像页、间隔保存都正常。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
+- 前一批：Grok 1i（`ReplayManager.cpp` 拆 5 个文件）已合入 `4099613`；实机录像页、间隔保存都正常。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
 - 编号：Grok 自己的序列（1a … 1i、**1j**）；Gemini 是 6x。提交标题会写「重构 Grok Batch 1j：…」。见 `refactor-batch-numbering.md`。
 - 风格同 1g / 1h / 1i：**纯机械搬移、零可见行为变化、每步编译校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
@@ -24,8 +24,8 @@
 
 ## 基线
 
-- War3Launcher `main@2411da0`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 2411da0` 到 `C:\War3Build\b1j`），**别从主工作区复制**。C: 只剩约 2.5 GB，结束删除临时目录。
+- War3Launcher `main@4099613`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 4099613` 到 `C:\War3Build\b1j`），**别从主工作区复制**。C: 只剩约 2.5 GB，结束删除临时目录。
 - 在 `core.autocrlf=true` 的检出里用 `git diff` 生成补丁，`README.md` 写明设置。
 
 ## 要做的
@@ -103,7 +103,7 @@
 
 ## 完成说明
 
-已完成。基线 War3Launcher `main@2411da0`。本批没有改主仓库、没有提交、没有推送。工作区里原有的未提交改动没有带进补丁。
+已完成。基线 War3Launcher `main@4099613`。本批没有改主仓库、没有提交、没有推送。工作区里原有的未提交改动没有带进补丁。
 
 交付目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1j\`：
 
@@ -120,8 +120,8 @@
 
 ## Claude 复核与合入（2026-12-18）
 
-- 复核：基线 `2411da0`，在 Gemini 6k 之后 `git apply --cached --check` 与 `git apply` 都通过。把 `applyDirectConnectForLocalHost` 定义行的 `static` 去掉后，61 个块（59 个成员函数 + 2 个自由函数）逐字节各在一个文件，守卫一致，470 条字符串不变，无 BOM、全 CRLF；`ClientManager.h` 未改；原文件末尾无换行，留在 `ClientManager_Rooms.cpp` 末尾；`split_batch1j.py` 重跑与交付补丁逐字节相同。
+- 复核：基线 `4099613`，在 Gemini 6k 之后 `git apply --cached --check` 与 `git apply` 都通过。把 `applyDirectConnectForLocalHost` 定义行的 `static` 去掉后，61 个块（59 个成员函数 + 2 个自由函数）逐字节各在一个文件，守卫一致，470 条字符串不变，无 BOM、全 CRLF；`ClientManager.h` 未改；原文件末尾无换行，留在 `ClientManager_Rooms.cpp` 末尾；`split_batch1j.py` 重跑与交付补丁逐字节相同。
 - 小瑕疵（不影响）：每个新文件都带了原文件里被 `/* … */` 注释掉的 `ENABLE_PERFORMANCE_MONITOR` include 块（任务允许拿不准时全带 include）。
 - 编译：5 个文件 MSVC 单编与 MinGW 单编都 0 警告；MSVC 全量通过。
 - 实机：每次重连认证 `AUTH_INFO → AUTH_CHECK → ACCOUNTLOGON → LOGONPROOF → 认证成功` 走完；文件时间 / 图标数据检查无错误；`Test-RoomFlow` 6/6、`Test-RoomCommands` 25/25、`Test-ChatTranslateSend` 10/10（首跑 1 项首条翻译 5,452 ms 超过 5 s 门限，外部翻译服务延迟，重跑 0.9–1.5 s 通过）；退出 Launcher 无崩溃转储，线程按顺序停（IPC 最后）。
-- 合入：War3Launcher `1d562b3`。
+- 合入：War3Launcher `2b5bc73`。

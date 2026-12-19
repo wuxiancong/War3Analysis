@@ -4,7 +4,7 @@
 - 时间：2026-12-18
 - 用户原话：「继续给 Grok 和 Gemini 安排下一批重构任务。」
 - 同时进行：Gemini 做 Batch 6o（War3Launcher `hooker/war3hook_ui_bnet.cpp` 拆分，见 `gemini-refactor-batch6o.md`）。**同一个仓库**，文件不重叠：你只动 `managers/`，Gemini 只动 `hooker/`；`CMakeLists.txt` 各改各的块（你在主程序 `PROJECT_SOURCES`，Gemini 在 `War3Hook` 目标），补丁上下文 3 行，互不冲突。
-- 前一批：Grok 1m（`NetworkManager_Commands.cpp` 拆 4 个文件）已合入 `4c7e4bd`；房间、选英雄、聊天翻译测试全过。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
+- 前一批：Grok 1m（`NetworkManager_Commands.cpp` 拆 4 个文件）已合入 `26889a3`；房间、选英雄、聊天翻译测试全过。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
 - 编号：Grok 自己的序列（1a … 1m、**1n**）；Gemini 是 6x。提交标题会写「重构 Grok Batch 1n：…」。见 `refactor-batch-numbering.md`。
 - 风格同 1i … 1m：**纯机械搬移、零可见行为变化、每步编译校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
@@ -23,8 +23,8 @@
 
 ## 基线
 
-- War3Launcher `main@4c7e4bd`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`scripts/axe_test_game.ps1`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 4c7e4bd` 到 `C:\War3Build\b1n`），**别从主工作区复制**。C: 只剩约 1.6 GB，结束删除临时目录。
+- War3Launcher `main@26889a3`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`scripts/axe_test_game.ps1`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 26889a3` 到 `C:\War3Build\b1n`），**别从主工作区复制**。C: 只剩约 1.6 GB，结束删除临时目录。
 - 在 `core.autocrlf=true` 的检出里用 `git diff` 生成补丁，`README.md` 写明设置。
 
 ## 要做的
@@ -99,7 +99,7 @@
 
 ## 完成说明
 
-已完成。基线 War3Launcher `main@4c7e4bd`。主仓库没有改，没有提交，没有推送。
+已完成。基线 War3Launcher `main@26889a3`。主仓库没有改，没有提交，没有推送。
 
 交付：
 
@@ -116,11 +116,11 @@
 
 ## Claude 复核（2026-12-18）
 
-- 在 `4c7e4bd` 的干净副本上 `git apply --cached --check`、`git apply` 都通过；2 个新文件末尾各有一个空行（无害）。`CMakeLists.txt` 只在主程序源文件列表 `managers/NetworkManager_Helpers.cpp` 下面加了 2 行，排序正确。
+- 在 `26889a3` 的干净副本上 `git apply --cached --check`、`git apply` 都通过；2 个新文件末尾各有一个空行（无害）。`CMakeLists.txt` 只在主程序源文件列表 `managers/NetworkManager_Helpers.cpp` 下面加了 2 行，排序正确。
 - 落位：保留文件 18 个（CRC、地址、游戏状态、套接字槽、`dumpGlobalConstStringMap`、`ENABLE_TEST_HOOKS` 整块）；`_Strings` 10 个；`_BotStatus` 10 个。与任务表一致；`getRegistrationStateString` 的 `QString` 返回类型行跟着进了 `_Strings`。
 - 搬移：38 个块逐字节各在一个文件，没有丢任何行；多出的只有新文件头注释、空行和两份完整 `#include`（各 46 行）；守卫 0 处不一致；字符串 278 → 278；3 个文件无 BOM、CRLF。
 - 编译：MSVC `/GL-` 单编原文件与 3 个新文件 0 警告；外部定义符号 107 = 3 个新 obj 的并集，不缺不多；没有 `NetworkManager` 成员被定义两次。MinGW 单编 3 个文件 0 警告。
 - `split_batch1n.py` 在新的干净副本上重放，diff 与交付逐字节相同。扫描：只有错误码枚举名 `ERR_WRONG_PASSWORD`，没有密码、密钥或 IP。
 - 结论：可以合入，待实机。
-- 合入与实机（2026-12-19 00:19–00:32）：两份补丁一起应用，MSVC 全量 0 警告，MinGW 3 个 `.obj` 0 警告。先在旧版（`4c7e4bd`）上进一局 AI 局记下 `bot_report_info.log`，再换新版同样进局：新版写出的每一行都在旧版里出现过，服务器标签都是 `[Test]`，本地连接地址那一行也一样。注册成功；RoomFlow 6/6、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7；`Start-AiGame -Hero cm` 进局。退出无 dump，GameConfig 不变。
+- 合入与实机（2026-12-19 00:19–00:32）：两份补丁一起应用，MSVC 全量 0 警告，MinGW 3 个 `.obj` 0 警告。先在旧版（`26889a3`）上进一局 AI 局记下 `bot_report_info.log`，再换新版同样进局：新版写出的每一行都在旧版里出现过，服务器标签都是 `[Test]`，本地连接地址那一行也一样。注册成功；RoomFlow 6/6、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7；`Start-AiGame -Hero cm` 进局。退出无 dump，GameConfig 不变。
 - 没测到：`/bot`、`/bots` 的回复文字（`replyBotStatusQuery`）。钩子只拦截大厅聊天里手打的 `/bot`，RemoteControl `say` 是局内注入，不经过那里，两版都没触发。这两个函数只是原样搬移，符号表也对上了。

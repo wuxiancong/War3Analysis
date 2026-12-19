@@ -1,6 +1,6 @@
 # Grok Batch 1g 设计说明
 
-基线 War3Launcher `main@389f164`。`managers/RoomManager.h` 零改动。没有新建 `managers/RoomManager_p.h`。
+基线 War3Launcher `main@503ce7a`。`managers/RoomManager.h` 零改动。没有新建 `managers/RoomManager_p.h`。
 
 ## 分组
 

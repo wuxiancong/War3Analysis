@@ -4,7 +4,7 @@
 
 All patches are stacked per repository against exact baselines:
 
-### War3Bot (baseline `main@0d9ea61`)
+### War3Bot (baseline `main@a6bb7d0`)
 ```powershell
 cd D:\Qt\workspace\War3Bot
 git apply D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\g1-bot-typed-config.diff
@@ -12,7 +12,7 @@ git apply D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\g2-bot-client-sl
 git apply D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\g4-bot-timeouts.diff
 ```
 
-### War3Launcher (baseline `main@f05dd3b`)
+### War3Launcher (baseline `main@a61e3f3`)
 ```powershell
 cd D:\Qt\workspace\War3Launcher
 git apply D:\Qt\workspace\War3Analysis\patches\refactor-batch5b\g3-launcher-settings.diff

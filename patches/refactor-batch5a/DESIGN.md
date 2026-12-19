@@ -1,6 +1,6 @@
 # Refactor Batch 5a Design Document (`DESIGN.md`)
 
-- **Base Commits**: `War3Bot main@6f7f1f4`, `War3Launcher main@c345b11` (`workspace` untouched)
+- **Base Commits**: `War3Bot main@136d38c`, `War3Launcher main@39ec896` (`workspace` untouched)
 - **Scope**:
   - **G1**: Dead code cleanup across both repos (`g1-bot-deadcode.diff`, `g1-launcher-deadcode.diff`)
   - **G2**: War3Bot `war3bot.ini` path unification + `ui inipath` IPC command (`g2-bot-inipath.diff`)
@@ -211,8 +211,8 @@ constexpr quint16 DEFAULT_REMOTE_CONTROL_PORT = 6120; // War3Launcher RemoteCont
 
 ## Affected Files
 
-- **War3Bot (`6f7f1f4` + G1 + G2 + G4)**: `include/bot.h`, `include/botconfig.h` (new), `include/botmanager.h`, `include/client.h`, `include/netmanager.h`, `include/protocol.h`, `include/aicontrolmanager.h`, `include/war3bot.h`, `src/aicontrolmanager.cpp`, `src/bot.cpp`, `src/botconfig.cpp` (new), `src/botmanager.cpp`, `src/client.cpp`, `src/dbadminprovider.cpp`, `src/main.cpp`, `src/netmanager.cpp`, `src/testresultsprovider.cpp`, `src/war3bot.cpp`.
-- **War3Launcher (`c345b11` + G1 + G3 + G4)**: `CMakeLists.txt`, `Protocol.h`, `GlobalConfig.cpp`, `detectors/NetworkDetector.cpp`, `hooker/war3hook.h`, `hooker/war3hook.cpp`, `hooker/war3hook_internal.h`, `hooker/war3hook_ipc.cpp`, `hooker/war3hook_overlay.cpp`, `hooker/war3hook_process.cpp`, `hooker/war3hook_watchdog.cpp` (new), `managers/AiControlManager.h`, `managers/AiControlManager.cpp`, `managers/ClientManager.h`, `managers/ClientManager.cpp`, `managers/NetworkManager.h`, `managers/NetworkManager.cpp`, `managers/NetworkManager_Ipc.cpp`, `managers/NetworkManager_Turn.cpp`, `managers/RoomManager.h`, `managers/RoomManager.cpp`, `monitors/GameMonitor.cpp`.
+- **War3Bot (`136d38c` + G1 + G2 + G4)**: `include/bot.h`, `include/botconfig.h` (new), `include/botmanager.h`, `include/client.h`, `include/netmanager.h`, `include/protocol.h`, `include/aicontrolmanager.h`, `include/war3bot.h`, `src/aicontrolmanager.cpp`, `src/bot.cpp`, `src/botconfig.cpp` (new), `src/botmanager.cpp`, `src/client.cpp`, `src/dbadminprovider.cpp`, `src/main.cpp`, `src/netmanager.cpp`, `src/testresultsprovider.cpp`, `src/war3bot.cpp`.
+- **War3Launcher (`39ec896` + G1 + G3 + G4)**: `CMakeLists.txt`, `Protocol.h`, `GlobalConfig.cpp`, `detectors/NetworkDetector.cpp`, `hooker/war3hook.h`, `hooker/war3hook.cpp`, `hooker/war3hook_internal.h`, `hooker/war3hook_ipc.cpp`, `hooker/war3hook_overlay.cpp`, `hooker/war3hook_process.cpp`, `hooker/war3hook_watchdog.cpp` (new), `managers/AiControlManager.h`, `managers/AiControlManager.cpp`, `managers/ClientManager.h`, `managers/ClientManager.cpp`, `managers/NetworkManager.h`, `managers/NetworkManager.cpp`, `managers/NetworkManager_Ipc.cpp`, `managers/NetworkManager_Turn.cpp`, `managers/RoomManager.h`, `managers/RoomManager.cpp`, `monitors/GameMonitor.cpp`.
 
 ---
 

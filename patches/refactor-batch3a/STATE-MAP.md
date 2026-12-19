@@ -1,6 +1,6 @@
 # Batch 3 D3（RF-12 前 3 项）：War3Launcher 状态读写点全量清单（STATE-MAP）
 
-- **基线**：`War3Launcher main@e12d892`
+- **基线**：`War3Launcher main@335cc42`
 - **覆盖范围**：D3a（双份 `m_isLaunchProtecting` 收口）、D3b（`m_isCreateProcessing` + `m_hostCreateValidationPending/Passed` 折叠为 `CreateSubState` 并收口 QML 写权限）、D3c（`m_launchState` + `m_isLaunchFailed` 折叠为 `LaunchSubState` + `lastTransitionError` 并消除 `"Revert To InRoom"` 字符串判断）。
 
 ---
@@ -9,7 +9,7 @@
 
 > **新设计**：删除 `NetworkManager::m_isLaunchProtecting` 与 `IpcManager::m_isLaunchProtecting`。唯一事实来源归属 `RoomManager::m_launchProtecting`（`std::atomic<bool>`，通过 `RoomManager::isLaunchProtecting()` / `setLaunchProtecting(bool, source)` 跨线程无锁原子读写，同时在 `setLaunchProtecting` 中单向同步到 `IpcManager::syncLaunchProtectionToSharedMemory(bool)` 写入共享内存 `m_pSharedData->isProtecting` 并在关闭时清空 `m_lockedPlayerList`）。`IpcManager::updateGlobalConfigToSharedMemory()` 直接读 `RoomManager::instance().isLaunchProtecting()`。
 
-| # | 文件:行（`e12d892`） | 符号 | 读/写 | 所在流程 | 改后形式 |
+| # | 文件:行（`335cc42`） | 符号 | 读/写 | 所在流程 | 改后形式 |
 |---:|---|---|---|---|---|
 | 1 | `managers/NetworkManager.h:187` | `isLaunchProtecting()` | 读（getter） | 退出 / 启动保护查询 | 委托返回 `RoomManager::instance().isLaunchProtecting()` |
 | 2 | `managers/NetworkManager.h:513` | `m_isLaunchProtecting` | 声明 | 状态成员 | **删除** |
@@ -34,7 +34,7 @@
 
 ### 2.1 `RoomManager` C++ 读写点
 
-| # | 文件:行（`e12d892`） | 原符号 | 读/写 | 所在流程 | 改后形式 |
+| # | 文件:行（`335cc42`） | 原符号 | 读/写 | 所在流程 | 改后形式 |
 |---:|---|---|---|---|---|
 | 1 | `managers/RoomManager.h:194` | `Q_PROPERTY(bool isCreateProcessing ... WRITE setIsCreateProcessing ...)` | 声明 | UI 属性 | 移除 `WRITE`；新增 `createSubState`、`isCreateActive` 只读属性 |
 | 2 | `managers/RoomManager.h:310` | `isCreateProcessing()` | 读 | 状态查询 | 返回 `createSubState() == CreateSubState::Submitting` |
@@ -48,14 +48,14 @@
 
 ### 2.2 `AiControlManager.cpp` 读点
 
-| # | 文件:行（`e12d892`） | 原表达式 | 读/写 | 所在流程 | 改后形式 |
+| # | 文件:行（`335cc42`） | 原表达式 | 读/写 | 所在流程 | 改后形式 |
 |---:|---|---|---|---|---|
 | 10 | `managers/AiControlManager.cpp:1451` | `rm.isCreating() \|\| rm.isCreateProcessing()` | 读 | `room` 命令 `creating=` | `rm.isCreateActive()`（输出语义 100% 不变） |
 | 11 | `managers/AiControlManager.cpp:1544` | `rm.isCreating() \|\| rm.isCreateProcessing()` | 读 | `leave`/`unhost` 命令 | `rm.isCreateActive()` |
 
 ### 2.3 `NetworkManager` 主机建房校验读写点（`HostCreateValidation`，仅 `networkThread` 写）
 
-| # | 文件:行（`e12d892`） | 原符号 | 读/写 | 所在流程 | 改后形式 |
+| # | 文件:行（`335cc42`） | 原符号 | 读/写 | 所在流程 | 改后形式 |
 |---:|---|---|---|---|---|
 | 12 | `managers/NetworkManager.h:498-499` | `m_hostCreateValidationPending`, `m_hostCreateValidationPassed` | 声明 | 建房校验 | 替换为私有 `HostCreateValidation m_hostCreateValidation = HostCreateValidation::None;` |
 | 13 | `managers/NetworkManager.cpp:2153-2155` | `Pending = true; Passed = false;` | 写 | 发送 `/host` | `m_hostCreateValidation = HostCreateValidation::Pending;` |
@@ -71,7 +71,7 @@
 
 ### 2.4 QML 全部 25 处引用（`components/RoomComponent.qml`）
 
-| # | 行号（`e12d892`） | 原表达式 | 读/写 | 所在流程 | 改后形式 |
+| # | 行号（`335cc42`） | 原表达式 | 读/写 | 所在流程 | 改后形式 |
 |---:|---|---|---|---|---|
 | 1 | `1196` | `RoomManager.isCreateProcessing` | 读（日志） | `exitRoomAction` | `RoomManager.isCreateProcessing`（只读） |
 | 2 | `1209` | `RoomManager.isCreateProcessing \|\| RoomManager.isCreating` | 读 | `exitRoomAction` | `RoomManager.isCreateActive` |
@@ -110,7 +110,7 @@
 
 ### 3.1 `m_launchState` 与 `"Revert To InRoom"` 读写点
 
-| # | 文件:行（`e12d892`） | 原调用 / 符号 | 读/写 | 所在流程 | 改后形式 |
+| # | 文件:行（`335cc42`） | 原调用 / 符号 | 读/写 | 所在流程 | 改后形式 |
 |---:|---|---|---|---|---|
 | 1 | `managers/RoomManager.h:106-171, 563` | `struct RoomLaunchState`（4 bool）+ `m_launchState` | 声明 | 启动子状态 | 替换为 `LaunchSubState m_launchSubState` + `m_lastTransitionError` + 显式 `LaunchRevertPolicy` |
 | 2 | `managers/RoomManager.h:307, 314-323` | `hasGameConnection()` / `isLaunching()` / `isReplacingSlot()` / `isLaunchFailed()` | 读（谓词） | 全局查询 | 全部在 `m_stateLock` 下由 `m_launchSubState` 与 `m_phase` 推出（真值表见 `DESIGN.md`） |
@@ -125,7 +125,7 @@
 
 ### 3.2 `m_isLaunchFailed` 全部读写点（C++ 与 QML）
 
-| # | 文件:行（`e12d892`） | 原符号 | 读/写 | 所在流程 | 改后形式 |
+| # | 文件:行（`335cc42`） | 原符号 | 读/写 | 所在流程 | 改后形式 |
 |---:|---|---|---|---|---|
 | 11 | `managers/RoomManager.h:191, 323, 404, 447, 559` | `m_isLaunchFailed` / `isLaunchFailed` / `setIsLaunchFailed` | 声明 | UI 属性 | 移除 `m_isLaunchFailed` 独立 bool；`isLaunchFailed()` 返回 `m_launchSubState == LaunchSubState::Failed`（`setIsLaunchFailed` 保留内部/QML 兼容转发到子状态，记录 `m_lastTransitionError`） |
 | 12 | `managers/RoomManager.cpp:284, 439, 521, 2415-2430, 2553, 2647, 2687` | `setIsLaunchFailed(...)` / 清零 | 读写 | 进程退出 / 清理 / 新启动 / 失败通知 | 统一通过 `m_launchSubState` 迁移并按差值 emit `isLaunchFailedChanged` |

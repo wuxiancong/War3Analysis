@@ -7,7 +7,7 @@
 
 ```mermaid
 flowchart LR
-    B1H["Grok Batch 1h\nWar3Launcher main@bfb0875\nSettingsManager.cpp"]
+    B1H["Grok Batch 1h\nWar3Launcher main@303f902\nSettingsManager.cpp"]
 
     B1H --> Keep["SettingsManager.cpp\n生命周期、读写、显示模式"]
     B1H --> Setters["SettingsManager_Setters.cpp\n属性 setter"]

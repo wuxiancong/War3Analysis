@@ -1,7 +1,7 @@
 # Batch 6o 拆分设计文档（`DESIGN.md`）
 
 - 任务：`O1` — 将 `War3Launcher/hooker/war3hook_ui_bnet.cpp`（2,269 行）按战网界面拆分为 4 个 `.cpp` 文件
-- 基线：`War3Launcher main@4c7e4bd`
+- 基线：`War3Launcher main@26889a3`
 - 原则：纯机械搬移、零可见行为变化、**不新建头文件**、不改 `war3hook_internal*.h` / `war3hook.h`、不顺手修逻辑
 
 ---
@@ -45,7 +45,7 @@
 
 1. **三版本注入与钩子安装验证**：
    - 分别启动 War3 **1.27**、**1.24.4**、**1.26** 各一次；
-   - 检查启动器 / `hook.dll` 日志：钩子安装段 **0 失败**，钩子个数与 `4c7e4bd` 基线一致（上述 11 段全部安装成功）。
+   - 检查启动器 / `hook.dll` 日志：钩子安装段 **0 失败**，钩子个数与 `26889a3` 基线一致（上述 11 段全部安装成功）。
 2. **战网全界面与对局流程回归**：
    - 依次进入战网主界面、聊天频道、自定义游戏加入界面、建房进房（运行 `Test-RoomFlow.ps1`、`Test-RoomCommands.ps1`），确认界面隐藏与渲染替换正常；
    - 运行 `Scripts\Start-AiGame.ps1 -Hero cm` 正常进局。

@@ -4,11 +4,11 @@
 - **Analysis docs**:
   - `D:\Qt\workspace\War3Analysis\analyses\connect-dialog-ret4-crash.md`
   - `D:\Qt\workspace\War3Analysis\analyses\connect-dialog-ret4-crash-mindmap.md`
-- **Baseline**: `War3Launcher main@faad099` (`War3Bot` and `workspace` unchanged)
+- **Baseline**: `War3Launcher main@9bd18b3` (`War3Bot` and `workspace` unchanged)
 
 ---
 
-## 1. Patch Apply Order (`War3Launcher@faad099`)
+## 1. Patch Apply Order (`War3Launcher@9bd18b3`)
 
 ```powershell
 git -C D:\Qt\workspace\War3Launcher apply D:\Qt\workspace\War3Analysis\patches\connect-dialog-ret4\g1-launcher-connect-dialog.diff

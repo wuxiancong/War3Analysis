@@ -29,8 +29,8 @@
 
 ## 基线
 
-- War3Bot：`main@e9a1714`（已推送，工作区干净）。
-- War3Launcher：`main@c3b00a3`（仅作只读参考，**不改**）。
+- War3Bot：`main@ab912b7`（已推送，工作区干净）。
+- War3Launcher：`main@58e723c`（仅作只读参考，**不改**）。
 - 请使用干净的 `git worktree` 或浅检出到临时目录 `C:\War3Build\b6f` 进行编辑与编译，**不要直接修改主工作区 `D:\Qt\workspace\War3Bot`**。
 
 ## 要做的
@@ -120,7 +120,7 @@
 4. **预处理块守卫一致**：每个 `#ifdef` / `#if` / `#else` / `#endif` 包住的函数集合，拆分前后完全一致。
 5. **契约保底检查**：确认 `Client::commandNeedInRoom` 仍在 `src/client.cpp` 中，并在临时目录运行 `Check-RoomCommandSync.ps1 -BotClientCpp <临时client.cpp>` 验证输出 `COMMAND_NEED_IN_ROOM SYNC OK`。
 6. **编译校验**：在 `C:\War3Build\b6f` 使用 MSVC 32-bit Release（`vcvarsall x86`，Qt 5.15.2，Ninja，`-j2`）分别在 `ENABLED_AI_CONTROL=OFF`（默认）与 `ENABLED_AI_CONTROL=ON` 下编译 `War3Bot`，均需 **0 error、0 新增 warning**。
-7. **补丁可应用性校验**：在干净的 `War3Bot main@e9a1714` 基线上按顺序执行 `git apply --check` 与 `git apply`，将原样命令输出写入 `README.md`。
+7. **补丁可应用性校验**：在干净的 `War3Bot main@ab912b7` 基线上按顺序执行 `git apply --check` 与 `git apply`，将原样命令输出写入 `README.md`。
 
 ## 交付
 
@@ -158,7 +158,7 @@
 
 ## 完成说明
 
-已完成。基线 `War3Bot main@e9a1714`。`include/client.h` 零改动，未提交、未推送，未启动 bnetd / War3Bot / War3Launcher / war3。
+已完成。基线 `War3Bot main@ab912b7`。`include/client.h` 零改动，未提交、未推送，未启动 bnetd / War3Bot / War3Launcher / war3。
 
 交付清单（字节大小）：
 

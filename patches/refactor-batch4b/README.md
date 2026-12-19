@@ -2,20 +2,20 @@
 
 - **Deliverable directory**: `D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\`
 - **Baselines**:
-  - `War3Bot`: `main@06b133e`
-  - `War3Launcher`: `main@f54fa5d`
+  - `War3Bot`: `main@d4c2cc3`
+  - `War3Launcher`: `main@e37df1e`
 
 ---
 
 ## 1. Patch Apply Order
 
-### War3Bot (from `06b133e`)
+### War3Bot (from `d4c2cc3`)
 ```powershell
 git -C D:\Qt\workspace\War3Bot apply D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\g1-bot-targeted-dispatch.diff
 git -C D:\Qt\workspace\War3Bot apply D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\g2-bot-private-ip.diff
 ```
 
-### War3Launcher (from `f54fa5d`)
+### War3Launcher (from `e37df1e`)
 ```powershell
 # Step 1: Apply G4a first if capturing baseline settingsdump before G3/G4b
 git -C D:\Qt\workspace\War3Launcher apply D:\Qt\workspace\War3Analysis\patches\refactor-batch4b\g4a-launcher-settingsdump.diff

@@ -12,8 +12,8 @@
 
 | 序号 | 补丁文件 | 目标仓库 | 基线 / 叠加关系 | 摘要 |
 |---:|---|---|---|---|
-| 1 | `d1-bot-rf05.diff` | `D:\Qt\workspace\War3Bot` | `main@b6296f4` | `CSPreJoinRoomPacket` 严格 177B、删 `kCSPreJoinRoomPacketBaseSize` 与 `clientSendTime`、在房命令 `roomId==0` 拒回 `ERR_ROOM_EXPIRED`（`/leave` 与 `Creating`/`Reserved` `/unhost` 例外） |
-| 2 | `d1-launcher-rf05.diff` | `D:\Qt\workspace\War3Launcher` | `main@e12d892` | `Protocol.h` 同步清理与 `static_assert`、修复过时注释、补全 `commandNeedInRoom("/roomset")`、`sendCommandMessage` 拦截 `roomId==0` 在房命令 |
+| 1 | `d1-bot-rf05.diff` | `D:\Qt\workspace\War3Bot` | `main@f298129` | `CSPreJoinRoomPacket` 严格 177B、删 `kCSPreJoinRoomPacketBaseSize` 与 `clientSendTime`、在房命令 `roomId==0` 拒回 `ERR_ROOM_EXPIRED`（`/leave` 与 `Creating`/`Reserved` `/unhost` 例外） |
+| 2 | `d1-launcher-rf05.diff` | `D:\Qt\workspace\War3Launcher` | `main@335cc42` | `Protocol.h` 同步清理与 `static_assert`、修复过时注释、补全 `commandNeedInRoom("/roomset")`、`sendCommandMessage` 拦截 `roomId==0` 在房命令 |
 | 3 | `d1-tools-fakeplayer.diff` | `D:\Qt\workspace\War3Analysis` | `main@0826945` | `tools/fake_player.py` 新增默认 `roomid auto`（自动学习 `S_C_MESSAGE` / `S_C_PREJOINROOM` / `ENTER_ROOM` 携带的非 0 `roomId`），保留 `roomid <val>` / `roomid none` 覆盖 |
 | 4 | `d1-workspace-tests.diff` | `D:\Qt\workspace` | `main@cd748b5` | `Test-StateRefactor.ps1` G1-C 适配 RF-05；`Test-Batch2Concurrency.ps1` 新增 `S8 RoomIdStrict` |
 | 5 | `d2-launcher-testhooks.diff` | `D:\Qt\workspace\War3Launcher` | 叠在 #2 之上 | `CMakeLists.txt` 新增 `ENABLE_TEST_HOOKS`（默认 OFF）；6 条测试命令迁入 `managers/AiTestCommands.cpp`；隔离 4 个生产类钩子与 `RoomComponent.qml` |
@@ -26,10 +26,10 @@
 ```powershell
 $P = 'D:\Qt\workspace\War3Analysis\patches\refactor-batch3'
 
-# 1. War3Bot (b6296f4)
+# 1. War3Bot (f298129)
 git -C D:\Qt\workspace\War3Bot apply "$P\d1-bot-rf05.diff"
 
-# 2. War3Launcher (e12d892)
+# 2. War3Launcher (335cc42)
 git -C D:\Qt\workspace\War3Launcher apply "$P\d1-launcher-rf05.diff"
 git -C D:\Qt\workspace\War3Launcher apply "$P\d2-launcher-testhooks.diff"
 git -C D:\Qt\workspace\War3Launcher apply "$P\d3a-launcher-launchprotect.diff"

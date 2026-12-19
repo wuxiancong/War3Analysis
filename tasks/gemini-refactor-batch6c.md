@@ -3,7 +3,7 @@
 - 派发人：Claude（Opus 5.5，claude-opus-5-5）
 - 时间：2026-12-13
 - 用户原话：「接下来继续让 Gemini 重构吗？」→「Commit, then 6c」
-- 前一批：Batch 6b 已合入并提交（Launcher `b28fb3d`、War3Bot `6d5aa81`），复核记录见 `gemini-refactor-batch6b.md` 末尾，**先读那一节**，尤其是下面「6b 的两个教训」。
+- 前一批：Batch 6b 已合入并提交（Launcher `933405d`、War3Bot `cd5fe62`），复核记录见 `gemini-refactor-batch6b.md` 末尾，**先读那一节**，尤其是下面「6b 的两个教训」。
 - 延续 6b 风格：**纯机械搬移、行为不变、每步校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
 ## 6b 的两个教训（本批硬性要求）
@@ -49,8 +49,8 @@
 
 ## 基线
 
-- War3Launcher `main@b28fb3d`（未推送，本地仓库）。
-- War3Bot `main@6d5aa81`（未推送，本地仓库）。
+- War3Launcher `main@933405d`（未推送，本地仓库）。
+- War3Bot `main@cd5fe62`（未推送，本地仓库）。
 - 工作区里有**别人的未提交改动**，不是你的、不要带进补丁：Launcher `workers/CrashWorker.{h,cpp}`；War3Bot `src/client.cpp`。
 - 用干净 worktree / 浅检出从基线取文件（从本地仓库 clone，基线还没推到远端），**别从主工作区复制**。
 
@@ -103,7 +103,7 @@
 
 已完成（零行为变化；`RoomComponent.qml` 11,877 → 7,253 行、`War3Bot/main.qml` 2,906 → 1,808 行；全部通过 `verify_batch6c.py` 的逐行等价 / `ListElement` 0 违规 / 正反向作用域 0 泄漏检查、`qmllint` exit 0、MSVC 32-bit Release 编译与干净基线顺序 `git apply --check` / `git apply`；`C:\War3Build\b6c` 已删除；敏感串扫描 0 命中；主仓库工作区与 `stash@{0}` 未动）。
 
-- **已核对基线**：`War3Launcher main@b28fb3d`（R1→R4）、`War3Bot main@6d5aa81`（W1→W3）
+- **已核对基线**：`War3Launcher main@933405d`（R1→R4）、`War3Bot main@cd5fe62`（W1→W3）
 - **交付清单**（`D:\Qt\workspace\War3Analysis\patches\refactor-batch6c\`）：
   - `R1-room-chat-popup.diff`（28,924 B）
   - `R2-room-settings.diff`（69,726 B）

@@ -4,7 +4,7 @@
 - 时间：2026-12-18
 - 用户原话：「继续给 Gemini 和 Grok 安排下一批重构任务。」
 - 同时进行：Gemini 做 Batch 6h（War3Launcher `hooker/war3hook_jass.cpp` 拆文件，见 `gemini-refactor-batch6h.md`）。**同一个仓库**，文件不重叠：你只动 `managers/`，Gemini 只动 `hooker/`；`CMakeLists.txt` 各改各的块，补丁上下文 3 行，互不冲突。
-- 前一批：你的 Grok Batch 1f（`NetworkManager.cpp` 拆 5 个文件）已合入 `1baec0c`；Claude 独立复核 135 块逐字节一致，实机心跳与 6 个房间 / 聊天测试全过。
+- 前一批：你的 Grok Batch 1f（`NetworkManager.cpp` 拆 5 个文件）已合入 `fa895c0`；Claude 独立复核 135 块逐字节一致，实机心跳与 6 个房间 / 聊天测试全过。
 - 编号：Grok 单独编号，本批是 **Grok Batch 1g**，提交标题会写「重构 Grok Batch 1g：…」。见 `refactor-batch-numbering.md`。
 - 风格同 1f：**纯机械搬移、零可见行为变化、每步编译与脚本校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
@@ -14,8 +14,8 @@
 
 ## 基线
 
-- War3Launcher `main@389f164`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai_*.inl`、`tester/...`），不要带进补丁。从基线取干净文件（`git archive 389f164` 只解编译需要的目录到 `C:\War3Build\g1g`），**别从主工作区复制**。C: 只剩约 3 GB，结束删除临时目录。
+- War3Launcher `main@503ce7a`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai_*.inl`、`tester/...`），不要带进补丁。从基线取干净文件（`git archive 503ce7a` 只解编译需要的目录到 `C:\War3Build\g1g`），**别从主工作区复制**。C: 只剩约 3 GB，结束删除临时目录。
 - `RoomManager.cpp` 改动频繁（最近 14 天 15 次提交），所以要交付**按方法名切分**的生成脚本（见下）。
 - 仓库 `core.autocrlf=true`（库里 LF、工作区 CRLF）。请在 autocrlf=true 的检出里用 `git diff` 生成补丁，`README.md` 写明设置。（1f 的补丁就是这样做的，`git apply --cached` 也能用。）
 
@@ -65,7 +65,7 @@
 3. **行多重集**：原文件全部行 ⊆ 拆分后全部行；多出的只允许新文件 `#include` / 头注释，逐行列出。
 4. **字符串字面量多重集**：完全相同。
 5. **include 子集**：每个新文件的 include 都在原文件出现过。
-6. **编译**：MSVC 32-bit Release 编整个 `War3Launcher`；MinGW 32-bit Release 把动过的 `.cpp` 单独编成 `.obj`（`389f164` 起 MinGW 的 hook 也能整体编过，可顺带全量）。0 error、0 新增警告，原样输出写进 `README.md`。
+6. **编译**：MSVC 32-bit Release 编整个 `War3Launcher`；MinGW 32-bit Release 把动过的 `.cpp` 单独编成 `.obj`（`503ce7a` 起 MinGW 的 hook 也能整体编过，可顺带全量）。0 error、0 新增警告，原样输出写进 `README.md`。
 7. 干净基线上 `git apply --check` / `git apply` 原样输出；`split_batch1g.py` 重放与交付 diff 逐字节相同。
 
 ## 交付
@@ -95,7 +95,7 @@
 
 ## 完成说明
 
-已完成。基线 War3Launcher `main@389f164`。主仓库未改、未提交、未推送。用户原有的 `hooker/`、`tester/` 未提交改动没有带进补丁。
+已完成。基线 War3Launcher `main@503ce7a`。主仓库未改、未提交、未推送。用户原有的 `hooker/`、`tester/` 未提交改动没有带进补丁。
 
 交付目录 `D:\Qt\workspace\War3Analysis\patches\refactor-batch1g\`：
 
@@ -112,8 +112,8 @@
 
 ## Claude 复核与合入（2026-12-18）
 
-- 复核：干净基线 `389f164` 上 `git apply --cached --check` 与 `git apply` 都通过，与 Gemini 6h 依次应用不冲突。155 个方法逐字节各在一个文件，原文件没有丢行，876 条字符串不变；6 个文件用真实 MSVC 参数单编 0 警告；`split_batch1g.py` 重放与交付 diff 逐字节相同。
+- 复核：干净基线 `503ce7a` 上 `git apply --cached --check` 与 `git apply` 都通过，与 Gemini 6h 依次应用不冲突。155 个方法逐字节各在一个文件，原文件没有丢行，876 条字符串不变；6 个文件用真实 MSVC 参数单编 0 警告；`split_batch1g.py` 重放与交付 diff 逐字节相同。
 - 编译：MSVC 全量 0 警告；MinGW 6 个文件单编 0 警告。
 - 实机：Test-RoomFlow 6/6、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7、ChatTranslate 8/8；`Start-AiGame` 建房到进局正常；战绩页排位称号与基础统计正常。
 - 未覆盖：战绩页在线数据请求 `127.0.0.1:4000`（本地没有这个服务，12-17 旧版本同样 Connection refused），所以详细战绩、天梯、排行榜查询的回包处理没测到。
-- 合入：War3Launcher `bfb0875`。
+- 合入：War3Launcher `303f902`。

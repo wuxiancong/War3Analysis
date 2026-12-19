@@ -1,7 +1,7 @@
 # Refactor Batch 6f — 设计说明 (`DESIGN.md`)
 
 - **批次**：`War3Launcher` `hooker/war3hook_lobby.cpp`（J1）与 `hooker/war3hook_ui.cpp`（J2）按钩子拆文件，零可见行为变化
-- **基线**：`War3Launcher main@c3b00a3`
+- **基线**：`War3Launcher main@58e723c`
 - **不改**：`hooker/war3hook_ai*`、`war3hook.cpp`、`war3hook.h`、`war3hook_offsets.cpp`、`war3hook_engine.cpp`、`war3hook_game.cpp`、`loader/`、`managers/`、`components/`、`translations*/`
 
 ## 1. 模块划分

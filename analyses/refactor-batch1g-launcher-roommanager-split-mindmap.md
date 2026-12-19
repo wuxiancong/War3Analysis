@@ -7,7 +7,7 @@
 
 ```mermaid
 flowchart LR
-    B1G["Grok Batch 1g\nWar3Launcher main@389f164\nRoomManager.cpp"]
+    B1G["Grok Batch 1g\nWar3Launcher main@503ce7a\nRoomManager.cpp"]
 
     B1G --> Keep["RoomManager.cpp\n生命周期与清理"]
     B1G --> Req["RoomManager_Requests.cpp\n进房与建房请求"]

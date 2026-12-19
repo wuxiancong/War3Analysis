@@ -7,7 +7,7 @@
 
 ## 基线与范围
 
-- 基线：`War3Launcher main@576fa8e`（含 load.dll 服务器签名修复）。
+- 基线：`War3Launcher main@cc174ad`（含 load.dll 服务器签名修复）。
 - **只动 `hooker/war3hook_overlay.cpp`（7407 行，全仓最大）及其必要的头文件声明。**
   该文件是自包含的「叠加层 / HUD 控件工具箱」：绘制面板、开关、进度条、输入框、下拉框、复选 / 单选、
   按钮物理与键位绑定、AI 托管徽标、Game Ping HUD、设置面板、共享内存同步。
@@ -42,7 +42,7 @@ CMakeLists.txt 相应加入新 `.cpp`（延续 5c 做法）。只移动、不改
 
 - 每个 diff 单独应用后，`ENABLE_TEST_HOOKS=ON` 编译 `War3Hook`（生成 `hook.dll`）+ `War3Launcher` 通过；
 - 最后 `ENABLE_TEST_HOOKS=ON` 与 `OFF` 双配置全叠编译通过；
-- 在干净 `576fa8e` 上顺序 `git apply` 全部通过；
+- 在干净 `cc174ad` 上顺序 `git apply` 全部通过；
 - 0 error、0 新增 warning。
 - 编译用现有 MSVC 构建目录 `build\Desktop_Qt_5_15_2_MSVC_32bit_Release`（已改名，去掉了 VSCode_）。
   用独立 worktree / 构建目录，别占用主仓库运行目录。
@@ -51,14 +51,14 @@ CMakeLists.txt 相应加入新 `.cpp`（延续 5c 做法）。只移动、不改
 
 - `patches/refactor-batch5d/`：各步 `.diff` + `README.md` + `DESIGN.md`（拆分映射表、每步编译结果、未合并项、受影响文件）。
 - 本任务文件末尾追加「完成说明」：一句话结论 + 交付清单。
-- 清理：worktree / 临时构建目录删除；敏感密钥 / 口令扫描命中 0；主仓库 `576fa8e` 与 `stash@{0}` 未被改动。
+- 清理：worktree / 临时构建目录删除；敏感密钥 / 口令扫描命中 0；主仓库 `cc174ad` 与 `stash@{0}` 未被改动。
 
 
 ---
 
 ## 完成说明
 
-Batch 5d（基于 `War3Launcher main@576fa8e`）已完成：D1 将 `hooker/war3hook_overlay.cpp`（7,407 → 3,528 行）纯搬移拆分为 5 个 `.cpp`（166/166 函数体 100% 字节一致，`ENABLE_TEST_HOOKS=ON` 与 `OFF` 双配置全量编译 `hook.dll` + `War3Launcher.exe` 均 0 error / 0 新增 warning，`git apply` 通过）；D2 经核实已在基线前的提交 `982528a` 中从 `hooker/war3hook.h` 删除了 `resolveAxisPush` 与 `applyRigidPhysics` 陈旧声明（仅保留 `war3hook_internal_runtime.h` 中的正确 7 参 / 13 参声明），无需重复修改。全部禁止触碰文件（`war3hook_ui` / `war3hook_engine` / `war3hook_offsets` / `loader/` / `war3hook_ai*` / `War3Bot`）0 改动，敏感串扫描 0 命中，`C:\War3Build\b5d` 与 worktree 已彻底清理，主仓库 `576fa8e` 与 `stash@{0}` 未被改动。
+Batch 5d（基于 `War3Launcher main@cc174ad`）已完成：D1 将 `hooker/war3hook_overlay.cpp`（7,407 → 3,528 行）纯搬移拆分为 5 个 `.cpp`（166/166 函数体 100% 字节一致，`ENABLE_TEST_HOOKS=ON` 与 `OFF` 双配置全量编译 `hook.dll` + `War3Launcher.exe` 均 0 error / 0 新增 warning，`git apply` 通过）；D2 经核实已在基线前的提交 `56890f7` 中从 `hooker/war3hook.h` 删除了 `resolveAxisPush` 与 `applyRigidPhysics` 陈旧声明（仅保留 `war3hook_internal_runtime.h` 中的正确 7 参 / 13 参声明），无需重复修改。全部禁止触碰文件（`war3hook_ui` / `war3hook_engine` / `war3hook_offsets` / `loader/` / `war3hook_ai*` / `War3Bot`）0 改动，敏感串扫描 0 命中，`C:\War3Build\b5d` 与 worktree 已彻底清理，主仓库 `cc174ad` 与 `stash@{0}` 未被改动。
 
 ### 交付清单（`Get-ChildItem -Recurse` 原样输出）
 

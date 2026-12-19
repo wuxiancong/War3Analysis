@@ -1,7 +1,7 @@
 # Batch 6l 拆分设计文档（`DESIGN.md`）
 
 - 任务：`L1` — 将 `War3Launcher/hooker/war3hook_proto_w3gs.cpp`（2,118 行）按 W3GS（`0xF7`）协议包号区间拆分为 3 个 `.cpp` 与 1 个内部头文件 `hooker/war3hook_internal_w3gs.h`
-- 基线：`War3Launcher main@1d562b3`
+- 基线：`War3Launcher main@2b5bc73`
 - 原则：纯机械搬移、零可见行为变化、不改公共头 `war3hook.h`、不顺手修逻辑
 
 ---
@@ -38,7 +38,7 @@
 
 1. **三版本注入与钩子安装验证**：
    - 分别启动 War3 **1.27**、**1.24.4**、**1.26** 各一次；
-   - 检查启动器 / `hook.dll` 日志：钩子安装段均显示「全部成功」、**0 失败**（与 `1d562b3` 基线一致）。
+   - 检查启动器 / `hook.dll` 日志：钩子安装段均显示「全部成功」、**0 失败**（与 `2b5bc73` 基线一致）。
 2. **W3GS 协议日志回归比对**：
    - 依次执行建房、进房、开局（可运行 `War3Bot\test\scripts\Test-RoomFlow.ps1`、`Scripts\Start-AiGame.ps1 -Hero cm`）并在局内发送一句 `say` 聊天；
    - 检查 hook 协议日志，确认三个拆分文件对应的关键包名均正常出现：

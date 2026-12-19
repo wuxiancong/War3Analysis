@@ -1,7 +1,7 @@
 # Batch 3 重构设计说明（DESIGN）：RF-05 → RF-14 → RF-12 前 3 项
 
 - **任务来源**：`D:\Qt\workspace\War3Analysis\tasks\gemini-refactor-batch3.md`
-- **基线提交**：`War3Bot main@b6296f4`、`War3Launcher main@e12d892`、`workspace main@cd748b5`、`War3Analysis main@0826945`
+- **基线提交**：`War3Bot main@f298129`、`War3Launcher main@335cc42`、`workspace main@cd748b5`、`War3Analysis main@0826945`
 - **配套全量审计表**：
   - [ROOMID-AUDIT.md](file:///D:/Qt/workspace/War3Analysis/patches/refactor-batch3/ROOMID-AUDIT.md)（D1：Launcher 全部 35 组 `C_S_COMMAND` 触发点与 `roomId` 窗口分析）
   - [RC-COMMANDS.md](file:///D:/Qt/workspace/War3Analysis/patches/refactor-batch3/RC-COMMANDS.md)（D2：`AiControlManager::handleRemoteCommand` 全部命令分类与生产钩子清单）
@@ -96,7 +96,7 @@
   - `QString m_lastTransitionError`（`m_stateLock` 保护）：非空即表示 `isLaunchFailed() == true`（`setIsLaunchFailed(true, "")` 兜底填 `"Launch Failed"`），既零冗余 bool 又记录失败来源；`setIsLaunchFailed` **绝不修改** `m_launchSubState`。
 - **消除字符串匹配**：`transition(...)` 与 `setIsLaunching(false, ...)` 新增显式 `LaunchRevertPolicy { ResetAll, KeepReplaceProtection }`（默认 `ResetAll`）。仅 `NetworkManager.cpp:5910`（`GAME_STATE_INROOM`）传 `KeepReplaceProtection`（日志文本保持 `"NetworkManager Revert To InRoom (GAME_STATE_INROOM)"` 以兼容 `Test-StateRefactor.ps1:387`）；其余所有 `fail()` / 回退调用点默认 `ResetAll`。
 - **`ReplacingSlot` 接管确认影响分析（R2 核查）**：
-  - `beginReplaceSlot()` 在基线 `e12d892` 全仓 0 调用者；若被调用，替换中 `m_launchSubState == ReplacingSlot`（`isReplacingSlot() == true`，吸收旧虚拟连接断开）。
+  - `beginReplaceSlot()` 在基线 `335cc42` 全仓 0 调用者；若被调用，替换中 `m_launchSubState == ReplacingSlot`（`isReplacingSlot() == true`，吸收旧虚拟连接断开）。
   - `confirmGameConnection()` 将 `ReplacingSlot → HandedOver` 并立即发射 `isReplacingSlotChanged(false)`：
     - `cleanup(force=false)`（`RoomManager.cpp:402`）检查 `isLaunching() || isReplacingSlot() || hasGameConnection() || isInGame()`，因 `hasGameConnection() == true` 保护不减；
     - `virtualDisconnected()` 与 `applyLaunchFailLocked(KeepReplaceProtection)` 均检查 `HandedOver || ReplacingSlot`，保护不减；

@@ -1,6 +1,6 @@
 # Batch 3b（RF-12 余下 5 项）：全量读写点、组合表与正交性分析（STATE-MAP）
 
-- **基线**：`War3Launcher main@2b35853`
+- **基线**：`War3Launcher main@1a473f9`
 - **原则**：每组先列全量读写点（含 QML 与线程）→ 推导出实际运行时组合表 → 判定互斥 / 正交 → 给出逐写入点“新值 ← 旧值”映射。**只合并互斥标志，正交标志独立存放。**
 
 ---
@@ -8,7 +8,7 @@
 ## 一、E1：`MainUIFunction::m_deferLaunchErrors` → RAII Scope Guard
 
 ### 1.1 全部读写点（全部在 MainThread）
-| 文件:行（`2b35853`） | 符号 | 读/写 | 函数 | 说明 |
+| 文件:行（`1a473f9`） | 符号 | 读/写 | 函数 | 说明 |
 |---|---|---|---|---|
 | `functions/MainUIFunction.h:139, 143-144` | `m_deferLaunchErrors`, `m_deferredErrorMsg`, `m_deferredErrorCode` | 声明 | `MainUIFunction` | 暂存精确注入失败期间的启动错误 |
 | `functions/MainUIFunction.cpp:213-217` | `m_deferLaunchErrors`, `m_deferredErrorMsg`, `m_deferredErrorCode` | 读/写 | `reportLaunchError` | 若 `m_deferLaunchErrors` 为真，仅暂存首条错误并 `return` |
@@ -31,7 +31,7 @@
 ## 二、E2：`ClientManager::m_isRegistering` 与 `AuthState`
 
 ### 2.1 全部读写点（全部在 MainThread；QML 与外部 C++ 均 0 引用）
-| 文件:行（`2b35853`） | 符号 | 读/写 | 函数 | 说明 |
+| 文件:行（`1a473f9`） | 符号 | 读/写 | 函数 | 说明 |
 |---|---|---|---|---|
 | `managers/ClientManager.h:101, 166, 181-182` | `registerResult`, `m_isRegistering`, `AuthState`, `m_authState` | 声明 | `ClientManager` | `AuthState { Disconnected, AwaitInfo, AwaitCheck, AwaitAccount, AwaitProof, Authenticated }` |
 | `managers/ClientManager.cpp:71, 386, 430` | `m_authState` | 读 | 定时器/`setAutoRefresh`/`requestGameList` | 判断 `Authenticated` |
@@ -69,7 +69,7 @@
 ## 三、E3：`NetworkManager` 切服 3 标志 + 伴随数据 → `ServerSwitchState`
 
 ### 3.1 全部读写点（全部在 `networkThread`；外部经 `QueuedConnection` 投递）
-| 文件:行（`2b35853`） | 符号 | 读/写 | 函数 | 说明 |
+| 文件:行（`1a473f9`） | 符号 | 读/写 | 函数 | 说明 |
 |---|---|---|---|---|
 | `managers/NetworkManager.h:534-542` | `m_isBotSwitching`, `m_hasPendingBotSwitch`, `m_isPendingCustom`, `m_pendingCustomIp/Port`, `m_pendingServerName/DisplayName`, `m_roomServerSwitchPending`, `m_roomServerSwitchTarget` | 声明 | `NetworkManager` | 2 条切服流程的 3 标志 + 6 伴随字段 |
 | `managers/NetworkManager.cpp:337,344,357,365,369,439,443,461-462,471,473` | `m_roomServerSwitchPending`, `m_roomServerSwitchTarget` | 读写 | `switchServerForRoom` | 进房自动切服流程（防重入、快速路径、置位、异常防御复位） |

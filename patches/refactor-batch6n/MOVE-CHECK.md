@@ -1,7 +1,7 @@
 # Batch 6n 搬移校验报告（`MOVE-CHECK.md`）
 
 - 任务：Gemini Refactor Batch 6n（`N1`：`hooker/war3hook_overlay.cpp` 按子系统拆分为 6 个 `.cpp` 文件）
-- 基线：`War3Launcher main@9a17f2e`
+- 基线：`War3Launcher main@b06a5dc`
 - 校验脚本：`D:\Qt\workspace\War3Analysis\patches\refactor-batch6n\tools\verify_batch6n.py`
 - 总体结论：**全部 5 项自动化校验 + MSVC / MinGW / `DISABLED_DRAW` 编译 + 干净 `git apply` / 脚本重放均 PASS**
 

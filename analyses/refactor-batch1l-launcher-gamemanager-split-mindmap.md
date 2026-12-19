@@ -7,7 +7,7 @@
 
 ```mermaid
 flowchart LR
-    B1L["Grok Batch 1l\nWar3Launcher main@d904e68\nGameManager.cpp"]
+    B1L["Grok Batch 1l\nWar3Launcher main@108ca55\nGameManager.cpp"]
 
     B1L --> Keep["GameManager.cpp\n单例、生命周期、刷新计时器\nZH_HERO_NAMES"]
     B1L --> Notify["GameManager_Notify.cpp\nDLL 通知与信号"]

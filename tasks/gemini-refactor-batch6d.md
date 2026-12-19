@@ -3,7 +3,7 @@
 - 派发人：Claude（Opus 5.5，claude-opus-5-5）
 - 时间：2026-12-13
 - 用户原话：「先推送 6c 和这次的聊天修复，再给 Gemini 排 6d」
-- 前一批：Batch 6c 已合入、提交并推送（Launcher `e57ce81`）。**先读 `gemini-refactor-batch6c.md` 末尾「复核」一节**：6c 合入后房间页整页空白，war3 拉不起来，静态检查、`qmllint`、编译、`Test-RoomFlow` 全都没查出。
+- 前一批：Batch 6c 已合入、提交并推送（Launcher `5da50ff`）。**先读 `gemini-refactor-batch6c.md` 末尾「复核」一节**：6c 合入后房间页整页空白，war3 拉不起来，静态检查、`qmllint`、编译、`Test-RoomFlow` 全都没查出。
 - 延续 6b / 6c 风格：**纯机械搬移、行为不变、每步校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
 ## 本批风险最高，先说清楚
@@ -19,7 +19,7 @@
 5. **根元素只有一个 id**（4a）：`id: root` 与原 id 同时写，整个组件加载失败。
 6. **`qmllint` 只查语法**（Qt 5.15），不能当作「能加载」的证据。
 
-## 范围（行号是 Claude 在 `e57ce81` 上量的，开工前自己再核一遍）
+## 范围（行号是 Claude 在 `5da50ff` 上量的，开工前自己再核一遍）
 
 只动 Launcher `components/RoomComponent.qml`（7,279 行），都在 `accordionContainerForRoom`（2929–6704）里。由内到外、由小到大，**按 D1 → D4 顺序，每块单独一个补丁**：
 
@@ -41,7 +41,7 @@
 
 ## 基线
 
-- War3Launcher `main@e57ce81`（已推送到 origin）。
+- War3Launcher `main@5da50ff`（已推送到 origin）。
 - 工作区里有**别人的未提交改动**，不是你的、不要带进补丁：Launcher `workers/CrashWorker.{h,cpp}`。
 - 用干净 worktree / 浅检出从基线取文件，**别从主工作区复制**。
 
@@ -97,9 +97,9 @@
 
 ## 完成说明
 
-已完成（零行为变化；`components/RoomComponent.qml` 7,279 → 3,560 行，-51.1%；D1–D4 全部一次性通过 `verify_batch6d.py` 六重门禁——搬移等价 0 差异、LHS 左值属性名集合 0 偏差、正反向作用域 0 泄漏、`War3Launcher.*` import 0 缺失、`ListElement` 0 违规、单一根 id、`qmllint` exit 0、MSVC 32-bit Release 编译与干净基线 `e57ce81` 顺序 `git apply --check` / `git apply` 均 exit 0；`C:\War3Build\b6d` 已删除；敏感串扫描 0 命中；主仓库工作区与 `stash@{0}` 未动）。
+已完成（零行为变化；`components/RoomComponent.qml` 7,279 → 3,560 行，-51.1%；D1–D4 全部一次性通过 `verify_batch6d.py` 六重门禁——搬移等价 0 差异、LHS 左值属性名集合 0 偏差、正反向作用域 0 泄漏、`War3Launcher.*` import 0 缺失、`ListElement` 0 违规、单一根 id、`qmllint` exit 0、MSVC 32-bit Release 编译与干净基线 `5da50ff` 顺序 `git apply --check` / `git apply` 均 exit 0；`C:\War3Build\b6d` 已删除；敏感串扫描 0 命中；主仓库工作区与 `stash@{0}` 未动）。
 
-- **已核对基线**：`War3Launcher main@e57ce81`（D1→D4）
+- **已核对基线**：`War3Launcher main@5da50ff`（D1→D4）
 - **交付清单**（`D:\Qt\workspace\War3Analysis\patches\refactor-batch6d\`）：
   - `D1-room-list-action-bar.diff`（124,770 B）
   - `D2-room-list-view.diff`（60,105 B）
@@ -115,7 +115,7 @@
 
 ## 复核（Claude，2026-12-13）
 
-合入为 Launcher `219230d`（D1–D4 + 1 处修正）。
+合入为 Launcher `7feee17`（D1–D4 + 1 处修正）。
 
 - **问题**：`RoomLobbyView.qml` 实例化 `RoomRefereeArea` 时写了 `systemMsgModel: systemMsgModel`、`startClickCooldownTimer: startClickCooldownTimer`。在这个文件里两者是根属性、不是 id；QML 先查本文件 id、再查被绑定对象自己的属性，右边解析成 `RoomRefereeArea` 自己的同名属性：绑定环，值为 `null`（qmlscene 最小复现：`Binding loop detected`，内层为 `null`）。后果：系统消息栏为空、清空按钮报错，非房主开始按钮的冷却判断报错。六重门禁都没查出，因为只比名字、不看名字解析到谁。已改为 `lobbyView.systemMsgModel` / `lobbyView.startClickCooldownTimer`。`RoomComponent.qml` 里的同名传参（`sentinelModel: sentinelModel` 等）右边是本文件 id，没问题。
 - **以后的批次必须加的检查**：新文件里 `X: X`（同名传参）只有当 `X` 是**本文件**的 id 时才对；是本文件根属性时必须写成 `<根 id>.X`。`verify` 要扫出所有 `X: X`，核对 `X` 在当前文件是不是 id。

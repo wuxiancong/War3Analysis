@@ -1,6 +1,6 @@
 # Refactor Batch 5c — Apply, Build, Verify & Rollback Guide
 
-- **Target Repo**: `War3Launcher` only (baseline `main@1f747f1`). `War3Bot` and `hooker/war3hook_ai*` are untouched.
+- **Target Repo**: `War3Launcher` only (baseline `main@3a1a76a`). `War3Bot` and `hooker/war3hook_ai*` are untouched.
 
 ---
 
@@ -35,7 +35,7 @@ Confirm `<BuildDir>\hook.dll` and `<BuildDir>\War3Launcher.exe` are produced wit
 
 ## 3. Core Verification: G0 Runtime Dump Comparison (1.26)
 
-1. **Old dump (baseline `1f747f1` + `g0-offset-dump.diff` only)**:
+1. **Old dump (baseline `3a1a76a` + `g0-offset-dump.diff` only)**:
    - Apply only `g0-offset-dump.diff`, build `War3Hook` (`ENABLE_TEST_HOOKS=ON`), sync to `C:\War3Run`, launch War3 1.26 once so `initialize()` completes, then save:
      ```powershell
      Copy-Item C:\War3Run\War3Launcher\logs\offsets_dump.log C:\War3Run\War3Launcher\logs\offsets_dump_old.log

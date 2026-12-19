@@ -6,7 +6,7 @@
 
 | 顺序 | 补丁文件 | 适用仓库与基线 | 说明 |
 |---|---|---|---|
-| 1 | `D1-room-list-action-bar.diff` | `War3Launcher` (`main@e57ce81`) | 抽出 `bottomActionBarContainer` → `components/room/RoomListActionBar.qml` |
+| 1 | `D1-room-list-action-bar.diff` | `War3Launcher` (`main@5da50ff`) | 抽出 `bottomActionBarContainer` → `components/room/RoomListActionBar.qml` |
 | 2 | `D2-room-list-view.diff` | `War3Launcher`（叠在 D1 上） | 抽出 `roomListView` → `components/room/RoomListView.qml` |
 | 3 | `D3-room-referee-area.diff` | `War3Launcher`（叠在 D2 上） | 抽出 `refereeArea`（含 `launchGameTimer`）→ `components/room/RoomRefereeArea.qml` |
 | 4 | `D4-room-lobby-view.diff` | `War3Launcher`（叠在 D3 上） | 抽出 `lobbyView` + `PlayerSlot` → `components/room/RoomLobbyView.qml` |
@@ -16,7 +16,7 @@
 
 ---
 
-## 应用顺序（基于 `War3Launcher main@e57ce81`）
+## 应用顺序（基于 `War3Launcher main@5da50ff`）
 
 ```powershell
 cd D:\Qt\workspace\War3Launcher
@@ -31,7 +31,7 @@ git apply D:\Qt\workspace\War3Analysis\patches\refactor-batch6d\D4-room-lobby-vi
 ## 干净基线顺序 `git apply --check` / `git apply` 原样输出
 
 ```text
-HEAD is now at e57ce81 重构 Batch 6c：房间页拆出 4 个视图；QML 警告落盘；新增 ui roomview 测试命令
+HEAD is now at 5da50ff 重构 Batch 6c：房间页拆出 4 个视图；QML 警告落盘；新增 ui roomview 测试命令
 D1-room-list-action-bar.diff apply --check exit: 0
 D1-room-list-action-bar.diff apply exit: 0
 D2-room-list-view.diff apply --check exit: 0

@@ -1,6 +1,6 @@
 # Grok Batch 1i 设计说明
 
-基线 War3Launcher `main@d22b8b9`。`managers/ReplayManager.h` 零改动。
+基线 War3Launcher `main@554b0ab`。`managers/ReplayManager.h` 零改动。
 
 ## 分组
 

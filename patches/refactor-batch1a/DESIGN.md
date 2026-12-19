@@ -1,7 +1,7 @@
 # Refactor Grok Batch 1a — 设计说明 (`DESIGN.md`)
 
 - **批次**：War3Bot `src/client.cpp` 按职责拆成四个实现文件，零可见行为变化
-- **基线**：`War3Bot main@e9a1714`
+- **基线**：`War3Bot main@ab912b7`
 - **不改**：`War3Launcher`、`include/client.h`、已有 `client_bncs.cpp` / `client_slots.cpp` / `client_w3gs.cpp` / `client_w3gs_join.cpp`
 
 ## 1. 模块划分

@@ -6,12 +6,12 @@
 
 | 顺序 | 补丁文件 | 适用仓库与基线 | 说明 |
 |---|---|---|---|
-| 1 | `S1-settings-advanced.diff` | `War3Launcher` (`main@afbbff1`) | 抽出 `advancedSettingsComponent` → `components/settings/SettingsAdvancedTab.qml` |
+| 1 | `S1-settings-advanced.diff` | `War3Launcher` (`main@4a45368`) | 抽出 `advancedSettingsComponent` → `components/settings/SettingsAdvancedTab.qml` |
 | 2 | `S2-settings-chat.diff` | `War3Launcher`（叠在 S1 上） | 抽出 `chatSettingsComponent` → `components/settings/SettingsChatTab.qml` |
 | 3 | `S3-settings-replay.diff` | `War3Launcher`（叠在 S2 上） | 抽出 `replaySettingsComponent` → `components/settings/SettingsReplayTab.qml` |
 | 4 | `S4-settings-display.diff` | `War3Launcher`（叠在 S3 上） | 抽出 `displaySettingsComponent` → `components/settings/SettingsDisplayTab.qml` |
 | 5 | `S5-settings-control.diff` | `War3Launcher`（叠在 S4 上） | 抽出 `controlSettingsComponent` → `components/settings/SettingsControlTab.qml` |
-| 6 | `P1-bot-library.diff` | `War3Bot` (`main@aa4e69d`) | 抽出 `botLibraryPage` → `components/BotLibraryPage.qml` |
+| 6 | `P1-bot-library.diff` | `War3Bot` (`main@31c2813`) | 抽出 `botLibraryPage` → `components/BotLibraryPage.qml` |
 | 7 | `P2-port.diff` | `War3Bot`（叠在 P1 上） | 抽出 `portPage` → `components/PortPage.qml` |
 | 8 | `P3-log.diff` | `War3Bot`（叠在 P2 上） | 抽出日志页 + `MyMenuItem`/`LogTabBtn` → `components/LogPage.qml` |
 | 9 | `P4-bot-stats.diff` | `War3Bot`（叠在 P3 上） | 抽出 `statsPage` + 3 个统计专属子组件 → `components/StatsPage.qml` |
@@ -23,7 +23,7 @@
 
 ## 应用顺序
 
-### 1. War3Launcher（基于 `main@afbbff1`）
+### 1. War3Launcher（基于 `main@4a45368`）
 
 ```powershell
 cd D:\Qt\workspace\War3Launcher
@@ -34,7 +34,7 @@ git apply D:\Qt\workspace\War3Analysis\patches\refactor-batch6b\S4-settings-disp
 git apply D:\Qt\workspace\War3Analysis\patches\refactor-batch6b\S5-settings-control.diff
 ```
 
-### 2. War3Bot（基于 `main@aa4e69d`）
+### 2. War3Bot（基于 `main@31c2813`）
 
 ```powershell
 cd D:\Qt\workspace\War3Bot
@@ -48,10 +48,10 @@ git apply D:\Qt\workspace\War3Analysis\patches\refactor-batch6b\P4-bot-stats.dif
 
 ## 干净基线顺序 `git apply` 原样输出
 
-### War3Launcher（`afbbff1`）
+### War3Launcher（`4a45368`）
 
 ```text
-HEAD is now at afbbff1 发送翻译重构：多语种同时翻译、按勾选顺序与间隔发出，不再吞话
+HEAD is now at 4a45368 发送翻译重构：多语种同时翻译、按勾选顺序与间隔发出，不再吞话
 S1-settings-advanced.diff apply exit: 0
 S2-settings-chat.diff apply exit: 0
 S3-settings-replay.diff apply exit: 0
@@ -67,10 +67,10 @@ qmllint S5 after clean apply exit: 0
 ?? components/settings/SettingsReplayTab.qml
 ```
 
-### War3Bot（`aa4e69d`）
+### War3Bot（`31c2813`）
 
 ```text
-HEAD is now at aa4e69d 新增准备状态颜色、发送翻译两项实机测试；调试模式可运行时临时切换
+HEAD is now at 31c2813 新增准备状态颜色、发送翻译两项实机测试；调试模式可运行时临时切换
 P1-bot-library.diff apply --check exit: 0
 P1-bot-library.diff apply exit: 0
 P2-port.diff apply --check exit: 0
