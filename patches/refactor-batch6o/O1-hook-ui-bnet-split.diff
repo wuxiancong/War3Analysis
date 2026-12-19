@@ -1,0 +1,3361 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1b578a5..75d5ffc 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -369,6 +369,9 @@ add_library(War3Hook SHARED
+     hooker/war3hook_gfx_limits.cpp
+     hooker/war3hook_ui.cpp
+     hooker/war3hook_ui_bnet.cpp
++    hooker/war3hook_ui_bnet_chat.cpp
++    hooker/war3hook_ui_bnet_login.cpp
++    hooker/war3hook_ui_bnet_room.cpp
+     hooker/war3hook_ui_ingame.cpp
+     hooker/war3hook_ui_mainmenu.cpp
+     hooker/war3hook_lobby.cpp
+diff --git a/hooker/war3hook_ui_bnet.cpp b/hooker/war3hook_ui_bnet.cpp
+index c89ba0a..13f1ec1 100644
+--- a/hooker/war3hook_ui_bnet.cpp
++++ b/hooker/war3hook_ui_bnet.cpp
+@@ -1,4 +1,4 @@
+-// war3hook_ui_bnet.cpp —— 战网主界面、聊天/加入/登录/连接与房间 vtable Hook
++// war3hook_ui_bnet.cpp —— 战网界面 Hook：主界面/聊天/加入界面隐藏与背景钩子
+ // 由 war3hook_ui.cpp 按钩子拆分；共享声明见 war3hook_internal.h
+ #include "war3hook_internal.h"
+ 
+@@ -617,1653 +617,3 @@ int __stdcall doSomeThingsBeforeCallGameBnetJoinUIHideFrames(void *gameChatRoom)
+     return isSilentMode() ? 1 : 0;
+ }
+ 
+-// ============================================================================
+-// GameBnetLoginUIInitFocus Hook 实现
+-// ============================================================================
+-
+-bool hookGameBnetLoginUIInitFocus()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameBnetLoginUIInitFocus Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameBattleNetLoginEnter_ == 0) g_offsetForGameBattleNetLoginEnter_ = findVersionOffset(g_offsetsForGameBattleNetLoginEnter_, g_detectedWar3Version, g_signForGameBattleNetLoginEnter_);
+-    if (g_offsetForGameBnetLoginUIInitFocus[0] == 0) g_offsetForGameBnetLoginUIInitFocus[0] = findVersionOffset(g_offsetsForGameBnetLoginUIInitFocus[0], g_detectedWar3Version, g_signForGameBnetLoginUIInitFocus);
+-    if (g_offsetForGameBnetLoginUIInitFocus[1] == 0) g_offsetForGameBnetLoginUIInitFocus[1] = findVersionOffset(g_offsetsForGameBnetLoginUIInitFocus[1], g_detectedWar3Version, g_signForGameBnetLoginUIInitFocus, true);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameBattleNetLoginEnter_ == 0 || g_offsetForGameBnetLoginUIInitFocus[0] == 0 || g_offsetForGameBnetLoginUIInitFocus[1] == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameBnetLoginUIInitFocus = nullptr; // 确保在失败时置空
+-        g_originalGameBnetLoginUIInitFocusEx = nullptr;
+-        return false;
+-    }
+-
+-    g_battleNetLoginEnter = (void*)(g_gameDllBaseAddress + g_offsetForGameBattleNetLoginEnter_);
+-    DWORD gameBnetLoginUIInitFocusAddress0 = g_gameDllBaseAddress + g_offsetForGameBnetLoginUIInitFocus[0];
+-    DWORD gameBnetLoginUIInitFocusAddress1 = g_gameDllBaseAddress + g_offsetForGameBnetLoginUIInitFocus[1];
+-
+-    if (!isReadable((void*)gameBnetLoginUIInitFocusAddress0)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameBnetLoginUIInitFocusAddress0, g_gameDllBaseAddress, g_offsetForGameBnetLoginUIInitFocus[0]);
+-        g_originalGameBnetLoginUIInitFocus = nullptr;
+-        g_originalGameBnetLoginUIInitFocusEx = nullptr;
+-        return false;
+-    }
+-
+-    if (!isReadable((void*)gameBnetLoginUIInitFocusAddress1)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameBnetLoginUIInitFocusAddress1, g_gameDllBaseAddress, g_offsetForGameBnetLoginUIInitFocus[1]);
+-        g_originalGameBnetLoginUIInitFocus = nullptr;
+-        g_originalGameBnetLoginUIInitFocusEx = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva0 = g_offsetForGameBnetLoginUIInitFocus[0];
+-    DWORD rva1 = g_offsetForGameBnetLoginUIInitFocus[1];
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameBnetLoginUIInitFocus",
+-                (void*)jumpWhenCallGameBnetLoginUIInitFocus,
+-                rva0,
+-                rva0 + 5,
+-                rva1,
+-                g_originalBytesForCallGameBnetLoginUIInitFocus,
+-                g_currentBytesForCallGameBnetLoginUIInitFocus,
+-                5,
+-                HookType::DirectCall,
+-                g_trampolinesForCallGameBnetLoginUIInitFocus,
+-                sizeof(g_trampolinesForCallGameBnetLoginUIInitFocus) / sizeof(g_trampolinesForCallGameBnetLoginUIInitFocus[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameBnetLoginUIInitFocus = (GameBnetLoginUIInitFocusFunc)(inlineHookResult.trampolineAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.originalCallAddress, sizeof(void*))) {
+-            g_originalGameBnetLoginUIInitFocusEx = (GameBnetLoginUIInitFocusFunc)(inlineHookResult.originalCallAddress);
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameBnetLoginUIInitFocusReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBnetLoginUIInitFocus 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameBnetLoginUIInitFocusAddress0);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameBnetLoginUIInitFocusAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameBnetLoginUIInitFocus = nullptr;
+-        g_originalGameBnetLoginUIInitFocusEx = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBnetLoginUIInitFocus 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameBnetLoginUIInitFocus");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameBnetLoginUIInitFocus()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameBnetLoginUIInitFocusReturnAddress) - 5, g_originalBytesForCallGameBnetLoginUIInitFocus, 5);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameBnetLoginUIInitFocus() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                push ecx
+-                push esi
+-
+-                call doSomeThingsBeforeCallGameBnetLoginUIInitFocus
+-
+-                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
+-
+-                popfd
+-                popad
+-
+-
+-                cmp eax, 1
+-                je BattleNetLogin
+-
+-                jmp dword ptr [g_originalGameBnetLoginUIInitFocus]
+-
+-                BattleNetLogin:
+-            call dword ptr [g_originalGameBnetLoginUIInitFocusEx]
+-            jmp dword ptr [g_battleNetLoginEnter]
+-    }
+-    }
+-  #elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameBnetLoginUIInitFocus(){
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "pushl %%ecx\n\t"
+-                "pushl %%esi\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "cmpl $1, %%eax\n\t"
+-                "je 1f\n\t"
+-
+-                "jmp *%2\n\t"
+-
+-                "1:\n\t"
+-                "call *%3\n\t"
+-                "jmp *%4\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameBnetLoginUIInitFocus),
+-                "m"(g_gameBnetLoginUIInitFocusReturnValue),
+-                "m"(g_originalGameBnetLoginUIInitFocus),
+-                "m"(g_originalGameBnetLoginUIInitFocusEx),
+-                "m"(g_battleNetLoginEnter)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameBnetLoginUIInitFocus(void *battleNetMain, void *editBox)
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"🔍 [BnetLogin] 战网登录界面事件分发 (Event 0x17)");
+-
+-    // 录像模式：不自动填表/登录战网
+-    if (isReplayMode()) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 🎬 录像模式: 跳过战网自动登录 (Return 0)");
+-        return 0;
+-    }
+-
+-    // --- 1. 基础安全检查 ---
+-    if (!isReadable(battleNetMain, 0x2B0)) {
+-        sendLaunchProgress(0, LSC_ERR_BATTLENET_MAIN_ADDRESS_READABLE, true);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 错误: battleNetMain 指针 (0x%p) 非法或长度不足 0x2B0", battleNetMain);
+-        return 0;
+-    }
+-
+-    // --- 2. 重入与凭据检查 ---
+-    if (g_autoLoginPerformed) {
+-        // 重入非故障，禁止 isError（避免 Launcher 误标启动失败）
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 🛡 拦截: 已执行过自动登录，交还用户控制权");
+-        return 0;
+-    }
+-
+-    const bool silentMode = isSilentMode();
+-    if (!silentMode) {
+-        if (!g_pSharedData || !g_pSharedData->remember) {
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ℹ️ 结论: 共享内存未就绪或未勾选 [记住密码]");
+-            return 0;
+-        }
+-    }
+-
+-    // --- 3. 提取凭据并脱敏日志 ---
+-    const char *rawUser = g_pSharedData->userName;
+-    const char *rawPass = g_pSharedData->passWord;
+-
+-    // 非静默：账号密码都要有。静默/游客：允许密码为空（仍须有账号）。
+-    if (rawUser[0] == '\0' || (!silentMode && rawPass[0] == '\0')) {
+-        sendLaunchProgress(0, LSC_ERR_GLOBAL_CONFIG_USERNAME_OR_PASSWORD_IS_EMPTY, true);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ⚠ 结论: 账号或密码为空，取消自动登录");
+-        return 0;
+-    }
+-
+-#ifdef  ENABLED_LOG
+-    char maskedPass[32] = { 0 };
+-    maskedPass[0] = rawPass[0];
+-    size_t passLen = strlen(rawPass);
+-    for (size_t i = 1; i < passLen && i < 31; ++i) maskedPass[i] = '*';
+-
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 🔐 检索到待填充凭据:");
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 👤 账号: %hs", rawUser);
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 🔑 密码: %hs", maskedPass);
+-#endif
+-    // --- 4. 定位内部 EditBox 对象 ---
+-    // [esi + 0x1F8] = AccountName EditBox
+-    // [esi + 0x1FC] = Password EditBox
+-    void *pAccountBox = *(void**)((char*)battleNetMain + 0x1F8);
+-    void *pPasswordBox = *(void**)((char*)battleNetMain + 0x1FC);
+-
+-    if (!isReadable(pAccountBox) || !isReadable(pPasswordBox)) {
+-        sendLaunchProgress(0, LSC_ERR_USERNAME_OR_PASSWORD_EDIT_BOX_READABLE, true);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 错误: 无法在面板偏移处定位 EditBox 对象");
+-        return 0;
+-    }
+-
+-    // --- 5. 直接操作内存缓冲区 ---
+-    auto fillEditBoxDirectly = [&](void *pBox, const char *pText, const wchar_t *debugName) -> bool {
+-        // [EditBox + 0x1E4] = 字符串缓冲区指针 (Pointer to char buffer)
+-        // [EditBox + 0x1EC] = 当前字符串长度 (DWORD length)
+-        char **ppBuffer = (char**)((char*)pBox + 0x1E4);
+-        DWORD *pLength  = (DWORD*)((char*)pBox + 0x1EC);
+-
+-        if (isReadable(ppBuffer, sizeof(void*)) && isReadable(*ppBuffer)) {
+-            char *buffer = *ppBuffer;
+-
+-            // 安全校验: 从 buffer - 8 获取魔兽争霸3分配的实际大小
+-            DWORD allocatedSize = *(DWORD*)(buffer - 8);
+-            DWORD newLen = (DWORD)strlen(pText);
+-
+-            if (newLen >= allocatedSize) {
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"│   │   ⚠ %s 溢出风险: 空间 %d, 需要 %d", debugName, allocatedSize, newLen);
+-                return false;
+-            }
+-
+-            // 直接拷贝内容
+-            memcpy(buffer, pText, newLen + 1);
+-            // 更新魔兽争霸3的长度字段
+-            *pLength = newLen;
+-            return true;
+-        }
+-        return false;
+-    };
+-
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 💉 正在注入数据到内存缓冲区...");
+-    bool uOk = fillEditBoxDirectly(pAccountBox, rawUser, L"账号框");
+-    bool pOk = fillEditBoxDirectly(pPasswordBox, rawPass, L"密码框");
+-
+-    // --- 6. 最终决策 ---
+-    if (uOk && pOk) {
+-        g_autoLoginPerformed = true;
+-        g_autoLoginPasswordBox = pPasswordBox;
+-        g_autoLoginFillTick = GetTickCount64();
+-        logAutoLoginPasswordBoxState(L"填充后");
+-        sendLaunchProgress(155, LSC_SET_BATTLENET_MAIN_EDIT_BOX_BUFFER, false);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 🚀 结论: 填充成功，强行跳转登录执行流 (Return 1)");
+-        return 1;
+-    }
+-
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ⚠ 结论: 内存写入失败，回退至原生模式");
+-    return 0;
+-}
+-
+-// ============================================================================
+-// GameConnectDialogVtable_ Hook 实现
+-// ============================================================================
+-
+-bool hookGameConnectDialogVtable_()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameConnectDialogVtable_ Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameConnectDialogVtable_ == 0) g_offsetForGameConnectDialogVtable_ = findVersionOffset(g_offsetsForGameConnectDialogVtable_, g_detectedWar3Version, g_signForGameConnectDialogVtable_);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameConnectDialogVtable_ == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameConnectDialogVtable_ = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    DWORD gameConnectDialogVtable_Address = g_gameDllBaseAddress + g_offsetForGameConnectDialogVtable_;
+-
+-    if (!isReadable((void*)gameConnectDialogVtable_Address)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameConnectDialogVtable_Address, g_gameDllBaseAddress, g_offsetForGameConnectDialogVtable_);
+-        g_originalGameConnectDialogVtable_ = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva = g_offsetForGameConnectDialogVtable_;
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameConnectDialogVtable_",
+-                (void*)jumpWhenCallGameConnectDialogVtable_,
+-                rva,
+-                rva + 6,
+-                0,
+-                g_originalBytesForCallGameConnectDialogVtable_,
+-                g_currentBytesForCallGameConnectDialogVtable_,
+-                6,
+-                HookType::Other,
+-                g_trampolinesForCallGameConnectDialogVtable_,
+-                sizeof(g_trampolinesForCallGameConnectDialogVtable_) / sizeof(g_trampolinesForCallGameConnectDialogVtable_[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameConnectDialogVtable_ = (GameConnectDialogVtable_Func)(inlineHookResult.trampolineAddress);
+-            // 1. 获取跳板地址
+-            BYTE *trampoline = (BYTE*)inlineHookResult.trampolineAddress;
+-
+-            // 2. 从跳板指令中提取虚表地址
+-            if (trampoline && trampoline[0] == 0xC7 && trampoline[1] == 0x06) {
+-                void *gameConnectDialogVtable_BaseAddress = (void*)(*(DWORD*)(trampoline + 2));
+-
+-                // 计算 +0x24 的位置
+-                g_gameConnectDialogVtable_RenderAddress = (void*)((BYTE*)gameConnectDialogVtable_BaseAddress + 0x24);
+-                g_gameConnectDialogOriginalRenderAddress = (void*)*(DWORD*)g_gameConnectDialogVtable_RenderAddress;
+-
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 检测到虚表基址: 0x%p", gameConnectDialogVtable_BaseAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0x24): 0x%p", g_gameConnectDialogVtable_RenderAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功: 原函数 0x%08X", g_gameConnectDialogOriginalRenderAddress);
+-            }
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameConnectDialogVtable_ReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameConnectDialogVtable_ 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameConnectDialogVtable_Address);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameConnectDialogVtable_ = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameConnectDialogVtable_ 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameConnectDialogVtable_");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameConnectDialogVtable_()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameConnectDialogVtable_ReturnAddress) - 6, g_originalBytesForCallGameConnectDialogVtable_, 6);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameConnectDialogVtable_() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                push esi
+-
+-                call doSomeThingsBeforeCallGameConnectDialogVtable_
+-
+-                mov dword ptr [g_gameConnectDialogVtable_ReturnValue], eax
+-
+-                popfd
+-                popad
+-
+-                jmp dword ptr [g_originalGameConnectDialogVtable_]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameConnectDialogVtable_(){
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "pushl %%esi\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, %1\n\t"
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameConnectDialogVtable_),
+-                "m"(g_gameConnectDialogVtable_ReturnValue),
+-                "m"(g_originalGameConnectDialogVtable_)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameConnectDialogVtable_(void *connectDialog)
+-{
+-    PERF_FUNCTION();
+-    // 1. 安全检查
+-    if (!isReadable(g_pSharedData, sizeof(void*))
+-            || !isReadable(g_gameConnectDialogVtable_RenderAddress, sizeof(void*))
+-            || g_gameConnectDialogOriginalRenderAddress == 0) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  ├─ ❌ 检查未通过！详情如下: ");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 共享数据区 (g_pSharedData): %s",
+-                        isReadable(g_pSharedData, sizeof(void*)) ? L"可读 ✅" : L"不可读 ❌");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 虚表渲染地址 (0x%p): %s",
+-                        g_gameConnectDialogVtable_RenderAddress,
+-                        isReadable(g_gameConnectDialogVtable_RenderAddress, sizeof(void*)) ? L"可读 ✅" : L"不可读 ❌");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  └─ 原始渲染地址: %s (0x%p)",
+-                        (g_gameConnectDialogOriginalRenderAddress != 0) ? L"有效 ✅" : L"无效(0) ❌",
+-                        g_gameConnectDialogOriginalRenderAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ [结束] 安全检查未通过，中止后续操作");
+-        sendLaunchProgress(0, LSC_ERR_CONNECT_DIALOG_ADDRESS_READABLE, true);
+-
+-        return 0;
+-    }
+-
+-    bool wantSilent = isSilentMode();
+-
+-    // 2. 状态机判断
+-    if (wantSilent && !g_gameConnectDialogVtablePatched) {
+-        modifyGameConnectDialogVtableRenderAddress(true);
+-    }
+-    else if (!wantSilent && g_gameConnectDialogVtablePatched) {
+-        modifyGameConnectDialogVtableRenderAddress(false);
+-    }
+-
+-    return 0;
+-}
+-
+-void modifyGameConnectDialogVtableRenderAddress(bool needModify)
+-{
+-    PERF_FUNCTION();
+-    DWORD oldProtect;
+-    if (VirtualProtect(g_gameConnectDialogVtable_RenderAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)) {
+-
+-        if (needModify) {
+-            *(DWORD*)g_gameConnectDialogVtable_RenderAddress = (DWORD)ret4;
+-            g_gameConnectDialogVtablePatched = true;
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [Mode A] 执行 ret4 (全静默)");
+-            sendLaunchProgress(120, LSC_MODIFY_CONNECT_DIALOG_RENDER_ADDRESS_TO_RET4, false);
+-        } else {
+-            *(DWORD*)g_gameConnectDialogVtable_RenderAddress = (DWORD)g_gameConnectDialogOriginalRenderAddress;
+-            g_gameConnectDialogVtablePatched = false;
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"🔓 [Mode Restore] 虚表已还原为原始渲染");
+-        }
+-
+-        VirtualProtect(g_gameConnectDialogVtable_RenderAddress, sizeof(DWORD), oldProtect, &oldProtect);
+-    }
+-    else {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 无法修改保护属性");
+-        sendLaunchProgress(0, LSC_ERR_MODIFY_CONNECT_DIALOG_RENDER_ADDRESS_PROTECT, true);
+-    }
+-}
+-
+-// ============================================================================
+-// GameBattleNetMainVtable_ Hook 实现
+-// ============================================================================
+-
+-bool hookGameBattleNetMainVtable_()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameBattleNetMainVtable_ Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameBattleNetMainEvents_ == 0) g_offsetForGameBattleNetMainEvents_ = findVersionOffset(g_offsetsForGameBattleNetMainEvents_, g_detectedWar3Version, g_signForGameBattleNetMainEvents_, false, true);
+-    if (g_offsetForGameBattleNetMainVtable_ == 0) g_offsetForGameBattleNetMainVtable_ = findVersionOffset(g_offsetsForGameBattleNetMainVtable_, g_detectedWar3Version, g_signForGameBattleNetMainVtable_);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameBattleNetMainEvents_ == 0 || g_offsetForGameBattleNetMainVtable_ == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameBattleNetMainVtable_ = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    g_battleNetMainEvents = (void*)(g_gameDllBaseAddress + g_offsetForGameBattleNetMainEvents_);
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"获得战网主界面事件分配地址: 0x%08X", g_battleNetMainEvents);
+-
+-    DWORD rva = g_offsetForGameBattleNetMainVtable_;
+-    BYTE *site = (BYTE*)(g_gameDllBaseAddress + rva);
+-    if (!isReadable(site, 0x20)) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", site, g_gameDllBaseAddress, rva);
+-        g_originalGameBattleNetMainVtable_ = nullptr;
+-        return false;
+-    }
+-
+-    // 解析虚表立即数所在的 `mov [esi], imm32`，并把 1.22+ Hook 延后到 CEventTimer 构造之后。
+-    DWORD hookRva = rva;
+-    BYTE *vtableMov = nullptr;
+-    if (site[0] == 0xC7 && site[1] == 0x06) {
+-        vtableMov = site;
+-        BYTE *afterCtor = site + 0x15;
+-        if (isReadable(afterCtor, 6) &&
+-            afterCtor[0] == 0x8D && afterCtor[1] == 0x8E &&
+-            *reinterpret_cast<DWORD*>(afterCtor + 2) == 0x188) {
+-            hookRva = rva + 0x15;
+-            WriteAsyncLogTo(g_wlogWar3HookPath,
+-                            L"  - 延后 BattleNetMainVtable Hook: 0x%08X → 0x%08X (避开 CEventTimer 构造)",
+-                            rva, hookRva);
+-        }
+-    } else if (site[0] == 0x8D && site[1] == 0x8E &&
+-               *reinterpret_cast<DWORD*>(site + 2) == 0x188) {
+-        // 预设已指向安全点；虚表写入在 -0x15
+-        BYTE *prev = site - 0x15;
+-        if (isReadable(prev, 6) && prev[0] == 0xC7 && prev[1] == 0x06) {
+-            vtableMov = prev;
+-        }
+-        hookRva = rva;
+-    }
+-
+-    if (vtableMov) {
+-        void *gameBattleNetMainVtable_BaseAddress = (void*)(*reinterpret_cast<DWORD*>(vtableMov + 2));
+-        g_gameBattleNetMainVtable_RenderAddress = (void*)((BYTE*)gameBattleNetMainVtable_BaseAddress + 0x24);
+-        if (isReadable(g_gameBattleNetMainVtable_RenderAddress, sizeof(void*))) {
+-            g_gameBattleNetMainOriginalActionAddress = (void*)*(DWORD*)g_gameBattleNetMainVtable_RenderAddress;
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 检测到虚表基址: 0x%p", gameBattleNetMainVtable_BaseAddress);
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0x24): 0x%p", g_gameBattleNetMainVtable_RenderAddress);
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功: 原函数 0x%08X", g_gameBattleNetMainOriginalActionAddress);
+-        } else {
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"  - ❌ 虚表 +0x24 不可读: 0x%p", g_gameBattleNetMainVtable_RenderAddress);
+-            g_gameBattleNetMainVtable_RenderAddress = nullptr;
+-            g_gameBattleNetMainOriginalActionAddress = nullptr;
+-        }
+-    }
+-
+-    DWORD gameBattleNetMainVtable_Address = g_gameDllBaseAddress + hookRva;
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameBattleNetMainVtable_",
+-                (void*)jumpWhenCallGameBattleNetMainVtable_,
+-                hookRva,
+-                hookRva + 6,
+-                0,
+-                g_originalBytesForCallGameBattleNetMainVtable_,
+-                g_currentBytesForCallGameBattleNetMainVtable_,
+-                6,
+-                HookType::Other,
+-                g_trampolinesForCallGameBattleNetMainVtable_,
+-                sizeof(g_trampolinesForCallGameBattleNetMainVtable_) / sizeof(g_trampolinesForCallGameBattleNetMainVtable_[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameBattleNetMainVtable_ = (GameBattleNetMainVtable_Func)(inlineHookResult.trampolineAddress);
+-            // 旧路径兼容：若仍钩在 mov [esi],imm 上，从跳板补提虚表
+-            BYTE *trampoline = (BYTE*)inlineHookResult.trampolineAddress;
+-            if (!g_gameBattleNetMainVtable_RenderAddress &&
+-                trampoline && trampoline[0] == 0xC7 && trampoline[1] == 0x06) {
+-                void *gameBattleNetMainVtable_BaseAddress = (void*)(*(DWORD*)(trampoline + 2));
+-                g_gameBattleNetMainVtable_RenderAddress = (void*)((BYTE*)gameBattleNetMainVtable_BaseAddress + 0x24);
+-                g_gameBattleNetMainOriginalActionAddress = (void*)*(DWORD*)g_gameBattleNetMainVtable_RenderAddress;
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 检测到虚表基址(跳板): 0x%p", gameBattleNetMainVtable_BaseAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0x24): 0x%p", g_gameBattleNetMainVtable_RenderAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功: 原函数 0x%08X", g_gameBattleNetMainOriginalActionAddress);
+-            }
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameBattleNetMainVtable_ReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetMainVtable_ 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameBattleNetMainVtable_Address);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameBattleNetMainVtable_ = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetMainVtable_ 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameBattleNetMainVtable_");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameBattleNetMainVtable_()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameBattleNetMainVtable_ReturnAddress) - 6, g_originalBytesForCallGameBattleNetMainVtable_, 6);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameBattleNetMainVtable_() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                push esi
+-
+-                call doSomeThingsBeforeCallGameBattleNetMainVtable_
+-
+-                mov dword ptr [g_gameBattleNetMainVtable_ReturnValue], eax
+-
+-                popfd
+-                popad
+-
+-                jmp dword ptr [g_originalGameBattleNetMainVtable_]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameBattleNetMainVtable_(){
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "pushl %%esi\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, %1\n\t"
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameBattleNetMainVtable_),
+-                "m"(g_gameBattleNetMainVtable_ReturnValue),
+-                "m"(g_originalGameBattleNetMainVtable_)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameBattleNetMainVtable_(void *battleNetMain)
+-{
+-    PERF_FUNCTION();
+-    // 1. 安全检查
+-    bool isSharedValid = isReadable(g_pSharedData, sizeof(void*));
+-    bool isMainValid   = isReadable(battleNetMain, sizeof(void*));
+-    bool isVtableValid = isReadable(g_gameBattleNetMainVtable_RenderAddress, sizeof(void*));
+-    bool isOrigValid   = (g_gameBattleNetMainOriginalActionAddress != 0);
+-
+-    if (!isSharedValid || !isMainValid || !isVtableValid || !isOrigValid) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  ├─ ❌ 验证未通过，详细报告: ");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 共享数据区 (g_pSharedData): %s", isSharedValid ? L"可读 ✅" : L"不可读 ❌");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 战网主对象 (battleNetMain): %s (0x%p)",
+-                        isMainValid ? L"可读 ✅" : L"不可读 ❌", battleNetMain);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 虚表渲染地址: %s (0x%p)",
+-                        isVtableValid ? L"可读 ✅" : L"不可读 ❌", g_gameBattleNetMainVtable_RenderAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  └─ 原始 Action 地址: %s (0x%p)",
+-                        isOrigValid ? L"有效 ✅" : L"无效(0) ❌", g_gameBattleNetMainOriginalActionAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ [跳过] 安全检查未通过，中止后续操作。");
+-        sendLaunchProgress(0, LSC_ERR_BATTLENET_MAIN_ADDRESS_READABLE, true);
+-        return 0;
+-    }
+-
+-    // 记录实例变化日志
+-    if (g_battleNetMain != battleNetMain) {
+-        sendLaunchProgress(135, LSC_GET_BATTLENET_MAIN_ADDRESS, false);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"🔄 BattleNetMain 实例指针已更新");
+-        g_gameBattleNetMainDispatchStart = false;
+-        g_gameBattleNetMainVtablePatched = false;
+-    }
+-
+-    g_battleNetMain = battleNetMain;
+-    bool wantSilent = isSilentMode();
+-
+-    // 2. 状态机判断与日志
+-    if (wantSilent && !g_gameBattleNetMainVtablePatched) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛠 准备应用 MainVtable 静默修补");
+-        modifyGameBattleNetMainVtableRenderAddress(true);
+-    }
+-    else if (!wantSilent && g_gameBattleNetMainVtablePatched) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"♻ 正在还原 MainVtable 原始渲染");
+-        modifyGameBattleNetMainVtableRenderAddress(false);
+-    }
+-
+-    return 0;
+-}
+-
+-void modifyGameBattleNetMainVtableRenderAddress(bool needModify)
+-{
+-    PERF_FUNCTION();
+-    DWORD oldProtect;
+-    if (VirtualProtect(g_gameBattleNetMainVtable_RenderAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)) {
+-
+-        if (needModify) {
+-            if (g_gameBattleNetMainDispatchStart) {
+-                // 分支 A: 已经发送过指令，现在完全静默，直接丢弃渲染
+-                *(DWORD*)g_gameBattleNetMainVtable_RenderAddress = (DWORD)ret4;
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [Mode A] 执行 ret4 (全静默)");
+-                sendLaunchProgress(150, LSC_MODIFY_BATTLENET_MAIN_RENDER_ADDRESS_TO_RET4, false);
+-            }
+-            else {
+-                // 分支 B: 尚未发送指令，利用本次渲染 Tick 触发 0x18 事件
+-                *(DWORD*)g_gameBattleNetMainVtable_RenderAddress = (DWORD)battleNetMainEventsDispatch18;
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [Mode B] 执行 Dispatch 包装器 (准备跳转到分支0x18)");
+-                sendLaunchProgress(140, LSC_MODIFY_BATTLENET_MAIN_RENDER_ADDRESS_TO_0X18, false);
+-            }
+-            g_gameBattleNetMainVtablePatched = true;
+-        }
+-        else {
+-            // 还原原始渲染函数
+-            *(DWORD*)g_gameBattleNetMainVtable_RenderAddress = (DWORD)g_gameBattleNetMainOriginalActionAddress;
+-            g_gameBattleNetMainVtablePatched = false;
+-            g_gameBattleNetMainDispatchStart = false;
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"🔓 [Mode Restore] 虚表已还原为原始渲染");
+-        }
+-
+-        VirtualProtect(g_gameBattleNetMainVtable_RenderAddress, sizeof(DWORD), oldProtect, &oldProtect);
+-    }
+-    else {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 无法修改保护属性");
+-        sendLaunchProgress(0, LSC_ERR_MODIFY_BATTLENET_MAIN_RENDER_ADDRESS_PROTECT, true);
+-    }
+-}
+-
+-// ============================================================================
+-// GameBattleNetChatVtable1 Hook 实现
+-// ============================================================================
+-
+-bool hookGameBattleNetChatVtable1()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameBattleNetChatVtable1 Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameBattleNetPanelCreate == 0) g_offsetForGameBattleNetPanelCreate = findVersionOffset(g_offsetsForGameBattleNetPanelCreate, g_detectedWar3Version, g_signForGameBattleNetPanelCreate, false, true);
+-    if (g_offsetForGameBattleNetChatVtable1 == 0) g_offsetForGameBattleNetChatVtable1 = findVersionOffset(g_offsetsForGameBattleNetChatVtable1, g_detectedWar3Version, g_signForGameBattleNetChatVtable1);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameBattleNetPanelCreate == 0 || g_offsetForGameBattleNetChatVtable1 == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameBattleNetChatVtable1 = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    g_battleNetChatPanelCreate = (void*)(g_gameDllBaseAddress + g_offsetForGameBattleNetPanelCreate);
+-    DWORD gameBattleNetChatVtable1Address = g_gameDllBaseAddress + g_offsetForGameBattleNetChatVtable1;
+-
+-    if (!isReadable((void*)gameBattleNetChatVtable1Address)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameBattleNetChatVtable1Address, g_gameDllBaseAddress, g_offsetForGameBattleNetChatVtable1);
+-        g_originalGameBattleNetChatVtable1 = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva = g_offsetForGameBattleNetChatVtable1;
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameBattleNetChatVtable1",
+-                (void*)jumpWhenCallGameBattleNetChatVtable1,
+-                rva,
+-                rva + 6,
+-                0,
+-                g_originalBytesForCallGameBattleNetChatVtable1,
+-                g_currentBytesForCallGameBattleNetChatVtable1,
+-                6,
+-                HookType::Other,
+-                g_trampolinesForCallGameBattleNetChatVtable1,
+-                sizeof(g_trampolinesForCallGameBattleNetChatVtable1) / sizeof(g_trampolinesForCallGameBattleNetChatVtable1[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameBattleNetChatVtable1 = (GameBattleNetChatVtable1Func)(inlineHookResult.trampolineAddress);
+-            // 1. 获取跳板地址
+-            BYTE *trampoline = (BYTE*)inlineHookResult.trampolineAddress;
+-
+-            // 2. 从跳板指令中提取虚表地址
+-            if (trampoline && trampoline[0] == 0xC7 && trampoline[1] == 0x06) {
+-                void *gameBattleNetChatVtable1BaseAddress = (void*)(*(DWORD*)(trampoline + 2));
+-
+-                // 计算 +0x24 的位置
+-                g_gameBattleNetChatVtable1RenderAddress = (void*)((BYTE*)gameBattleNetChatVtable1BaseAddress + 0x24);
+-                g_gameBattleNetChatOriginalRenderAddress1 = (void*)*(DWORD*)g_gameBattleNetChatVtable1RenderAddress;
+-
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 检测到虚表基址: 0x%p", gameBattleNetChatVtable1BaseAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0x24): 0x%p", g_gameBattleNetChatVtable1RenderAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功: 原函数 0x%08X", g_gameBattleNetChatOriginalRenderAddress1);
+-            }
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameBattleNetChatVtable1ReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetChatVtable1 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameBattleNetChatVtable1Address);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameBattleNetChatVtable1 = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetChatVtable1 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameBattleNetChatVtable1");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameBattleNetChatVtable1()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameBattleNetChatVtable1ReturnAddress) - 6, g_originalBytesForCallGameBattleNetChatVtable1, 6);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameBattleNetChatVtable1() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                push esi
+-
+-                call doSomeThingsBeforeCallGameBattleNetChatVtable1
+-
+-                mov dword ptr [g_gameBattleNetChatVtable1ReturnValue], eax
+-
+-                popfd
+-                popad
+-
+-                jmp dword ptr [g_originalGameBattleNetChatVtable1]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameBattleNetChatVtable1(){
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "pushl %%esi\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, %1\n\t"
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameBattleNetChatVtable1),
+-                "m"(g_gameBattleNetChatVtable1ReturnValue),
+-                "m"(g_originalGameBattleNetChatVtable1)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameBattleNetChatVtable1(void *battleNetChatRoom)
+-{
+-    PERF_FUNCTION();
+-    // 1. 安全检查
+-    bool isSharedValid   = isReadable(g_pSharedData, sizeof(void*));
+-    bool isChatRoomValid = isReadable(battleNetChatRoom, sizeof(void*));
+-    bool isVtableValid   = isReadable(g_gameBattleNetChatVtable1RenderAddress, sizeof(void*));
+-    bool isOrigValid     = (g_gameBattleNetChatOriginalRenderAddress1 != 0);
+-
+-    if (!isSharedValid || !isChatRoomValid || !isVtableValid || !isOrigValid) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  ├─ ❌ 验证未通过，详细报告: ");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 共享数据区: (g_pSharedData) %s", isSharedValid ? L"✅ 正常" : L"❌ 不可读");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 聊天室对象: (battleNetChatRoom): %s (0x%p)",
+-                        isChatRoomValid ? L"✅ 正常" : L"❌ 不可读", battleNetChatRoom);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 虚表渲染地址 (Vtable1): %s (0x%p)",
+-                        isVtableValid ? L"✅ 正常" : L"❌ 不可读", g_gameBattleNetChatVtable1RenderAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  └─ 原始渲染函数 (Original): %s (0x%p)",
+-                        isOrigValid ? L"✅ 正常" : L"❌ 为空/未初始化", g_gameBattleNetChatOriginalRenderAddress1);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ [跳过] 安全检查未通过，中止后续操作。");
+-        sendLaunchProgress(0, LSC_ERR_BATTLENET_CHAT_ROOM_ADDRESSS_READABLE, true);
+-        return 0;
+-    }
+-
+-    // 2. 更新基址记录
+-    if (g_battleNetChatRoom != battleNetChatRoom) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"🔄 [ChatRoom] 实例指针已更新: 0x%p", battleNetChatRoom);
+-        sendLaunchProgress(160, LSC_GET_BATTLENET_CHAT_ROOM_ADDRESSS, false);
+-        g_battleNetChatRoom = battleNetChatRoom;
+-        g_battleNetChatPanel = nullptr;
+-        g_gameBattleNetChatDispatchStart = false;
+-        g_gameBattleNetChatVtable1Patched = false;
+-    }
+-
+-    // 3. 状态机触发逻辑
+-    bool wantSilent = isSilentMode();
+-
+-    if (wantSilent && !g_gameBattleNetChatVtable1Patched) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛠 应用 Room 静默补丁");
+-        modifyGameBattleNetChatVtable1RenderAddress(true);
+-    }
+-    else if (!wantSilent && g_gameBattleNetChatVtable1Patched) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"♻ 还原 Room 原始渲染");
+-        modifyGameBattleNetChatVtable1RenderAddress(false);
+-    }
+-
+-    return 1;
+-}
+-
+-void modifyGameBattleNetChatVtable1RenderAddress(bool needModify)
+-{
+-    PERF_FUNCTION();
+-    DWORD oldProtect;
+-    if (VirtualProtect(g_gameBattleNetChatVtable1RenderAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)) {
+-        if (needModify) {
+-            if (g_gameBattleNetChatDispatchStart) {
+-                // 阶段 3: 逻辑已执行完毕 -> 彻底静默 (ret4)
+-                *(DWORD*)g_gameBattleNetChatVtable1RenderAddress = (DWORD)ret4;
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [BattleNetChat1 Mode A] 执行 ret4 (全静默)");
+-                sendLaunchProgress(175, LSC_MODIFY_BATTLENET_CHAT_ROOM_RENDER_ADDRESS_TO_RET4, false);
+-            }
+-            else if (g_battleNetChatPanel == nullptr) {
+-                // 阶段 1: 尚未创建 Panel -> 执行不闪烁创建 (内部 ret 4)
+-                *(DWORD*)g_gameBattleNetChatVtable1RenderAddress = (DWORD)battleNetChatPanelCreate;
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [BattleNetChat1 Mode B-1] 引导创建 (ret 4)");
+-                sendLaunchProgress(165, LSC_MODIFY_BATTLENET_CHAT_ROOM_RENDER_ADDRESS_TO_PANEL_CREATE, false);
+-            }
+-            else {
+-                // 阶段 2: Panel 已就绪 -> 执行 0x3E 分发器 (内部 ret 4)
+-                *(DWORD*)g_gameBattleNetChatVtable1RenderAddress = (DWORD)battleNetChatEventsDispatch3E;
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [BattleNetChat1 Mode B-2] 分发 0x3E (ret 4)");
+-                sendLaunchProgress(170, LSC_MODIFY_BATTLENET_CHAT_ROOM_RENDER_ADDRESS_TO_0X3E, false);
+-            }
+-            g_gameBattleNetChatVtable1Patched = true;
+-        }
+-        else {
+-            // 还原原始函数
+-            *(DWORD*)g_gameBattleNetChatVtable1RenderAddress = (DWORD)g_gameBattleNetChatOriginalRenderAddress1;
+-            g_gameBattleNetChatVtable1Patched = false;
+-            g_gameBattleNetChatDispatchStart = false;
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"🔓 [BattleNetChat1 Mode Restore] 虚表已还原为原始渲染");
+-        }
+-        VirtualProtect(g_gameBattleNetChatVtable1RenderAddress, sizeof(DWORD), oldProtect, &oldProtect);
+-    }
+-}
+-
+-// ============================================================================
+-// GameBattleNetChatVtable2 Hook 实现
+-// ============================================================================
+-
+-bool hookGameBattleNetChatVtable2()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameBattleNetChatVtable2 Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameBattleNetChatEvents_ == 0) g_offsetForGameBattleNetChatEvents_ = findVersionOffset(g_offsetsForGameBattleNetChatEvents_, g_detectedWar3Version, g_signForGameBattleNetChatEvents_, false, true);
+-    if (g_offsetForGameBattleNetChatVtable2 == 0) g_offsetForGameBattleNetChatVtable2 = findVersionOffset(g_offsetsForGameBattleNetChatVtable2, g_detectedWar3Version, g_signForGameBattleNetChatVtable2);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameBattleNetChatEvents_ == 0 || g_offsetForGameBattleNetChatVtable2 == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameBattleNetChatVtable2 = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    g_battleNetChatEvents = (void*)(g_gameDllBaseAddress + g_offsetForGameBattleNetChatEvents_);
+-    DWORD gameBattleNetChatVtable2Address = g_gameDllBaseAddress + g_offsetForGameBattleNetChatVtable2;
+-
+-    if (!isReadable((void*)gameBattleNetChatVtable2Address)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameBattleNetChatVtable2Address, g_gameDllBaseAddress, g_offsetForGameBattleNetChatVtable2);
+-        g_originalGameBattleNetChatVtable2 = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva = g_offsetForGameBattleNetChatVtable2;
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameBattleNetChatVtable2",
+-                (void*)jumpWhenCallGameBattleNetChatVtable2,
+-                rva,
+-                rva + 6,
+-                0,
+-                g_originalBytesForCallGameBattleNetChatVtable2,
+-                g_currentBytesForCallGameBattleNetChatVtable2,
+-                6,
+-                HookType::Other,
+-                g_trampolinesForCallGameBattleNetChatVtable2,
+-                sizeof(g_trampolinesForCallGameBattleNetChatVtable2) / sizeof(g_trampolinesForCallGameBattleNetChatVtable2[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameBattleNetChatVtable2 = (GameBattleNetChatVtable2Func)(inlineHookResult.trampolineAddress);
+-            // 1. 获取跳板地址
+-            BYTE *trampoline = (BYTE*)inlineHookResult.trampolineAddress;
+-
+-            // 2. 从跳板指令中提取虚表地址
+-            if (trampoline && trampoline[0] == 0xC7 && trampoline[1] == 0x06) {
+-                void *gameBattleNetChatVtable2BaseAddress = (void*)(*(DWORD*)(trampoline + 2));
+-
+-                // 计算 +0x24 的位置
+-                g_gameBattleNetChatVtable2RenderAddress = (void*)((BYTE*)gameBattleNetChatVtable2BaseAddress + 0x24);
+-                g_gameBattleNetChatOriginalRenderAddress2 = (void*)*(DWORD*)g_gameBattleNetChatVtable2RenderAddress;
+-
+-                // 计算 +0xE4 的位置
+-                g_gameBattleNetChatVtable2RenderFrameAddress = (void*)((BYTE*)gameBattleNetChatVtable2BaseAddress + 0xE4);
+-                g_gameBattleNetChatOriginalRenderFrameAddress = (void*)*(DWORD*)g_gameBattleNetChatVtable2RenderFrameAddress;
+-
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 检测到虚表基址: 0x%p", gameBattleNetChatVtable2BaseAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0x24): 0x%p", g_gameBattleNetChatVtable2RenderAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0xE4): 0x%p", g_gameBattleNetChatVtable2RenderFrameAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功 (+0x24): 0x%p", g_gameBattleNetChatOriginalRenderAddress2);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功 (+0xE4): 0x%p", g_gameBattleNetChatOriginalRenderFrameAddress);
+-            }
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameBattleNetChatVtable2ReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetChatVtable2 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameBattleNetChatVtable2Address);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameBattleNetChatVtable2 = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetChatVtable2 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameBattleNetChatVtable2");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameBattleNetChatVtable2()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameBattleNetChatVtable2ReturnAddress) - 6, g_originalBytesForCallGameBattleNetChatVtable2, 6);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameBattleNetChatVtable2() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                push esi
+-
+-                call doSomeThingsBeforeCallGameBattleNetChatVtable2
+-
+-                mov dword ptr [g_gameBattleNetChatVtable2ReturnValue], eax
+-
+-                popfd
+-                popad
+-
+-                jmp dword ptr [g_originalGameBattleNetChatVtable2]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameBattleNetChatVtable2(){
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "pushl %%esi\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, %1\n\t"
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameBattleNetChatVtable2),
+-                "m"(g_gameBattleNetChatVtable2ReturnValue),
+-                "m"(g_originalGameBattleNetChatVtable2)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameBattleNetChatVtable2(void *battleNetChatPanel)
+-{
+-    PERF_FUNCTION();
+-    // 1. 安全检查
+-    bool isSharedValid      = isReadable(g_pSharedData, sizeof(void*));
+-    bool isPanelValid       = isReadable(battleNetChatPanel, sizeof(void*));
+-    bool isVtable2RenderOk  = isReadable(g_gameBattleNetChatVtable2RenderAddress, sizeof(void*));
+-    bool isOrigRenderOk     = (g_gameBattleNetChatOriginalRenderAddress2 != 0);
+-    bool isVtable2FrameOk   = isReadable(g_gameBattleNetChatVtable2RenderFrameAddress, sizeof(void*));
+-    bool isOrigFrameOk      = (g_gameBattleNetChatOriginalRenderFrameAddress != 0);
+-
+-    if (!isSharedValid || !isPanelValid || !isVtable2RenderOk || !isOrigRenderOk || !isVtable2FrameOk || !isOrigFrameOk) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  ├─ ❌ 验证未通过，详细报告: ");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [基础] 共享数据区: %s", isSharedValid ? L"✅" : L"❌ 不可读");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [面板] Chat 指针: %s (0x%p)", isPanelValid ? L"✅" : L"❌ 不可读", battleNetChatPanel);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [渲染] 虚表地址: %s (0x%p)", isVtable2RenderOk ? L"✅" : L"❌ 异常", g_gameBattleNetChatVtable2RenderAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [渲染] 原始函数: %s (0x%p)", isOrigRenderOk ? L"✅" : L"❌ 丢失", g_gameBattleNetChatOriginalRenderAddress2);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [框架] 虚表地址: %s (0x%p)", isVtable2FrameOk ? L"✅" : L"❌ 异常", g_gameBattleNetChatVtable2RenderFrameAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  └─ [框架] 原始函数: %s (0x%p)", isOrigFrameOk ? L"✅" : L"❌ 丢失", g_gameBattleNetChatOriginalRenderFrameAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ [跳过] 安全检查未通过，中止后续操作。");
+-        sendLaunchProgress(0, LSC_ERR_BATTLENET_CHAT_PANEL_ADDRESS_READABLE, true);
+-        return 0;
+-    }
+-
+-    // 2. 更新全局指针并记录日志
+-    if (g_battleNetChatPanel != battleNetChatPanel) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath,
+-                        L"🔄 [ChatPanel] 实例已确认\n  ├─ Room: 0x%p\n  └─ Panel: 0x%p",
+-                        g_battleNetChatRoom, battleNetChatPanel);
+-        sendLaunchProgress(165, LSC_GET_BATTLENET_CHAT_PANEL_ADDRESS, false);
+-        g_battleNetChatPanel = battleNetChatPanel;
+-        g_gameBattleNetChatDispatchStart = false;
+-        g_gameBattleNetChatVtable2Patched = false;
+-    }
+-
+-    // 3. 状态机判断: 在这里应用静默补丁
+-    bool wantSilent = isSilentMode();
+-
+-    if (wantSilent && !g_gameBattleNetChatVtable2Patched) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛠 应用 Room 和 Panel 静默补丁");
+-        modifyGameBattleNetChatVtable1RenderAddress(true);
+-        modifyGameBattleNetChatVtable2RenderAddress(true);
+-    }
+-    else if (!wantSilent && g_gameBattleNetChatVtable2Patched) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"♻ 还原 Room 和 Panel 原始渲染");
+-        modifyGameBattleNetChatVtable1RenderAddress(false);
+-        modifyGameBattleNetChatVtable2RenderAddress(false);
+-    }
+-
+-    return 1;
+-}
+-
+-void modifyGameBattleNetChatVtable2RenderAddress(bool needModify)
+-{
+-    PERF_FUNCTION();
+-    DWORD oldProtect;
+-    if (VirtualProtect(g_gameBattleNetChatVtable2RenderFrameAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)
+-            && VirtualProtect(g_gameBattleNetChatVtable2RenderAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)) {
+-        if (needModify) {
+-            *(DWORD*)g_gameBattleNetChatVtable2RenderAddress = (DWORD)ret4;
+-            *(DWORD*)g_gameBattleNetChatVtable2RenderFrameAddress = (DWORD)ret;
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [BattleNetChat Mode A] 执行 ret4 (全静默)");
+-            g_gameBattleNetChatVtable2Patched = true; // 不设的话退出静默时还原分支永远不会执行
+-        }
+-        else {
+-            *(DWORD*)g_gameBattleNetChatVtable2RenderFrameAddress = (DWORD)g_gameBattleNetChatOriginalRenderFrameAddress;
+-            *(DWORD*)g_gameBattleNetChatVtable2RenderAddress = (DWORD)g_gameBattleNetChatOriginalRenderAddress2;
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"🔓 [BattleNetChat2 Mode Restore] 虚表已还原为原始渲染");
+-            g_gameBattleNetChatVtable2Patched = false;
+-        }
+-        VirtualProtect(g_gameBattleNetChatVtable2RenderFrameAddress, sizeof(DWORD), oldProtect, &oldProtect);
+-        VirtualProtect(g_gameBattleNetChatVtable2RenderAddress, sizeof(DWORD), oldProtect, &oldProtect);
+-    }
+-}
+-
+-// ============================================================================
+-// GameBattleNetJoinVtable_ Hook 实现
+-// ============================================================================
+-
+-bool hookGameBattleNetJoinVtable_()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameBattleNetJoinVtable_ Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameBattleNetJoinEvents_ == 0) g_offsetForGameBattleNetJoinEvents_ = findVersionOffset(g_offsetsForGameBattleNetJoinEvents_, g_detectedWar3Version, g_signForGameBattleNetJoinEvents_, false, true);
+-    if (g_offsetForGameBattleNetJoinVtable_ == 0) g_offsetForGameBattleNetJoinVtable_ = findVersionOffset(g_offsetsForGameBattleNetJoinVtable_, g_detectedWar3Version, g_signForGameBattleNetJoinVtable_);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameBattleNetJoinEvents_ == 0 || g_offsetForGameBattleNetJoinVtable_ == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameBattleNetJoinVtable_ = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    g_battleNetJoinEvents = (void*)(g_gameDllBaseAddress + g_offsetForGameBattleNetJoinEvents_);
+-    DWORD gameBattleNetJoinVtable_Address = g_gameDllBaseAddress + g_offsetForGameBattleNetJoinVtable_;
+-
+-    if (!isReadable((void*)gameBattleNetJoinVtable_Address)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameBattleNetJoinVtable_Address, g_gameDllBaseAddress, g_offsetForGameBattleNetJoinVtable_);
+-        g_originalGameBattleNetJoinVtable_ = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva = g_offsetForGameBattleNetJoinVtable_;
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameBattleNetJoinVtable_",
+-                (void*)jumpWhenCallGameBattleNetJoinVtable_,
+-                rva,
+-                rva + 6,
+-                0,
+-                g_originalBytesForCallGameBattleNetJoinVtable_,
+-                g_currentBytesForCallGameBattleNetJoinVtable_,
+-                6,
+-                HookType::Other,
+-                g_trampolinesForCallGameBattleNetJoinVtable_,
+-                sizeof(g_trampolinesForCallGameBattleNetJoinVtable_) / sizeof(g_trampolinesForCallGameBattleNetJoinVtable_[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameBattleNetJoinVtable_ = (GameBattleNetJoinVtable_Func)(inlineHookResult.trampolineAddress);
+-            // 1. 获取跳板地址
+-            BYTE *trampoline = (BYTE*)inlineHookResult.trampolineAddress;
+-
+-            // 2. 从跳板指令中提取虚表地址
+-            if (trampoline && trampoline[0] == 0xC7 && trampoline[1] == 0x06) {
+-                void *gameBattleNetJoinVtable_BaseAddress = (void*)(*(DWORD*)(trampoline + 2));
+-
+-                // 计算 +0x24 的位置
+-                g_gameBattleNetJoinVtable_RenderAddress = (void*)((BYTE*)gameBattleNetJoinVtable_BaseAddress + 0x24);
+-                g_gameBattleNetJoinOriginalRenderAddress = (void*)*(DWORD*)g_gameBattleNetJoinVtable_RenderAddress;
+-
+-                // 计算 +0xE4 的位置
+-                g_gameBattleNetJoinVtable_RenderFrameAddress = (void*)((BYTE*)gameBattleNetJoinVtable_BaseAddress + 0xE4);
+-                g_gameBattleNetJoinOriginalRenderFrameAddress = (void*)*(DWORD*)g_gameBattleNetJoinVtable_RenderFrameAddress;
+-
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 检测到虚表基址: 0x%p", gameBattleNetJoinVtable_BaseAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0x24): 0x%p", g_gameBattleNetJoinVtable_RenderAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0xE4): 0x%p", g_gameBattleNetJoinVtable_RenderFrameAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功 (+0x24): 0x%p", g_gameBattleNetJoinOriginalRenderAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功 (+0xE4): 0x%p", g_gameBattleNetJoinOriginalRenderFrameAddress);
+-            }
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameBattleNetJoinVtable_ReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetJoinVtable_ 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameBattleNetJoinVtable_Address);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameBattleNetJoinVtable_ = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetJoinVtable_ 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameBattleNetJoinVtable_");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameBattleNetJoinVtable_()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameBattleNetJoinVtable_ReturnAddress) - 6, g_originalBytesForCallGameBattleNetJoinVtable_, 6);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameBattleNetJoinVtable_() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                push esi
+-
+-                call doSomeThingsBeforeCallGameBattleNetJoinVtable_
+-
+-                mov dword ptr [g_gameBattleNetJoinVtable_ReturnValue], eax
+-
+-                popfd
+-                popad
+-
+-                jmp dword ptr [g_originalGameBattleNetJoinVtable_]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameBattleNetJoinVtable_(){
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "pushl %%esi\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, %1\n\t"
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameBattleNetJoinVtable_),
+-                "m"(g_gameBattleNetJoinVtable_ReturnValue),
+-                "m"(g_originalGameBattleNetJoinVtable_)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameBattleNetJoinVtable_(void *battleNetCustomJoinPanel)
+-{
+-    PERF_FUNCTION();
+-    // 1. 安全检查
+-    bool bSharedOk      = isReadable(g_pSharedData, sizeof(void*));
+-    bool bPanelOk       = isReadable(battleNetCustomJoinPanel, sizeof(void*));
+-    bool bRenderVtableOk= isReadable(g_gameBattleNetJoinVtable_RenderAddress, sizeof(void*));
+-    bool bRenderOrigOk  = (g_gameBattleNetJoinOriginalRenderAddress != 0);
+-    bool bFrameVtableOk = isReadable(g_gameBattleNetJoinVtable_RenderFrameAddress, sizeof(void*));
+-    bool bFrameOrigOk   = (g_gameBattleNetJoinOriginalRenderFrameAddress != 0);
+-
+-    if (!bSharedOk || !bPanelOk || !bRenderVtableOk || !bRenderOrigOk || !bFrameVtableOk || !bFrameOrigOk) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  ├─ ❌ 验证未通过，详细报告: ");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [基础] 共享数据区: %s", bSharedOk ? L"✅" : L"❌ 不可读");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [面板] Join 指针: %s (0x%p)", bPanelOk ? L"✅" : L"❌ 不可读", battleNetCustomJoinPanel);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [渲染] 虚表地址: %s (0x%p)", bRenderVtableOk ? L"✅" : L"❌ 异常", g_gameBattleNetJoinVtable_RenderAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [渲染] 原始函数: %s (0x%p)", bRenderOrigOk ? L"✅" : L"❌ 丢失", g_gameBattleNetJoinOriginalRenderAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [框架] 虚表地址: %s (0x%p)", bFrameVtableOk ? L"✅" : L"❌ 异常", g_gameBattleNetJoinVtable_RenderFrameAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  └─ [框架] 原始函数: %s (0x%p)", bFrameOrigOk ? L"✅" : L"❌ 丢失", g_gameBattleNetJoinOriginalRenderFrameAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ [跳过] 安全检查未通过，中止后续操作。");
+-        sendLaunchProgress(0, LSC_ERR_BATTLENET_JOIN_ADDRESS_READABLE, true);
+-        return 0;
+-    }
+-
+-    // 2. 更新全局指针并记录日志
+-    if (g_battleNetCustomJoinPanel != battleNetCustomJoinPanel) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath,
+-                        L"🔄 [CustomJoinPanel] 实例已确认\n  ├─ Room: 0x%p\n  └─ Panel: 0x%p",
+-                        g_battleNetChatRoom, battleNetCustomJoinPanel);
+-        sendLaunchProgress(200, LSC_GET_BATTLENET_JOIN_ADDRESS, false);
+-        g_battleNetCustomJoinPanel = battleNetCustomJoinPanel;
+-        g_gameBattleNetJoinDispatchStart = false;
+-        g_gameBattleNetJoinVtable_Patched = false;
+-    }
+-
+-    // 3. 状态机判断: 在这里应用静默补丁
+-    bool wantSilent = isSilentMode();
+-
+-    if (wantSilent && !g_gameBattleNetJoinVtable_Patched) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛠 应用 Panel 静默补丁");
+-        modifyGameBattleNetJoinVtable_RenderAddress(true);
+-    }
+-    else if (!wantSilent && g_gameBattleNetJoinVtable_Patched) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"♻ 还原 Panel 原始渲染");
+-        modifyGameBattleNetJoinVtable_RenderAddress(false);
+-    }
+-
+-    return 1;
+-}
+-
+-void modifyGameBattleNetJoinVtable_RenderAddress(bool needModify)
+-{
+-    PERF_FUNCTION();
+-    DWORD oldProtect;
+-    if (VirtualProtect(g_gameBattleNetJoinVtable_RenderFrameAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)
+-            && VirtualProtect(g_gameBattleNetJoinVtable_RenderAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)) {
+-        if (needModify) {
+-            if (g_gameBattleNetJoinDispatchStart) {
+-                *(DWORD*)g_gameBattleNetJoinVtable_RenderFrameAddress = (DWORD)ret;
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [BattleNetJoin Mode A] 执行 ret (全静默)");
+-                sendLaunchProgress(210, LSC_MODIFY_BATTLENET_JOIN_RENDER_ADDRESS_TO_RET4, false);
+-            }
+-            else {
+-                *(DWORD*)g_gameBattleNetJoinVtable_RenderFrameAddress = (DWORD)battleNetJoinEventsDispatch14;
+-                sendLaunchProgress(205, LSC_MODIFY_BATTLENET_JOIN_RENDER_ADDRESS_TO_0X14, false);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [BattleNetJoin Mode B] 分发 0x14 (ret)");
+-
+-            }
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [BattleNetJoin Mode A] 执行 ret4 (全静默)");
+-            *(DWORD*)g_gameBattleNetJoinVtable_RenderAddress = (DWORD)ret4;
+-            g_gameBattleNetJoinVtable_Patched = true;
+-        }
+-        else {
+-            *(DWORD*)g_gameBattleNetJoinVtable_RenderFrameAddress = (DWORD)g_gameBattleNetJoinOriginalRenderFrameAddress;
+-            *(DWORD*)g_gameBattleNetJoinVtable_RenderAddress = (DWORD)g_gameBattleNetJoinOriginalRenderAddress;
+-            g_gameBattleNetJoinVtable_Patched = false;
+-            g_gameBattleNetJoinDispatchStart = false;
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"🔓 [BattleNetJoin Mode Restore] 虚表已还原为原始渲染");
+-        }
+-        VirtualProtect(g_gameBattleNetJoinVtable_RenderFrameAddress, sizeof(DWORD), oldProtect, &oldProtect);
+-        VirtualProtect(g_gameBattleNetJoinVtable_RenderAddress, sizeof(DWORD), oldProtect, &oldProtect);
+-    }
+-}
+-
+-// ============================================================================
+-// GameBattleNetRoomVtable_ Hook 实现
+-// ============================================================================
+-
+-// 房间虚表 +0xE4 是否真是虚函数槽。1.0.17~1.21 是（257 槽，+0xE4 = 基类方法，ret 4）；
+-// 1.22~1.26 房间虚表只有 57 槽（到 +0xE0），+0xE4 已是字符串 "ChatroomTimerTick" 的头 4 字节；
+-// 1.27 同样 57 槽，+0xE4 是下一张虚表的 RTTI 指针（.rdata）。往那里写 = 越界改坏游戏数据。
+-// 1.22+ 也不需要这一槽：房间的 0x0E 分发从没被调用过，加入通知由游戏自己触发（见 War3Analysis/analyses/legacy-login-battlenet-main-analysis.md）。
+-// 判据不写死版本：备份下来的原值必须落在 game.dll 内、且所在页可执行。
+-static bool s_gameBattleNetRoomRenderFrameIsMethod = false;
+-
+-static bool isGameDllCodeAddress(const void *p)
+-{
+-    const DWORD a = (DWORD)(uintptr_t)p;
+-    if (g_gameDllBaseAddress == 0 || g_gameDllSize == 0
+-            || a < g_gameDllBaseAddress || a >= g_gameDllBaseAddress + g_gameDllSize) {
+-        return false;
+-    }
+-    MEMORY_BASIC_INFORMATION mbi = {};
+-    if (VirtualQuery(p, &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.State != MEM_COMMIT) {
+-        return false;
+-    }
+-    const DWORD exec = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+-    return (mbi.Protect & exec) != 0;
+-}
+-
+-bool hookGameBattleNetRoomVtable_()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameBattleNetRoomVtable_ Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForGameBattleNetRoomEvents_ == 0) g_offsetForGameBattleNetRoomEvents_ = findVersionOffset(g_offsetsForGameBattleNetRoomEvents_, g_detectedWar3Version, g_signForGameBattleNetRoomEvents_, false, true);
+-    if (g_offsetForGameBattleNetRoomVtable_ == 0) g_offsetForGameBattleNetRoomVtable_ = findVersionOffset(g_offsetsForGameBattleNetRoomVtable_, g_detectedWar3Version, g_signForGameBattleNetRoomVtable_);
+-
+-    if (g_gameDllBaseAddress == 0 || g_offsetForGameBattleNetRoomEvents_ == 0 || g_offsetForGameBattleNetRoomVtable_ == 0 || !detectAndSetWar3Version()) {
+-        g_originalGameBattleNetRoomVtable_ = nullptr; // 确保在失败时置空
+-        return false;
+-    }
+-
+-    g_battleNetRoomEvents = (void*)(g_gameDllBaseAddress + g_offsetForGameBattleNetRoomEvents_);
+-    DWORD gameBattleNetRoomVtable_Address = g_gameDllBaseAddress + g_offsetForGameBattleNetRoomVtable_;
+-
+-    if (!isReadable((void*)gameBattleNetRoomVtable_Address)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameBattleNetRoomVtable_Address, g_gameDllBaseAddress, g_offsetForGameBattleNetRoomVtable_);
+-        g_originalGameBattleNetRoomVtable_ = nullptr;
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva = g_offsetForGameBattleNetRoomVtable_;
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallGameBattleNetRoomVtable_",
+-                (void*)jumpWhenCallGameBattleNetRoomVtable_,
+-                rva,
+-                rva + 6,
+-                0,
+-                g_originalBytesForCallGameBattleNetRoomVtable_,
+-                g_currentBytesForCallGameBattleNetRoomVtable_,
+-                6,
+-                HookType::Other,
+-                g_trampolinesForCallGameBattleNetRoomVtable_,
+-                sizeof(g_trampolinesForCallGameBattleNetRoomVtable_) / sizeof(g_trampolinesForCallGameBattleNetRoomVtable_[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
+-            g_originalGameBattleNetRoomVtable_ = (GameBattleNetRoomVtable_Func)(inlineHookResult.trampolineAddress);
+-            // 1. 获取跳板地址
+-            BYTE *trampoline = (BYTE*)inlineHookResult.trampolineAddress;
+-
+-            // 2. 从跳板指令中提取虚表地址
+-            if (trampoline && trampoline[0] == 0xC7 && trampoline[1] == 0x06) {
+-                void *gameBattleNetRoomVtable_BaseAddress = (void*)(*(DWORD*)(trampoline + 2));
+-
+-                // 计算 +0x24 的位置
+-                g_gameBattleNetRoomVtable_RenderAddress = (void*)((BYTE*)gameBattleNetRoomVtable_BaseAddress + 0x24);
+-                g_gameBattleNetRoomOriginalRenderAddress = (void*)*(DWORD*)g_gameBattleNetRoomVtable_RenderAddress;
+-
+-                // 计算 +0xE4 的位置
+-                g_gameBattleNetRoomVtable_RenderFrameAddress = (void*)((BYTE*)gameBattleNetRoomVtable_BaseAddress + 0xE4);
+-                g_gameBattleNetRoomOriginalRenderFrameAddress = (void*)*(DWORD*)g_gameBattleNetRoomVtable_RenderFrameAddress;
+-
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 检测到虚表基址: 0x%p", gameBattleNetRoomVtable_BaseAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0x24): 0x%p", g_gameBattleNetRoomVtable_RenderAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0xE4): 0x%p", g_gameBattleNetRoomVtable_RenderFrameAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功 (+0x24): 0x%p", g_gameBattleNetRoomOriginalRenderAddress);
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功 (+0xE4): 0x%p", g_gameBattleNetRoomOriginalRenderFrameAddress);
+-
+-                s_gameBattleNetRoomRenderFrameIsMethod = isGameDllCodeAddress(g_gameBattleNetRoomOriginalRenderFrameAddress);
+-                if (!s_gameBattleNetRoomRenderFrameIsMethod) {
+-                    WriteAsyncLogTo(g_wlogWar3HookPath,
+-                                    L"  - ℹ +0xE4 原值 0x%p 不是 game.dll 代码（该版本房间虚表到不了 +0xE4），此槽不打补丁",
+-                                    g_gameBattleNetRoomOriginalRenderFrameAddress);
+-                }
+-            }
+-        }
+-
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_gameBattleNetRoomVtable_ReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetRoomVtable_ 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameBattleNetRoomVtable_Address);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_originalGameBattleNetRoomVtable_ = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetRoomVtable_ 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameBattleNetRoomVtable_");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookGameBattleNetRoomVtable_()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_gameBattleNetRoomVtable_ReturnAddress) - 6, g_originalBytesForCallGameBattleNetRoomVtable_, 6);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameBattleNetRoomVtable_() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                push esi
+-
+-                call doSomeThingsBeforeCallGameBattleNetRoomVtable_
+-
+-                mov dword ptr [g_gameBattleNetRoomVtable_ReturnValue], eax
+-
+-                popfd
+-                popad
+-
+-                jmp dword ptr [g_originalGameBattleNetRoomVtable_]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameBattleNetRoomVtable_(){
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "pushl %%esi\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, %1\n\t"
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameBattleNetRoomVtable_),
+-                "m"(g_gameBattleNetRoomVtable_ReturnValue),
+-                "m"(g_originalGameBattleNetRoomVtable_)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameBattleNetRoomVtable_(void *gameChatRoom)
+-{
+-    PERF_FUNCTION();
+-    // 1. 安全检查
+-    bool bSharedOk       = isReadable(g_pSharedData, sizeof(void*));
+-    bool bRoomOk         = isReadable(gameChatRoom, sizeof(void*));
+-    bool bRenderVtableOk = isReadable(g_gameBattleNetRoomVtable_RenderAddress, sizeof(void*));
+-    bool bRenderOrigOk   = (g_gameBattleNetRoomOriginalRenderAddress != 0);
+-    bool bFrameVtableOk  = isReadable(g_gameBattleNetRoomVtable_RenderFrameAddress, sizeof(void*));
+-    bool bFrameOrigOk    = (g_gameBattleNetRoomOriginalRenderFrameAddress != 0);
+-
+-    if (!bSharedOk || !bRoomOk || !bRenderVtableOk || !bRenderOrigOk || !bFrameVtableOk || !bFrameOrigOk) {
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  ├─ ❌ 验证未通过，详细报告: ");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [基础] 共享数据区: %s", bSharedOk ? L"✅" : L"❌ 不可读");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [对象] Room 指针: %s (0x%p)", bRoomOk ? L"✅" : L"❌ 不可读", gameChatRoom);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [渲染] 虚表地址: %s (0x%p)", bRenderVtableOk ? L"✅" : L"❌ 异常", g_gameBattleNetRoomVtable_RenderAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [渲染] 原始函数: %s (0x%p)", bRenderOrigOk ? L"✅" : L"❌ 缺失", g_gameBattleNetRoomOriginalRenderAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [框架] 虚表地址: %s (0x%p)", bFrameVtableOk ? L"✅" : L"❌ 异常", g_gameBattleNetRoomVtable_RenderFrameAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  └─ [框架] 原始函数: %s (0x%p)", bFrameOrigOk ? L"✅" : L"❌ 丢失", g_gameBattleNetRoomOriginalRenderFrameAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ [跳过] 安全检查未通过，中止后续操作。");
+-        return 0;
+-    }
+-
+-    // 2. 更新全局指针并记录日志
+-    if (g_gameChatRoom != gameChatRoom) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath,
+-                        L"🔄 [CustomRoomPanel] 实例已确认\n  ├─ GameChatRoom: 0x%p", gameChatRoom);
+-
+-        g_gameChatRoom = gameChatRoom;
+-        g_gameBattleNetRoomDispatchStart = false;
+-        g_gameBattleNetRoomVtable_Patched = false;
+-    }
+-
+-    // 3. 状态机判断: 在这里应用静默补丁
+-    bool wantSilent = isSilentMode();
+-
+-    if (wantSilent && !g_gameBattleNetRoomVtable_Patched) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛠 应用 Panel 静默补丁");
+-        modifyGameBattleNetRoomVtable_RenderAddress(true);
+-    }
+-    else if (!wantSilent && g_gameBattleNetRoomVtable_Patched) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"♻ 还原 Panel 原始渲染");
+-        modifyGameBattleNetRoomVtable_RenderAddress(false);
+-    }
+-
+-    return 1;
+-}
+-
+-void modifyGameBattleNetRoomVtable_RenderAddress(bool needModify)
+-{
+-    PERF_FUNCTION();
+-    // +0xE4 不是虚函数槽的版本（1.22+）只动 +0x24，见 s_gameBattleNetRoomRenderFrameIsMethod
+-    const bool frameSlot = s_gameBattleNetRoomRenderFrameIsMethod;
+-    DWORD oldProtectFrame = 0, oldProtect = 0;
+-    if ((!frameSlot || VirtualProtect(g_gameBattleNetRoomVtable_RenderFrameAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtectFrame))
+-            && VirtualProtect(g_gameBattleNetRoomVtable_RenderAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)) {
+-        if (needModify) {
+-            // 1.0.17~1.21 的 +0xE4 是 ret 4 的方法，替换桩必须同样弹 4 字节参数（见 battleNetRoomEventsDispatch0E_Ret4）
+-            const int verIdx = war3VersionIndexExact(g_detectedWar3Version);
+-            const bool renderFrameTakesArg = verIdx >= static_cast<int>(War3VersionIndex::V1_0_17_5988)
+-                    && verIdx <= static_cast<int>(War3VersionIndex::V1_21_0_6263);
+-            if (!frameSlot) {
+-                // 不写 +0xE4；进度照旧上报 240，启动阶梯 / 看门狗不变
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [Mode B] +0xE4 非虚表槽，跳过 0x0E 分发补丁");
+-                sendLaunchProgress(240, LSC_MODIFY_BATTLENET_ROOM_RENDER_ADDRESS_TO_0X0E, false);
+-            }
+-            else if (g_gameBattleNetRoomDispatchStart) {
+-                *(DWORD*)g_gameBattleNetRoomVtable_RenderFrameAddress = renderFrameTakesArg ? (DWORD)ret4 : (DWORD)ret;
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [Mode A] 执行 ret (全静默)");
+-                sendLaunchProgress(245, LSC_MODIFY_BATTLENET_ROOM_RENDER_ADDRESS_TO_RET4, false);
+-            }
+-            else {
+-                *(DWORD*)g_gameBattleNetRoomVtable_RenderFrameAddress = renderFrameTakesArg
+-                        ? (DWORD)battleNetRoomEventsDispatch0E_Ret4 : (DWORD)battleNetRoomEventsDispatch0E;
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [Mode B] 分发 0x0E (ret)");
+-                sendLaunchProgress(240, LSC_MODIFY_BATTLENET_ROOM_RENDER_ADDRESS_TO_0X0E, false);
+-
+-            }
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [Mode A] 执行 ret4 (全静默)");
+-            *(DWORD*)g_gameBattleNetRoomVtable_RenderAddress = (DWORD)ret4;
+-            g_gameBattleNetRoomVtable_Patched = true;
+-        }
+-        else {
+-            if (frameSlot) {
+-                *(DWORD*)g_gameBattleNetRoomVtable_RenderFrameAddress = (DWORD)g_gameBattleNetRoomOriginalRenderFrameAddress;
+-            }
+-            *(DWORD*)g_gameBattleNetRoomVtable_RenderAddress = (DWORD)g_gameBattleNetRoomOriginalRenderAddress;
+-            g_gameBattleNetRoomVtable_Patched = false;
+-            g_gameBattleNetRoomDispatchStart = false;
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"🔓 [Mode Restore] 虚表已还原为原始渲染");
+-        }
+-        if (frameSlot) {
+-            VirtualProtect(g_gameBattleNetRoomVtable_RenderFrameAddress, sizeof(DWORD), oldProtectFrame, &oldProtectFrame);
+-        }
+-        VirtualProtect(g_gameBattleNetRoomVtable_RenderAddress, sizeof(DWORD), oldProtect, &oldProtect);
+-    }
+-}
+-
+diff --git a/hooker/war3hook_ui_bnet_chat.cpp b/hooker/war3hook_ui_bnet_chat.cpp
+new file mode 100644
+index 0000000..331a64e
+--- /dev/null
++++ b/hooker/war3hook_ui_bnet_chat.cpp
+@@ -0,0 +1,698 @@
++// war3hook_ui_bnet_chat.cpp —— 战网界面 Hook：战网主界面与聊天虚表（Vtable1/Vtable2）
++// 由 war3hook_ui_bnet.cpp 按界面拆分；共享声明见 war3hook_internal.h
++#include "war3hook_internal.h"
++
++
++// ============================================================================
++// GameBattleNetMainVtable_ Hook 实现
++// ============================================================================
++
++bool hookGameBattleNetMainVtable_()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameBattleNetMainVtable_ Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_offsetForGameBattleNetMainEvents_ == 0) g_offsetForGameBattleNetMainEvents_ = findVersionOffset(g_offsetsForGameBattleNetMainEvents_, g_detectedWar3Version, g_signForGameBattleNetMainEvents_, false, true);
++    if (g_offsetForGameBattleNetMainVtable_ == 0) g_offsetForGameBattleNetMainVtable_ = findVersionOffset(g_offsetsForGameBattleNetMainVtable_, g_detectedWar3Version, g_signForGameBattleNetMainVtable_);
++
++    if (g_gameDllBaseAddress == 0 || g_offsetForGameBattleNetMainEvents_ == 0 || g_offsetForGameBattleNetMainVtable_ == 0 || !detectAndSetWar3Version()) {
++        g_originalGameBattleNetMainVtable_ = nullptr; // 确保在失败时置空
++        return false;
++    }
++
++    g_battleNetMainEvents = (void*)(g_gameDllBaseAddress + g_offsetForGameBattleNetMainEvents_);
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"获得战网主界面事件分配地址: 0x%08X", g_battleNetMainEvents);
++
++    DWORD rva = g_offsetForGameBattleNetMainVtable_;
++    BYTE *site = (BYTE*)(g_gameDllBaseAddress + rva);
++    if (!isReadable(site, 0x20)) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", site, g_gameDllBaseAddress, rva);
++        g_originalGameBattleNetMainVtable_ = nullptr;
++        return false;
++    }
++
++    // 解析虚表立即数所在的 `mov [esi], imm32`，并把 1.22+ Hook 延后到 CEventTimer 构造之后。
++    DWORD hookRva = rva;
++    BYTE *vtableMov = nullptr;
++    if (site[0] == 0xC7 && site[1] == 0x06) {
++        vtableMov = site;
++        BYTE *afterCtor = site + 0x15;
++        if (isReadable(afterCtor, 6) &&
++            afterCtor[0] == 0x8D && afterCtor[1] == 0x8E &&
++            *reinterpret_cast<DWORD*>(afterCtor + 2) == 0x188) {
++            hookRva = rva + 0x15;
++            WriteAsyncLogTo(g_wlogWar3HookPath,
++                            L"  - 延后 BattleNetMainVtable Hook: 0x%08X → 0x%08X (避开 CEventTimer 构造)",
++                            rva, hookRva);
++        }
++    } else if (site[0] == 0x8D && site[1] == 0x8E &&
++               *reinterpret_cast<DWORD*>(site + 2) == 0x188) {
++        // 预设已指向安全点；虚表写入在 -0x15
++        BYTE *prev = site - 0x15;
++        if (isReadable(prev, 6) && prev[0] == 0xC7 && prev[1] == 0x06) {
++            vtableMov = prev;
++        }
++        hookRva = rva;
++    }
++
++    if (vtableMov) {
++        void *gameBattleNetMainVtable_BaseAddress = (void*)(*reinterpret_cast<DWORD*>(vtableMov + 2));
++        g_gameBattleNetMainVtable_RenderAddress = (void*)((BYTE*)gameBattleNetMainVtable_BaseAddress + 0x24);
++        if (isReadable(g_gameBattleNetMainVtable_RenderAddress, sizeof(void*))) {
++            g_gameBattleNetMainOriginalActionAddress = (void*)*(DWORD*)g_gameBattleNetMainVtable_RenderAddress;
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 检测到虚表基址: 0x%p", gameBattleNetMainVtable_BaseAddress);
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0x24): 0x%p", g_gameBattleNetMainVtable_RenderAddress);
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功: 原函数 0x%08X", g_gameBattleNetMainOriginalActionAddress);
++        } else {
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"  - ❌ 虚表 +0x24 不可读: 0x%p", g_gameBattleNetMainVtable_RenderAddress);
++            g_gameBattleNetMainVtable_RenderAddress = nullptr;
++            g_gameBattleNetMainOriginalActionAddress = nullptr;
++        }
++    }
++
++    DWORD gameBattleNetMainVtable_Address = g_gameDllBaseAddress + hookRva;
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    bool success = installInlineHook(
++                "game.dll",
++                "game.dll",
++                "jumpWhenCallGameBattleNetMainVtable_",
++                (void*)jumpWhenCallGameBattleNetMainVtable_,
++                hookRva,
++                hookRva + 6,
++                0,
++                g_originalBytesForCallGameBattleNetMainVtable_,
++                g_currentBytesForCallGameBattleNetMainVtable_,
++                6,
++                HookType::Other,
++                g_trampolinesForCallGameBattleNetMainVtable_,
++                sizeof(g_trampolinesForCallGameBattleNetMainVtable_) / sizeof(g_trampolinesForCallGameBattleNetMainVtable_[0]),
++                inlineHookResult
++                );
++
++
++    if (success) {
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalGameBattleNetMainVtable_ = (GameBattleNetMainVtable_Func)(inlineHookResult.trampolineAddress);
++            // 旧路径兼容：若仍钩在 mov [esi],imm 上，从跳板补提虚表
++            BYTE *trampoline = (BYTE*)inlineHookResult.trampolineAddress;
++            if (!g_gameBattleNetMainVtable_RenderAddress &&
++                trampoline && trampoline[0] == 0xC7 && trampoline[1] == 0x06) {
++                void *gameBattleNetMainVtable_BaseAddress = (void*)(*(DWORD*)(trampoline + 2));
++                g_gameBattleNetMainVtable_RenderAddress = (void*)((BYTE*)gameBattleNetMainVtable_BaseAddress + 0x24);
++                g_gameBattleNetMainOriginalActionAddress = (void*)*(DWORD*)g_gameBattleNetMainVtable_RenderAddress;
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 检测到虚表基址(跳板): 0x%p", gameBattleNetMainVtable_BaseAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0x24): 0x%p", g_gameBattleNetMainVtable_RenderAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功: 原函数 0x%08X", g_gameBattleNetMainOriginalActionAddress);
++            }
++        }
++
++        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            g_gameBattleNetMainVtable_ReturnAddress = (void*)inlineHookResult.returnAddress;
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetMainVtable_ 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameBattleNetMainVtable_Address);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalGameBattleNetMainVtable_ = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetMainVtable_ 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameBattleNetMainVtable_");
++    }
++
++    return success;
++}
++
++bool unhookGameBattleNetMainVtable_()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_gameBattleNetMainVtable_ReturnAddress) - 6, g_originalBytesForCallGameBattleNetMainVtable_, 6);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameBattleNetMainVtable_() {
++    __asm {
++        pushad
++                pushfd
++
++                push esi
++
++                call doSomeThingsBeforeCallGameBattleNetMainVtable_
++
++                mov dword ptr [g_gameBattleNetMainVtable_ReturnValue], eax
++
++                popfd
++                popad
++
++                jmp dword ptr [g_originalGameBattleNetMainVtable_]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameBattleNetMainVtable_(){
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "pushl %%esi\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, %1\n\t"
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameBattleNetMainVtable_),
++                "m"(g_gameBattleNetMainVtable_ReturnValue),
++                "m"(g_originalGameBattleNetMainVtable_)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameBattleNetMainVtable_(void *battleNetMain)
++{
++    PERF_FUNCTION();
++    // 1. 安全检查
++    bool isSharedValid = isReadable(g_pSharedData, sizeof(void*));
++    bool isMainValid   = isReadable(battleNetMain, sizeof(void*));
++    bool isVtableValid = isReadable(g_gameBattleNetMainVtable_RenderAddress, sizeof(void*));
++    bool isOrigValid   = (g_gameBattleNetMainOriginalActionAddress != 0);
++
++    if (!isSharedValid || !isMainValid || !isVtableValid || !isOrigValid) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  ├─ ❌ 验证未通过，详细报告: ");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 共享数据区 (g_pSharedData): %s", isSharedValid ? L"可读 ✅" : L"不可读 ❌");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 战网主对象 (battleNetMain): %s (0x%p)",
++                        isMainValid ? L"可读 ✅" : L"不可读 ❌", battleNetMain);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 虚表渲染地址: %s (0x%p)",
++                        isVtableValid ? L"可读 ✅" : L"不可读 ❌", g_gameBattleNetMainVtable_RenderAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  └─ 原始 Action 地址: %s (0x%p)",
++                        isOrigValid ? L"有效 ✅" : L"无效(0) ❌", g_gameBattleNetMainOriginalActionAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ [跳过] 安全检查未通过，中止后续操作。");
++        sendLaunchProgress(0, LSC_ERR_BATTLENET_MAIN_ADDRESS_READABLE, true);
++        return 0;
++    }
++
++    // 记录实例变化日志
++    if (g_battleNetMain != battleNetMain) {
++        sendLaunchProgress(135, LSC_GET_BATTLENET_MAIN_ADDRESS, false);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"🔄 BattleNetMain 实例指针已更新");
++        g_gameBattleNetMainDispatchStart = false;
++        g_gameBattleNetMainVtablePatched = false;
++    }
++
++    g_battleNetMain = battleNetMain;
++    bool wantSilent = isSilentMode();
++
++    // 2. 状态机判断与日志
++    if (wantSilent && !g_gameBattleNetMainVtablePatched) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛠 准备应用 MainVtable 静默修补");
++        modifyGameBattleNetMainVtableRenderAddress(true);
++    }
++    else if (!wantSilent && g_gameBattleNetMainVtablePatched) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"♻ 正在还原 MainVtable 原始渲染");
++        modifyGameBattleNetMainVtableRenderAddress(false);
++    }
++
++    return 0;
++}
++
++void modifyGameBattleNetMainVtableRenderAddress(bool needModify)
++{
++    PERF_FUNCTION();
++    DWORD oldProtect;
++    if (VirtualProtect(g_gameBattleNetMainVtable_RenderAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)) {
++
++        if (needModify) {
++            if (g_gameBattleNetMainDispatchStart) {
++                // 分支 A: 已经发送过指令，现在完全静默，直接丢弃渲染
++                *(DWORD*)g_gameBattleNetMainVtable_RenderAddress = (DWORD)ret4;
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [Mode A] 执行 ret4 (全静默)");
++                sendLaunchProgress(150, LSC_MODIFY_BATTLENET_MAIN_RENDER_ADDRESS_TO_RET4, false);
++            }
++            else {
++                // 分支 B: 尚未发送指令，利用本次渲染 Tick 触发 0x18 事件
++                *(DWORD*)g_gameBattleNetMainVtable_RenderAddress = (DWORD)battleNetMainEventsDispatch18;
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [Mode B] 执行 Dispatch 包装器 (准备跳转到分支0x18)");
++                sendLaunchProgress(140, LSC_MODIFY_BATTLENET_MAIN_RENDER_ADDRESS_TO_0X18, false);
++            }
++            g_gameBattleNetMainVtablePatched = true;
++        }
++        else {
++            // 还原原始渲染函数
++            *(DWORD*)g_gameBattleNetMainVtable_RenderAddress = (DWORD)g_gameBattleNetMainOriginalActionAddress;
++            g_gameBattleNetMainVtablePatched = false;
++            g_gameBattleNetMainDispatchStart = false;
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"🔓 [Mode Restore] 虚表已还原为原始渲染");
++        }
++
++        VirtualProtect(g_gameBattleNetMainVtable_RenderAddress, sizeof(DWORD), oldProtect, &oldProtect);
++    }
++    else {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 无法修改保护属性");
++        sendLaunchProgress(0, LSC_ERR_MODIFY_BATTLENET_MAIN_RENDER_ADDRESS_PROTECT, true);
++    }
++}
++
++// ============================================================================
++// GameBattleNetChatVtable1 Hook 实现
++// ============================================================================
++
++bool hookGameBattleNetChatVtable1()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameBattleNetChatVtable1 Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_offsetForGameBattleNetPanelCreate == 0) g_offsetForGameBattleNetPanelCreate = findVersionOffset(g_offsetsForGameBattleNetPanelCreate, g_detectedWar3Version, g_signForGameBattleNetPanelCreate, false, true);
++    if (g_offsetForGameBattleNetChatVtable1 == 0) g_offsetForGameBattleNetChatVtable1 = findVersionOffset(g_offsetsForGameBattleNetChatVtable1, g_detectedWar3Version, g_signForGameBattleNetChatVtable1);
++
++    if (g_gameDllBaseAddress == 0 || g_offsetForGameBattleNetPanelCreate == 0 || g_offsetForGameBattleNetChatVtable1 == 0 || !detectAndSetWar3Version()) {
++        g_originalGameBattleNetChatVtable1 = nullptr; // 确保在失败时置空
++        return false;
++    }
++
++    g_battleNetChatPanelCreate = (void*)(g_gameDllBaseAddress + g_offsetForGameBattleNetPanelCreate);
++    DWORD gameBattleNetChatVtable1Address = g_gameDllBaseAddress + g_offsetForGameBattleNetChatVtable1;
++
++    if (!isReadable((void*)gameBattleNetChatVtable1Address)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameBattleNetChatVtable1Address, g_gameDllBaseAddress, g_offsetForGameBattleNetChatVtable1);
++        g_originalGameBattleNetChatVtable1 = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva = g_offsetForGameBattleNetChatVtable1;
++    bool success = installInlineHook(
++                "game.dll",
++                "game.dll",
++                "jumpWhenCallGameBattleNetChatVtable1",
++                (void*)jumpWhenCallGameBattleNetChatVtable1,
++                rva,
++                rva + 6,
++                0,
++                g_originalBytesForCallGameBattleNetChatVtable1,
++                g_currentBytesForCallGameBattleNetChatVtable1,
++                6,
++                HookType::Other,
++                g_trampolinesForCallGameBattleNetChatVtable1,
++                sizeof(g_trampolinesForCallGameBattleNetChatVtable1) / sizeof(g_trampolinesForCallGameBattleNetChatVtable1[0]),
++                inlineHookResult
++                );
++
++
++    if (success) {
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalGameBattleNetChatVtable1 = (GameBattleNetChatVtable1Func)(inlineHookResult.trampolineAddress);
++            // 1. 获取跳板地址
++            BYTE *trampoline = (BYTE*)inlineHookResult.trampolineAddress;
++
++            // 2. 从跳板指令中提取虚表地址
++            if (trampoline && trampoline[0] == 0xC7 && trampoline[1] == 0x06) {
++                void *gameBattleNetChatVtable1BaseAddress = (void*)(*(DWORD*)(trampoline + 2));
++
++                // 计算 +0x24 的位置
++                g_gameBattleNetChatVtable1RenderAddress = (void*)((BYTE*)gameBattleNetChatVtable1BaseAddress + 0x24);
++                g_gameBattleNetChatOriginalRenderAddress1 = (void*)*(DWORD*)g_gameBattleNetChatVtable1RenderAddress;
++
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 检测到虚表基址: 0x%p", gameBattleNetChatVtable1BaseAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0x24): 0x%p", g_gameBattleNetChatVtable1RenderAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功: 原函数 0x%08X", g_gameBattleNetChatOriginalRenderAddress1);
++            }
++        }
++
++        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            g_gameBattleNetChatVtable1ReturnAddress = (void*)inlineHookResult.returnAddress;
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetChatVtable1 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameBattleNetChatVtable1Address);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalGameBattleNetChatVtable1 = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetChatVtable1 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameBattleNetChatVtable1");
++    }
++
++    return success;
++}
++
++bool unhookGameBattleNetChatVtable1()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_gameBattleNetChatVtable1ReturnAddress) - 6, g_originalBytesForCallGameBattleNetChatVtable1, 6);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameBattleNetChatVtable1() {
++    __asm {
++        pushad
++                pushfd
++
++                push esi
++
++                call doSomeThingsBeforeCallGameBattleNetChatVtable1
++
++                mov dword ptr [g_gameBattleNetChatVtable1ReturnValue], eax
++
++                popfd
++                popad
++
++                jmp dword ptr [g_originalGameBattleNetChatVtable1]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameBattleNetChatVtable1(){
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "pushl %%esi\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, %1\n\t"
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameBattleNetChatVtable1),
++                "m"(g_gameBattleNetChatVtable1ReturnValue),
++                "m"(g_originalGameBattleNetChatVtable1)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameBattleNetChatVtable1(void *battleNetChatRoom)
++{
++    PERF_FUNCTION();
++    // 1. 安全检查
++    bool isSharedValid   = isReadable(g_pSharedData, sizeof(void*));
++    bool isChatRoomValid = isReadable(battleNetChatRoom, sizeof(void*));
++    bool isVtableValid   = isReadable(g_gameBattleNetChatVtable1RenderAddress, sizeof(void*));
++    bool isOrigValid     = (g_gameBattleNetChatOriginalRenderAddress1 != 0);
++
++    if (!isSharedValid || !isChatRoomValid || !isVtableValid || !isOrigValid) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  ├─ ❌ 验证未通过，详细报告: ");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 共享数据区: (g_pSharedData) %s", isSharedValid ? L"✅ 正常" : L"❌ 不可读");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 聊天室对象: (battleNetChatRoom): %s (0x%p)",
++                        isChatRoomValid ? L"✅ 正常" : L"❌ 不可读", battleNetChatRoom);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 虚表渲染地址 (Vtable1): %s (0x%p)",
++                        isVtableValid ? L"✅ 正常" : L"❌ 不可读", g_gameBattleNetChatVtable1RenderAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  └─ 原始渲染函数 (Original): %s (0x%p)",
++                        isOrigValid ? L"✅ 正常" : L"❌ 为空/未初始化", g_gameBattleNetChatOriginalRenderAddress1);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ [跳过] 安全检查未通过，中止后续操作。");
++        sendLaunchProgress(0, LSC_ERR_BATTLENET_CHAT_ROOM_ADDRESSS_READABLE, true);
++        return 0;
++    }
++
++    // 2. 更新基址记录
++    if (g_battleNetChatRoom != battleNetChatRoom) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"🔄 [ChatRoom] 实例指针已更新: 0x%p", battleNetChatRoom);
++        sendLaunchProgress(160, LSC_GET_BATTLENET_CHAT_ROOM_ADDRESSS, false);
++        g_battleNetChatRoom = battleNetChatRoom;
++        g_battleNetChatPanel = nullptr;
++        g_gameBattleNetChatDispatchStart = false;
++        g_gameBattleNetChatVtable1Patched = false;
++    }
++
++    // 3. 状态机触发逻辑
++    bool wantSilent = isSilentMode();
++
++    if (wantSilent && !g_gameBattleNetChatVtable1Patched) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛠 应用 Room 静默补丁");
++        modifyGameBattleNetChatVtable1RenderAddress(true);
++    }
++    else if (!wantSilent && g_gameBattleNetChatVtable1Patched) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"♻ 还原 Room 原始渲染");
++        modifyGameBattleNetChatVtable1RenderAddress(false);
++    }
++
++    return 1;
++}
++
++void modifyGameBattleNetChatVtable1RenderAddress(bool needModify)
++{
++    PERF_FUNCTION();
++    DWORD oldProtect;
++    if (VirtualProtect(g_gameBattleNetChatVtable1RenderAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)) {
++        if (needModify) {
++            if (g_gameBattleNetChatDispatchStart) {
++                // 阶段 3: 逻辑已执行完毕 -> 彻底静默 (ret4)
++                *(DWORD*)g_gameBattleNetChatVtable1RenderAddress = (DWORD)ret4;
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [BattleNetChat1 Mode A] 执行 ret4 (全静默)");
++                sendLaunchProgress(175, LSC_MODIFY_BATTLENET_CHAT_ROOM_RENDER_ADDRESS_TO_RET4, false);
++            }
++            else if (g_battleNetChatPanel == nullptr) {
++                // 阶段 1: 尚未创建 Panel -> 执行不闪烁创建 (内部 ret 4)
++                *(DWORD*)g_gameBattleNetChatVtable1RenderAddress = (DWORD)battleNetChatPanelCreate;
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [BattleNetChat1 Mode B-1] 引导创建 (ret 4)");
++                sendLaunchProgress(165, LSC_MODIFY_BATTLENET_CHAT_ROOM_RENDER_ADDRESS_TO_PANEL_CREATE, false);
++            }
++            else {
++                // 阶段 2: Panel 已就绪 -> 执行 0x3E 分发器 (内部 ret 4)
++                *(DWORD*)g_gameBattleNetChatVtable1RenderAddress = (DWORD)battleNetChatEventsDispatch3E;
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [BattleNetChat1 Mode B-2] 分发 0x3E (ret 4)");
++                sendLaunchProgress(170, LSC_MODIFY_BATTLENET_CHAT_ROOM_RENDER_ADDRESS_TO_0X3E, false);
++            }
++            g_gameBattleNetChatVtable1Patched = true;
++        }
++        else {
++            // 还原原始函数
++            *(DWORD*)g_gameBattleNetChatVtable1RenderAddress = (DWORD)g_gameBattleNetChatOriginalRenderAddress1;
++            g_gameBattleNetChatVtable1Patched = false;
++            g_gameBattleNetChatDispatchStart = false;
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"🔓 [BattleNetChat1 Mode Restore] 虚表已还原为原始渲染");
++        }
++        VirtualProtect(g_gameBattleNetChatVtable1RenderAddress, sizeof(DWORD), oldProtect, &oldProtect);
++    }
++}
++
++// ============================================================================
++// GameBattleNetChatVtable2 Hook 实现
++// ============================================================================
++
++bool hookGameBattleNetChatVtable2()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameBattleNetChatVtable2 Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_offsetForGameBattleNetChatEvents_ == 0) g_offsetForGameBattleNetChatEvents_ = findVersionOffset(g_offsetsForGameBattleNetChatEvents_, g_detectedWar3Version, g_signForGameBattleNetChatEvents_, false, true);
++    if (g_offsetForGameBattleNetChatVtable2 == 0) g_offsetForGameBattleNetChatVtable2 = findVersionOffset(g_offsetsForGameBattleNetChatVtable2, g_detectedWar3Version, g_signForGameBattleNetChatVtable2);
++
++    if (g_gameDllBaseAddress == 0 || g_offsetForGameBattleNetChatEvents_ == 0 || g_offsetForGameBattleNetChatVtable2 == 0 || !detectAndSetWar3Version()) {
++        g_originalGameBattleNetChatVtable2 = nullptr; // 确保在失败时置空
++        return false;
++    }
++
++    g_battleNetChatEvents = (void*)(g_gameDllBaseAddress + g_offsetForGameBattleNetChatEvents_);
++    DWORD gameBattleNetChatVtable2Address = g_gameDllBaseAddress + g_offsetForGameBattleNetChatVtable2;
++
++    if (!isReadable((void*)gameBattleNetChatVtable2Address)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameBattleNetChatVtable2Address, g_gameDllBaseAddress, g_offsetForGameBattleNetChatVtable2);
++        g_originalGameBattleNetChatVtable2 = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva = g_offsetForGameBattleNetChatVtable2;
++    bool success = installInlineHook(
++                "game.dll",
++                "game.dll",
++                "jumpWhenCallGameBattleNetChatVtable2",
++                (void*)jumpWhenCallGameBattleNetChatVtable2,
++                rva,
++                rva + 6,
++                0,
++                g_originalBytesForCallGameBattleNetChatVtable2,
++                g_currentBytesForCallGameBattleNetChatVtable2,
++                6,
++                HookType::Other,
++                g_trampolinesForCallGameBattleNetChatVtable2,
++                sizeof(g_trampolinesForCallGameBattleNetChatVtable2) / sizeof(g_trampolinesForCallGameBattleNetChatVtable2[0]),
++                inlineHookResult
++                );
++
++
++    if (success) {
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalGameBattleNetChatVtable2 = (GameBattleNetChatVtable2Func)(inlineHookResult.trampolineAddress);
++            // 1. 获取跳板地址
++            BYTE *trampoline = (BYTE*)inlineHookResult.trampolineAddress;
++
++            // 2. 从跳板指令中提取虚表地址
++            if (trampoline && trampoline[0] == 0xC7 && trampoline[1] == 0x06) {
++                void *gameBattleNetChatVtable2BaseAddress = (void*)(*(DWORD*)(trampoline + 2));
++
++                // 计算 +0x24 的位置
++                g_gameBattleNetChatVtable2RenderAddress = (void*)((BYTE*)gameBattleNetChatVtable2BaseAddress + 0x24);
++                g_gameBattleNetChatOriginalRenderAddress2 = (void*)*(DWORD*)g_gameBattleNetChatVtable2RenderAddress;
++
++                // 计算 +0xE4 的位置
++                g_gameBattleNetChatVtable2RenderFrameAddress = (void*)((BYTE*)gameBattleNetChatVtable2BaseAddress + 0xE4);
++                g_gameBattleNetChatOriginalRenderFrameAddress = (void*)*(DWORD*)g_gameBattleNetChatVtable2RenderFrameAddress;
++
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 检测到虚表基址: 0x%p", gameBattleNetChatVtable2BaseAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0x24): 0x%p", g_gameBattleNetChatVtable2RenderAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0xE4): 0x%p", g_gameBattleNetChatVtable2RenderFrameAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功 (+0x24): 0x%p", g_gameBattleNetChatOriginalRenderAddress2);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功 (+0xE4): 0x%p", g_gameBattleNetChatOriginalRenderFrameAddress);
++            }
++        }
++
++        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            g_gameBattleNetChatVtable2ReturnAddress = (void*)inlineHookResult.returnAddress;
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetChatVtable2 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameBattleNetChatVtable2Address);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalGameBattleNetChatVtable2 = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetChatVtable2 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameBattleNetChatVtable2");
++    }
++
++    return success;
++}
++
++bool unhookGameBattleNetChatVtable2()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_gameBattleNetChatVtable2ReturnAddress) - 6, g_originalBytesForCallGameBattleNetChatVtable2, 6);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameBattleNetChatVtable2() {
++    __asm {
++        pushad
++                pushfd
++
++                push esi
++
++                call doSomeThingsBeforeCallGameBattleNetChatVtable2
++
++                mov dword ptr [g_gameBattleNetChatVtable2ReturnValue], eax
++
++                popfd
++                popad
++
++                jmp dword ptr [g_originalGameBattleNetChatVtable2]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameBattleNetChatVtable2(){
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "pushl %%esi\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, %1\n\t"
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameBattleNetChatVtable2),
++                "m"(g_gameBattleNetChatVtable2ReturnValue),
++                "m"(g_originalGameBattleNetChatVtable2)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameBattleNetChatVtable2(void *battleNetChatPanel)
++{
++    PERF_FUNCTION();
++    // 1. 安全检查
++    bool isSharedValid      = isReadable(g_pSharedData, sizeof(void*));
++    bool isPanelValid       = isReadable(battleNetChatPanel, sizeof(void*));
++    bool isVtable2RenderOk  = isReadable(g_gameBattleNetChatVtable2RenderAddress, sizeof(void*));
++    bool isOrigRenderOk     = (g_gameBattleNetChatOriginalRenderAddress2 != 0);
++    bool isVtable2FrameOk   = isReadable(g_gameBattleNetChatVtable2RenderFrameAddress, sizeof(void*));
++    bool isOrigFrameOk      = (g_gameBattleNetChatOriginalRenderFrameAddress != 0);
++
++    if (!isSharedValid || !isPanelValid || !isVtable2RenderOk || !isOrigRenderOk || !isVtable2FrameOk || !isOrigFrameOk) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  ├─ ❌ 验证未通过，详细报告: ");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [基础] 共享数据区: %s", isSharedValid ? L"✅" : L"❌ 不可读");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [面板] Chat 指针: %s (0x%p)", isPanelValid ? L"✅" : L"❌ 不可读", battleNetChatPanel);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [渲染] 虚表地址: %s (0x%p)", isVtable2RenderOk ? L"✅" : L"❌ 异常", g_gameBattleNetChatVtable2RenderAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [渲染] 原始函数: %s (0x%p)", isOrigRenderOk ? L"✅" : L"❌ 丢失", g_gameBattleNetChatOriginalRenderAddress2);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [框架] 虚表地址: %s (0x%p)", isVtable2FrameOk ? L"✅" : L"❌ 异常", g_gameBattleNetChatVtable2RenderFrameAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  └─ [框架] 原始函数: %s (0x%p)", isOrigFrameOk ? L"✅" : L"❌ 丢失", g_gameBattleNetChatOriginalRenderFrameAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ [跳过] 安全检查未通过，中止后续操作。");
++        sendLaunchProgress(0, LSC_ERR_BATTLENET_CHAT_PANEL_ADDRESS_READABLE, true);
++        return 0;
++    }
++
++    // 2. 更新全局指针并记录日志
++    if (g_battleNetChatPanel != battleNetChatPanel) {
++        WriteAsyncLogTo(g_wlogWar3HookPath,
++                        L"🔄 [ChatPanel] 实例已确认\n  ├─ Room: 0x%p\n  └─ Panel: 0x%p",
++                        g_battleNetChatRoom, battleNetChatPanel);
++        sendLaunchProgress(165, LSC_GET_BATTLENET_CHAT_PANEL_ADDRESS, false);
++        g_battleNetChatPanel = battleNetChatPanel;
++        g_gameBattleNetChatDispatchStart = false;
++        g_gameBattleNetChatVtable2Patched = false;
++    }
++
++    // 3. 状态机判断: 在这里应用静默补丁
++    bool wantSilent = isSilentMode();
++
++    if (wantSilent && !g_gameBattleNetChatVtable2Patched) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛠 应用 Room 和 Panel 静默补丁");
++        modifyGameBattleNetChatVtable1RenderAddress(true);
++        modifyGameBattleNetChatVtable2RenderAddress(true);
++    }
++    else if (!wantSilent && g_gameBattleNetChatVtable2Patched) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"♻ 还原 Room 和 Panel 原始渲染");
++        modifyGameBattleNetChatVtable1RenderAddress(false);
++        modifyGameBattleNetChatVtable2RenderAddress(false);
++    }
++
++    return 1;
++}
++
++void modifyGameBattleNetChatVtable2RenderAddress(bool needModify)
++{
++    PERF_FUNCTION();
++    DWORD oldProtect;
++    if (VirtualProtect(g_gameBattleNetChatVtable2RenderFrameAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)
++            && VirtualProtect(g_gameBattleNetChatVtable2RenderAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)) {
++        if (needModify) {
++            *(DWORD*)g_gameBattleNetChatVtable2RenderAddress = (DWORD)ret4;
++            *(DWORD*)g_gameBattleNetChatVtable2RenderFrameAddress = (DWORD)ret;
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [BattleNetChat Mode A] 执行 ret4 (全静默)");
++            g_gameBattleNetChatVtable2Patched = true; // 不设的话退出静默时还原分支永远不会执行
++        }
++        else {
++            *(DWORD*)g_gameBattleNetChatVtable2RenderFrameAddress = (DWORD)g_gameBattleNetChatOriginalRenderFrameAddress;
++            *(DWORD*)g_gameBattleNetChatVtable2RenderAddress = (DWORD)g_gameBattleNetChatOriginalRenderAddress2;
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"🔓 [BattleNetChat2 Mode Restore] 虚表已还原为原始渲染");
++            g_gameBattleNetChatVtable2Patched = false;
++        }
++        VirtualProtect(g_gameBattleNetChatVtable2RenderFrameAddress, sizeof(DWORD), oldProtect, &oldProtect);
++        VirtualProtect(g_gameBattleNetChatVtable2RenderAddress, sizeof(DWORD), oldProtect, &oldProtect);
++    }
++}
++
+diff --git a/hooker/war3hook_ui_bnet_login.cpp b/hooker/war3hook_ui_bnet_login.cpp
+new file mode 100644
+index 0000000..eca374a
+--- /dev/null
++++ b/hooker/war3hook_ui_bnet_login.cpp
+@@ -0,0 +1,468 @@
++// war3hook_ui_bnet_login.cpp —— 战网界面 Hook：登录焦点与连接对话框虚表
++// 由 war3hook_ui_bnet.cpp 按界面拆分；共享声明见 war3hook_internal.h
++#include "war3hook_internal.h"
++
++
++// ============================================================================
++// GameBnetLoginUIInitFocus Hook 实现
++// ============================================================================
++
++bool hookGameBnetLoginUIInitFocus()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameBnetLoginUIInitFocus Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_offsetForGameBattleNetLoginEnter_ == 0) g_offsetForGameBattleNetLoginEnter_ = findVersionOffset(g_offsetsForGameBattleNetLoginEnter_, g_detectedWar3Version, g_signForGameBattleNetLoginEnter_);
++    if (g_offsetForGameBnetLoginUIInitFocus[0] == 0) g_offsetForGameBnetLoginUIInitFocus[0] = findVersionOffset(g_offsetsForGameBnetLoginUIInitFocus[0], g_detectedWar3Version, g_signForGameBnetLoginUIInitFocus);
++    if (g_offsetForGameBnetLoginUIInitFocus[1] == 0) g_offsetForGameBnetLoginUIInitFocus[1] = findVersionOffset(g_offsetsForGameBnetLoginUIInitFocus[1], g_detectedWar3Version, g_signForGameBnetLoginUIInitFocus, true);
++
++    if (g_gameDllBaseAddress == 0 || g_offsetForGameBattleNetLoginEnter_ == 0 || g_offsetForGameBnetLoginUIInitFocus[0] == 0 || g_offsetForGameBnetLoginUIInitFocus[1] == 0 || !detectAndSetWar3Version()) {
++        g_originalGameBnetLoginUIInitFocus = nullptr; // 确保在失败时置空
++        g_originalGameBnetLoginUIInitFocusEx = nullptr;
++        return false;
++    }
++
++    g_battleNetLoginEnter = (void*)(g_gameDllBaseAddress + g_offsetForGameBattleNetLoginEnter_);
++    DWORD gameBnetLoginUIInitFocusAddress0 = g_gameDllBaseAddress + g_offsetForGameBnetLoginUIInitFocus[0];
++    DWORD gameBnetLoginUIInitFocusAddress1 = g_gameDllBaseAddress + g_offsetForGameBnetLoginUIInitFocus[1];
++
++    if (!isReadable((void*)gameBnetLoginUIInitFocusAddress0)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameBnetLoginUIInitFocusAddress0, g_gameDllBaseAddress, g_offsetForGameBnetLoginUIInitFocus[0]);
++        g_originalGameBnetLoginUIInitFocus = nullptr;
++        g_originalGameBnetLoginUIInitFocusEx = nullptr;
++        return false;
++    }
++
++    if (!isReadable((void*)gameBnetLoginUIInitFocusAddress1)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameBnetLoginUIInitFocusAddress1, g_gameDllBaseAddress, g_offsetForGameBnetLoginUIInitFocus[1]);
++        g_originalGameBnetLoginUIInitFocus = nullptr;
++        g_originalGameBnetLoginUIInitFocusEx = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva0 = g_offsetForGameBnetLoginUIInitFocus[0];
++    DWORD rva1 = g_offsetForGameBnetLoginUIInitFocus[1];
++    bool success = installInlineHook(
++                "game.dll",
++                "game.dll",
++                "jumpWhenCallGameBnetLoginUIInitFocus",
++                (void*)jumpWhenCallGameBnetLoginUIInitFocus,
++                rva0,
++                rva0 + 5,
++                rva1,
++                g_originalBytesForCallGameBnetLoginUIInitFocus,
++                g_currentBytesForCallGameBnetLoginUIInitFocus,
++                5,
++                HookType::DirectCall,
++                g_trampolinesForCallGameBnetLoginUIInitFocus,
++                sizeof(g_trampolinesForCallGameBnetLoginUIInitFocus) / sizeof(g_trampolinesForCallGameBnetLoginUIInitFocus[0]),
++                inlineHookResult
++                );
++
++
++    if (success) {
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalGameBnetLoginUIInitFocus = (GameBnetLoginUIInitFocusFunc)(inlineHookResult.trampolineAddress);
++        }
++
++        if (isReadable((void*)inlineHookResult.originalCallAddress, sizeof(void*))) {
++            g_originalGameBnetLoginUIInitFocusEx = (GameBnetLoginUIInitFocusFunc)(inlineHookResult.originalCallAddress);
++        }
++
++        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            g_gameBnetLoginUIInitFocusReturnAddress = (void*)inlineHookResult.returnAddress;
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBnetLoginUIInitFocus 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameBnetLoginUIInitFocusAddress0);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 函数地址: 0x%08X", gameBnetLoginUIInitFocusAddress1);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalGameBnetLoginUIInitFocus = nullptr;
++        g_originalGameBnetLoginUIInitFocusEx = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBnetLoginUIInitFocus 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameBnetLoginUIInitFocus");
++    }
++
++    return success;
++}
++
++bool unhookGameBnetLoginUIInitFocus()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_gameBnetLoginUIInitFocusReturnAddress) - 5, g_originalBytesForCallGameBnetLoginUIInitFocus, 5);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameBnetLoginUIInitFocus() {
++    __asm {
++        pushad
++                pushfd
++
++                push ecx
++                push esi
++
++                call doSomeThingsBeforeCallGameBnetLoginUIInitFocus
++
++                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
++
++                popfd
++                popad
++
++
++                cmp eax, 1
++                je BattleNetLogin
++
++                jmp dword ptr [g_originalGameBnetLoginUIInitFocus]
++
++                BattleNetLogin:
++            call dword ptr [g_originalGameBnetLoginUIInitFocusEx]
++            jmp dword ptr [g_battleNetLoginEnter]
++    }
++    }
++  #elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameBnetLoginUIInitFocus(){
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "pushl %%ecx\n\t"
++                "pushl %%esi\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "cmpl $1, %%eax\n\t"
++                "je 1f\n\t"
++
++                "jmp *%2\n\t"
++
++                "1:\n\t"
++                "call *%3\n\t"
++                "jmp *%4\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameBnetLoginUIInitFocus),
++                "m"(g_gameBnetLoginUIInitFocusReturnValue),
++                "m"(g_originalGameBnetLoginUIInitFocus),
++                "m"(g_originalGameBnetLoginUIInitFocusEx),
++                "m"(g_battleNetLoginEnter)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameBnetLoginUIInitFocus(void *battleNetMain, void *editBox)
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"🔍 [BnetLogin] 战网登录界面事件分发 (Event 0x17)");
++
++    // 录像模式：不自动填表/登录战网
++    if (isReplayMode()) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 🎬 录像模式: 跳过战网自动登录 (Return 0)");
++        return 0;
++    }
++
++    // --- 1. 基础安全检查 ---
++    if (!isReadable(battleNetMain, 0x2B0)) {
++        sendLaunchProgress(0, LSC_ERR_BATTLENET_MAIN_ADDRESS_READABLE, true);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 错误: battleNetMain 指针 (0x%p) 非法或长度不足 0x2B0", battleNetMain);
++        return 0;
++    }
++
++    // --- 2. 重入与凭据检查 ---
++    if (g_autoLoginPerformed) {
++        // 重入非故障，禁止 isError（避免 Launcher 误标启动失败）
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 🛡 拦截: 已执行过自动登录，交还用户控制权");
++        return 0;
++    }
++
++    const bool silentMode = isSilentMode();
++    if (!silentMode) {
++        if (!g_pSharedData || !g_pSharedData->remember) {
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ℹ️ 结论: 共享内存未就绪或未勾选 [记住密码]");
++            return 0;
++        }
++    }
++
++    // --- 3. 提取凭据并脱敏日志 ---
++    const char *rawUser = g_pSharedData->userName;
++    const char *rawPass = g_pSharedData->passWord;
++
++    // 非静默：账号密码都要有。静默/游客：允许密码为空（仍须有账号）。
++    if (rawUser[0] == '\0' || (!silentMode && rawPass[0] == '\0')) {
++        sendLaunchProgress(0, LSC_ERR_GLOBAL_CONFIG_USERNAME_OR_PASSWORD_IS_EMPTY, true);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ⚠ 结论: 账号或密码为空，取消自动登录");
++        return 0;
++    }
++
++#ifdef  ENABLED_LOG
++    char maskedPass[32] = { 0 };
++    maskedPass[0] = rawPass[0];
++    size_t passLen = strlen(rawPass);
++    for (size_t i = 1; i < passLen && i < 31; ++i) maskedPass[i] = '*';
++
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 🔐 检索到待填充凭据:");
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 👤 账号: %hs", rawUser);
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 🔑 密码: %hs", maskedPass);
++#endif
++    // --- 4. 定位内部 EditBox 对象 ---
++    // [esi + 0x1F8] = AccountName EditBox
++    // [esi + 0x1FC] = Password EditBox
++    void *pAccountBox = *(void**)((char*)battleNetMain + 0x1F8);
++    void *pPasswordBox = *(void**)((char*)battleNetMain + 0x1FC);
++
++    if (!isReadable(pAccountBox) || !isReadable(pPasswordBox)) {
++        sendLaunchProgress(0, LSC_ERR_USERNAME_OR_PASSWORD_EDIT_BOX_READABLE, true);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 错误: 无法在面板偏移处定位 EditBox 对象");
++        return 0;
++    }
++
++    // --- 5. 直接操作内存缓冲区 ---
++    auto fillEditBoxDirectly = [&](void *pBox, const char *pText, const wchar_t *debugName) -> bool {
++        // [EditBox + 0x1E4] = 字符串缓冲区指针 (Pointer to char buffer)
++        // [EditBox + 0x1EC] = 当前字符串长度 (DWORD length)
++        char **ppBuffer = (char**)((char*)pBox + 0x1E4);
++        DWORD *pLength  = (DWORD*)((char*)pBox + 0x1EC);
++
++        if (isReadable(ppBuffer, sizeof(void*)) && isReadable(*ppBuffer)) {
++            char *buffer = *ppBuffer;
++
++            // 安全校验: 从 buffer - 8 获取魔兽争霸3分配的实际大小
++            DWORD allocatedSize = *(DWORD*)(buffer - 8);
++            DWORD newLen = (DWORD)strlen(pText);
++
++            if (newLen >= allocatedSize) {
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"│   │   ⚠ %s 溢出风险: 空间 %d, 需要 %d", debugName, allocatedSize, newLen);
++                return false;
++            }
++
++            // 直接拷贝内容
++            memcpy(buffer, pText, newLen + 1);
++            // 更新魔兽争霸3的长度字段
++            *pLength = newLen;
++            return true;
++        }
++        return false;
++    };
++
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 💉 正在注入数据到内存缓冲区...");
++    bool uOk = fillEditBoxDirectly(pAccountBox, rawUser, L"账号框");
++    bool pOk = fillEditBoxDirectly(pPasswordBox, rawPass, L"密码框");
++
++    // --- 6. 最终决策 ---
++    if (uOk && pOk) {
++        g_autoLoginPerformed = true;
++        g_autoLoginPasswordBox = pPasswordBox;
++        g_autoLoginFillTick = GetTickCount64();
++        logAutoLoginPasswordBoxState(L"填充后");
++        sendLaunchProgress(155, LSC_SET_BATTLENET_MAIN_EDIT_BOX_BUFFER, false);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 🚀 结论: 填充成功，强行跳转登录执行流 (Return 1)");
++        return 1;
++    }
++
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ⚠ 结论: 内存写入失败，回退至原生模式");
++    return 0;
++}
++
++// ============================================================================
++// GameConnectDialogVtable_ Hook 实现
++// ============================================================================
++
++bool hookGameConnectDialogVtable_()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameConnectDialogVtable_ Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_offsetForGameConnectDialogVtable_ == 0) g_offsetForGameConnectDialogVtable_ = findVersionOffset(g_offsetsForGameConnectDialogVtable_, g_detectedWar3Version, g_signForGameConnectDialogVtable_);
++
++    if (g_gameDllBaseAddress == 0 || g_offsetForGameConnectDialogVtable_ == 0 || !detectAndSetWar3Version()) {
++        g_originalGameConnectDialogVtable_ = nullptr; // 确保在失败时置空
++        return false;
++    }
++
++    DWORD gameConnectDialogVtable_Address = g_gameDllBaseAddress + g_offsetForGameConnectDialogVtable_;
++
++    if (!isReadable((void*)gameConnectDialogVtable_Address)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameConnectDialogVtable_Address, g_gameDllBaseAddress, g_offsetForGameConnectDialogVtable_);
++        g_originalGameConnectDialogVtable_ = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva = g_offsetForGameConnectDialogVtable_;
++    bool success = installInlineHook(
++                "game.dll",
++                "game.dll",
++                "jumpWhenCallGameConnectDialogVtable_",
++                (void*)jumpWhenCallGameConnectDialogVtable_,
++                rva,
++                rva + 6,
++                0,
++                g_originalBytesForCallGameConnectDialogVtable_,
++                g_currentBytesForCallGameConnectDialogVtable_,
++                6,
++                HookType::Other,
++                g_trampolinesForCallGameConnectDialogVtable_,
++                sizeof(g_trampolinesForCallGameConnectDialogVtable_) / sizeof(g_trampolinesForCallGameConnectDialogVtable_[0]),
++                inlineHookResult
++                );
++
++
++    if (success) {
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalGameConnectDialogVtable_ = (GameConnectDialogVtable_Func)(inlineHookResult.trampolineAddress);
++            // 1. 获取跳板地址
++            BYTE *trampoline = (BYTE*)inlineHookResult.trampolineAddress;
++
++            // 2. 从跳板指令中提取虚表地址
++            if (trampoline && trampoline[0] == 0xC7 && trampoline[1] == 0x06) {
++                void *gameConnectDialogVtable_BaseAddress = (void*)(*(DWORD*)(trampoline + 2));
++
++                // 计算 +0x24 的位置
++                g_gameConnectDialogVtable_RenderAddress = (void*)((BYTE*)gameConnectDialogVtable_BaseAddress + 0x24);
++                g_gameConnectDialogOriginalRenderAddress = (void*)*(DWORD*)g_gameConnectDialogVtable_RenderAddress;
++
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 检测到虚表基址: 0x%p", gameConnectDialogVtable_BaseAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0x24): 0x%p", g_gameConnectDialogVtable_RenderAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功: 原函数 0x%08X", g_gameConnectDialogOriginalRenderAddress);
++            }
++        }
++
++        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            g_gameConnectDialogVtable_ReturnAddress = (void*)inlineHookResult.returnAddress;
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameConnectDialogVtable_ 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameConnectDialogVtable_Address);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalGameConnectDialogVtable_ = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameConnectDialogVtable_ 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameConnectDialogVtable_");
++    }
++
++    return success;
++}
++
++bool unhookGameConnectDialogVtable_()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_gameConnectDialogVtable_ReturnAddress) - 6, g_originalBytesForCallGameConnectDialogVtable_, 6);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameConnectDialogVtable_() {
++    __asm {
++        pushad
++                pushfd
++
++                push esi
++
++                call doSomeThingsBeforeCallGameConnectDialogVtable_
++
++                mov dword ptr [g_gameConnectDialogVtable_ReturnValue], eax
++
++                popfd
++                popad
++
++                jmp dword ptr [g_originalGameConnectDialogVtable_]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameConnectDialogVtable_(){
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "pushl %%esi\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, %1\n\t"
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameConnectDialogVtable_),
++                "m"(g_gameConnectDialogVtable_ReturnValue),
++                "m"(g_originalGameConnectDialogVtable_)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameConnectDialogVtable_(void *connectDialog)
++{
++    PERF_FUNCTION();
++    // 1. 安全检查
++    if (!isReadable(g_pSharedData, sizeof(void*))
++            || !isReadable(g_gameConnectDialogVtable_RenderAddress, sizeof(void*))
++            || g_gameConnectDialogOriginalRenderAddress == 0) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  ├─ ❌ 检查未通过！详情如下: ");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 共享数据区 (g_pSharedData): %s",
++                        isReadable(g_pSharedData, sizeof(void*)) ? L"可读 ✅" : L"不可读 ❌");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ 虚表渲染地址 (0x%p): %s",
++                        g_gameConnectDialogVtable_RenderAddress,
++                        isReadable(g_gameConnectDialogVtable_RenderAddress, sizeof(void*)) ? L"可读 ✅" : L"不可读 ❌");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  └─ 原始渲染地址: %s (0x%p)",
++                        (g_gameConnectDialogOriginalRenderAddress != 0) ? L"有效 ✅" : L"无效(0) ❌",
++                        g_gameConnectDialogOriginalRenderAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ [结束] 安全检查未通过，中止后续操作");
++        sendLaunchProgress(0, LSC_ERR_CONNECT_DIALOG_ADDRESS_READABLE, true);
++
++        return 0;
++    }
++
++    bool wantSilent = isSilentMode();
++
++    // 2. 状态机判断
++    if (wantSilent && !g_gameConnectDialogVtablePatched) {
++        modifyGameConnectDialogVtableRenderAddress(true);
++    }
++    else if (!wantSilent && g_gameConnectDialogVtablePatched) {
++        modifyGameConnectDialogVtableRenderAddress(false);
++    }
++
++    return 0;
++}
++
++void modifyGameConnectDialogVtableRenderAddress(bool needModify)
++{
++    PERF_FUNCTION();
++    DWORD oldProtect;
++    if (VirtualProtect(g_gameConnectDialogVtable_RenderAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)) {
++
++        if (needModify) {
++            *(DWORD*)g_gameConnectDialogVtable_RenderAddress = (DWORD)ret4;
++            g_gameConnectDialogVtablePatched = true;
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [Mode A] 执行 ret4 (全静默)");
++            sendLaunchProgress(120, LSC_MODIFY_CONNECT_DIALOG_RENDER_ADDRESS_TO_RET4, false);
++        } else {
++            *(DWORD*)g_gameConnectDialogVtable_RenderAddress = (DWORD)g_gameConnectDialogOriginalRenderAddress;
++            g_gameConnectDialogVtablePatched = false;
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"🔓 [Mode Restore] 虚表已还原为原始渲染");
++        }
++
++        VirtualProtect(g_gameConnectDialogVtable_RenderAddress, sizeof(DWORD), oldProtect, &oldProtect);
++    }
++    else {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 无法修改保护属性");
++        sendLaunchProgress(0, LSC_ERR_MODIFY_CONNECT_DIALOG_RENDER_ADDRESS_PROTECT, true);
++    }
++}
++
+diff --git a/hooker/war3hook_ui_bnet_room.cpp b/hooker/war3hook_ui_bnet_room.cpp
+new file mode 100644
+index 0000000..b63ea86
+--- /dev/null
++++ b/hooker/war3hook_ui_bnet_room.cpp
+@@ -0,0 +1,499 @@
++// war3hook_ui_bnet_room.cpp —— 战网界面 Hook：自定义游戏加入与房间虚表
++// 由 war3hook_ui_bnet.cpp 按界面拆分；共享声明见 war3hook_internal.h
++#include "war3hook_internal.h"
++
++
++// ============================================================================
++// GameBattleNetJoinVtable_ Hook 实现
++// ============================================================================
++
++bool hookGameBattleNetJoinVtable_()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameBattleNetJoinVtable_ Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_offsetForGameBattleNetJoinEvents_ == 0) g_offsetForGameBattleNetJoinEvents_ = findVersionOffset(g_offsetsForGameBattleNetJoinEvents_, g_detectedWar3Version, g_signForGameBattleNetJoinEvents_, false, true);
++    if (g_offsetForGameBattleNetJoinVtable_ == 0) g_offsetForGameBattleNetJoinVtable_ = findVersionOffset(g_offsetsForGameBattleNetJoinVtable_, g_detectedWar3Version, g_signForGameBattleNetJoinVtable_);
++
++    if (g_gameDllBaseAddress == 0 || g_offsetForGameBattleNetJoinEvents_ == 0 || g_offsetForGameBattleNetJoinVtable_ == 0 || !detectAndSetWar3Version()) {
++        g_originalGameBattleNetJoinVtable_ = nullptr; // 确保在失败时置空
++        return false;
++    }
++
++    g_battleNetJoinEvents = (void*)(g_gameDllBaseAddress + g_offsetForGameBattleNetJoinEvents_);
++    DWORD gameBattleNetJoinVtable_Address = g_gameDllBaseAddress + g_offsetForGameBattleNetJoinVtable_;
++
++    if (!isReadable((void*)gameBattleNetJoinVtable_Address)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameBattleNetJoinVtable_Address, g_gameDllBaseAddress, g_offsetForGameBattleNetJoinVtable_);
++        g_originalGameBattleNetJoinVtable_ = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva = g_offsetForGameBattleNetJoinVtable_;
++    bool success = installInlineHook(
++                "game.dll",
++                "game.dll",
++                "jumpWhenCallGameBattleNetJoinVtable_",
++                (void*)jumpWhenCallGameBattleNetJoinVtable_,
++                rva,
++                rva + 6,
++                0,
++                g_originalBytesForCallGameBattleNetJoinVtable_,
++                g_currentBytesForCallGameBattleNetJoinVtable_,
++                6,
++                HookType::Other,
++                g_trampolinesForCallGameBattleNetJoinVtable_,
++                sizeof(g_trampolinesForCallGameBattleNetJoinVtable_) / sizeof(g_trampolinesForCallGameBattleNetJoinVtable_[0]),
++                inlineHookResult
++                );
++
++
++    if (success) {
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalGameBattleNetJoinVtable_ = (GameBattleNetJoinVtable_Func)(inlineHookResult.trampolineAddress);
++            // 1. 获取跳板地址
++            BYTE *trampoline = (BYTE*)inlineHookResult.trampolineAddress;
++
++            // 2. 从跳板指令中提取虚表地址
++            if (trampoline && trampoline[0] == 0xC7 && trampoline[1] == 0x06) {
++                void *gameBattleNetJoinVtable_BaseAddress = (void*)(*(DWORD*)(trampoline + 2));
++
++                // 计算 +0x24 的位置
++                g_gameBattleNetJoinVtable_RenderAddress = (void*)((BYTE*)gameBattleNetJoinVtable_BaseAddress + 0x24);
++                g_gameBattleNetJoinOriginalRenderAddress = (void*)*(DWORD*)g_gameBattleNetJoinVtable_RenderAddress;
++
++                // 计算 +0xE4 的位置
++                g_gameBattleNetJoinVtable_RenderFrameAddress = (void*)((BYTE*)gameBattleNetJoinVtable_BaseAddress + 0xE4);
++                g_gameBattleNetJoinOriginalRenderFrameAddress = (void*)*(DWORD*)g_gameBattleNetJoinVtable_RenderFrameAddress;
++
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 检测到虚表基址: 0x%p", gameBattleNetJoinVtable_BaseAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0x24): 0x%p", g_gameBattleNetJoinVtable_RenderAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0xE4): 0x%p", g_gameBattleNetJoinVtable_RenderFrameAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功 (+0x24): 0x%p", g_gameBattleNetJoinOriginalRenderAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功 (+0xE4): 0x%p", g_gameBattleNetJoinOriginalRenderFrameAddress);
++            }
++        }
++
++        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            g_gameBattleNetJoinVtable_ReturnAddress = (void*)inlineHookResult.returnAddress;
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetJoinVtable_ 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameBattleNetJoinVtable_Address);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalGameBattleNetJoinVtable_ = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetJoinVtable_ 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameBattleNetJoinVtable_");
++    }
++
++    return success;
++}
++
++bool unhookGameBattleNetJoinVtable_()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_gameBattleNetJoinVtable_ReturnAddress) - 6, g_originalBytesForCallGameBattleNetJoinVtable_, 6);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameBattleNetJoinVtable_() {
++    __asm {
++        pushad
++                pushfd
++
++                push esi
++
++                call doSomeThingsBeforeCallGameBattleNetJoinVtable_
++
++                mov dword ptr [g_gameBattleNetJoinVtable_ReturnValue], eax
++
++                popfd
++                popad
++
++                jmp dword ptr [g_originalGameBattleNetJoinVtable_]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameBattleNetJoinVtable_(){
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "pushl %%esi\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, %1\n\t"
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameBattleNetJoinVtable_),
++                "m"(g_gameBattleNetJoinVtable_ReturnValue),
++                "m"(g_originalGameBattleNetJoinVtable_)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameBattleNetJoinVtable_(void *battleNetCustomJoinPanel)
++{
++    PERF_FUNCTION();
++    // 1. 安全检查
++    bool bSharedOk      = isReadable(g_pSharedData, sizeof(void*));
++    bool bPanelOk       = isReadable(battleNetCustomJoinPanel, sizeof(void*));
++    bool bRenderVtableOk= isReadable(g_gameBattleNetJoinVtable_RenderAddress, sizeof(void*));
++    bool bRenderOrigOk  = (g_gameBattleNetJoinOriginalRenderAddress != 0);
++    bool bFrameVtableOk = isReadable(g_gameBattleNetJoinVtable_RenderFrameAddress, sizeof(void*));
++    bool bFrameOrigOk   = (g_gameBattleNetJoinOriginalRenderFrameAddress != 0);
++
++    if (!bSharedOk || !bPanelOk || !bRenderVtableOk || !bRenderOrigOk || !bFrameVtableOk || !bFrameOrigOk) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  ├─ ❌ 验证未通过，详细报告: ");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [基础] 共享数据区: %s", bSharedOk ? L"✅" : L"❌ 不可读");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [面板] Join 指针: %s (0x%p)", bPanelOk ? L"✅" : L"❌ 不可读", battleNetCustomJoinPanel);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [渲染] 虚表地址: %s (0x%p)", bRenderVtableOk ? L"✅" : L"❌ 异常", g_gameBattleNetJoinVtable_RenderAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [渲染] 原始函数: %s (0x%p)", bRenderOrigOk ? L"✅" : L"❌ 丢失", g_gameBattleNetJoinOriginalRenderAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [框架] 虚表地址: %s (0x%p)", bFrameVtableOk ? L"✅" : L"❌ 异常", g_gameBattleNetJoinVtable_RenderFrameAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  └─ [框架] 原始函数: %s (0x%p)", bFrameOrigOk ? L"✅" : L"❌ 丢失", g_gameBattleNetJoinOriginalRenderFrameAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ [跳过] 安全检查未通过，中止后续操作。");
++        sendLaunchProgress(0, LSC_ERR_BATTLENET_JOIN_ADDRESS_READABLE, true);
++        return 0;
++    }
++
++    // 2. 更新全局指针并记录日志
++    if (g_battleNetCustomJoinPanel != battleNetCustomJoinPanel) {
++        WriteAsyncLogTo(g_wlogWar3HookPath,
++                        L"🔄 [CustomJoinPanel] 实例已确认\n  ├─ Room: 0x%p\n  └─ Panel: 0x%p",
++                        g_battleNetChatRoom, battleNetCustomJoinPanel);
++        sendLaunchProgress(200, LSC_GET_BATTLENET_JOIN_ADDRESS, false);
++        g_battleNetCustomJoinPanel = battleNetCustomJoinPanel;
++        g_gameBattleNetJoinDispatchStart = false;
++        g_gameBattleNetJoinVtable_Patched = false;
++    }
++
++    // 3. 状态机判断: 在这里应用静默补丁
++    bool wantSilent = isSilentMode();
++
++    if (wantSilent && !g_gameBattleNetJoinVtable_Patched) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛠 应用 Panel 静默补丁");
++        modifyGameBattleNetJoinVtable_RenderAddress(true);
++    }
++    else if (!wantSilent && g_gameBattleNetJoinVtable_Patched) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"♻ 还原 Panel 原始渲染");
++        modifyGameBattleNetJoinVtable_RenderAddress(false);
++    }
++
++    return 1;
++}
++
++void modifyGameBattleNetJoinVtable_RenderAddress(bool needModify)
++{
++    PERF_FUNCTION();
++    DWORD oldProtect;
++    if (VirtualProtect(g_gameBattleNetJoinVtable_RenderFrameAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)
++            && VirtualProtect(g_gameBattleNetJoinVtable_RenderAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)) {
++        if (needModify) {
++            if (g_gameBattleNetJoinDispatchStart) {
++                *(DWORD*)g_gameBattleNetJoinVtable_RenderFrameAddress = (DWORD)ret;
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [BattleNetJoin Mode A] 执行 ret (全静默)");
++                sendLaunchProgress(210, LSC_MODIFY_BATTLENET_JOIN_RENDER_ADDRESS_TO_RET4, false);
++            }
++            else {
++                *(DWORD*)g_gameBattleNetJoinVtable_RenderFrameAddress = (DWORD)battleNetJoinEventsDispatch14;
++                sendLaunchProgress(205, LSC_MODIFY_BATTLENET_JOIN_RENDER_ADDRESS_TO_0X14, false);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [BattleNetJoin Mode B] 分发 0x14 (ret)");
++
++            }
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [BattleNetJoin Mode A] 执行 ret4 (全静默)");
++            *(DWORD*)g_gameBattleNetJoinVtable_RenderAddress = (DWORD)ret4;
++            g_gameBattleNetJoinVtable_Patched = true;
++        }
++        else {
++            *(DWORD*)g_gameBattleNetJoinVtable_RenderFrameAddress = (DWORD)g_gameBattleNetJoinOriginalRenderFrameAddress;
++            *(DWORD*)g_gameBattleNetJoinVtable_RenderAddress = (DWORD)g_gameBattleNetJoinOriginalRenderAddress;
++            g_gameBattleNetJoinVtable_Patched = false;
++            g_gameBattleNetJoinDispatchStart = false;
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"🔓 [BattleNetJoin Mode Restore] 虚表已还原为原始渲染");
++        }
++        VirtualProtect(g_gameBattleNetJoinVtable_RenderFrameAddress, sizeof(DWORD), oldProtect, &oldProtect);
++        VirtualProtect(g_gameBattleNetJoinVtable_RenderAddress, sizeof(DWORD), oldProtect, &oldProtect);
++    }
++}
++
++// ============================================================================
++// GameBattleNetRoomVtable_ Hook 实现
++// ============================================================================
++
++// 房间虚表 +0xE4 是否真是虚函数槽。1.0.17~1.21 是（257 槽，+0xE4 = 基类方法，ret 4）；
++// 1.22~1.26 房间虚表只有 57 槽（到 +0xE0），+0xE4 已是字符串 "ChatroomTimerTick" 的头 4 字节；
++// 1.27 同样 57 槽，+0xE4 是下一张虚表的 RTTI 指针（.rdata）。往那里写 = 越界改坏游戏数据。
++// 1.22+ 也不需要这一槽：房间的 0x0E 分发从没被调用过，加入通知由游戏自己触发（见 War3Analysis/analyses/legacy-login-battlenet-main-analysis.md）。
++// 判据不写死版本：备份下来的原值必须落在 game.dll 内、且所在页可执行。
++static bool s_gameBattleNetRoomRenderFrameIsMethod = false;
++
++static bool isGameDllCodeAddress(const void *p)
++{
++    const DWORD a = (DWORD)(uintptr_t)p;
++    if (g_gameDllBaseAddress == 0 || g_gameDllSize == 0
++            || a < g_gameDllBaseAddress || a >= g_gameDllBaseAddress + g_gameDllSize) {
++        return false;
++    }
++    MEMORY_BASIC_INFORMATION mbi = {};
++    if (VirtualQuery(p, &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.State != MEM_COMMIT) {
++        return false;
++    }
++    const DWORD exec = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
++    return (mbi.Protect & exec) != 0;
++}
++
++bool hookGameBattleNetRoomVtable_()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll GameBattleNetRoomVtable_ Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_offsetForGameBattleNetRoomEvents_ == 0) g_offsetForGameBattleNetRoomEvents_ = findVersionOffset(g_offsetsForGameBattleNetRoomEvents_, g_detectedWar3Version, g_signForGameBattleNetRoomEvents_, false, true);
++    if (g_offsetForGameBattleNetRoomVtable_ == 0) g_offsetForGameBattleNetRoomVtable_ = findVersionOffset(g_offsetsForGameBattleNetRoomVtable_, g_detectedWar3Version, g_signForGameBattleNetRoomVtable_);
++
++    if (g_gameDllBaseAddress == 0 || g_offsetForGameBattleNetRoomEvents_ == 0 || g_offsetForGameBattleNetRoomVtable_ == 0 || !detectAndSetWar3Version()) {
++        g_originalGameBattleNetRoomVtable_ = nullptr; // 确保在失败时置空
++        return false;
++    }
++
++    g_battleNetRoomEvents = (void*)(g_gameDllBaseAddress + g_offsetForGameBattleNetRoomEvents_);
++    DWORD gameBattleNetRoomVtable_Address = g_gameDllBaseAddress + g_offsetForGameBattleNetRoomVtable_;
++
++    if (!isReadable((void*)gameBattleNetRoomVtable_Address)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", gameBattleNetRoomVtable_Address, g_gameDllBaseAddress, g_offsetForGameBattleNetRoomVtable_);
++        g_originalGameBattleNetRoomVtable_ = nullptr;
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva = g_offsetForGameBattleNetRoomVtable_;
++    bool success = installInlineHook(
++                "game.dll",
++                "game.dll",
++                "jumpWhenCallGameBattleNetRoomVtable_",
++                (void*)jumpWhenCallGameBattleNetRoomVtable_,
++                rva,
++                rva + 6,
++                0,
++                g_originalBytesForCallGameBattleNetRoomVtable_,
++                g_currentBytesForCallGameBattleNetRoomVtable_,
++                6,
++                HookType::Other,
++                g_trampolinesForCallGameBattleNetRoomVtable_,
++                sizeof(g_trampolinesForCallGameBattleNetRoomVtable_) / sizeof(g_trampolinesForCallGameBattleNetRoomVtable_[0]),
++                inlineHookResult
++                );
++
++
++    if (success) {
++        if (isReadable(inlineHookResult.trampolineAddress, sizeof(void*))) {
++            g_originalGameBattleNetRoomVtable_ = (GameBattleNetRoomVtable_Func)(inlineHookResult.trampolineAddress);
++            // 1. 获取跳板地址
++            BYTE *trampoline = (BYTE*)inlineHookResult.trampolineAddress;
++
++            // 2. 从跳板指令中提取虚表地址
++            if (trampoline && trampoline[0] == 0xC7 && trampoline[1] == 0x06) {
++                void *gameBattleNetRoomVtable_BaseAddress = (void*)(*(DWORD*)(trampoline + 2));
++
++                // 计算 +0x24 的位置
++                g_gameBattleNetRoomVtable_RenderAddress = (void*)((BYTE*)gameBattleNetRoomVtable_BaseAddress + 0x24);
++                g_gameBattleNetRoomOriginalRenderAddress = (void*)*(DWORD*)g_gameBattleNetRoomVtable_RenderAddress;
++
++                // 计算 +0xE4 的位置
++                g_gameBattleNetRoomVtable_RenderFrameAddress = (void*)((BYTE*)gameBattleNetRoomVtable_BaseAddress + 0xE4);
++                g_gameBattleNetRoomOriginalRenderFrameAddress = (void*)*(DWORD*)g_gameBattleNetRoomVtable_RenderFrameAddress;
++
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 检测到虚表基址: 0x%p", gameBattleNetRoomVtable_BaseAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0x24): 0x%p", g_gameBattleNetRoomVtable_RenderAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 目标修改位置 (+0xE4): 0x%p", g_gameBattleNetRoomVtable_RenderFrameAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功 (+0x24): 0x%p", g_gameBattleNetRoomOriginalRenderAddress);
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 虚表备份成功 (+0xE4): 0x%p", g_gameBattleNetRoomOriginalRenderFrameAddress);
++
++                s_gameBattleNetRoomRenderFrameIsMethod = isGameDllCodeAddress(g_gameBattleNetRoomOriginalRenderFrameAddress);
++                if (!s_gameBattleNetRoomRenderFrameIsMethod) {
++                    WriteAsyncLogTo(g_wlogWar3HookPath,
++                                    L"  - ℹ +0xE4 原值 0x%p 不是 game.dll 代码（该版本房间虚表到不了 +0xE4），此槽不打补丁",
++                                    g_gameBattleNetRoomOriginalRenderFrameAddress);
++                }
++            }
++        }
++
++        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            g_gameBattleNetRoomVtable_ReturnAddress = (void*)inlineHookResult.returnAddress;
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetRoomVtable_ 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", gameBattleNetRoomVtable_Address);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_originalGameBattleNetRoomVtable_ = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] GameBattleNetRoomVtable_ 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"GameBattleNetRoomVtable_");
++    }
++
++    return success;
++}
++
++bool unhookGameBattleNetRoomVtable_()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_gameBattleNetRoomVtable_ReturnAddress) - 6, g_originalBytesForCallGameBattleNetRoomVtable_, 6);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameBattleNetRoomVtable_() {
++    __asm {
++        pushad
++                pushfd
++
++                push esi
++
++                call doSomeThingsBeforeCallGameBattleNetRoomVtable_
++
++                mov dword ptr [g_gameBattleNetRoomVtable_ReturnValue], eax
++
++                popfd
++                popad
++
++                jmp dword ptr [g_originalGameBattleNetRoomVtable_]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameBattleNetRoomVtable_(){
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "pushl %%esi\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, %1\n\t"
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameBattleNetRoomVtable_),
++                "m"(g_gameBattleNetRoomVtable_ReturnValue),
++                "m"(g_originalGameBattleNetRoomVtable_)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameBattleNetRoomVtable_(void *gameChatRoom)
++{
++    PERF_FUNCTION();
++    // 1. 安全检查
++    bool bSharedOk       = isReadable(g_pSharedData, sizeof(void*));
++    bool bRoomOk         = isReadable(gameChatRoom, sizeof(void*));
++    bool bRenderVtableOk = isReadable(g_gameBattleNetRoomVtable_RenderAddress, sizeof(void*));
++    bool bRenderOrigOk   = (g_gameBattleNetRoomOriginalRenderAddress != 0);
++    bool bFrameVtableOk  = isReadable(g_gameBattleNetRoomVtable_RenderFrameAddress, sizeof(void*));
++    bool bFrameOrigOk    = (g_gameBattleNetRoomOriginalRenderFrameAddress != 0);
++
++    if (!bSharedOk || !bRoomOk || !bRenderVtableOk || !bRenderOrigOk || !bFrameVtableOk || !bFrameOrigOk) {
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  ├─ ❌ 验证未通过，详细报告: ");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [基础] 共享数据区: %s", bSharedOk ? L"✅" : L"❌ 不可读");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [对象] Room 指针: %s (0x%p)", bRoomOk ? L"✅" : L"❌ 不可读", gameChatRoom);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [渲染] 虚表地址: %s (0x%p)", bRenderVtableOk ? L"✅" : L"❌ 异常", g_gameBattleNetRoomVtable_RenderAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [渲染] 原始函数: %s (0x%p)", bRenderOrigOk ? L"✅" : L"❌ 缺失", g_gameBattleNetRoomOriginalRenderAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  ├─ [框架] 虚表地址: %s (0x%p)", bFrameVtableOk ? L"✅" : L"❌ 异常", g_gameBattleNetRoomVtable_RenderFrameAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│  │  └─ [框架] 原始函数: %s (0x%p)", bFrameOrigOk ? L"✅" : L"❌ 丢失", g_gameBattleNetRoomOriginalRenderFrameAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ [跳过] 安全检查未通过，中止后续操作。");
++        return 0;
++    }
++
++    // 2. 更新全局指针并记录日志
++    if (g_gameChatRoom != gameChatRoom) {
++        WriteAsyncLogTo(g_wlogWar3HookPath,
++                        L"🔄 [CustomRoomPanel] 实例已确认\n  ├─ GameChatRoom: 0x%p", gameChatRoom);
++
++        g_gameChatRoom = gameChatRoom;
++        g_gameBattleNetRoomDispatchStart = false;
++        g_gameBattleNetRoomVtable_Patched = false;
++    }
++
++    // 3. 状态机判断: 在这里应用静默补丁
++    bool wantSilent = isSilentMode();
++
++    if (wantSilent && !g_gameBattleNetRoomVtable_Patched) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛠 应用 Panel 静默补丁");
++        modifyGameBattleNetRoomVtable_RenderAddress(true);
++    }
++    else if (!wantSilent && g_gameBattleNetRoomVtable_Patched) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"♻ 还原 Panel 原始渲染");
++        modifyGameBattleNetRoomVtable_RenderAddress(false);
++    }
++
++    return 1;
++}
++
++void modifyGameBattleNetRoomVtable_RenderAddress(bool needModify)
++{
++    PERF_FUNCTION();
++    // +0xE4 不是虚函数槽的版本（1.22+）只动 +0x24，见 s_gameBattleNetRoomRenderFrameIsMethod
++    const bool frameSlot = s_gameBattleNetRoomRenderFrameIsMethod;
++    DWORD oldProtectFrame = 0, oldProtect = 0;
++    if ((!frameSlot || VirtualProtect(g_gameBattleNetRoomVtable_RenderFrameAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtectFrame))
++            && VirtualProtect(g_gameBattleNetRoomVtable_RenderAddress, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &oldProtect)) {
++        if (needModify) {
++            // 1.0.17~1.21 的 +0xE4 是 ret 4 的方法，替换桩必须同样弹 4 字节参数（见 battleNetRoomEventsDispatch0E_Ret4）
++            const int verIdx = war3VersionIndexExact(g_detectedWar3Version);
++            const bool renderFrameTakesArg = verIdx >= static_cast<int>(War3VersionIndex::V1_0_17_5988)
++                    && verIdx <= static_cast<int>(War3VersionIndex::V1_21_0_6263);
++            if (!frameSlot) {
++                // 不写 +0xE4；进度照旧上报 240，启动阶梯 / 看门狗不变
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [Mode B] +0xE4 非虚表槽，跳过 0x0E 分发补丁");
++                sendLaunchProgress(240, LSC_MODIFY_BATTLENET_ROOM_RENDER_ADDRESS_TO_0X0E, false);
++            }
++            else if (g_gameBattleNetRoomDispatchStart) {
++                *(DWORD*)g_gameBattleNetRoomVtable_RenderFrameAddress = renderFrameTakesArg ? (DWORD)ret4 : (DWORD)ret;
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [Mode A] 执行 ret (全静默)");
++                sendLaunchProgress(245, LSC_MODIFY_BATTLENET_ROOM_RENDER_ADDRESS_TO_RET4, false);
++            }
++            else {
++                *(DWORD*)g_gameBattleNetRoomVtable_RenderFrameAddress = renderFrameTakesArg
++                        ? (DWORD)battleNetRoomEventsDispatch0E_Ret4 : (DWORD)battleNetRoomEventsDispatch0E;
++                WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [Mode B] 分发 0x0E (ret)");
++                sendLaunchProgress(240, LSC_MODIFY_BATTLENET_ROOM_RENDER_ADDRESS_TO_0X0E, false);
++
++            }
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"🛡 [Mode A] 执行 ret4 (全静默)");
++            *(DWORD*)g_gameBattleNetRoomVtable_RenderAddress = (DWORD)ret4;
++            g_gameBattleNetRoomVtable_Patched = true;
++        }
++        else {
++            if (frameSlot) {
++                *(DWORD*)g_gameBattleNetRoomVtable_RenderFrameAddress = (DWORD)g_gameBattleNetRoomOriginalRenderFrameAddress;
++            }
++            *(DWORD*)g_gameBattleNetRoomVtable_RenderAddress = (DWORD)g_gameBattleNetRoomOriginalRenderAddress;
++            g_gameBattleNetRoomVtable_Patched = false;
++            g_gameBattleNetRoomDispatchStart = false;
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"🔓 [Mode Restore] 虚表已还原为原始渲染");
++        }
++        if (frameSlot) {
++            VirtualProtect(g_gameBattleNetRoomVtable_RenderFrameAddress, sizeof(DWORD), oldProtectFrame, &oldProtectFrame);
++        }
++        VirtualProtect(g_gameBattleNetRoomVtable_RenderAddress, sizeof(DWORD), oldProtect, &oldProtect);
++    }
++}
++

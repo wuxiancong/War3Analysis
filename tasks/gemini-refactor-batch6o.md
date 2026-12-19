@@ -94,3 +94,40 @@
 - 11 段 hook / unhook / 虚表替换的重复样板抽成模板或宏：本批只搬不改，可在 `DESIGN.md` 写建议。
 - `war3hook_lobby.cpp`（最近一个月改过 15 次）、`war3hook_ipc.cpp`（一个函数约 770 行）、`war3hook_jass.cpp`（一个函数约 580 行）：以后再看。
 - `war3hook_ai*`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`：用户正在改，不排。
+
+## 完成说明
+
+- **状态**：已完成（2026-12-18，Gemini 4 Neon），主仓库 `D:\Qt\workspace\War3Launcher` 零改动、零提交、零推送，临时构建目录 `C:\War3Build\b6o*` 已全部清理。
+- **基线**：`War3Launcher main@4c7e4bd`（在 `core.autocrlf=true` 下生成 LF 补丁，`git apply` 与 `git apply --cached` 均直接通过）。
+- **交付文件与精确字节数**：
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6o\O1-hook-ui-bnet-split.diff`（169,172 字节，SHA-256 `62BC780E0061BB53DE4681C4C35CF01A9C4B73EBC58732D087AC746383F9391C`）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6o\tools\split_batch6o.py`（8,182 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6o\tools\verify_batch6o.py`（15,656 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6o\MOVE-CHECK.md`（9,311 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6o\DESIGN.md`（4,913 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6o\README.md`（6,291 字节）
+  - `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6o-hook-ui-bnet-split.md`（3,334 字节）
+  - `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6o-hook-ui-bnet-split-mindmap.md`（1,155 字节）
+- **校验结果摘要**：
+  - `verify_batch6o.py` 全部 5 项门禁 **PASS**：
+    1. 行多重集 + 编码换行：`2,269 → 2,284`（-1 旧标题行，+16 新头注释/`#include`/空行）；4 `.cpp` 全部 UTF-8 无 BOM + CRLF；
+    2. 段与定义完整度：11/11 横幅段 + 55/55 顶层定义（39 普通非 `static` 函数 + 14 naked `jump*` 函数 + 1 `static` 函数 `isGameDllCodeAddress` + 1 `static` 变量 `s_gameBattleNetRoomRenderFrameIsMethod`）逐字节一致；
+    3. `dumpbin /symbols`（`/GL-`）：非 COMDAT 外部定义符号基线 `53` == 4 个 obj 并集 `53`，`dup=0`、`missing=0`、`extra=0`；2 个 `static` 仅在 `_room` obj 的 `Static` 表中；
+    4. 逐行预处理守卫栈：2,269/2,269 行完全一致；
+    5. 字符串字面量多重集：504（177 unique）零差异。
+  - 编译校验全部 **PASS**：
+    - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`，`-j2`）全量编过 `War3Launcher` / `War3Hook` / `War3Load` / `War3Tester`，0 error、0 新增警告；
+    - MinGW 32-bit Release（`-j2`，走 `__GNUC__` 内联汇编分支）全量编过 `War3Hook`（`hook.dll`），0 error、4 个 `war3hook_ui_bnet*.cpp` 全部 0 警告。
+  - 补丁与重放校验 **PASS**：干净 `4c7e4bd` 基线（`core.autocrlf=true`）上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0；`split_batch6o.py` 重放 diff 与全部 5 个文件逐字节完全一致。
+
+
+## Claude 复核（2026-12-18）
+
+- 在 `4c7e4bd` 的干净副本上 `git apply --cached --check`、`git apply` 都通过；3 个新文件末尾各有一个空行（切口空行归前一段，无害）。`CMakeLists.txt` 只在 `War3Hook` 块 `hooker/war3hook_ui_bnet.cpp` 下面加了 3 行，排序正确。
+- 落位：保留文件 4 个界面隐藏段；`_login` 登录焦点 + 连接对话框；`_chat` 主界面 + 聊天 Vtable1 / Vtable2；`_room` 加入 + 房间，两个 `static` 都在 `_room`。与任务表一致。
+- 搬移：68 个块逐字节各在一个文件；丢失行只有第 1 行标题（改写）；守卫不一致 1 处（就是这行标题）；字符串 505 → 505；4 个文件无 BOM、CRLF。
+- 编译：MSVC `/GL-` 单编原文件与 4 个新文件 0 警告；外部定义符号 167 = 4 个新 obj 的并集，不缺不多；多处定义的只有头文件内联 / COMDAT，本文件自己的钩子函数没有重复定义；`isGameDllCodeAddress`、`s_gameBattleNetRoomRenderFrameIsMethod` 只在 `_room` 的 `Static` 表里。MinGW 单编 4 个文件（`__GNUC__` 汇编分支）0 警告。
+- `split_batch6o.py` 在新的干净副本上重放，diff 与交付逐字节相同。扫描：只有自动登录代码里的变量名（`passWord`、`pPasswordBox`），没有任何值。
+- `tools/__pycache__/` 是运行生成的缓存，提交时不带。
+- 结论：可以合入，待实机。
+- 合入与实机（2026-12-19 00:19–00:32）：两份补丁一起应用，MSVC 全量 0 警告；MinGW 编 `hook.dll` 时 4 个 `war3hook_ui_bnet*.cpp` 0 警告（17 个警告都在用户正在改的 `war3hook_ai*`）。同步后：1.27 = 98、1.26 = 97（两次都有 `IX86ver1.dll` 超时，属已知情况；旧版 `4c7e4bd` 同一天 1.27 也是 98）、1.24.4 = 98，0 失败；本文件的 11 个钩子三个版本都装上了。RoomFlow 6/6、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7（战网聊天 / 加入 / 房间界面）；`Start-AiGame -Hero cm` 进局。退出走 `unhook*`，顺序 MON → DATA → NET → IPC，没有 dump。
