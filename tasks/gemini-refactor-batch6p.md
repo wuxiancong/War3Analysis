@@ -24,8 +24,8 @@
 
 ## 基线
 
-- War3Launcher `main@cb8cddc`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`scripts/axe_test_game.ps1`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive cb8cddc` 只解编译需要的目录到 `C:\War3Build\b6p`），**别从主工作区复制**。C: 空间紧，结束删除临时目录。
+- War3Launcher `main@1a15247`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`scripts/axe_test_game.ps1`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 1a15247` 只解编译需要的目录到 `C:\War3Build\b6p`），**别从主工作区复制**。C: 空间紧，结束删除临时目录。
 - 在 `core.autocrlf=true` 的检出里用 `git diff` 生成补丁，`README.md` 写明设置。
 
 ## 要做的
@@ -95,3 +95,40 @@
 - `war3hook_net.cpp`、`war3hook_overlay_widgets.cpp`：以后再排。
 - `war3hook_lobby.cpp`（最近一个月改过 15 次）、`war3hook_ipc.cpp`、`war3hook_jass.cpp`：先不排。
 - `war3hook_ai*`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`：用户正在改，不排。
+
+## 完成说明
+
+- **状态**：已完成（2026-12-19，Gemini 4 Neon），主仓库 `D:\Qt\workspace\War3Launcher` 零改动、零提交、零推送，临时构建目录 `C:\War3Build\b6p*` 已全部清理。
+- **基线**：`War3Launcher main@1a15247`（在 `core.autocrlf=true` 下生成 LF 补丁，`git apply` 与 `git apply --cached` 均直接通过）。
+- **交付文件与精确字节数**：
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6p\P1-hook-lobby-list-split.diff`（113,438 字节，SHA-256 `E4CF7B7333538178298E0B6BC016C1E7300A232E1BC8E9F8989CBBA1BBF6250F`）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6p\tools\split_batch6p.py`（8,016 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6p\tools\verify_batch6p.py`（17,190 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6p\MOVE-CHECK.md`（9,668 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6p\DESIGN.md`（4,083 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6p\README.md`（5,858 字节）
+  - `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6p-hook-lobby-list-split.md`（3,397 字节）
+  - `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6p-hook-lobby-list-split-mindmap.md`（1,058 字节）
+- **校验结果摘要**：
+  - `verify_batch6p.py` 全部 5 项门禁 **PASS**：
+    1. 行多重集 + 编码换行：`2,121 → 2,131`（-1 旧标题行，+11 新头注释/两行 `#include`/空行）；3 `.cpp` 全部 UTF-8 无 BOM + CRLF；
+    2. 段与定义完整度：11/11 横幅段 + 56/56 顶层定义（46 函数 + 10 `static kHookDesc_*`）逐字节一致；
+    3. `dumpbin /symbols`（`/GL-`）：非 COMDAT 外部定义符号基线 `33` == 3 个 obj 并集 `33`，`dup=0`、`missing=0`、`extra=0`；8 个活跃 `kHookDesc_*` 各自仅在所属 obj 中为 `Static`（`core` 4 + `rooms` 4），2 个 `DISABLED_HOOK` 守卫项未错误发射；
+    4. 逐行预处理守卫栈：2,121/2,121 行完全一致；
+    5. 字符串字面量多重集：487（248 unique）零差异。
+  - 编译校验全部 **PASS**：
+    - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`，`-j2`）全量编过 `War3Launcher` / `War3Hook` / `War3Load` / `War3Tester`，0 error、0 新增警告；
+    - MinGW 32-bit Release（`-j2`，走 `__GNUC__` 内联汇编分支）全量编过 `War3Hook`（`hook.dll`），0 error、3 个 `war3hook_lobby_list*.cpp` 全部 0 警告。
+  - 补丁与重放校验 **PASS**：干净 `1a15247` 基线（`core.autocrlf=true`）上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0；`split_batch6p.py` 重放 diff 与全部 4 个文件逐字节完全一致。
+
+
+## Claude 复核（2026-12-19）
+
+- 基线：交付里写的 `cb8cddc` 在 2026-12-19 提交说明改写后变成 `1a15247`（树完全相同）；本批文件里的基线号已一并换成 `1a15247`。
+- 在 `1a15247` 的干净副本上 `git apply --cached --check`、`git apply` 都通过；`_rooms` 末尾一个空行（切口空行归前一段，无害）。`CMakeLists.txt` 只在 `War3Hook` 块 `hooker/war3hook_lobby_list.cpp` 下面加了 2 行，`_host` 在 `_rooms` 前。
+- 落位：保留文件 4 段（新闻、热键、发聊天、进自定义游戏）；`_rooms` 4 段（进我的房间、填列表、首个可见行、房间广告）；`_host` 从 `#ifndef DISABLED_HOOK` 开始到 `#endif` 结束，3 段（建房、开主机、完成游戏列表）。与任务表一致。
+- 搬移：69 个块逐字节各在一个文件；丢失行只有第 1 行标题（改写）；守卫不一致 1 处（就是这行标题）；字符串 487 → 487；3 个文件无 BOM、CRLF。
+- 编译：MSVC `/GL-` 单编原文件与 3 个新文件 0 警告；外部定义符号 246 = 3 个新 obj 的并集，本文件的钩子函数没有重复定义；`kHookDesc_*` 保留文件 4 个、`_rooms` 4 个，都在各自 obj 的 `Static` 表里。`war3hook.h` 第 5 行定义了 `DISABLED_HOOK`，所以 `_host` 三段在当前构建里本来就不编译（拆分前也一样），其 `__GNUC__` 汇编分支本批没有被编译到。MinGW 单编 3 个文件 0 警告。
+- `split_batch6p.py` 在新的干净副本上重放，diff 与交付逐字节相同。扫描：没有密码、密钥或 IP。
+- 结论：可以合入，待实机。
+- 合入与实机（2026-12-19 06:18–06:30）：两份补丁一起应用，MSVC 全量 0 警告；MinGW 编 `hook.dll` 时 3 个 `war3hook_lobby_list*.cpp` 0 警告（其余警告都在用户正在改的 `war3hook_ai*` / `war3hook_memhud.cpp`）。同步后：1.27 = 99（第一轮 `War3Hook.log` 恰在开局时轮转，只数到 98，单独重跑得 99、无 `IX86ver1.dll` 超时）、1.26 = 97（有已知的超时）、1.24.4 = 98，0 失败；保留文件和 `_rooms` 的 8 个钩子三版都装上，`_host` 3 个在 `DISABLED_HOOK` 下本来不装（拆分前也不装）。`GetFirstVisibleIndex`（`_rooms`）每局都写运行日志。RoomFlow 6/6、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7；`Start-AiGame -Hero cm` 进局。退出顺序 MON → DATA → NET → IPC，没有 dump，GameConfig 不变。

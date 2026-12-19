@@ -4,7 +4,7 @@
 - 时间：2026-12-19
 - 用户原话：「继续给 Gemini  和  Grok 安排下一批重构任务。」
 - 同时进行：Gemini 做 Batch 6p（War3Launcher `hooker/war3hook_lobby_list.cpp` 拆分，见 `gemini-refactor-batch6p.md`）。**同一个仓库**，文件不重叠：你只动 `managers/`，Gemini 只动 `hooker/`；`CMakeLists.txt` 各改各的块（你在主程序 `PROJECT_SOURCES`，Gemini 在 `War3Hook` 目标），补丁上下文 3 行，互不冲突。
-- 前一批：Grok Batch 1n（`NetworkManager_Helpers.cpp` 拆 3 个文件）已合入 `cb8cddc`；房间测试全过，机器人标签日志与拆分前一致。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
+- 前一批：Grok Batch 1n（`NetworkManager_Helpers.cpp` 拆 3 个文件）已合入 `1a15247`；房间测试全过，机器人标签日志与拆分前一致。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
 - 编号：Grok 自己的序列（1a … 1n、**1o**）；Gemini 是 6x。提交标题会写「重构 Grok Batch 1o：…」。见 `refactor-batch-numbering.md`。
 - 风格同 1i … 1n：**纯机械搬移、零可见行为变化、每步编译校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
@@ -21,8 +21,8 @@
 
 ## 基线
 
-- War3Launcher `main@cb8cddc`（已推送）。
-- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`scripts/axe_test_game.ps1`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive cb8cddc` 到 `C:\War3Build\b1o`），**别从主工作区复制**。C: 空间紧，结束删除临时目录。
+- War3Launcher `main@1a15247`（已推送）。
+- 工作区有**用户自己的未提交改动**（`hooker/war3hook_ai*.cpp/.inl`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`、`scripts/axe_test_game.ps1`、`tester/...`），不是你的，不要带进补丁。从基线取干净文件（`git archive 1a15247` 到 `C:\War3Build\b1o`），**别从主工作区复制**。C: 空间紧，结束删除临时目录。
 - 在 `core.autocrlf=true` 的检出里用 `git diff` 生成补丁，`README.md` 写明设置。
 
 ## 要做的
@@ -95,3 +95,15 @@
 - `NetworkManager_Chat.cpp`、`NetworkManager_Ipc.cpp`、`NetworkManager_Responses_Message.cpp`、`ReplayManager_W3g.cpp`、`ClientManager_Rooms.cpp`：一个函数几百到上千行，要先拆函数内部，以后再排。
 - `SettingsManager.cpp`、`NetworkManager.cpp`、`RoomManager.cpp`：用户常改，先不排。
 - `AiControlManager.cpp`、`AiRemoteCommands.cpp`：用户正在改 AI，不排。
+
+## Claude 复核（2026-12-19）
+
+- 本文件没有写「完成说明」（任务要求写在末尾）；交付说明在 `patches/refactor-batch1o/README.md`。
+- 基线：交付里写的 `cb8cddc` 在 2026-12-19 提交说明改写后变成 `1a15247`（树完全相同）；本批文件里的基线号已一并换成 `1a15247`。
+- 在 `1a15247` 的干净副本上 `git apply --cached --check`、`git apply` 都通过；2 个新文件末尾各一个空行（无害）。`CMakeLists.txt` 只在主程序源文件列表 `managers/RoomManager_Receive.cpp` 正下面加了 2 行（`_Events` 在 `_Handlers` 前），其他行顺序没动。
+- 落位：保留文件 12 个（连接、读包、两个分派、发包、房间聊天、加入包、解析聊天包、断线、错误、切服、网络断开）；`_Handlers` 9 个；`_Events` 12 个。与任务表一致。
+- 搬移：33 个块逐字节各在一个文件，没有丢任何行；多出的只有新文件头注释、空行和两份完整 `#include`（各 37 行）；守卫 0 处不一致；字符串 217 → 217；3 个文件无 BOM、CRLF。
+- 编译：MSVC `/GL-` 单编原文件与 3 个新文件 0 警告；外部定义符号 101 = 3 个新 obj 的并集，没有 `RoomManager` 成员被定义两次。MinGW 单编 3 个文件 0 警告。
+- `split_batch1o.py` 在新的干净副本上重放，diff 与交付逐字节相同。扫描：只有房间密码的函数名 `setSendPassword`，没有任何值。
+- 结论：可以合入，待实机。
+- 合入与实机（2026-12-19 06:18–06:30）：两份补丁一起应用，MSVC 全量 0 警告，MinGW 3 个 `.obj` 0 警告。启动后注册正常。RoomFlow 6/6（进房、离房、房间 ID）、RoomCommands 25/25（主机指令）、HoldSlot 17/17（槽位、玩家信息）、ReadyColor 7/7（准备状态）；`Start-AiGame -Hero cm` 进局（倒计时、载入、动作）。退出无 dump，GameConfig 不变。

@@ -1,0 +1,1628 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index aed61ec..d3db4fc 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -585,6 +585,8 @@ set(PROJECT_SOURCES
+     managers/RoomManager.cpp
+     managers/RoomManager_Requests.cpp
+     managers/RoomManager_Receive.cpp
++    managers/RoomManager_Receive_Events.cpp
++    managers/RoomManager_Receive_Handlers.cpp
+     managers/RoomManager_Players.cpp
+     managers/RoomManager_State.cpp
+     managers/RoomManager_Properties.cpp
+diff --git a/managers/RoomManager_Receive.cpp b/managers/RoomManager_Receive.cpp
+index d830853..f1a3104 100644
+--- a/managers/RoomManager_Receive.cpp
++++ b/managers/RoomManager_Receive.cpp
+@@ -220,428 +220,6 @@ void RoomManager::processForwardedW3GSPacket(W3GSPacketID id, const QByteArray &
+     }
+ }
+ 
+-void RoomManager::handleSlotInfoJoin(const QByteArray &payload)
+-{
+-    PERF_FUNCTION();
+-    PERF_PARAMETER("payloadSizeBytes", QString::number(payload.size()));
+-    const QString logFile = "room_my_pid";
+-
+-    // 1. 基础长度校验
+-    if (payload.size() < 17) {
+-        DebugHelper::recordTreeLog(logFile, QString("❌ [W3GS] 进房槽位包长度严重不足 (Size: %1 < 17 字节)，终止解析")
+-                                                .arg(payload.size()), 0, true);
+-        return;
+-    }
+-
+-    setIsInRoom(true, "Handle Slot Info Join");
+-    setIsJoining(false, "Handle Slot Info Join");
+-    setIsCreating(false, "Handle Slot Info Join");
+-
+-    m_myPid = static_cast<quint8>(payload.at(payload.size() - 17));
+-    if (IpcManager::instance().m_pSharedData) {
+-        IpcManager::instance().m_pSharedData->my_pid = m_myPid;
+-    }
+-
+-    QString effectiveUserName = m_userName.trimmed();
+-    if (effectiveUserName.isEmpty()) {
+-        effectiveUserName = GlobalConfig::instance().userName().trimmed();
+-        setUserName(effectiveUserName, "Handle Slot Info Join");
+-    }
+-
+-    {
+-        QMutexLocker locker(&m_playerNamesMutex);
+-        m_playerNames.insert(m_myPid, effectiveUserName);
+-    }
+-
+-    // 2. 规范树状日志闭环
+-    DebugHelper::recordTreeLog(logFile, "┌─ 🆔 [进入房间确认] 捕获 W3GS_SLOTINFOJOIN (0x04) 报文", 0);
+-    DebugHelper::recordTreeLog(logFile, QString("├─ 📦 报文原始大小: %1 字节").arg(payload.size()), 1);
+-    DebugHelper::recordTreeLog(logFile, QString("├─ 👤 本机分配 PID: %1").arg(m_myPid), 1);
+-    DebugHelper::recordTreeLog(logFile, QString("├─ 🏷 绑定有效用户名: %1").arg(effectiveUserName), 1);
+-    DebugHelper::recordTreeLog(logFile, QString("├─ 👑 本地房主状态: %1").arg(m_isOnHost ? "是 (Host)" : "否 (Member)"), 1);
+-    DebugHelper::recordTreeLog(logFile, QString("└─ 🔗 状态已同步: my_pid 写入共享内存并广播 roomJoined 信号 (PID: %1, Name: %2)")
+-                                            .arg(m_myPid).arg(effectiveUserName), 0, true);
+-
+-    IpcManager::instance().updatePidMapping(m_myPid, effectiveUserName);
+-
+-    updateOnHostStatus();
+-    emit roomJoined(true, tr("成功进入房间"));
+-    emit systemMessageReceived(tr("已进入房间：%1").arg(m_roomName.isEmpty() ? tr("当前房间") : m_roomName));
+-}
+-
+-void RoomManager::parsePlayerInfo(const QByteArray &payload)
+-{
+-    const QString logFile = "room_player";
+-
+-    if (payload.size() < 6) {
+-        DebugHelper::recordTreeLog(logFile, QString("⚠ [W3GS] 玩家信息报文长度不足 (Size: %1 < 6 字节)，跳过解析")
+-                                                .arg(payload.size()), 0, true);
+-        return;
+-    }
+-
+-    QDataStream in(payload);
+-    in.setByteOrder(QDataStream::LittleEndian);
+-
+-    // 1. 读取 Internal ID (4字节)
+-    quint32 internalId;
+-    in >> internalId;
+-
+-    // 2. 读取 PID (1字节)
+-    quint8 pid;
+-    in >> pid;
+-
+-    // 3. 读取 Null-terminated 名字字符串
+-    QByteArray nameBytes;
+-    char c;
+-    while (!in.atEnd()) {
+-        in.readRawData(&c, 1);
+-        if (c == 0) break;
+-        nameBytes.append(c);
+-    }
+-
+-    QString playerName = QString::fromUtf8(nameBytes);
+-    if (playerName.isEmpty()) {
+-        playerName = QString::fromLocal8Bit(nameBytes);
+-    }
+-
+-    QString cleanName = playerName;
+-
+-    // 清理魔兽 |c / |r 颜色代码
+-    cleanName = cleanName.section(QChar('\0'), 0, 0);
+-    static QRegularExpression colorRegex("\\|c[0-9a-fA-F]{8}|\\|r", QRegularExpression::CaseInsensitiveOption);
+-    cleanName.remove(colorRegex);
+-
+-    // 4. 树状展开玩家报文详情
+-    DebugHelper::recordTreeLog(logFile, QString("┌─ 📥 [玩家信息] 捕获 W3GS_PLAYERINFO (0x06) | PID: %1").arg(pid), 0);
+-    DebugHelper::recordTreeLog(logFile, QString("├─ 🆔 内部编号 (InternalID): 0x%1 (%2)")
+-                                            .arg(internalId, 8, 16, QLatin1Char('0')).toUpper().arg(internalId), 1);
+-    DebugHelper::recordTreeLog(logFile, QString("├─ 📝 原始字节 (Hex): %1").arg(QString(nameBytes.toHex(' ').toUpper())), 1);
+-    DebugHelper::recordTreeLog(logFile, QString("├─ 🎨 原始文本: \"%1\"").arg(playerName), 1);
+-    DebugHelper::recordTreeLog(logFile, QString("├─ ✨ 纯净用户名: \"%1\"").arg(cleanName), 1);
+-
+-    // 5. 颜色代码诊断子树 (level: 1 与 level: 2)
+-    bool hasColor = playerName.contains("|c", Qt::CaseInsensitive);
+-    bool hasReset = playerName.contains("|r", Qt::CaseInsensitive);
+-
+-    if (hasColor || hasReset) {
+-        QString colorHex = "未知";
+-        int colorPos = playerName.indexOf("|c", 0, Qt::CaseInsensitive);
+-        if (colorPos != -1 && playerName.length() >= colorPos + 10) {
+-            colorHex = "#" + playerName.mid(colorPos + 4, 6).toUpper();
+-        }
+-
+-        DebugHelper::recordTreeLog(logFile, "├─ 🎨 颜色代码诊断:", 1);
+-        DebugHelper::recordTreeLog(logFile, QString("│  ├─ 🌈 提取颜色 (RGB): %1").arg(colorHex), 2);
+-        DebugHelper::recordTreeLog(logFile, QString("│  └─ 格式规范: 起始代码=[%1] | 结束重置=[%2]")
+-                                                .arg(hasColor ? "✅ 存在 (|cff...)" : "❌ 缺失", hasReset ? "✅ 存在 (|r)" : "⚠ 缺失"), 2);
+-    } else {
+-        DebugHelper::recordTreeLog(logFile, "├─ ⚪ 颜色代码诊断: 无特殊颜色代码 (默认纯白)", 1);
+-    }
+-
+-    DebugHelper::recordTreeLog(logFile, "└─ 🔗 已更新 m_playerNames 映射表并同步至共享内存", 0, true);
+-
+-    // 6. 更新内存映射
+-    bool isNewPlayer = false;
+-    {
+-        QMutexLocker locker(&m_playerNamesMutex);
+-        isNewPlayer = !m_playerNames.contains(pid);
+-        m_playerNames.insert(pid, cleanName);
+-    }
+-    IpcManager::instance().updatePidMapping(pid, cleanName);
+-    if (isInRoom() && isNewPlayer && pid != m_myPid && pid != 2 && !cleanName.isEmpty()) {
+-        // /hold 占位玩家不是真的加入：War3Bot 先发准备状态表（held=true）再发玩家信息，但两条路不保证先后，
+-        // 稍等一下再判断；期间离开或被换掉的也不提示
+-        QTimer::singleShot(500, this, [this, pid, cleanName]() {
+-            if (!isInRoom() || isPlayerHeld(pid)) return;
+-            {
+-                QMutexLocker locker(&m_playerNamesMutex);
+-                if (m_playerNames.value(pid) != cleanName) return;
+-            }
+-            emit systemMessageReceived(tr("玩家 [%1] 加入了房间").arg(cleanName));
+-        });
+-    }
+-}
+-
+-void RoomManager::handlePlayerLeft(const QByteArray &payload)
+-{
+-    const QString logFile = "room_player";
+-
+-    if (payload.size() < 1) {
+-        DebugHelper::recordTreeLog(logFile, "⚠ [W3GS] 玩家离开报文长度异常 (< 1 字节)，跳过解析", 0, true);
+-        return;
+-    }
+-
+-    quint8 pid = static_cast<quint8>(payload[0]);
+-    QString playerName = getPlayerName(pid);
+-
+-    DebugHelper::recordTreeLog(logFile, QString("🚪 [W3GS_PLAYERLEFT 0x07] 玩家离开房间 | PID: %1 | 玩家名: %2")
+-                                            .arg(pid).arg(playerName.isEmpty() ? "(未记录)" : playerName), 0, true);
+-
+-    // 1. 移除名字映射
+-    {
+-        QMutexLocker locker(&m_playerNamesMutex);
+-        m_playerNames.remove(pid);
+-    }
+-    IpcManager::instance().updatePidMapping(pid, "");
+-    // /hold 占位玩家离开（真人来了 / 取消保留）不是玩家离开，不提示
+-    const bool wasHeldPlaceholder = isPlayerHeld(pid);
+-    // 彻底移除准备状态缓存
+-    m_playerReadyStates.remove(QString::number(pid));
+-    // 彻底移除该玩家的延迟缓存
+-    m_gamePings.remove(QString::number(pid));
+-    PingHelper::instance().removeGamePing(pid);
+-    // if (pid == m_myPid) {
+-    //     IpcManager::instance().updateGamePingHud(0, false);
+-    // }
+-    if (pid == m_myPid) {
+-        IpcManager::instance().updateGamePingHud(0, true);
+-    }
+-
+-    if (!playerName.isEmpty()) {
+-        m_playerReadyStates.remove(playerName);
+-        if (pid != 2 && !wasHeldPlaceholder) {
+-            emit systemMessageReceived(tr("玩家 [%1] 离开了房间").arg(playerName));
+-        }
+-    }
+-
+-    // 2. 刷新槽位 UI
+-    emit slotUpdated();
+-}
+-
+-void RoomManager::handlePlayerLoaded(const QByteArray &payload)
+-{
+-    if (payload.size() < 1) return;
+-
+-    const QString logFile = "room_player";
+-    quint8 pid = static_cast<quint8>(payload[0]);
+-    QString name = getPlayerName(pid);
+-
+-    DebugHelper::recordTreeLog(logFile, QString("🏁 [W3GS_PLAYERLOADED 0x08] 玩家地图加载完成 | PID: %1 | 玩家名: %2")
+-                                            .arg(pid).arg(name.isEmpty() ? "(未知)" : name), 0, true);
+-}
+-
+-void RoomManager::handlePlayerSlotInfo(const QByteArray &payload)
+-{
+-    PERF_FUNCTION();
+-    PERF_PARAMETER("payloadSizeBytes", QString::number(payload.size()));
+-    const QString logFile = "room_slot";
+-
+-    if (payload.size() < 3) {
+-        DebugHelper::recordTreeLog(logFile, "⚠ [W3GS] 槽位信息报文长度不足 (< 3 字节)，跳过解析", 0, true);
+-        return;
+-    }
+-
+-    auto *sharedData = IpcManager::instance().m_pSharedData;
+-    if (sharedData) {
+-        memset(sharedData->pid_to_slot, 0xFF, MAX_SLOT);
+-    }
+-
+-    QDataStream in(payload);
+-    in.setByteOrder(QDataStream::LittleEndian);
+-
+-    // 1. 读取内部数据长度 (2字节)
+-    quint16 internalDataLen;
+-    in >> internalDataLen;
+-
+-    // 2. 读取槽位数量 (1字节)
+-    quint8 numSlots;
+-    in >> numSlots;
+-
+-    DebugHelper::recordTreeLog(logFile, QString("┌─ 📥 [W3GS 槽位同步] 收到全员槽位信息 (0x09) | 报文长: %1 字节 | 槽位数: %2")
+-                                            .arg(internalDataLen).arg(numSlots), 0);
+-
+-    QVector<GameSlot> parsedSlots;
+-    parsedSlots.reserve(numSlots);
+-    for (int i = 0; i < numSlots; ++i) {
+-        GameSlot slot;
+-        in >> slot.pid;
+-        in >> slot.downloadStatus;
+-        in >> slot.slotStatus;
+-        in >> slot.computer;
+-        in >> slot.team;
+-        in >> slot.color;
+-        in >> slot.race;
+-        in >> slot.computerType;
+-        in >> slot.handicap;
+-
+-        parsedSlots.append(slot);
+-
+-        // 处理已占用的真人玩家槽位映射 (slotStatus == 2)
+-        if (slot.slotStatus == 2 && slot.pid < MAX_SLOT) {
+-            int logicalIdx = -1;
+-
+-            if (i >= 0 && i <= 4) {
+-                logicalIdx = i + 1;
+-            } else if (i >= 5 && i <= 9) {
+-                logicalIdx = i + 2;
+-            }
+-
+-            if (logicalIdx != -1) {
+-                if (sharedData) {
+-                    sharedData->pid_to_slot[slot.pid] = static_cast<uint8_t>(logicalIdx);
+-                }
+-
+-                QString pName = getPlayerName(slot.pid);
+-                DebugHelper::recordTreeLog(logFile, QString("├─ 🔗 [映射] PID: %1 (%2) ➔ 逻辑槽位: %3 (物理索引: %4)")
+-                                                        .arg(slot.pid).arg(pName.isEmpty() ? "未知" : pName).arg(logicalIdx).arg(i), 1);
+-            }
+-        }
+-    }
+-
+-    {
+-        QWriteLocker locker(&m_stateLock);
+-        m_gameSlots = parsedSlots;
+-    }
+-
+-    // 3. 发出信号并同步战绩
+-    emit slotUpdated();
+-    fetchPlayersStats();
+-
+-    DebugHelper::recordTreeLog(logFile, "└─ ✅ 槽位信息解析完毕，本地映射已同步并触发 fetchPlayersStats()", 0, true);
+-}
+-
+-void RoomManager::handleCountdownStart(const QByteArray &payload)
+-{
+-    Q_UNUSED(payload);
+-    emit systemMessageReceived(tr("倒计时开始，游戏即将开始！"));
+-    DebugHelper::recordTreeLog("room_manager", "⚔ [W3GS_COUNTDOWN_START 0x0A] 倒计时开始，魔兽争霸3客户端正式进入倒计时", 0, true);
+-}
+-
+-void RoomManager::handleCountdownEnd(const QByteArray &payload)
+-{
+-    Q_UNUSED(payload);
+-    emit systemMessageReceived(tr("倒计时结束，游戏即将开始！"));
+-    DebugHelper::recordTreeLog("room_manager", "⚔ [W3GS_COUNTDOWN_END 0x0B] 倒计时结束，魔兽争霸3客户端正式切入游戏对局", 0, true);
+-}
+-
+-void RoomManager::handleIncomingAction(const QByteArray &payload)
+-{
+-    PERF_FUNCTION();
+-    PERF_PARAMETER("payloadSizeBytes", QString::number(payload.size()));
+-    PERF_PARAMETER("inRoom", isInRoom() ? QStringLiteral("true")
+-                                          : QStringLiteral("false"));
+-    // 退房后魔兽仍可能转发动作包，不能用这些残留包重新打开对局界面。
+-    if (!isInRoom() || payload.size() < 4) return;
+-    confirmGameConnection();
+-    transition(RoomPhase::InGame, QStringLiteral("Handle Incoming Action"));
+-
+-    QDataStream ds(payload);
+-    ds.setByteOrder(QDataStream::LittleEndian);
+-
+-    quint16 sendInterval;
+-    quint16 crc16;
+-    ds >> sendInterval >> crc16;
+-
+-    // 剩余数据偏移
+-    int offset = 4;
+-    const QString logFile = "action_report";
+-    int parsedActionCount = 0;
+-    int chatActionCount = 0;
+-    int mapCommandActionCount = 0;
+-
+-    // 循环遍历包内所有玩家的操作
+-    while (offset < payload.size()) {
+-        if (offset + 3 > payload.size()) break;
+-
+-        quint8 pid = static_cast<quint8>(payload[offset]);
+-        // 读取该玩家动作数据的长度
+-        quint16 actionLen = qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(payload.constData() + offset + 1));
+-        offset += 3;
+-
+-        if (offset + actionLen > payload.size()) break;
+-
+-        // 提取该玩家的动作数据体
+-        QByteArray actionData = payload.mid(offset, actionLen);
+-
+-        if (!actionData.isEmpty()) {
+-            unsigned char type = static_cast<unsigned char>(actionData[0]);
+-            ++parsedActionCount;
+-
+-            // 0x60: 快捷/游戏内聊天动作
+-            if (type == 0x60) {
+-                ++chatActionCount;
+-                PERF_FUNCTION();
+-                PERF_PARAMETER("playerId", QString::number(pid));
+-                PERF_PARAMETER("actionSizeBytes", QString::number(actionLen));
+-                QString chatMsg = QString::fromUtf8(actionData.mid(9)).trimmed();
+-                QString playerName = getPlayerName(pid);
+-                DebugHelper::recordTreeLog(logFile, QString("💬 [动作流] 玩家 %1 (PID:%2) 发送聊天: \"%3\"")
+-                                                        .arg(playerName.isEmpty() ? "未知" : playerName)
+-                                                        .arg(pid)
+-                                                        .arg(chatMsg), 0, true);
+-            }
+-
+-            // 0x6B: 地图模式/开局同步指令
+-            if (type == 0x6B) {
+-                ++mapCommandActionCount;
+-                QString playerName = getPlayerName(pid);
+-                DebugHelper::recordTreeLog(logFile, QString("⚙ [动作流] 玩家 %1 (PID:%2) 触发地图同步指令 (0x6B)")
+-                                                        .arg(playerName.isEmpty() ? "未知" : playerName)
+-                                                        .arg(pid), 0, true);
+-            }
+-        }
+-
+-        offset += actionLen;
+-    }
+-    PERF_PARAMETER("parsedActionCount", QString::number(parsedActionCount));
+-    PERF_PARAMETER("chatActionCount", QString::number(chatActionCount));
+-    PERF_PARAMETER("mapCommandActionCount", QString::number(mapCommandActionCount));
+-}
+-
+-void RoomManager::handleMapCheck(const QByteArray &payload)
+-{
+-    PERF_FUNCTION();
+-    PERF_PARAMETER("payloadSizeBytes", QString::number(payload.size()));
+-    const QString logFile = "map_check";
+-
+-    if (payload.size() < 5) {
+-        DebugHelper::recordTreeLog(logFile, QString("⚠ [W3GS] 地图检查数据包长度不足 (< 5 字节，实际: %1)，忽略处理")
+-                                                .arg(payload.size()), 0, true);
+-        return;
+-    }
+-
+-    QDataStream in(payload);
+-    in.setByteOrder(QDataStream::LittleEndian);
+-
+-    // 1. 跳过未知数据 (4字节)
+-    in.skipRawData(4);
+-
+-    // 2. 读取以 \0 结尾的地图路径
+-    QByteArray pathBytes;
+-    char c;
+-    while (!in.atEnd()) {
+-        in.readRawData(&c, 1);
+-        if (c == 0) break;
+-        pathBytes.append(c);
+-    }
+-
+-    QString fullPathFromServer = QString::fromLocal8Bit(pathBytes).section(QChar('\0'), 0, 0);
+-    QString mapName = fullPathFromServer.section('\\', -1).trimmed();
+-
+-    m_mapName = mapName;
+-
+-    // 3. 树状展开地图校验请求与回复
+-    DebugHelper::recordTreeLog(logFile, QString("┌─ 🗺 [W3GS] 收到房主地图校验请求 (W3GS_MAPCHECK 0x3D) | 地图: \"%1\"")
+-                                            .arg(mapName), 0);
+-    DebugHelper::recordTreeLog(logFile, QString("├─ 📂 服务端原始路径: \"%1\"").arg(fullPathFromServer), 1);
+-
+-    // 4. 获取本地地图大小并构造 W3GS_MAPSIZE (0x42) 回复
+-    quint32 fileSize = MapManager::instance().getMapSize(mapName);
+-
+-    QByteArray response;
+-    QDataStream out(&response, QIODevice::WriteOnly);
+-    out.setByteOrder(QDataStream::LittleEndian);
+-
+-    out << static_cast<quint32>(1);        // Unknown
+-    out << static_cast<quint8>(1);         // MapFound
+-    out << static_cast<quint32>(fileSize); // FileSize
+-
+-    sendW3GSPacket(W3GS_MAPSIZE, response);
+-
+-    DebugHelper::recordTreeLog(logFile, QString("└─ 🚀 已回复 W3GS_MAPSIZE: 文件大小=%1 字节 (MapFound=1)")
+-                                            .arg(fileSize), 0, true);
+-}
+-
+ void RoomManager::sendW3GSPacket(W3GSPacketID id, const QByteArray &payload)
+ {
+     QByteArray packet;
+@@ -883,336 +461,3 @@ void RoomManager::onNetworkDisconnected()
+     }
+ }
+ 
+-void RoomManager::onRoomReadyStatesReceived(const QVariantMap &readyStates)
+-{
+-    static const QString LOG_TAG = "room_ready_state";
+-    bool coreStateChanged = false;
+-    QString changeDetail;
+-
+-    // 1. 检测成员构成变化
+-    if (m_playerReadyStates.keys().size() != readyStates.keys().size()) {
+-        coreStateChanged = true;
+-        changeDetail = QString("成员构成变更 (Key数量: %1 -> %2)")
+-                           .arg(m_playerReadyStates.keys().size())
+-                           .arg(readyStates.keys().size());
+-    }
+-    else {
+-        // 2. 成员没变，深入检查每个人的准备状态 'r'
+-        for (auto it = readyStates.constBegin(); it != readyStates.constEnd(); ++it) {
+-            QString key = it.key();
+-
+-            bool isPid;
+-            int pidVal = key.toInt(&isPid);
+-            if (!isPid) continue;
+-
+-            QVariantMap newData = it.value().toMap();
+-            QVariantMap oldData = m_playerReadyStates.value(key).toMap();
+-
+-            bool oldReady = oldData.value("r", false).toBool();
+-            bool newReady = newData.value("r", false).toBool();
+-
+-            if (oldReady != newReady) {
+-                coreStateChanged = true;
+-                QString pName = newData.value("name").toString();
+-                changeDetail = QString("玩家 [%1] 状态切换: %2 -> %3")
+-                                   .arg(pName,
+-                                        oldReady ? "已准备" : "未准备",
+-                                        newReady ? "已准备" : "未准备");
+-                if (isInRoom() && !pName.isEmpty() && pidVal != 2) {
+-                    emit systemMessageReceived(tr("玩家 [%1] %2").arg(pName, newReady ? tr("已准备") : tr("取消准备")));
+-                }
+-                break;
+-            }
+-        }
+-    }
+-
+-    // 3. 处理变更逻辑
+-    if (coreStateChanged) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "🔥 [RoomManager] 检测到核心状态变更!", 0, false);
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 原因: %1").arg(changeDetail), 1, false);
+-        DebugHelper::recordTreeLog(LOG_TAG, "├─ 执行动作: 发送 /swapself 同步 UI 状态", 1, false);
+-
+-        // 这里的 /swapself 是为了触发机器人重新广播 SlotInfo，确保界面同步
+-        DebugHelper::recordTreeLog(LOG_TAG, "└─ 执行动作: 压入防抖队列 (500ms后发送 /swapself)", 1, true);
+-        if (!isLaunching() && !isInGame()) {
+-            m_swapSelfTimer->start(LauncherTimeouts::SWAP_SELF_DEBOUNCE_MS);
+-        }
+-
+-        // 打印树状列表
+-        logReadyStatesTree(readyStates);
+-    }
+-
+-    // 4. 更新本地缓存
+-    m_playerReadyStates = readyStates;
+-
+-    // 5. 同步到共享内存
+-    if (isInRoom()) {
+-        DebugHelper::recordTreeLog(LOG_TAG, "🔗 [RoomManager] 转发准备状态至 IpcManager (共享内存)...", 0, false);
+-        IpcManager::instance().updatePlayerStatus(readyStates);
+-    }
+-
+-    emit slotUpdated();
+-}
+-
+-void RoomManager::onGamePingsReceived(const QVariantMap &pings)
+-{
+-    const QString logFile = "game_ping";
+-
+-    // if (pings.isEmpty()) return;
+-    DebugHelper::recordTreeLog(logFile, QString("┌─ 📶 [Game Ping] 收到当前对局玩家延迟 (共 %1 位成员)").arg(pings.size()), 0);
+-
+-    QVariantMap cleanedPings;
+-
+-    for (auto it = pings.constBegin(); it != pings.constEnd(); ++it) {
+-        QString rawKey = it.key().trimmed();
+-
+-        QString cleanKey = rawKey;
+-        if (cleanKey.startsWith("P", Qt::CaseInsensitive)) {
+-            cleanKey = cleanKey.mid(1);
+-        }
+-
+-        int pid = cleanKey.toInt();
+-        if (pid <= 0 || pid >= MAX_SLOT) {
+-            DebugHelper::recordTreeLog(logFile, QString("⚠ [Game Ping] 忽略无效 PID: %1").arg(rawKey), 1, true);
+-            continue;
+-        }
+-        int rawPing = it.value().toInt();
+-
+-        QString playerName = getPlayerName(pid);
+-        cleanedPings.insert(QString::number(pid), rawPing);
+-
+-        if (rawPing > 0) {
+-            const int smoothedPing = PingHelper::instance().recordGamePing(pid, rawPing);
+-            DebugHelper::recordTreeLog(logFile, QString("├─ 👤 PID: %1 (%2) | ⚡ 平滑后: %3 ms | Game RTT: %4 ms")
+-                                                    .arg(pid, -2)
+-                                                    .arg(playerName.isEmpty() ? "未知" : playerName, -12)
+-                                                    .arg(smoothedPing)
+-                                                    .arg(rawPing), 1);
+-        } else {
+-            // PingHelper::instance().removeGamePing(pid);
+-            DebugHelper::recordTreeLog(logFile, QString("├─ 👤 PID: %1 (%2) | ⚠ 当前 RTT 无新样本，保留最近有效显示至采样超时")
+-                                                    .arg(pid, -2)
+-                                                    .arg(playerName.isEmpty() ? "未知" : playerName, -12), 1);
+-        }
+-    }
+-
+-    /*
+-    for (auto it = m_gamePings.constBegin(); it != m_gamePings.constEnd(); ++it) {
+-        if (!cleanedPings.contains(it.key())) {
+-            PingHelper::instance().removeGamePing(it.key().toInt());
+-        }
+-    }
+-    */
+-
+-    m_gamePings = cleanedPings;
+-    const int localPid = (m_myPid > 0 && m_myPid < MAX_SLOT)
+-            ? m_myPid
+-            : (IpcManager::instance().m_pSharedData
+-               ? IpcManager::instance().m_pSharedData->my_pid
+-               : 0);
+-    const int localGamePing = localPid > 0 && localPid < MAX_SLOT
+-            ? PingHelper::instance().getGamePing(localPid, 0)
+-            : 0;
+-    const bool hudSent = IpcManager::instance().updateGamePingHud(
+-            static_cast<quint32>(qMax(0, localGamePing)), true);
+-    DebugHelper::recordTreeLog(
+-            logFile,
+-            QString("[GamePing HUD] 本机 PID=%1 (RoomManager=%2) | 平滑 Ping=%3 ms | HUD 已启用 | 已入 IPC=%4")
+-                    .arg(localPid)
+-                    .arg(m_myPid)
+-                    .arg(localGamePing)
+-                    .arg(hudSent ? "是" : "否"),
+-            0, true);
+-    emit slotUpdated();
+-}
+-
+-void RoomManager::onHostCommandReceived(const QString &fullText)
+-{
+-    static const QString LOG_TAG = "room_host";
+-    DebugHelper::recordTreeLog(LOG_TAG, QString("🎮 [RoomManager] 开始解析复杂指令: %1").arg(fullText.section('|', 0, 0)), 0, false);
+-
+-    QString commandText = fullText.trimmed();
+-    QString roomPass;
+-    const int pipeIdx = commandText.indexOf(QLatin1Char('|'));
+-    if (pipeIdx >= 0) {
+-        roomPass = commandText.mid(pipeIdx + 1);
+-        commandText = commandText.left(pipeIdx).trimmed();
+-        if (roomPass.startsWith(QLatin1Char('|'))) {
+-            roomPass = roomPass.mid(1);
+-        }
+-        if (roomPass.startsWith(QLatin1String("gate="))) {
+-            roomPass.clear();
+-        } else {
+-            const int gateIdx = roomPass.indexOf(QLatin1String("|gate="));
+-            if (gateIdx >= 0) {
+-                roomPass = roomPass.left(gateIdx);
+-            }
+-        }
+-        setSendPassword(roomPass, "On Host Command Received");
+-    }
+-
+-    // 正则表达式说明：
+-    // ^/host\s+          : 指令起始
+-    // ([a-zA-Z]+)        : 组1：前置模式 (ap, rd, solo)
+-    // (\d*)              : 组2：地图数字 (83)
+-    // ([a-zA-Z]*)        : 组3：模式后缀 (tb)
+-    // (?:\s+(.*))?$      : 组4：可选的自定义房名
+-    static QRegularExpression hostRegex("^/host\\s+([a-zA-Z]+)(\\d*)([a-zA-Z]*)(?:\\s+(.*))?$",
+-                                        QRegularExpression::CaseInsensitiveOption);
+-
+-    QRegularExpressionMatch match = hostRegex.match(commandText);
+-
+-    if (match.hasMatch()) {
+-        QString prefixMode = match.captured(1).toUpper(); // "AP"
+-        QString mapAlias   = match.captured(2);           // "83"
+-        QString suffixMode = match.captured(3).toUpper(); // "TB"
+-        QString customName = match.captured(4).trimmed(); // "123456"
+-
+-        // 1. 组合完整模式 (如 "AP" + "TB" = "APTB")
+-        QString combinedMode = prefixMode + suffixMode;
+-        setSelectedMode(combinedMode, "On Host Command Received");
+-
+-        // 2. 地图文件映射
+-        if (mapAlias == "83") {
+-            setSelectedMap("DotA v6.83d.w3x", "On Host Command Received");
+-        } else if (prefixMode == "TEST") {
+-            // 版本测试图：TEST（1.24+）/ TEST23（1.23）/ TEST22（1.17~1.22）
+-            setSelectedMap("W3Test.w3x", "On Host Command Received");
+-        }
+-
+-        // 3. 构造展示用的完整房名
+-        QString fullRoomName = QString("[%1%2%3] %4")
+-                                   .arg(prefixMode, mapAlias, suffixMode, customName);
+-
+-        setSendName(customName, "On Host Command Received");
+-        setRoomName(fullRoomName, "On Host Command Received");
+-
+-        // 4. 权限与状态同步
+-        setHostName(m_userName, "On Host Command Received");
+-        setIsOnHost(true, "On Host Command Received");
+-        NetworkManager::instance().recordCommandTiming(
+-                    NetworkManager::CommandTimingEvent::LocalHostFlagSet,
+-                    "客户端本地将 isOnHost 预置为 true（不是服务端授权确认）",
+-                    QDateTime::currentMSecsSinceEpoch());
+-        DebugHelper::recordTreeLog(LOG_TAG,
+-                                   QString("🕒 [房主状态时序] 客户端根据本地 /host 指令将 isOnHost 预置为 true | epoch_ms=%1 | 注意：此状态不等同于服务端授权确认")
+-                                       .arg(QDateTime::currentMSecsSinceEpoch()),
+-                                   0, true);
+-
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 识别模式: %1").arg(combinedMode), 1, false);
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 地图别名: %1").arg(mapAlias), 1, false);
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("└─ 最终房名: %1").arg(fullRoomName), 1, true);
+-
+-    } else {
+-        DebugHelper::recordTreeLog(LOG_TAG, QString("└─ ❌ [RoomManager] 指令格式不正确: %1").arg(fullText), 1, true);
+-    }
+-
+-    emit hostCommandReceived(fullText);
+-}
+-
+-void RoomManager::retireRoomIdLocked(quint32 oldRoomId)
+-{
+-    if (oldRoomId == 0) {
+-        return;
+-    }
+-    m_retiredRoomIds.removeAll(oldRoomId);
+-    m_retiredRoomIds.append(oldRoomId);
+-    while (m_retiredRoomIds.size() > 4) {
+-        m_retiredRoomIds.removeFirst();
+-    }
+-}
+-
+-quint32 RoomManager::currentRoomId() const
+-{
+-    QReadLocker locker(&m_stateLock);
+-    return m_currentRoomId;
+-}
+-
+-bool RoomManager::isConnectRedirectTargetRoom(const QString &roomName) const
+-{
+-    const QString target = roomName.trimmed();
+-    if (target.isEmpty()) {
+-        return false;
+-    }
+-    QReadLocker locker(&m_stateLock);
+-    if (m_phase == RoomPhase::Lobby || m_phase == RoomPhase::Creating) {
+-        return false;
+-    }
+-    return m_roomName.trimmed().compare(target, Qt::CaseInsensitive) == 0;
+-}
+-
+-bool RoomManager::isLeftRoomGuardActive() const
+-{
+-    QReadLocker locker(&m_stateLock);
+-    return m_leftRoomGuard;
+-}
+-
+-void RoomManager::clearLeftRoomGuard(const QString &source)
+-{
+-    QString name;
+-    {
+-        QWriteLocker locker(&m_stateLock);
+-        if (!m_leftRoomGuard) {
+-            return;
+-        }
+-        m_leftRoomGuard = false;
+-        name = m_leftRoomGuardName;
+-        m_leftRoomGuardName.clear();
+-    }
+-    DebugHelper::recordTreeLog("room_phase",
+-        QString("🔓 [LeftRoomGuard] 解除离房守卫 (原房间 [%1]) | 来源: [%2]")
+-            .arg(name.isEmpty() ? QStringLiteral("-") : name,
+-                 source.isEmpty() ? QStringLiteral("unknown") : source),
+-        0, true);
+-}
+-
+-bool RoomManager::isRetiredRoomId(quint32 roomId) const
+-{
+-    if (roomId == 0) {
+-        return false;
+-    }
+-    QReadLocker locker(&m_stateLock);
+-    return m_retiredRoomIds.contains(roomId);
+-}
+-
+-void RoomManager::setCurrentRoomId(quint32 roomId, const QString &reason, bool retireOld)
+-{
+-    quint32 oldRoomId = 0;
+-    {
+-        QWriteLocker locker(&m_stateLock);
+-        oldRoomId = m_currentRoomId;
+-        if (retireOld && oldRoomId != 0 && oldRoomId != roomId) {
+-            retireRoomIdLocked(oldRoomId);
+-        }
+-        if (roomId != 0) {
+-            m_retiredRoomIds.removeAll(roomId);
+-        }
+-        m_currentRoomId = roomId;
+-    }
+-    if (oldRoomId != roomId) {
+-        DebugHelper::recordTreeLog(
+-            "room_manager",
+-            QString("🆔 [RoomId变更] 0x%1 -> 0x%2 | 来源: %3")
+-                .arg(QString::number(oldRoomId, 16).toUpper())
+-                .arg(QString::number(roomId, 16).toUpper())
+-                .arg(reason.isEmpty() ? QStringLiteral("未注明") : reason),
+-            0, true);
+-    }
+-}
+-
+-void RoomManager::onUnhostResponseReceived()
+-{
+-    static const QString LOG_TAG = "room_host";
+-    DebugHelper::recordTreeLog(LOG_TAG, "🧵 [RoomManager] 收到解散确认信号，准备执行物理断开", 0, true);
+-    emit unhostCommandConfirmed();
+-}
+-
+-void RoomManager::onBotChanged(GlobalConfig::ServerName serverName)
+-{
+-    if (serverName == GlobalConfig::UNKNOWN) {
+-        setSelectedServer(tr("自定义"), "On Bot Changed Custom");
+-    } else {
+-        setSelectedServer(GlobalConfig::instance().serverNameToString(serverName), "On Bot Changed Defined");
+-    }
+-}
+-
+diff --git a/managers/RoomManager_Receive_Events.cpp b/managers/RoomManager_Receive_Events.cpp
+new file mode 100644
+index 0000000..d7e9e28
+--- /dev/null
++++ b/managers/RoomManager_Receive_Events.cpp
+@@ -0,0 +1,372 @@
++// 由 RoomManager_Receive.cpp 按职责切分。函数体保持原样。
++#include "../functions/MainUIFunction.h"
++#include "../managers/SettingsManager.h"
++#include "../shared/Timeouts.h"
++#include "../managers/NetworkManager.h"
++#include "../managers/VersionManager.h"
++#include "../managers/ThreadManager.h"
++#include "../managers/ClientManager.h"
++#include "../managers/RoomManager.h"
++#include "../managers/ChatManager.h"
++#include "../monitors/GameMonitor.h"
++#include "../helpers/DebugHelper.h"
++#include "../managers/MapManager.h"
++#include "../managers/MapManager.h"
++#include "../managers/IpcManager.h"
++#include "../managers/MapManager.h"
++#include "../managers/GameManager.h"
++#include "../helpers/pinghelper.h"
++#include "../PerformanceProbe.h"
++#include "../MessageType.h"
++#include <QRegularExpression>
++#include <QCoreApplication>
++#include <QSignalBlocker>
++#include <QNetworkProxy>
++#include <QCryptographicHash>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QDataStream>
++#include <QJsonArray>
++#include <QUrlQuery>
++#include <QNetworkReply>
++#include <QNetworkRequest>
++#include <QDateTime>
++#include <QSettings>
++#include <QFileInfo>
++#include <QtEndian>
++#include <QDir>
++#include <QTimer>
++
++void RoomManager::onRoomReadyStatesReceived(const QVariantMap &readyStates)
++{
++    static const QString LOG_TAG = "room_ready_state";
++    bool coreStateChanged = false;
++    QString changeDetail;
++
++    // 1. 检测成员构成变化
++    if (m_playerReadyStates.keys().size() != readyStates.keys().size()) {
++        coreStateChanged = true;
++        changeDetail = QString("成员构成变更 (Key数量: %1 -> %2)")
++                           .arg(m_playerReadyStates.keys().size())
++                           .arg(readyStates.keys().size());
++    }
++    else {
++        // 2. 成员没变，深入检查每个人的准备状态 'r'
++        for (auto it = readyStates.constBegin(); it != readyStates.constEnd(); ++it) {
++            QString key = it.key();
++
++            bool isPid;
++            int pidVal = key.toInt(&isPid);
++            if (!isPid) continue;
++
++            QVariantMap newData = it.value().toMap();
++            QVariantMap oldData = m_playerReadyStates.value(key).toMap();
++
++            bool oldReady = oldData.value("r", false).toBool();
++            bool newReady = newData.value("r", false).toBool();
++
++            if (oldReady != newReady) {
++                coreStateChanged = true;
++                QString pName = newData.value("name").toString();
++                changeDetail = QString("玩家 [%1] 状态切换: %2 -> %3")
++                                   .arg(pName,
++                                        oldReady ? "已准备" : "未准备",
++                                        newReady ? "已准备" : "未准备");
++                if (isInRoom() && !pName.isEmpty() && pidVal != 2) {
++                    emit systemMessageReceived(tr("玩家 [%1] %2").arg(pName, newReady ? tr("已准备") : tr("取消准备")));
++                }
++                break;
++            }
++        }
++    }
++
++    // 3. 处理变更逻辑
++    if (coreStateChanged) {
++        DebugHelper::recordTreeLog(LOG_TAG, "🔥 [RoomManager] 检测到核心状态变更!", 0, false);
++        DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 原因: %1").arg(changeDetail), 1, false);
++        DebugHelper::recordTreeLog(LOG_TAG, "├─ 执行动作: 发送 /swapself 同步 UI 状态", 1, false);
++
++        // 这里的 /swapself 是为了触发机器人重新广播 SlotInfo，确保界面同步
++        DebugHelper::recordTreeLog(LOG_TAG, "└─ 执行动作: 压入防抖队列 (500ms后发送 /swapself)", 1, true);
++        if (!isLaunching() && !isInGame()) {
++            m_swapSelfTimer->start(LauncherTimeouts::SWAP_SELF_DEBOUNCE_MS);
++        }
++
++        // 打印树状列表
++        logReadyStatesTree(readyStates);
++    }
++
++    // 4. 更新本地缓存
++    m_playerReadyStates = readyStates;
++
++    // 5. 同步到共享内存
++    if (isInRoom()) {
++        DebugHelper::recordTreeLog(LOG_TAG, "🔗 [RoomManager] 转发准备状态至 IpcManager (共享内存)...", 0, false);
++        IpcManager::instance().updatePlayerStatus(readyStates);
++    }
++
++    emit slotUpdated();
++}
++
++void RoomManager::onGamePingsReceived(const QVariantMap &pings)
++{
++    const QString logFile = "game_ping";
++
++    // if (pings.isEmpty()) return;
++    DebugHelper::recordTreeLog(logFile, QString("┌─ 📶 [Game Ping] 收到当前对局玩家延迟 (共 %1 位成员)").arg(pings.size()), 0);
++
++    QVariantMap cleanedPings;
++
++    for (auto it = pings.constBegin(); it != pings.constEnd(); ++it) {
++        QString rawKey = it.key().trimmed();
++
++        QString cleanKey = rawKey;
++        if (cleanKey.startsWith("P", Qt::CaseInsensitive)) {
++            cleanKey = cleanKey.mid(1);
++        }
++
++        int pid = cleanKey.toInt();
++        if (pid <= 0 || pid >= MAX_SLOT) {
++            DebugHelper::recordTreeLog(logFile, QString("⚠ [Game Ping] 忽略无效 PID: %1").arg(rawKey), 1, true);
++            continue;
++        }
++        int rawPing = it.value().toInt();
++
++        QString playerName = getPlayerName(pid);
++        cleanedPings.insert(QString::number(pid), rawPing);
++
++        if (rawPing > 0) {
++            const int smoothedPing = PingHelper::instance().recordGamePing(pid, rawPing);
++            DebugHelper::recordTreeLog(logFile, QString("├─ 👤 PID: %1 (%2) | ⚡ 平滑后: %3 ms | Game RTT: %4 ms")
++                                                    .arg(pid, -2)
++                                                    .arg(playerName.isEmpty() ? "未知" : playerName, -12)
++                                                    .arg(smoothedPing)
++                                                    .arg(rawPing), 1);
++        } else {
++            // PingHelper::instance().removeGamePing(pid);
++            DebugHelper::recordTreeLog(logFile, QString("├─ 👤 PID: %1 (%2) | ⚠ 当前 RTT 无新样本，保留最近有效显示至采样超时")
++                                                    .arg(pid, -2)
++                                                    .arg(playerName.isEmpty() ? "未知" : playerName, -12), 1);
++        }
++    }
++
++    /*
++    for (auto it = m_gamePings.constBegin(); it != m_gamePings.constEnd(); ++it) {
++        if (!cleanedPings.contains(it.key())) {
++            PingHelper::instance().removeGamePing(it.key().toInt());
++        }
++    }
++    */
++
++    m_gamePings = cleanedPings;
++    const int localPid = (m_myPid > 0 && m_myPid < MAX_SLOT)
++            ? m_myPid
++            : (IpcManager::instance().m_pSharedData
++               ? IpcManager::instance().m_pSharedData->my_pid
++               : 0);
++    const int localGamePing = localPid > 0 && localPid < MAX_SLOT
++            ? PingHelper::instance().getGamePing(localPid, 0)
++            : 0;
++    const bool hudSent = IpcManager::instance().updateGamePingHud(
++            static_cast<quint32>(qMax(0, localGamePing)), true);
++    DebugHelper::recordTreeLog(
++            logFile,
++            QString("[GamePing HUD] 本机 PID=%1 (RoomManager=%2) | 平滑 Ping=%3 ms | HUD 已启用 | 已入 IPC=%4")
++                    .arg(localPid)
++                    .arg(m_myPid)
++                    .arg(localGamePing)
++                    .arg(hudSent ? "是" : "否"),
++            0, true);
++    emit slotUpdated();
++}
++
++void RoomManager::onHostCommandReceived(const QString &fullText)
++{
++    static const QString LOG_TAG = "room_host";
++    DebugHelper::recordTreeLog(LOG_TAG, QString("🎮 [RoomManager] 开始解析复杂指令: %1").arg(fullText.section('|', 0, 0)), 0, false);
++
++    QString commandText = fullText.trimmed();
++    QString roomPass;
++    const int pipeIdx = commandText.indexOf(QLatin1Char('|'));
++    if (pipeIdx >= 0) {
++        roomPass = commandText.mid(pipeIdx + 1);
++        commandText = commandText.left(pipeIdx).trimmed();
++        if (roomPass.startsWith(QLatin1Char('|'))) {
++            roomPass = roomPass.mid(1);
++        }
++        if (roomPass.startsWith(QLatin1String("gate="))) {
++            roomPass.clear();
++        } else {
++            const int gateIdx = roomPass.indexOf(QLatin1String("|gate="));
++            if (gateIdx >= 0) {
++                roomPass = roomPass.left(gateIdx);
++            }
++        }
++        setSendPassword(roomPass, "On Host Command Received");
++    }
++
++    // 正则表达式说明：
++    // ^/host\s+          : 指令起始
++    // ([a-zA-Z]+)        : 组1：前置模式 (ap, rd, solo)
++    // (\d*)              : 组2：地图数字 (83)
++    // ([a-zA-Z]*)        : 组3：模式后缀 (tb)
++    // (?:\s+(.*))?$      : 组4：可选的自定义房名
++    static QRegularExpression hostRegex("^/host\\s+([a-zA-Z]+)(\\d*)([a-zA-Z]*)(?:\\s+(.*))?$",
++                                        QRegularExpression::CaseInsensitiveOption);
++
++    QRegularExpressionMatch match = hostRegex.match(commandText);
++
++    if (match.hasMatch()) {
++        QString prefixMode = match.captured(1).toUpper(); // "AP"
++        QString mapAlias   = match.captured(2);           // "83"
++        QString suffixMode = match.captured(3).toUpper(); // "TB"
++        QString customName = match.captured(4).trimmed(); // "123456"
++
++        // 1. 组合完整模式 (如 "AP" + "TB" = "APTB")
++        QString combinedMode = prefixMode + suffixMode;
++        setSelectedMode(combinedMode, "On Host Command Received");
++
++        // 2. 地图文件映射
++        if (mapAlias == "83") {
++            setSelectedMap("DotA v6.83d.w3x", "On Host Command Received");
++        } else if (prefixMode == "TEST") {
++            // 版本测试图：TEST（1.24+）/ TEST23（1.23）/ TEST22（1.17~1.22）
++            setSelectedMap("W3Test.w3x", "On Host Command Received");
++        }
++
++        // 3. 构造展示用的完整房名
++        QString fullRoomName = QString("[%1%2%3] %4")
++                                   .arg(prefixMode, mapAlias, suffixMode, customName);
++
++        setSendName(customName, "On Host Command Received");
++        setRoomName(fullRoomName, "On Host Command Received");
++
++        // 4. 权限与状态同步
++        setHostName(m_userName, "On Host Command Received");
++        setIsOnHost(true, "On Host Command Received");
++        NetworkManager::instance().recordCommandTiming(
++                    NetworkManager::CommandTimingEvent::LocalHostFlagSet,
++                    "客户端本地将 isOnHost 预置为 true（不是服务端授权确认）",
++                    QDateTime::currentMSecsSinceEpoch());
++        DebugHelper::recordTreeLog(LOG_TAG,
++                                   QString("🕒 [房主状态时序] 客户端根据本地 /host 指令将 isOnHost 预置为 true | epoch_ms=%1 | 注意：此状态不等同于服务端授权确认")
++                                       .arg(QDateTime::currentMSecsSinceEpoch()),
++                                   0, true);
++
++        DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 识别模式: %1").arg(combinedMode), 1, false);
++        DebugHelper::recordTreeLog(LOG_TAG, QString("├─ 地图别名: %1").arg(mapAlias), 1, false);
++        DebugHelper::recordTreeLog(LOG_TAG, QString("└─ 最终房名: %1").arg(fullRoomName), 1, true);
++
++    } else {
++        DebugHelper::recordTreeLog(LOG_TAG, QString("└─ ❌ [RoomManager] 指令格式不正确: %1").arg(fullText), 1, true);
++    }
++
++    emit hostCommandReceived(fullText);
++}
++
++void RoomManager::retireRoomIdLocked(quint32 oldRoomId)
++{
++    if (oldRoomId == 0) {
++        return;
++    }
++    m_retiredRoomIds.removeAll(oldRoomId);
++    m_retiredRoomIds.append(oldRoomId);
++    while (m_retiredRoomIds.size() > 4) {
++        m_retiredRoomIds.removeFirst();
++    }
++}
++
++quint32 RoomManager::currentRoomId() const
++{
++    QReadLocker locker(&m_stateLock);
++    return m_currentRoomId;
++}
++
++bool RoomManager::isConnectRedirectTargetRoom(const QString &roomName) const
++{
++    const QString target = roomName.trimmed();
++    if (target.isEmpty()) {
++        return false;
++    }
++    QReadLocker locker(&m_stateLock);
++    if (m_phase == RoomPhase::Lobby || m_phase == RoomPhase::Creating) {
++        return false;
++    }
++    return m_roomName.trimmed().compare(target, Qt::CaseInsensitive) == 0;
++}
++
++bool RoomManager::isLeftRoomGuardActive() const
++{
++    QReadLocker locker(&m_stateLock);
++    return m_leftRoomGuard;
++}
++
++void RoomManager::clearLeftRoomGuard(const QString &source)
++{
++    QString name;
++    {
++        QWriteLocker locker(&m_stateLock);
++        if (!m_leftRoomGuard) {
++            return;
++        }
++        m_leftRoomGuard = false;
++        name = m_leftRoomGuardName;
++        m_leftRoomGuardName.clear();
++    }
++    DebugHelper::recordTreeLog("room_phase",
++        QString("🔓 [LeftRoomGuard] 解除离房守卫 (原房间 [%1]) | 来源: [%2]")
++            .arg(name.isEmpty() ? QStringLiteral("-") : name,
++                 source.isEmpty() ? QStringLiteral("unknown") : source),
++        0, true);
++}
++
++bool RoomManager::isRetiredRoomId(quint32 roomId) const
++{
++    if (roomId == 0) {
++        return false;
++    }
++    QReadLocker locker(&m_stateLock);
++    return m_retiredRoomIds.contains(roomId);
++}
++
++void RoomManager::setCurrentRoomId(quint32 roomId, const QString &reason, bool retireOld)
++{
++    quint32 oldRoomId = 0;
++    {
++        QWriteLocker locker(&m_stateLock);
++        oldRoomId = m_currentRoomId;
++        if (retireOld && oldRoomId != 0 && oldRoomId != roomId) {
++            retireRoomIdLocked(oldRoomId);
++        }
++        if (roomId != 0) {
++            m_retiredRoomIds.removeAll(roomId);
++        }
++        m_currentRoomId = roomId;
++    }
++    if (oldRoomId != roomId) {
++        DebugHelper::recordTreeLog(
++            "room_manager",
++            QString("🆔 [RoomId变更] 0x%1 -> 0x%2 | 来源: %3")
++                .arg(QString::number(oldRoomId, 16).toUpper())
++                .arg(QString::number(roomId, 16).toUpper())
++                .arg(reason.isEmpty() ? QStringLiteral("未注明") : reason),
++            0, true);
++    }
++}
++
++void RoomManager::onUnhostResponseReceived()
++{
++    static const QString LOG_TAG = "room_host";
++    DebugHelper::recordTreeLog(LOG_TAG, "🧵 [RoomManager] 收到解散确认信号，准备执行物理断开", 0, true);
++    emit unhostCommandConfirmed();
++}
++
++void RoomManager::onBotChanged(GlobalConfig::ServerName serverName)
++{
++    if (serverName == GlobalConfig::UNKNOWN) {
++        setSelectedServer(tr("自定义"), "On Bot Changed Custom");
++    } else {
++        setSelectedServer(GlobalConfig::instance().serverNameToString(serverName), "On Bot Changed Defined");
++    }
++}
++
+diff --git a/managers/RoomManager_Receive_Handlers.cpp b/managers/RoomManager_Receive_Handlers.cpp
+new file mode 100644
+index 0000000..8879919
+--- /dev/null
++++ b/managers/RoomManager_Receive_Handlers.cpp
+@@ -0,0 +1,461 @@
++// 由 RoomManager_Receive.cpp 按职责切分。函数体保持原样。
++#include "../functions/MainUIFunction.h"
++#include "../managers/SettingsManager.h"
++#include "../shared/Timeouts.h"
++#include "../managers/NetworkManager.h"
++#include "../managers/VersionManager.h"
++#include "../managers/ThreadManager.h"
++#include "../managers/ClientManager.h"
++#include "../managers/RoomManager.h"
++#include "../managers/ChatManager.h"
++#include "../monitors/GameMonitor.h"
++#include "../helpers/DebugHelper.h"
++#include "../managers/MapManager.h"
++#include "../managers/MapManager.h"
++#include "../managers/IpcManager.h"
++#include "../managers/MapManager.h"
++#include "../managers/GameManager.h"
++#include "../helpers/pinghelper.h"
++#include "../PerformanceProbe.h"
++#include "../MessageType.h"
++#include <QRegularExpression>
++#include <QCoreApplication>
++#include <QSignalBlocker>
++#include <QNetworkProxy>
++#include <QCryptographicHash>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QDataStream>
++#include <QJsonArray>
++#include <QUrlQuery>
++#include <QNetworkReply>
++#include <QNetworkRequest>
++#include <QDateTime>
++#include <QSettings>
++#include <QFileInfo>
++#include <QtEndian>
++#include <QDir>
++#include <QTimer>
++
++void RoomManager::handleSlotInfoJoin(const QByteArray &payload)
++{
++    PERF_FUNCTION();
++    PERF_PARAMETER("payloadSizeBytes", QString::number(payload.size()));
++    const QString logFile = "room_my_pid";
++
++    // 1. 基础长度校验
++    if (payload.size() < 17) {
++        DebugHelper::recordTreeLog(logFile, QString("❌ [W3GS] 进房槽位包长度严重不足 (Size: %1 < 17 字节)，终止解析")
++                                                .arg(payload.size()), 0, true);
++        return;
++    }
++
++    setIsInRoom(true, "Handle Slot Info Join");
++    setIsJoining(false, "Handle Slot Info Join");
++    setIsCreating(false, "Handle Slot Info Join");
++
++    m_myPid = static_cast<quint8>(payload.at(payload.size() - 17));
++    if (IpcManager::instance().m_pSharedData) {
++        IpcManager::instance().m_pSharedData->my_pid = m_myPid;
++    }
++
++    QString effectiveUserName = m_userName.trimmed();
++    if (effectiveUserName.isEmpty()) {
++        effectiveUserName = GlobalConfig::instance().userName().trimmed();
++        setUserName(effectiveUserName, "Handle Slot Info Join");
++    }
++
++    {
++        QMutexLocker locker(&m_playerNamesMutex);
++        m_playerNames.insert(m_myPid, effectiveUserName);
++    }
++
++    // 2. 规范树状日志闭环
++    DebugHelper::recordTreeLog(logFile, "┌─ 🆔 [进入房间确认] 捕获 W3GS_SLOTINFOJOIN (0x04) 报文", 0);
++    DebugHelper::recordTreeLog(logFile, QString("├─ 📦 报文原始大小: %1 字节").arg(payload.size()), 1);
++    DebugHelper::recordTreeLog(logFile, QString("├─ 👤 本机分配 PID: %1").arg(m_myPid), 1);
++    DebugHelper::recordTreeLog(logFile, QString("├─ 🏷 绑定有效用户名: %1").arg(effectiveUserName), 1);
++    DebugHelper::recordTreeLog(logFile, QString("├─ 👑 本地房主状态: %1").arg(m_isOnHost ? "是 (Host)" : "否 (Member)"), 1);
++    DebugHelper::recordTreeLog(logFile, QString("└─ 🔗 状态已同步: my_pid 写入共享内存并广播 roomJoined 信号 (PID: %1, Name: %2)")
++                                            .arg(m_myPid).arg(effectiveUserName), 0, true);
++
++    IpcManager::instance().updatePidMapping(m_myPid, effectiveUserName);
++
++    updateOnHostStatus();
++    emit roomJoined(true, tr("成功进入房间"));
++    emit systemMessageReceived(tr("已进入房间：%1").arg(m_roomName.isEmpty() ? tr("当前房间") : m_roomName));
++}
++
++void RoomManager::parsePlayerInfo(const QByteArray &payload)
++{
++    const QString logFile = "room_player";
++
++    if (payload.size() < 6) {
++        DebugHelper::recordTreeLog(logFile, QString("⚠ [W3GS] 玩家信息报文长度不足 (Size: %1 < 6 字节)，跳过解析")
++                                                .arg(payload.size()), 0, true);
++        return;
++    }
++
++    QDataStream in(payload);
++    in.setByteOrder(QDataStream::LittleEndian);
++
++    // 1. 读取 Internal ID (4字节)
++    quint32 internalId;
++    in >> internalId;
++
++    // 2. 读取 PID (1字节)
++    quint8 pid;
++    in >> pid;
++
++    // 3. 读取 Null-terminated 名字字符串
++    QByteArray nameBytes;
++    char c;
++    while (!in.atEnd()) {
++        in.readRawData(&c, 1);
++        if (c == 0) break;
++        nameBytes.append(c);
++    }
++
++    QString playerName = QString::fromUtf8(nameBytes);
++    if (playerName.isEmpty()) {
++        playerName = QString::fromLocal8Bit(nameBytes);
++    }
++
++    QString cleanName = playerName;
++
++    // 清理魔兽 |c / |r 颜色代码
++    cleanName = cleanName.section(QChar('\0'), 0, 0);
++    static QRegularExpression colorRegex("\\|c[0-9a-fA-F]{8}|\\|r", QRegularExpression::CaseInsensitiveOption);
++    cleanName.remove(colorRegex);
++
++    // 4. 树状展开玩家报文详情
++    DebugHelper::recordTreeLog(logFile, QString("┌─ 📥 [玩家信息] 捕获 W3GS_PLAYERINFO (0x06) | PID: %1").arg(pid), 0);
++    DebugHelper::recordTreeLog(logFile, QString("├─ 🆔 内部编号 (InternalID): 0x%1 (%2)")
++                                            .arg(internalId, 8, 16, QLatin1Char('0')).toUpper().arg(internalId), 1);
++    DebugHelper::recordTreeLog(logFile, QString("├─ 📝 原始字节 (Hex): %1").arg(QString(nameBytes.toHex(' ').toUpper())), 1);
++    DebugHelper::recordTreeLog(logFile, QString("├─ 🎨 原始文本: \"%1\"").arg(playerName), 1);
++    DebugHelper::recordTreeLog(logFile, QString("├─ ✨ 纯净用户名: \"%1\"").arg(cleanName), 1);
++
++    // 5. 颜色代码诊断子树 (level: 1 与 level: 2)
++    bool hasColor = playerName.contains("|c", Qt::CaseInsensitive);
++    bool hasReset = playerName.contains("|r", Qt::CaseInsensitive);
++
++    if (hasColor || hasReset) {
++        QString colorHex = "未知";
++        int colorPos = playerName.indexOf("|c", 0, Qt::CaseInsensitive);
++        if (colorPos != -1 && playerName.length() >= colorPos + 10) {
++            colorHex = "#" + playerName.mid(colorPos + 4, 6).toUpper();
++        }
++
++        DebugHelper::recordTreeLog(logFile, "├─ 🎨 颜色代码诊断:", 1);
++        DebugHelper::recordTreeLog(logFile, QString("│  ├─ 🌈 提取颜色 (RGB): %1").arg(colorHex), 2);
++        DebugHelper::recordTreeLog(logFile, QString("│  └─ 格式规范: 起始代码=[%1] | 结束重置=[%2]")
++                                                .arg(hasColor ? "✅ 存在 (|cff...)" : "❌ 缺失", hasReset ? "✅ 存在 (|r)" : "⚠ 缺失"), 2);
++    } else {
++        DebugHelper::recordTreeLog(logFile, "├─ ⚪ 颜色代码诊断: 无特殊颜色代码 (默认纯白)", 1);
++    }
++
++    DebugHelper::recordTreeLog(logFile, "└─ 🔗 已更新 m_playerNames 映射表并同步至共享内存", 0, true);
++
++    // 6. 更新内存映射
++    bool isNewPlayer = false;
++    {
++        QMutexLocker locker(&m_playerNamesMutex);
++        isNewPlayer = !m_playerNames.contains(pid);
++        m_playerNames.insert(pid, cleanName);
++    }
++    IpcManager::instance().updatePidMapping(pid, cleanName);
++    if (isInRoom() && isNewPlayer && pid != m_myPid && pid != 2 && !cleanName.isEmpty()) {
++        // /hold 占位玩家不是真的加入：War3Bot 先发准备状态表（held=true）再发玩家信息，但两条路不保证先后，
++        // 稍等一下再判断；期间离开或被换掉的也不提示
++        QTimer::singleShot(500, this, [this, pid, cleanName]() {
++            if (!isInRoom() || isPlayerHeld(pid)) return;
++            {
++                QMutexLocker locker(&m_playerNamesMutex);
++                if (m_playerNames.value(pid) != cleanName) return;
++            }
++            emit systemMessageReceived(tr("玩家 [%1] 加入了房间").arg(cleanName));
++        });
++    }
++}
++
++void RoomManager::handlePlayerLeft(const QByteArray &payload)
++{
++    const QString logFile = "room_player";
++
++    if (payload.size() < 1) {
++        DebugHelper::recordTreeLog(logFile, "⚠ [W3GS] 玩家离开报文长度异常 (< 1 字节)，跳过解析", 0, true);
++        return;
++    }
++
++    quint8 pid = static_cast<quint8>(payload[0]);
++    QString playerName = getPlayerName(pid);
++
++    DebugHelper::recordTreeLog(logFile, QString("🚪 [W3GS_PLAYERLEFT 0x07] 玩家离开房间 | PID: %1 | 玩家名: %2")
++                                            .arg(pid).arg(playerName.isEmpty() ? "(未记录)" : playerName), 0, true);
++
++    // 1. 移除名字映射
++    {
++        QMutexLocker locker(&m_playerNamesMutex);
++        m_playerNames.remove(pid);
++    }
++    IpcManager::instance().updatePidMapping(pid, "");
++    // /hold 占位玩家离开（真人来了 / 取消保留）不是玩家离开，不提示
++    const bool wasHeldPlaceholder = isPlayerHeld(pid);
++    // 彻底移除准备状态缓存
++    m_playerReadyStates.remove(QString::number(pid));
++    // 彻底移除该玩家的延迟缓存
++    m_gamePings.remove(QString::number(pid));
++    PingHelper::instance().removeGamePing(pid);
++    // if (pid == m_myPid) {
++    //     IpcManager::instance().updateGamePingHud(0, false);
++    // }
++    if (pid == m_myPid) {
++        IpcManager::instance().updateGamePingHud(0, true);
++    }
++
++    if (!playerName.isEmpty()) {
++        m_playerReadyStates.remove(playerName);
++        if (pid != 2 && !wasHeldPlaceholder) {
++            emit systemMessageReceived(tr("玩家 [%1] 离开了房间").arg(playerName));
++        }
++    }
++
++    // 2. 刷新槽位 UI
++    emit slotUpdated();
++}
++
++void RoomManager::handlePlayerLoaded(const QByteArray &payload)
++{
++    if (payload.size() < 1) return;
++
++    const QString logFile = "room_player";
++    quint8 pid = static_cast<quint8>(payload[0]);
++    QString name = getPlayerName(pid);
++
++    DebugHelper::recordTreeLog(logFile, QString("🏁 [W3GS_PLAYERLOADED 0x08] 玩家地图加载完成 | PID: %1 | 玩家名: %2")
++                                            .arg(pid).arg(name.isEmpty() ? "(未知)" : name), 0, true);
++}
++
++void RoomManager::handlePlayerSlotInfo(const QByteArray &payload)
++{
++    PERF_FUNCTION();
++    PERF_PARAMETER("payloadSizeBytes", QString::number(payload.size()));
++    const QString logFile = "room_slot";
++
++    if (payload.size() < 3) {
++        DebugHelper::recordTreeLog(logFile, "⚠ [W3GS] 槽位信息报文长度不足 (< 3 字节)，跳过解析", 0, true);
++        return;
++    }
++
++    auto *sharedData = IpcManager::instance().m_pSharedData;
++    if (sharedData) {
++        memset(sharedData->pid_to_slot, 0xFF, MAX_SLOT);
++    }
++
++    QDataStream in(payload);
++    in.setByteOrder(QDataStream::LittleEndian);
++
++    // 1. 读取内部数据长度 (2字节)
++    quint16 internalDataLen;
++    in >> internalDataLen;
++
++    // 2. 读取槽位数量 (1字节)
++    quint8 numSlots;
++    in >> numSlots;
++
++    DebugHelper::recordTreeLog(logFile, QString("┌─ 📥 [W3GS 槽位同步] 收到全员槽位信息 (0x09) | 报文长: %1 字节 | 槽位数: %2")
++                                            .arg(internalDataLen).arg(numSlots), 0);
++
++    QVector<GameSlot> parsedSlots;
++    parsedSlots.reserve(numSlots);
++    for (int i = 0; i < numSlots; ++i) {
++        GameSlot slot;
++        in >> slot.pid;
++        in >> slot.downloadStatus;
++        in >> slot.slotStatus;
++        in >> slot.computer;
++        in >> slot.team;
++        in >> slot.color;
++        in >> slot.race;
++        in >> slot.computerType;
++        in >> slot.handicap;
++
++        parsedSlots.append(slot);
++
++        // 处理已占用的真人玩家槽位映射 (slotStatus == 2)
++        if (slot.slotStatus == 2 && slot.pid < MAX_SLOT) {
++            int logicalIdx = -1;
++
++            if (i >= 0 && i <= 4) {
++                logicalIdx = i + 1;
++            } else if (i >= 5 && i <= 9) {
++                logicalIdx = i + 2;
++            }
++
++            if (logicalIdx != -1) {
++                if (sharedData) {
++                    sharedData->pid_to_slot[slot.pid] = static_cast<uint8_t>(logicalIdx);
++                }
++
++                QString pName = getPlayerName(slot.pid);
++                DebugHelper::recordTreeLog(logFile, QString("├─ 🔗 [映射] PID: %1 (%2) ➔ 逻辑槽位: %3 (物理索引: %4)")
++                                                        .arg(slot.pid).arg(pName.isEmpty() ? "未知" : pName).arg(logicalIdx).arg(i), 1);
++            }
++        }
++    }
++
++    {
++        QWriteLocker locker(&m_stateLock);
++        m_gameSlots = parsedSlots;
++    }
++
++    // 3. 发出信号并同步战绩
++    emit slotUpdated();
++    fetchPlayersStats();
++
++    DebugHelper::recordTreeLog(logFile, "└─ ✅ 槽位信息解析完毕，本地映射已同步并触发 fetchPlayersStats()", 0, true);
++}
++
++void RoomManager::handleCountdownStart(const QByteArray &payload)
++{
++    Q_UNUSED(payload);
++    emit systemMessageReceived(tr("倒计时开始，游戏即将开始！"));
++    DebugHelper::recordTreeLog("room_manager", "⚔ [W3GS_COUNTDOWN_START 0x0A] 倒计时开始，魔兽争霸3客户端正式进入倒计时", 0, true);
++}
++
++void RoomManager::handleCountdownEnd(const QByteArray &payload)
++{
++    Q_UNUSED(payload);
++    emit systemMessageReceived(tr("倒计时结束，游戏即将开始！"));
++    DebugHelper::recordTreeLog("room_manager", "⚔ [W3GS_COUNTDOWN_END 0x0B] 倒计时结束，魔兽争霸3客户端正式切入游戏对局", 0, true);
++}
++
++void RoomManager::handleIncomingAction(const QByteArray &payload)
++{
++    PERF_FUNCTION();
++    PERF_PARAMETER("payloadSizeBytes", QString::number(payload.size()));
++    PERF_PARAMETER("inRoom", isInRoom() ? QStringLiteral("true")
++                                          : QStringLiteral("false"));
++    // 退房后魔兽仍可能转发动作包，不能用这些残留包重新打开对局界面。
++    if (!isInRoom() || payload.size() < 4) return;
++    confirmGameConnection();
++    transition(RoomPhase::InGame, QStringLiteral("Handle Incoming Action"));
++
++    QDataStream ds(payload);
++    ds.setByteOrder(QDataStream::LittleEndian);
++
++    quint16 sendInterval;
++    quint16 crc16;
++    ds >> sendInterval >> crc16;
++
++    // 剩余数据偏移
++    int offset = 4;
++    const QString logFile = "action_report";
++    int parsedActionCount = 0;
++    int chatActionCount = 0;
++    int mapCommandActionCount = 0;
++
++    // 循环遍历包内所有玩家的操作
++    while (offset < payload.size()) {
++        if (offset + 3 > payload.size()) break;
++
++        quint8 pid = static_cast<quint8>(payload[offset]);
++        // 读取该玩家动作数据的长度
++        quint16 actionLen = qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(payload.constData() + offset + 1));
++        offset += 3;
++
++        if (offset + actionLen > payload.size()) break;
++
++        // 提取该玩家的动作数据体
++        QByteArray actionData = payload.mid(offset, actionLen);
++
++        if (!actionData.isEmpty()) {
++            unsigned char type = static_cast<unsigned char>(actionData[0]);
++            ++parsedActionCount;
++
++            // 0x60: 快捷/游戏内聊天动作
++            if (type == 0x60) {
++                ++chatActionCount;
++                PERF_FUNCTION();
++                PERF_PARAMETER("playerId", QString::number(pid));
++                PERF_PARAMETER("actionSizeBytes", QString::number(actionLen));
++                QString chatMsg = QString::fromUtf8(actionData.mid(9)).trimmed();
++                QString playerName = getPlayerName(pid);
++                DebugHelper::recordTreeLog(logFile, QString("💬 [动作流] 玩家 %1 (PID:%2) 发送聊天: \"%3\"")
++                                                        .arg(playerName.isEmpty() ? "未知" : playerName)
++                                                        .arg(pid)
++                                                        .arg(chatMsg), 0, true);
++            }
++
++            // 0x6B: 地图模式/开局同步指令
++            if (type == 0x6B) {
++                ++mapCommandActionCount;
++                QString playerName = getPlayerName(pid);
++                DebugHelper::recordTreeLog(logFile, QString("⚙ [动作流] 玩家 %1 (PID:%2) 触发地图同步指令 (0x6B)")
++                                                        .arg(playerName.isEmpty() ? "未知" : playerName)
++                                                        .arg(pid), 0, true);
++            }
++        }
++
++        offset += actionLen;
++    }
++    PERF_PARAMETER("parsedActionCount", QString::number(parsedActionCount));
++    PERF_PARAMETER("chatActionCount", QString::number(chatActionCount));
++    PERF_PARAMETER("mapCommandActionCount", QString::number(mapCommandActionCount));
++}
++
++void RoomManager::handleMapCheck(const QByteArray &payload)
++{
++    PERF_FUNCTION();
++    PERF_PARAMETER("payloadSizeBytes", QString::number(payload.size()));
++    const QString logFile = "map_check";
++
++    if (payload.size() < 5) {
++        DebugHelper::recordTreeLog(logFile, QString("⚠ [W3GS] 地图检查数据包长度不足 (< 5 字节，实际: %1)，忽略处理")
++                                                .arg(payload.size()), 0, true);
++        return;
++    }
++
++    QDataStream in(payload);
++    in.setByteOrder(QDataStream::LittleEndian);
++
++    // 1. 跳过未知数据 (4字节)
++    in.skipRawData(4);
++
++    // 2. 读取以 \0 结尾的地图路径
++    QByteArray pathBytes;
++    char c;
++    while (!in.atEnd()) {
++        in.readRawData(&c, 1);
++        if (c == 0) break;
++        pathBytes.append(c);
++    }
++
++    QString fullPathFromServer = QString::fromLocal8Bit(pathBytes).section(QChar('\0'), 0, 0);
++    QString mapName = fullPathFromServer.section('\\', -1).trimmed();
++
++    m_mapName = mapName;
++
++    // 3. 树状展开地图校验请求与回复
++    DebugHelper::recordTreeLog(logFile, QString("┌─ 🗺 [W3GS] 收到房主地图校验请求 (W3GS_MAPCHECK 0x3D) | 地图: \"%1\"")
++                                            .arg(mapName), 0);
++    DebugHelper::recordTreeLog(logFile, QString("├─ 📂 服务端原始路径: \"%1\"").arg(fullPathFromServer), 1);
++
++    // 4. 获取本地地图大小并构造 W3GS_MAPSIZE (0x42) 回复
++    quint32 fileSize = MapManager::instance().getMapSize(mapName);
++
++    QByteArray response;
++    QDataStream out(&response, QIODevice::WriteOnly);
++    out.setByteOrder(QDataStream::LittleEndian);
++
++    out << static_cast<quint32>(1);        // Unknown
++    out << static_cast<quint8>(1);         // MapFound
++    out << static_cast<quint32>(fileSize); // FileSize
++
++    sendW3GSPacket(W3GS_MAPSIZE, response);
++
++    DebugHelper::recordTreeLog(logFile, QString("└─ 🚀 已回复 W3GS_MAPSIZE: 文件大小=%1 字节 (MapFound=1)")
++                                            .arg(fileSize), 0, true);
++}
++

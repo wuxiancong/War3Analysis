@@ -1,0 +1,3117 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index aed61ec..5ce883b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -378,6 +378,8 @@ add_library(War3Hook SHARED
+     hooker/war3hook_lobby_bnet.cpp
+     hooker/war3hook_lobby_ingame.cpp
+     hooker/war3hook_lobby_list.cpp
++    hooker/war3hook_lobby_list_host.cpp
++    hooker/war3hook_lobby_list_rooms.cpp
+     hooker/war3hook_jass.cpp
+     hooker/war3hook_jass_ping.cpp
+     hooker/war3hook_jass_registry.cpp
+diff --git a/hooker/war3hook_lobby_list.cpp b/hooker/war3hook_lobby_list.cpp
+index b50fb60..536e4d0 100644
+--- a/hooker/war3hook_lobby_list.cpp
++++ b/hooker/war3hook_lobby_list.cpp
+@@ -1,4 +1,4 @@
+-// war3hook_lobby_list.cpp —— 战网大厅、自定义游戏房间列表与建房/加房 Hook
++// war3hook_lobby_list.cpp —— 战网大厅 Hook：大厅新闻/热键/发聊天/进自定义游戏
+ // 由 war3hook_lobby.cpp 按钩子拆分；共享声明见 war3hook_internal.h
+ #include "war3hook_internal.h"
+ #include "war3hook_internal_lobby.h"
+@@ -585,1537 +585,3 @@ int __stdcall doSomeThingsBeforeCallGameLobbyEnterCustomGame(void *battleNetChat
+     return 1;
+ }
+ 
+-// ============================================================================
+-// GameCustomGameJoinMyRoom Hook 实现
+-// ============================================================================
+-
+-static const LobbyInlineHookDesc kHookDesc_GameCustomGameJoinMyRoom = {
+-    L"GameCustomGameJoinMyRoom",
+-    "jumpWhenCallGameCustomGameJoinMyRoom",
+-    (void*)jumpWhenCallGameCustomGameJoinMyRoom,
+-    &g_offsetForGameCustomGameJoinMyRoom[0],
+-    &g_offsetsForGameCustomGameJoinMyRoom[0],
+-    &g_offsetForGameCustomGameJoinMyRoom[1],
+-    &g_offsetsForGameCustomGameJoinMyRoom[1],
+-    &g_signForGameCustomGameJoinMyRoom,
+-    nullptr,
+-    true,
+-    g_originalBytesForCallGameCustomGameJoinMyRoom,
+-    g_currentBytesForCallGameCustomGameJoinMyRoom,
+-    5,
+-    HookType::DirectCall,
+-    g_trampolinesForCallGameCustomGameJoinMyRoom,
+-    sizeof(g_trampolinesForCallGameCustomGameJoinMyRoom) / sizeof(g_trampolinesForCallGameCustomGameJoinMyRoom[0]),
+-    reinterpret_cast<void**>(&g_originalGameCustomGameJoinMyRoom),
+-    &g_gameCustomGameJoinMyRoomReturnAddress,
+-    reinterpret_cast<void**>(&g_originalGameCustomGameJoinMyRoomEx),
+-    true,
+-    nullptr,
+-    true,
+-    nullptr
+-};
+-
+-bool hookGameCustomGameJoinMyRoom()
+-{
+-    PERF_FUNCTION();
+-    return installLobbyInlineHook(kHookDesc_GameCustomGameJoinMyRoom);
+-}
+-
+-bool unhookGameCustomGameJoinMyRoom()
+-{
+-    PERF_FUNCTION();
+-    return uninstallLobbyInlineHook(kHookDesc_GameCustomGameJoinMyRoom);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameCustomGameJoinMyRoom() {
+-    __asm {
+-        // DirectCall 钩在 call 位点：进入时 [esp]=bool 实参（无 retaddr）。
+-        // pushad(+0x20)+pushfd(+0x4) 后实参在 [esp+0x24]（旧代码误读 [esp+0x20]=保存的 EAX）。
+-        pushad
+-                pushfd
+-
+-                push dword ptr [esp + 0x24]
+-
+-                call doSomeThingsBeforeCallGameCustomGameJoinMyRoom
+-
+-                mov dword ptr [g_gameCustomGameJoinMyRoomReturnValue], eax
+-
+-                popfd
+-                popad
+-
+-                jmp dword ptr [g_originalGameCustomGameJoinMyRoom]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameCustomGameJoinMyRoom() {
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "pushl 0x24(%%esp)\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, %1\n\t"
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameCustomGameJoinMyRoom),
+-                "m"(g_gameCustomGameJoinMyRoomReturnValue),
+-                "m"(g_originalGameCustomGameJoinMyRoom)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameCustomGameJoinMyRoom(bool unknownParam)
+-{
+-    PERF_FUNCTION();
+-    updateSceneState(SceneState::GameRoom);
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"┌── 🚪 [JoinMyRoom 触发] 参数: %d", unknownParam);
+-
+-    // --- 1. 房名获取与输入框探测 ---
+-    std::wstring fromWhere = L"全局变量已有";
+-    if (g_gameDllCurrentRoomName[0] == '\0') {
+-        fromWhere = L"尝试从输入框捕获";
+-        if (g_battleNetCustomJoinPanel != nullptr) {
+-            void *editBox = *(void**)((uintptr_t)g_battleNetCustomJoinPanel + 0x204);
+-            if (editBox && isReadable(editBox, sizeof(void*))) {
+-                char *buffer = *(char**)((uintptr_t)editBox + 0x1E4);
+-                if (buffer && isReadable(buffer, 1) && buffer[0] != '\0') {
+-                    strncpy_s(g_gameDllCurrentRoomName, sizeof(g_gameDllCurrentRoomName), buffer, _TRUNCATE);
+-                    fromWhere = L"成功从输入框捕获";
+-                } else {
+-                    fromWhere = L"输入框文本为空/不可读";
+-                }
+-            } else {
+-                fromWhere = L"EditBox指针不可读(0x204)";
+-            }
+-        } else {
+-            fromWhere = L"JoinPanel指针为空";
+-        }
+-    }
+-
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 🏠 当前目标房名: [%hs] (来源: %ls)",
+-                    g_gameDllCurrentRoomName[0] != '\0' ? g_gameDllCurrentRoomName : "(空)",
+-                    fromWhere.c_str());
+-
+-    // --- 2. 共享内存路由表检索与诊断 ---
+-    if (!g_pSharedData) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ [重定向失败] 共享内存 g_pSharedData 为空，无法执行重定向检索！");
+-    } else if (g_gameDllCurrentRoomName[0] == '\0') {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ [重定向失败] 目标房名为空，无法在路由表中匹配！");
+-    } else {
+-        bool matchedLocalRoom = false;
+-        int activeEntryCount = 0;
+-
+-        // 清洗魔兽可能残留的颜色代码 (|cxxxxxxxx, |r)
+-        std::string cleanTargetRoom = purifyWar3ColoredString(g_gameDllCurrentRoomName);
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 🔍 [路由表检索开始] 清洗后纯净房名: [%hs]", cleanTargetRoom.c_str());
+-
+-        for (int i = 0; i < MAX_ROOM_REDIRECT_SIZE; ++i) {
+-            const RoomRedirectEntry &entry = g_pSharedData->roomRedirectMap[i];
+-
+-            if (!entry.active) continue;
+-            activeEntryCount++;
+-
+-            std::string cleanEntryRoom = purifyWar3ColoredString(entry.roomName);
+-
+-            // 使用 StrStrIA 进行不区分大小写的包含匹配
+-            bool nameMatched = (StrStrIA(cleanTargetRoom.c_str(), cleanEntryRoom.c_str()) != nullptr) ||
+-                               (StrStrIA(cleanEntryRoom.c_str(), cleanTargetRoom.c_str()) != nullptr);
+-
+-            WriteAsyncLogTo(g_wlogWar3HookPath,
+-                L"│   │   ├─ 槽位[%02d] 房间:[%hs] | IP:[%hs:%u] | 本地:%hs | 匹配结果:%ls",
+-                i, entry.roomName, entry.redirect_ip, entry.redirect_port,
+-                entry.isLocal ? "是" : "否",
+-                nameMatched ? (entry.isLocal ? L"✅ 命中(局域网)" : L"⚠ 房名对上但非局域网") : L"❌ 房名不匹配");
+-
+-            if (nameMatched && entry.isLocal) {
+-                // 成功命中！临时激活连接重定向
+-                g_pSharedData->enable_connect_redirect = true;
+-                strcpy_s(g_pSharedData->redirect_ip, sizeof(g_pSharedData->redirect_ip), entry.redirect_ip);
+-                g_pSharedData->redirect_ip_dword = entry.redirect_ip_dword;
+-                g_pSharedData->redirect_port     = entry.redirect_port;
+-
+-                matchedLocalRoom = true;
+-
+-                WriteAsyncLogTo(g_wlogWar3HookPath,
+-                    L"│   ├─ 🎯 [重定向激活成功] 槽位[%d] ➔ 目标内网: %hs:%u (DWORD: 0x%08X)",
+-                    i, entry.redirect_ip, entry.redirect_port, entry.redirect_ip_dword);
+-                break;
+-            }
+-        }
+-
+-        if (!matchedLocalRoom) {
+-            g_pSharedData->enable_connect_redirect = false;
+-            WriteAsyncLogTo(g_wlogWar3HookPath,
+-                L"│   └─ 🌐 [未命中内网映射] 有效条目数:%d，已关闭重定向，走常规公网链路", activeEntryCount);
+-        }
+-    }
+-
+-    // --- 3. 后续业务流程 ---
+-    resetFindRoomState(GameListFindState::WAITING, false);
+-
+-    auto itLoad = g_panelMap.find(g_loadingProgressPanelString);
+-    if (itLoad != g_panelMap.end()) {
+-        itLoad->second.visible = false;
+-        restoreWindowNormalState(g_hWnd);
+-    }
+-
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"└── 🏁 [JoinMyRoom 处理完毕]");
+-    return 1;
+-}
+-
+-// ============================================================================
+-// GameCustomGameFillMyList Hook 实现
+-// ============================================================================
+-
+-static const LobbyInlineHookDesc kHookDesc_GameCustomGameFillMyList = {
+-    L"GameCustomGameFillMyList",
+-    "jumpWhenCallGameCustomGameFillMyList",
+-    (void*)jumpWhenCallGameCustomGameFillMyList,
+-    &g_offsetForGameCustomGameFillMyList[0],
+-    &g_offsetsForGameCustomGameFillMyList[0],
+-    &g_offsetForGameCustomGameFillMyList[1],
+-    &g_offsetsForGameCustomGameFillMyList[1],
+-    &g_signForGameCustomGameFillMyList,
+-    nullptr,
+-    true,
+-    g_originalBytesForCallGameCustomGameFillMyList,
+-    g_currentBytesForCallGameCustomGameFillMyList,
+-    5,
+-    HookType::DirectCall,
+-    g_trampolinesForCallGameCustomGameFillMyList,
+-    sizeof(g_trampolinesForCallGameCustomGameFillMyList) / sizeof(g_trampolinesForCallGameCustomGameFillMyList[0]),
+-    reinterpret_cast<void**>(&g_originalGameCustomGameFillMyList),
+-    &g_gameCustomGameFillMyListReturnAddress,
+-    nullptr,
+-    false,
+-    nullptr,
+-    true,
+-    nullptr
+-};
+-
+-bool hookGameCustomGameFillMyList()
+-{
+-    PERF_FUNCTION();
+-    return installLobbyInlineHook(kHookDesc_GameCustomGameFillMyList);
+-}
+-
+-bool unhookGameCustomGameFillMyList()
+-{
+-    PERF_FUNCTION();
+-    return uninstallLobbyInlineHook(kHookDesc_GameCustomGameFillMyList);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameCustomGameFillMyList() {
+-    __asm {
+-        pushad
+-        pushfd
+-
+-        cmp dword ptr [g_detectedWar3VersionFlag], 2
+-        je Modern
+-
+-        mov eax, [esp + 0x20]
+-        push eax
+-        jmp Legacy
+-
+-    Modern:
+-        mov eax, [esp + 0x24]
+-        push eax
+-
+-    Legacy:
+-        mov dword ptr [g_battleNetCustomJoinPanel], ecx
+-        call doSomeThingsBeforeCallGameCustomGameFillMyList
+-
+-        mov dword ptr [g_gameCustomGameFillMyListReturnValue], eax
+-
+-        popfd
+-        popad
+-
+-        jmp dword ptr [g_originalGameCustomGameFillMyList]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameCustomGameFillMyList() {
+-    __asm__ __volatile__ (
+-        "pusha\n\t"
+-        "pushf\n\t"
+-
+-        "movl %3, %%eax\n\t"
+-        "cmpl $2, %%eax\n\t"
+-        "je 1f\n\t"
+-
+-        "movl 0x20(%%esp), %%eax\n\t"
+-        "pushl %%eax\n\t"
+-        "jmp 2f\n\t"
+-
+-    "1:\n\t"
+-        "movl 0x24(%%esp), %%eax\n\t"
+-        "pushl %%eax\n\t"
+-
+-    "2:\n\t"
+-        "movl %%ecx, %2\n\t"
+-        "call %0\n\t"
+-
+-        "movl %%eax, %1\n\t"
+-
+-        "popf\n\t"
+-        "popa\n\t"
+-
+-        "jmp *%4\n\t"
+-        :
+-        : "m"(doSomeThingsBeforeCallGameCustomGameFillMyList),
+-          "m"(g_gameCustomGameFillMyListReturnValue),
+-          "m"(g_battleNetCustomJoinPanel),
+-          "m"(g_detectedWar3VersionFlag),
+-          "m"(g_originalGameCustomGameFillMyList)
+-        : "eax", "memory", "cc"
+-    );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameCustomGameFillMyList(void *roomDetail)
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"📂 [FindRoom] 开始处理回调条目...");
+-
+-    // 1. 安全检查分支
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"├─ [1/5] 安全检查层级");
+-    if (!roomDetail || !g_battleNetCustomJoinPanel
+-            || !isReadable(roomDetail, sizeof(void*))
+-            || !isReadable(g_battleNetCustomJoinPanel, sizeof(void*))) {
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 失败: 非法指针或内存不可读");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│ │   ├─ roomDetail: 0x%p", roomDetail);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│ │   └─ joinPanel: 0x%p", g_battleNetCustomJoinPanel);
+-        sendLaunchProgress(0, LSC_ERR_CUSTOM_GAME_FILL_MY_LIST_ADDRESS_READABLE, true);
+-        resetFindRoomState();
+-        return 0;
+-    }
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ✅ 内存指针合法");
+-
+-    // 检查 Launcher 是否传来了目标房名
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"├─ [2/5] 目标房名校验");
+-    if (g_gameDllCurrentRoomName[0] == '\0') {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ⚠ 警告: g_gameDllCurrentRoomName 为空，终止匹配");
+-        sendLaunchProgress(0, LSC_ERR_CUSTOM_GAME_FILL_MY_LIST_ROOM_NAME_IS_EMPTY, true);
+-        resetFindRoomState();
+-        return 0;
+-    }
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 🎯 目标房名: %hs", g_gameDllCurrentRoomName);
+-
+-    // 2. 状态初始化检查
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"├─ [3/5] 状态机检查");
+-    if (g_gameListFindState == GameListFindState::WAITING || g_gameListFindState == GameListFindState::FINISHED) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 🔄 检测到新一轮遍历开始 (Reset Index)");
+-        resetFindRoomState(GameListFindState::ITERATING);
+-    } else {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ⏩ 维持当前遍历状态 (Index: %d)", g_gameListIterratingCount);
+-    }
+-
+-    // 3. 数据读取
+-    char *rawNameDataPtr = (char*)((uintptr_t)roomDetail + 0x20);
+-    char *actualStringStart = rawNameDataPtr + 4;
+-
+-    if (!isReadable(actualStringStart, 1)) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 错误: 房名字符串内存不可读 @ 0x%p", actualStringStart);
+-        sendLaunchProgress(0, LSC_ERR_CUSTOM_GAME_FILL_MY_LIST_ROOM_NAME_READABLE, true);
+-        return 0;
+-    }
+-
+-    std::wstring wRawContent = ansiToWide(actualStringStart);
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"├─ [4/5] 数据解析层级");
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 列表项房名: %ls", wRawContent.c_str());
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 目标匹配名: %hs", g_gameDllCurrentRoomName);
+-
+-    // 4. 匹配逻辑分支
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"├─ [5/5] 匹配逻辑判定");
+-    bool isMatch = (_stricmp(actualStringStart, g_gameDllCurrentRoomName) == 0);
+-
+-    if (isMatch) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 🎉 [MATCHED] 命中目标！");
+-        sendLaunchProgress(220, LSC_CUSTOM_GAME_TARGET_ROOM_FOUND, false);
+-        g_gameGameListBoxWar3 = getListBoxWar3();
+-        if (g_gameGameListBoxWar3 != nullptr) {
+-            setJoinRoomEditBox(g_battleNetCustomJoinPanel, actualStringStart);
+-            std::wstring wFullContent = ansiToWide(actualStringStart);
+-            std::string utf8FullContent = wideToUtf8(wFullContent);
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ⚡ [Direct] 发送完整房名到 IPC: %hs", utf8FullContent.c_str());
+-            sendIpcBufferMessage(MSG_TYPE_ROOM_NAME_CHANGED, utf8FullContent.c_str(), utf8FullContent.length(), L"房间名称变更");
+-            g_gameListTargetRoomFound = true;
+-        }
+-    } else {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ⏩ [SKIPPED] 不匹配，继续搜索...");
+-    }
+-
+-    g_gameListIterratingCount++;
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ 🏁 索引 %d 处理结束\n", g_gameListIterratingCount);
+-
+-    return 0;
+-}
+-
+-// ============================================================================
+-// GameGetFirstVisibleIndex Hook 实现
+-// ============================================================================
+-
+-static const LobbyInlineHookDesc kHookDesc_GameGetFirstVisibleIndex = {
+-    L"GameGetFirstVisibleIndex",
+-    "jumpWhenCallGameGetFirstVisibleIndex",
+-    (void*)jumpWhenCallGameGetFirstVisibleIndex,
+-    &g_offsetForGameGetFirstVisibleIndex[0],
+-    &g_offsetsForGameGetFirstVisibleIndex[0],
+-    &g_offsetForGameGetFirstVisibleIndex[1],
+-    &g_offsetsForGameGetFirstVisibleIndex[1],
+-    &g_signForGameGetFirstVisibleIndex,
+-    nullptr,
+-    true,
+-    g_originalBytesForCallGameGetFirstVisibleIndex,
+-    g_currentBytesForCallGameGetFirstVisibleIndex,
+-    5,
+-    HookType::DirectCall,
+-    g_trampolinesForCallGameGetFirstVisibleIndex,
+-    sizeof(g_trampolinesForCallGameGetFirstVisibleIndex) / sizeof(g_trampolinesForCallGameGetFirstVisibleIndex[0]),
+-    reinterpret_cast<void**>(&g_originalGameGetFirstVisibleIndex),
+-    &g_gameGetFirstVisibleIndexReturnAddress,
+-    nullptr,
+-    false,
+-    nullptr,
+-    true,
+-    nullptr
+-};
+-
+-bool hookGameGetFirstVisibleIndex()
+-{
+-    PERF_FUNCTION();
+-    return installLobbyInlineHook(kHookDesc_GameGetFirstVisibleIndex);
+-}
+-
+-bool unhookGameGetFirstVisibleIndex()
+-{
+-    PERF_FUNCTION();
+-    return uninstallLobbyInlineHook(kHookDesc_GameGetFirstVisibleIndex);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameGetFirstVisibleIndex() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                mov dword ptr [g_gameCurrentPosListBoxWar3], ecx
+-                call doSomeThingsBeforeCallGameGetFirstVisibleIndex
+-
+-                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
+-
+-                popfd
+-                popad
+-
+-
+-                test eax, eax
+-                je label_1
+-
+-                mov esi, dword ptr [g_battleNetCustomJoinPanel]
+-                mov ecx, esi
+-
+-                push 0
+-                call g_originalGameCustomGameJoinMyRoomEx
+-                jmp dword ptr [g_gameGetFirstVisibleIndexReturnAddress]
+-
+-                label_1:
+-            jmp dword ptr [g_originalGameGetFirstVisibleIndex]
+-    }
+-    }
+-  #elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameGetFirstVisibleIndex() {
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "movl %%ecx, %5\n\t"
+-                "call %0\n\t"
+-
+-                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-
+-                "testl %%eax, %%eax \n\t"
+-                "je 1f \n\t"
+-
+-                "movl %6, %%esi\n\t"
+-                "movl %%esi, %%ecx\n\t"
+-
+-                "pushl $0\n\t"
+-                "call *%3\n\t"
+-                "jmp *%1\n\t"
+-
+-                "1: \n\t"
+-                "jmp *%4\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameGetFirstVisibleIndex),
+-                "m"(g_gameGetFirstVisibleIndexReturnAddress),
+-                "m"(g_gameGetFirstVisibleIndexReturnValue),
+-                "m"(g_originalGameCustomGameJoinMyRoomEx),
+-                "m"(g_originalGameGetFirstVisibleIndex),
+-                "m"(g_gameCurrentPosListBoxWar3),
+-                "m"(g_battleNetCustomJoinPanel)
+-                : "eax", "esi", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameGetFirstVisibleIndex()
+-{
+-    PERF_FUNCTION();
+-    if (g_sceneState >= SceneState::GameLoaded) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛑 [GetFirstVisibleIndex] 游戏已经开始...");
+-        return 0;
+-    }
+-
+-    int result = 0;
+-    static int loopCount = 0;
+-    static int roomCount = 0;
+-
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"📂 [GetFirstVisibleIndex] 开始前置检查...");
+-
+-    // --- 1. 基础环境与状态检查 (权限判定树) ---
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"├─ [1/3] 基础权限与指针校验");
+-
+-    if (g_battleNetCustomJoinPanel == nullptr || g_gameGameListBoxWar3 == nullptr) {
+-        loopCount++;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 终止: 关键 UI 指针为空 (Panel:%p, ListBox:%p, LoopCount: %d, RoomCount: %d)",
+-                        g_battleNetCustomJoinPanel, g_gameGameListBoxWar3, loopCount, roomCount);
+-        if (roomCount != 0) {
+-            sendLaunchProgress(0, LSC_ERR_GET_FIRST_VISIBLE_INDEX_ADDRESS_READABLE, true);
+-        }
+-        return 0;
+-    }
+-
+-    if (g_gameCurrentPosListBoxWar3 == nullptr) {
+-        loopCount++;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 终止: 当前上下文 ListBox 指针为空 (LoopCount: %d, RoomCount: %d)", loopCount, roomCount);
+-        if (roomCount != 0) {
+-            sendLaunchProgress(0, LSC_ERR_GET_FIRST_VISIBLE_INDEX_ADDRESS_READABLE, true);
+-        }
+-        return 0;
+-    }
+-
+-    if (g_gameCurrentPosListBoxWar3 != g_gameGameListBoxWar3) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 🛑 终止: 对象不匹配! (Current:%p != Target:%p)",
+-                        g_gameCurrentPosListBoxWar3, g_gameGameListBoxWar3);
+-        sendLaunchProgress(0, LSC_ERR_GET_FIRST_VISIBLE_INDEX_OBJECT_NOT_MATCH, true);
+-        return 0;
+-    }
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ✅ 权限校验通过");
+-
+-    // --- 2. UI 渲染进度检查 ---
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"├─ [2/3] UI 与网络同步校验");
+-
+-    int *uiRoomCountPtr = (int*)((char*)g_gameGameListBoxWar3 + 0x1F0);
+-    if (!isReadable(uiRoomCountPtr, 4)) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 错误: UI 计数地址 0x%p 不可读", uiRoomCountPtr);
+-        sendLaunchProgress(0, LSC_ERR_CUSTOM_GAME_ROOM_COUNT_ADDRESS_READABLE, true);
+-        return 0;
+-    }
+-
+-    roomCount = *uiRoomCountPtr;
+-    if (!g_gameListTargetRoomFound) {
+-        loopCount++;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 终止: 目标房间尚未找到 (LoopCount: %d, RoomCount: %d)", loopCount, roomCount);
+-        if (loopCount > roomCount) {
+-            sendLaunchProgress(0, LSC_ERR_CUSTOM_GAME_TARGET_ROOM_NOT_FOUND, true);
+-        }
+-        return 0;
+-    }
+-    loopCount = 0;
+-
+-    int networkRoomCount = g_customGameRoomCount;
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 数据快照: UI显示(%d) | 网络总数(%d)", roomCount, networkRoomCount);
+-    if (networkRoomCount == 0 || networkRoomCount != roomCount) {
+-        g_customGameRoomCount = roomCount;
+-    }
+-
+-    // 判定逻辑分支
+-    if (roomCount == 0) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ⏳ 等待: UI 列表目前为空，继续等待渲染...");
+-        sendLaunchProgress(0, LSC_ERR_CUSTOM_GAME_ROOM_COUNT_IS_EMPTY, true);
+-        return 0;
+-    }
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ✅ UI已就绪 (包含 %d 个房间)", roomCount);
+-
+-    // --- 3. 执行动作 ---
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ [3/3] 执行注入动作");
+-
+-    g_gameListFindState = GameListFindState::FINISHED;
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L" │   ├─ ⚙ 调用 setListBoxWar3()...");
+-    result = setListBoxWar3(roomCount);
+-
+-    if (result == 0) {
+-        sendLaunchProgress(0, LSC_ERR_SET_CUSTOM_GAME_LIST_BOX_BUFFER, true);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L" │   ├─ ❌ 结果: setListBoxWar3 返回失败 (0)");
+-    } else {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L" │   ✅ 结果: setListBoxWar3 执行成功 (1)");
+-        sendLaunchProgress(230, LSC_SET_CUSTOM_GAME_LIST_BOX_BUFFER, false);
+-
+-        // 耗时统计分支
+-        if (g_hostCommandSendTime > 0) {
+-            auto now = std::chrono::system_clock::now();
+-            auto duration = now.time_since_epoch();
+-            uint64_t currentTime = std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
+-
+-            if (currentTime >= g_hostCommandSendTime) {
+-#ifdef  ENABLED_LOG
+-                uint64_t elapsedMs = currentTime - g_hostCommandSendTime;
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L" │   └─ ⏱ 性能: 指令到加房耗时 %llu ms", elapsedMs);
+-#endif
+-            } else {
+-                WriteAsyncLogTo(g_wlogWar3HookPath, L" │   └─ ⚠ 性能: 时间戳异常 (Current < SendTime)");
+-            }
+-        } else {
+-            WriteAsyncLogTo(g_wlogWar3HookPath, L" │   └─ ℹ️ 性能: 无可用时间戳信息");
+-        }
+-    }
+-
+-    // 无论成功失败，重置状态
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L" │   └─ 🔄 生命周期结束，重置全局状态\n");
+-    resetFindRoomState(GameListFindState::WAITING, true);
+-
+-    return result;
+-}
+-
+-// ============================================================================
+-// GameNetEventGetAdvListEx Hook 实现
+-// ============================================================================
+-
+-static const LobbyInlineHookDesc kHookDesc_GameNetEventGetAdvListEx = {
+-    L"GameNetEventGetAdvListEx",
+-    "jumpWhenCallGameNetEventGetAdvListEx",
+-    (void*)jumpWhenCallGameNetEventGetAdvListEx,
+-    &g_offsetForGameNetEventGetAdvListEx[0],
+-    &g_offsetsForGameNetEventGetAdvListEx[0],
+-    &g_offsetForGameNetEventGetAdvListEx[1],
+-    &g_offsetsForGameNetEventGetAdvListEx[1],
+-    &g_signForGameNetEventGetAdvListEx,
+-    nullptr,
+-    true,
+-    g_originalBytesForCallGameNetEventGetAdvListEx,
+-    g_currentBytesForCallGameNetEventGetAdvListEx,
+-    5,
+-    HookType::DirectCall,
+-    g_trampolinesForCallGameNetEventGetAdvListEx,
+-    sizeof(g_trampolinesForCallGameNetEventGetAdvListEx) / sizeof(g_trampolinesForCallGameNetEventGetAdvListEx[0]),
+-    reinterpret_cast<void**>(&g_originalGameNetEventGetAdvListEx),
+-    &g_gameNetEventGetAdvListExReturnAddress,
+-    nullptr,
+-    false,
+-    nullptr,
+-    true,
+-    nullptr
+-};
+-
+-bool hookGameNetEventGetAdvListEx()
+-{
+-    PERF_FUNCTION();
+-    return installLobbyInlineHook(kHookDesc_GameNetEventGetAdvListEx);
+-}
+-
+-bool unhookGameNetEventGetAdvListEx()
+-{
+-    PERF_FUNCTION();
+-    return uninstallLobbyInlineHook(kHookDesc_GameNetEventGetAdvListEx);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameNetEventGetAdvListEx() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                lea esi, [esp + 0x24]
+-                push dword ptr [esi + 0x0C]
+-                push dword ptr [esi + 0x08]
+-                push dword ptr [esi + 0x04]
+-                push dword ptr [esi + 0x00]
+-
+-                call doSomeThingsBeforeCallGameNetEventGetAdvListEx
+-
+-                mov dword ptr [g_gameNetEventGetAdvListExReturnValue], eax
+-
+-                popfd
+-                popad
+-
+-                jmp dword ptr [g_originalGameNetEventGetAdvListEx]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameNetEventGetAdvListEx(){
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "leal 0x24(%%esp), %%esi\n\t"
+-                "pushl 0x0C(%%esi)\n\t"
+-                "pushl 0x08(%%esi)\n\t"
+-                "pushl 0x04(%%esi)\n\t"
+-                "pushl 0x00(%%esi)\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, %1\n\t"
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameNetEventGetAdvListEx),
+-                "m"(g_gameNetEventGetAdvListExReturnValue),
+-                "m"(g_originalGameNetEventGetAdvListEx)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameNetEventGetAdvListEx(void *osTcp, void *pFrom, void *pPayload, int dataSize)
+-{
+-    PERF_FUNCTION();
+-    // 1. 解析来源地址信息
+-    if (!isReadable(osTcp, sizeof(void*))) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"⚠ [NetEventGetAdvListEx] 提示: osTcp 参数为空或地址不可读，跳过处理");
+-    }
+-
+-    if (!isReadable(pFrom, 8)) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [NetEventGetAdvListEx] 错误: pFrom 参数地址不可读或无效 (8字节)");
+-        sendLaunchProgress(0, LSC_NET_EVENT_GET_ADV_LIST_EX_ADDRESS_READABLE, true);
+-        return 0;
+-    }
+-
+-    if (!isReadable(pPayload, sizeof(void*))) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [NetEventGetAdvListEx] 错误: pPayload 参数地址不可读或无效");
+-        sendLaunchProgress(0, LSC_NET_EVENT_GET_ADV_LIST_EX_ADDRESS_READABLE, true);
+-        return 0;
+-    }
+-
+-    if (dataSize <= 0) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [NetEventGetAdvListEx] 错误: dataSize 无效 (值必须大于 0)");
+-        sendLaunchProgress(0, LSC_NET_EVENT_GET_ADV_LIST_EX_ADDRESS_READABLE, true);
+-        return 0;
+-    }
+-
+-    if (dataSize >= static_cast<int>(sizeof(uint32_t)) && isReadable(pPayload, sizeof(uint32_t))) {
+-        uint32_t responseCount = 0;
+-        memcpy(&responseCount, pPayload, sizeof(responseCount));
+-
+-        uint32_t currentLimit = g_gameListRequestLimit.load();
+-        if (responseCount == currentLimit) {
+-            while (currentLimit <= 0xFFFFFFFFu - 20u) {
+-                const uint32_t nextLimit = currentLimit + 20u;
+-                if (g_gameListRequestLimit.compare_exchange_weak(currentLimit, nextLimit)) {
+-                    WriteAsyncLogTo(
+-                        g_wlogWar3HookPath,
+-                        L"📈 [游戏列表分页] 本次返回 %u 个房间达到请求上限 %u，下次请求上限调整为 %u",
+-                        responseCount,
+-                        currentLimit,
+-                        nextLimit);
+-                    break;
+-                }
+-                if (responseCount != currentLimit) {
+-                    break;
+-                }
+-            }
+-        } else if (responseCount < currentLimit && currentLimit > 20u) {
+-            while (responseCount < currentLimit && currentLimit > 20u) {
+-                const uint32_t nextLimit = currentLimit - 20u;
+-                if (g_gameListRequestLimit.compare_exchange_weak(currentLimit, nextLimit)) {
+-                    WriteAsyncLogTo(
+-                        g_wlogWar3HookPath,
+-                        L"📉 [游戏列表分页] 本次返回 %u 个房间，少于请求上限 %u，下次请求上限调整为 %u",
+-                        responseCount,
+-                        currentLimit,
+-                        nextLimit);
+-                    break;
+-                }
+-            }
+-        }
+-    }
+-
+-#ifdef  ENABLED_LOG
+-    unsigned char *from = (unsigned char*)pFrom;
+-
+-    // sockaddr_in 的前两字节是地址类型，端口在 +2，使用网络字节序。
+-    unsigned short port = ntohs(*(unsigned short*)(from + 2));
+-
+-    // 提取 IP 并转换为字符串
+-    unsigned char *ipBytes = from + 4;
+-    char szIp[16];
+-    snprintf(szIp, sizeof(szIp), "%d.%d.%d.%d", ipBytes[0], ipBytes[1], ipBytes[2], ipBytes[3]);
+-
+-    // 2. 记录来源日志
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"🌐 [BNET-Dispatcher] 收到游戏列表更新");
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 🏠 来源服务器: %hs:%d", szIp, port);
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 📦 载荷大小  : %d 字节", dataSize);
+-    if (isSilentMode()) {
+-        sendLaunchProgress(215, LSC_NET_EVENT_GETADVLISTEX, false);
+-    }
+-#endif
+-    // 3. 触发 0x09 报文同步
+-    syncPacketToLauncher(pPayload, dataSize, 0x09);
+-
+-    return 1;
+-}
+-
+-#ifndef DISABLED_HOOK
+-// ============================================================================
+-// GameCustomGameCreateRoom Hook 实现
+-// ============================================================================
+-
+-static const LobbyInlineHookDesc kHookDesc_GameCustomGameCreateRoom = {
+-    L"GameCustomGameCreateRoom",
+-    "jumpWhenCallGameCustomGameCreateRoom",
+-    (void*)jumpWhenCallGameCustomGameCreateRoom,
+-    &g_offsetForGameCustomGameCreateRoom[0],
+-    &g_offsetsForGameCustomGameCreateRoom[0],
+-    &g_offsetForGameCustomGameCreateRoom[1],
+-    &g_offsetsForGameCustomGameCreateRoom[1],
+-    &g_signForGameCustomGameCreateRoom,
+-    nullptr,
+-    true,
+-    g_originalBytesForCallGameCustomGameCreateRoom,
+-    g_currentBytesForCallGameCustomGameCreateRoom,
+-    5,
+-    HookType::DirectCall,
+-    g_trampolinesForCallGameCustomGameCreateRoom,
+-    sizeof(g_trampolinesForCallGameCustomGameCreateRoom) / sizeof(g_trampolinesForCallGameCustomGameCreateRoom[0]),
+-    reinterpret_cast<void**>(&g_originalGameCustomGameCreateRoom),
+-    &g_gameCustomGameCreateRoomReturnAddress,
+-    reinterpret_cast<void**>(&g_originalGameCustomGameCreateRoomEx),
+-    true,
+-    nullptr,
+-    true,
+-    nullptr
+-};
+-
+-bool hookGameCustomGameCreateRoom()
+-{
+-    PERF_FUNCTION();
+-    return installLobbyInlineHook(kHookDesc_GameCustomGameCreateRoom);
+-}
+-
+-bool unhookGameCustomGameCreateRoom()
+-{
+-    PERF_FUNCTION();
+-    return uninstallLobbyInlineHook(kHookDesc_GameCustomGameCreateRoom);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameCustomGameCreateRoom() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                call doSomeThingsBeforeCallGameCustomGameCreateRoom
+-
+-                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
+-
+-                popfd
+-                popad
+-
+-
+-                jmp dword ptr [g_originalGameCustomGameCreateRoom]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameCustomGameCreateRoom() {
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameCustomGameCreateRoom),
+-                "m"(g_gameCustomGameCreateRoomReturnValue),
+-                "m"(g_originalGameCustomGameCreateRoom)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameCustomGameCreateRoom()
+-{
+-    PERF_FUNCTION();
+-    return 0;
+-}
+-
+-// ============================================================================
+-// GameCustomGameEnableHost Hook 实现
+-// ============================================================================
+-
+-static const LobbyInlineHookDesc kHookDesc_GameCustomGameEnableHost = {
+-    L"GameCustomGameEnableHost",
+-    "jumpWhenCallGameCustomGameEnableHost",
+-    (void*)jumpWhenCallGameCustomGameEnableHost,
+-    &g_offsetForGameCustomGameEnableHost[0],
+-    &g_offsetsForGameCustomGameEnableHost[0],
+-    &g_offsetForGameCustomGameEnableHost[1],
+-    &g_offsetsForGameCustomGameEnableHost[1],
+-    &g_signForGameCustomGameEnableHost,
+-    nullptr,
+-    true,
+-    g_originalBytesForCallGameCustomGameEnableHost,
+-    g_currentBytesForCallGameCustomGameEnableHost,
+-    5,
+-    HookType::DirectCall,
+-    g_trampolinesForCallGameCustomGameEnableHost,
+-    sizeof(g_trampolinesForCallGameCustomGameEnableHost) / sizeof(g_trampolinesForCallGameCustomGameEnableHost[0]),
+-    reinterpret_cast<void**>(&g_originalGameCustomGameEnableHost),
+-    &g_gameCustomGameEnableHostReturnAddress,
+-    nullptr,
+-    false,
+-    nullptr,
+-    true,
+-    nullptr
+-};
+-
+-bool hookGameCustomGameEnableHost()
+-{
+-    PERF_FUNCTION();
+-    return installLobbyInlineHook(kHookDesc_GameCustomGameEnableHost);
+-}
+-
+-bool unhookGameCustomGameEnableHost()
+-{
+-    PERF_FUNCTION();
+-    return uninstallLobbyInlineHook(kHookDesc_GameCustomGameEnableHost);
+-}
+-
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallGameCustomGameEnableHost() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                push ecx
+-
+-                call doSomeThingsBeforeCallGameCustomGameEnableHost
+-
+-                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
+-
+-                popfd
+-                popad
+-
+-
+-                jmp dword ptr [g_originalGameCustomGameEnableHost]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallGameCustomGameEnableHost() {
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "pushl %%ecx\n\t"
+-
+-                "call %0\n\t"
+-
+-                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-
+-                "jmp *%2\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeCallGameCustomGameEnableHost),
+-                "m"(g_gameCustomGameEnableHostReturnValue),
+-                "m"(g_originalGameCustomGameEnableHost)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-
+-int __stdcall doSomeThingsBeforeCallGameCustomGameEnableHost(void *netProviderBNET)
+-{
+-    PERF_FUNCTION();
+-    // 1. 安全检查
+-    if (!netProviderBNET || !isReadable(netProviderBNET, sizeof(void*))) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 非法指针");
+-        return 0;
+-    }
+-
+-    g_netProviderBNET = netProviderBNET;
+-
+-#ifdef SET_NET_ROUTER_TO_CLIENT
+-    g_netProviderBNETDestructor = (void*)(*(DWORD*)g_netProviderBNET);
+-#endif
+-
+-    DWORD *netClientObjectPtr = (DWORD*)(g_gameDllBaseAddress + g_offsetForGameNetClientGlobalObject);
+-    g_gameNetClientGlobalObject = (void*)*netClientObjectPtr;
+-
+-    checkNetClientObject(g_gameNetClientGlobalObject, L"附加主机功能前");
+-
+-#ifdef SET_NET_ROUTER_LISTENER
+-    g_setNetRouterListener = (void*)(g_gameDllBaseAddress + g_offsetForGameSetNetRouterListener[1]);
+-    if (!g_setNetRouterListener || !isReadable(g_setNetRouterListener, sizeof(void*))) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 函数地址无效");
+-        return 0;
+-    }
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"✅ [EnableHost] SetNetRouterListener, 对象: 0x%p", g_setNetRouterListener);
+-
+-#if defined(_MSC_VER)
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                lea ebx, dword ptr [g_gameDllCurrentUserName]
+-
+-                lea edi, dword ptr [g_gameDllCurrentGameName]
+-
+-                mov esi, dword ptr [g_netProviderBNET]
+-
+-                xor edx, edx
+-                mov dx, g_netRouterListenPort
+-                lea eax, dword ptr [edx + 1]
+-
+-                push eax
+-                mov ecx, esi
+-
+-                call g_setNetRouterListener
+-
+-                popfd
+-                popad
+-    }
+-#elif defined(__GNUC__)
+-
+-    __asm__ __volatile__ (
+-                "pusha                      \n\t"
+-                "pushf                      \n\t"
+-
+-                "leal %3, %%ebx             \n\t"
+-                "leal %4, %%edi             \n\t"
+-
+-                "movl %1, %%esi             \n\t"
+-
+-                "xorl %%edx, %%edx          \n\t"
+-                "movw %w2, %%dx            \n\t"
+-
+-                "leal 1(%%edx), %%eax       \n\t"
+-
+-                "pushl %%eax                \n\t"
+-                "movl %%esi, %%ecx          \n\t"
+-
+-                "call %0                   \n\t"
+-
+-                "popf                       \n\t"
+-                "popa                       \n\t"
+-                :
+-                :
+-                "m"(g_setNetRouterListener),
+-                "m"(g_netProviderBNET),
+-                "m"(g_netRouterListenPort),
+-                "m"(g_gameDllCurrentUserName),
+-                "m"(g_gameDllCurrentGameName)
+-                : "eax", "ebx", "ecx", "edx", "esi", "edi", "memory"
+-                );
+-#endif
+-#endif
+-
+-#if defined(INI_NET_ROUTER_TO_CLIENT) || defined(SET_NET_CLIENT_HOST_MODE)
+-
+-    DWORD *counterAddress = (DWORD*)(g_gameDllBaseAddress + g_offsetForGameCounterIDGlobalAddress + 0x18);
+-    if (!counterAddress || !isReadable(counterAddress, sizeof(void*))) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 全局地址无效");
+-        return 0;
+-    }
+-    g_gameCounter = *counterAddress + 1;
+-
+-#endif
+-
+-#ifdef INI_NET_ROUTER_TO_CLIENT
+-
+-    g_originalGameIniNetRouterToClient = (GameIniNetClientHostModeFunc*)((DWORD)g_gameDllBaseAddress + g_offsetForGameIniNetRouterToClient[1]);
+-    if (!g_originalGameIniNetRouterToClient || !isReadable(g_originalGameIniNetRouterToClient, sizeof(void*))) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 非法指针");
+-        return 0;
+-    }
+-
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ️ [EnableHost] %s执行 Host 模式 NetRouter 初始化", TREE_ITEM);
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ                %s%s函数地址:     0x%08X", TREE_LINE, TREE_ITEM, g_originalGameIniNetRouterToClient);
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ                %s%s计数地址:     0x%08X", TREE_LINE, TREE_ITEM, counterAddress);
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ                %s%s计数累加:     0x%08X", TREE_LINE, TREE_LAST, g_gameCounter);
+-
+-    g_gameTempStack.maxPlayers = g_gameMaxPlayers;
+-    strncpy_s(g_gameTempStack.gameName, g_gameDllCurrentGameName, sizeof(g_gameTempStack.gameName) - 1);
+-
+-#if defined(_MSC_VER)
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                lea edx, dword ptr [g_gameNetAddress.unknown2]
+-                push edx
+-
+-                lea eax, dword ptr [g_gameCounter]
+-                push eax
+-
+-                push 0
+-                push 0
+-
+-                mov eax, dword ptr [g_gameVersion]
+-                push eax
+-
+-                push 0x57335850
+-
+-                lea eax, dword ptr [g_gameNetAddress]
+-                push eax
+-
+-                lea edx, dword ptr [g_gameTempStack]
+-                mov edi, edx
+-
+-                mov esi, dword ptr [g_netProviderBNET]
+-                mov ecx, esi
+-                call g_originalGameIniNetRouterToClient
+-
+-                popfd
+-                popad
+-    }
+-#elif defined(__GNUC__)
+-    __asm__ __volatile__ (
+-                "pushal\n\t"
+-                "pushfl\n\t"
+-
+-                "leal %1, %%edx\n\t"
+-                "pushl %%edx\n\t"
+-
+-                "leal %2, %%eax\n\t"
+-                "pushl %%eax\n\t"
+-
+-                "pushl $0\n\t"
+-                "pushl $0\n\t"
+-
+-                "movl %3, %%eax\n\t"
+-                "pushl %%eax\n\t"
+-
+-                "pushl $0x57335850\n\t"
+-
+-                "leal %4, %%eax\n\t"
+-                "pushl %%eax\n\t"
+-
+-                "leal %5, %%edx\n\t"
+-                "movl %%edx, %%edi\n\t"
+-
+-                "movl %6, %%esi\n\t"
+-                "movl %%esi, %%ecx\n\t"
+-
+-                "call %0\n\t"
+-
+-                "popfl\n\t"
+-                "popal\n\t"
+-                :
+-                : "m"(g_originalGameIniNetRouterToClient),
+-                "m"(g_gameNetAddress.unknown2),
+-                "m"(g_gameCounter),
+-                "m"(g_gameVersion),
+-                "m"(g_gameNetAddress),
+-                "m"(g_gameTempStack),
+-                "m"(g_netProviderBNET)
+-                : "eax", "ebx", "ecx", "edx", "edi", "esi", "memory"
+-                );
+-#endif
+-#endif
+-
+-#ifdef SET_NET_CLIENT_HOST_MODE
+-
+-    g_netProviderBNET2B4 = (void*)(*(DWORD*)((char*)netProviderBNET + 0x2B4));
+-    if (!g_netProviderBNET2B4 || !isReadable(g_netProviderBNET2B4, sizeof(void*))) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 非法指针");
+-        return 0;
+-    }
+-
+-    g_originalGameSetNetClientHostMode = (GameSetNetClientHostModeFunc*)(*(DWORD*)(*(DWORD*)g_netProviderBNET2B4 + 0x8));
+-    if (!g_originalGameSetNetClientHostMode || !isReadable(g_originalGameSetNetClientHostMode, sizeof(void*))) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 函数地址无效");
+-        return 0;
+-    }
+-
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ️ [EnableHost] %s执行 Host 模式 NetClient 创建", TREE_ITEM);
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ                %s%s函数地址:     0x%08X", TREE_LINE, TREE_ITEM, g_originalGameSetNetClientHostMode);
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ️                %s%s全局端口:     0x%04X", TREE_LINE, TREE_ITEM, g_netRouterListenPort);
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ️                %s%s验证端口:     0x%04X", TREE_LINE, TREE_LAST, g_gameSocketAddress.sin_port);
+-
+-#if defined(_MSC_VER)
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                lea ebx, dword ptr [g_gameDllCurrentUserName]
+-                push ebx
+-
+-                lea edi, dword ptr [g_gameDllCurrentGameName]
+-                push edi
+-
+-                lea eax, dword ptr [g_gameIdentity]
+-                push eax
+-
+-                push 0
+-
+-                push g_gameCounter
+-
+-                lea edx, dword ptr [g_gameSocketAddress]
+-                push edx
+-
+-                mov esi, dword ptr [g_netProviderBNET]
+-                push esi
+-
+-                mov eax, dword ptr [g_originalGameSetNetClientHostMode]
+-                mov ecx, dword ptr [g_netProviderBNET2B4]
+-
+-                call g_originalGameSetNetClientHostMode
+-
+-                popfd
+-                popad
+-    }
+-#elif defined(__GNUC__)
+-    __asm__ __volatile__ (
+-                "pushal\n\t"
+-                "pushfl\n\t"
+-
+-                "leal %7, %%ebx\n\t"
+-                "pushl %%ebx\n\t"
+-
+-                "leal %6, %%edi\n\t"
+-                "pushl %%edi\n\t"
+-
+-                "leal %5, %%eax\n\t"
+-                "pushl %%eax\n\t"
+-
+-                "pushl $0\n\t"
+-
+-                "pushl %4\n\t"
+-
+-                "leal %3, %%edx\n\t"
+-                "pushl %%edx\n\t"
+-
+-                "movl %2, %%esi\n\t"
+-                "pushl %%esi\n\t"
+-
+-                "movl %1, %%ecx\n\t"
+-
+-                "call %0\n\t"
+-
+-                "popfl\n\t"
+-                "popal\n\t"
+-                :
+-                : "m"(g_originalGameSetNetClientHostMode),
+-                "m"(g_netProviderBNET2B4),
+-                "m"(g_netProviderBNET),
+-                "m"(g_gameSocketAddress),
+-                "m"(g_gameCounter),
+-                "m"(g_gameIdentity),
+-                "m"(g_gameDllCurrentGameName),
+-                "m"(g_gameDllCurrentUserName)
+-                : "eax", "ebx", "ecx", "edx", "edi", "esi", "memory"
+-                );
+-#endif
+-#endif
+-
+-#ifdef SET_NET_ROUTER_TO_CLIENT
+-    g_originalGameSetNetRouterToClient = (void*)(g_gameDllBaseAddress + g_offsetForGameSetNetRouterToClient[1]);
+-    if (!g_originalGameSetNetRouterToClient || !isReadable(g_originalGameSetNetRouterToClient, sizeof(void*))) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 函数地址无效");
+-        return 0;
+-    }
+-
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"✅ [EnableHost] SetNetRouterToClient, 函数: 0x%p", g_originalGameSetNetRouterToClient);
+-
+-#if defined(_MSC_VER)
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                push 1
+-
+-                lea edi, dword ptr [g_gameDllCurrentUserName]
+-                push edi
+-
+-                lea esi, dword ptr [g_gameDllCurrentGameName]
+-                push esi
+-
+-                mov ecx, dword ptr [g_netProviderBNET]
+-                lea ebp, dword ptr [g_gameDllCurrentMapPath]
+-                mov edx, dword ptr [g_netProviderBNETDestructor]
+-
+-                mov eax, g_originalGameSetNetRouterToClient
+-                mov ebx, 0
+-
+-                call eax
+-
+-                popfd
+-                popad
+-    }
+-#elif defined(__GNUC__)
+-    __asm__ __volatile__ (
+-                "pushal                     \n\t"
+-                "pushfl                     \n\t"
+-
+-                "movl %1, %%ecx             \n\t"
+-                "leal %2, %%edi             \n\t"
+-                "leal %3, %%esi             \n\t"
+-                "leal %4, %%ebp             \n\t"
+-                "movl %5, %%edx             \n\t"
+-
+-                "pushl $1                   \n\t"
+-                "pushl %%edi                \n\t"
+-                "pushl %%esi                \n\t"
+-
+-                "movl %0, %%eax             \n\t"
+-                "movl $0, %%ebx             \n\t"
+-
+-                "call %0                   \n\t"
+-
+-                "popfl                      \n\t"
+-                "popal                      \n\t"
+-                :
+-                : "m"(g_originalGameSetNetRouterToClient),
+-                "m"(g_netProviderBNET),
+-                "m"(g_gameDllCurrentUserName),
+-                "m"(g_gameDllCurrentGameName),
+-                "m"(g_gameDllCurrentMapPath),
+-                "m"(g_netProviderBNETDestructor)
+-                : "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "memory"
+-                );
+-#endif
+-#endif
+-
+-#ifndef DISABLED_TEST
+-    WriteAsyncLogTo(g_wlogWar3TestPath, L"%s[附加任务: 成员对象搜索中...]", TREE_LAST);
+-    findW32OsTcpMembers();
+-    findNetClientMembers();
+-    findNetRouterMembers();
+-    findNetProviderBNETMembers();
+-#endif
+-    checkNetClientObject(g_gameNetClientGlobalObject, L"附加主机功能后");
+-    return 1;
+-}
+-
+-// ============================================================================
+-// CompletedGamesListUpdate Hook 实现
+-// ============================================================================
+-
+-bool hookCompletedGamesListUpdate()
+-{
+-    PERF_FUNCTION();
+-    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll CompletedGamesListUpdate Hook...");
+-
+-    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
+-    if (g_offsetForCompletedGamesListUpdate == 0) g_offsetForCompletedGamesListUpdate = findVersionOffset(g_offsetsForCompletedGamesListUpdate, g_detectedWar3Version);
+-
+-    DWORD completedGamesListUpdateAddress = g_gameDllBaseAddress + g_offsetForCompletedGamesListUpdate;
+-
+-    if (!isReadable((void*)completedGamesListUpdateAddress)){
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", completedGamesListUpdateAddress, g_gameDllBaseAddress, g_offsetForCompletedGamesListUpdate);
+-        return false;
+-    }
+-
+-    // 调用 installInlineHook 安装钩子
+-    InlineHookResult inlineHookResult;
+-    DWORD rva = g_offsetForCompletedGamesListUpdate;
+-    bool success = installInlineHook(
+-                "game.dll",
+-                "game.dll",
+-                "jumpWhenCallCompletedGamesListUpdate",
+-                (void*)jumpWhenCallCompletedGamesListUpdate,
+-                rva,
+-                rva + 5,
+-                0,
+-                g_originalBytesForCodeCompletedGamesListUpdate,
+-                g_currentBytesForCodeCompletedGamesListUpdate,
+-                5,
+-                HookType::Other,
+-                g_trampolinesForCodeCompletedGamesListUpdate,
+-                sizeof(g_trampolinesForCodeCompletedGamesListUpdate) / sizeof(g_trampolinesForCodeCompletedGamesListUpdate[0]),
+-                inlineHookResult
+-                );
+-
+-
+-    if (success) {
+-        if (isReadable((void*)inlineHookResult.trampolineAddress)) {
+-            g_trampolineCompletedGamesListUpdate = (void*)inlineHookResult.trampolineAddress;
+-        }
+-        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
+-            g_completedGamesListUpdateReturnAddress = (void*)inlineHookResult.returnAddress;
+-        }
+-
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] CompletedGamesListUpdate 钩子安装成功。");
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", completedGamesListUpdateAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
+-    } else {
+-        // 如果安装失败，将指针置空以防误用
+-        g_trampolineCompletedGamesListUpdate = nullptr;
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] CompletedGamesListUpdate 钩子安装失败！");
+-        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"CompletedGamesListUpdate");
+-    }
+-
+-    return success;
+-}
+-
+-bool unhookCompletedGamesListUpdate()
+-{
+-    PERF_FUNCTION();
+-    return uninstallInlineHook(DWORD(g_completedGamesListUpdateReturnAddress) - 5, g_originalBytesForCodeCompletedGamesListUpdate, 5);
+-}
+-
+-
+-#ifdef DISABLED_FAST
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallCompletedGamesListUpdate() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                call doSomeThingsBeforeJumpCompletedGamesListUpdate
+-
+-                test eax, eax
+-                jnz ExecuteJoinGame
+-
+-                popfd
+-                popad
+-
+-                jmp dword ptr [g_trampolineCompletedGamesListUpdate]
+-
+-                ExecuteJoinGame:
+-            popfd
+-            popad
+-
+-            mov esi, g_battleNetCustomJoinPanel
+-            push 0
+-            mov ecx, esi
+-
+-            call g_originalGameCustomGameJoinMyRoomEx
+-
+-            mov eax, 1
+-            jmp dword ptr [g_completedGamesListUpdateReturnAddress]
+-    }
+-    }
+-  #elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallCompletedGamesListUpdate() {
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "call %0\n\t"
+-
+-                "testl %%eax, %%eax\n\t"
+-                "jnz 1f\n\t"
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "jmp *%1\n\t"
+-
+-                "1:\n\t"
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "movl %2, %%esi\n\t"
+-                "pushl $0\n\t"
+-                "movl %%esi, %%ecx\n\t"
+-
+-                "call *%3\n\t"
+-
+-                "movl $1, %%eax\n\t"
+-                "jmp *%4\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeJumpCompletedGamesListUpdate),
+-                "m"(g_trampolineCompletedGamesListUpdate),
+-                "m"(g_battleNetCustomJoinPanel),
+-                "m"(g_originalGameCustomGameJoinMyRoomEx),
+-                "m"(g_completedGamesListUpdateReturnAddress)
+-                : "eax", "esi", "ecx", "memory"
+-                );
+-}
+-#endif
+-#else
+-#if defined(_MSC_VER)
+-__declspec(naked) void __stdcall jumpWhenCallCompletedGamesListUpdate() {
+-    __asm {
+-        pushad
+-                pushfd
+-
+-                call doSomeThingsBeforeJumpCompletedGamesListUpdate
+-
+-                popfd
+-                popad
+-
+-                jmp dword ptr [g_trampolineCompletedGamesListUpdate]
+-    }
+-}
+-#elif defined(__GNUC__)
+-__attribute__((naked)) void __stdcall jumpWhenCallCompletedGamesListUpdate() {
+-    __asm__ __volatile__ (
+-                "pusha\n\t"
+-                "pushf\n\t"
+-
+-                "call %0\n\t"
+-
+-                "popf\n\t"
+-                "popa\n\t"
+-
+-                "jmp *%1\n\t"
+-                :
+-                : "m"(doSomeThingsBeforeJumpCompletedGamesListUpdate),
+-                "m"(g_trampolineCompletedGamesListUpdate)
+-                : "eax", "memory"
+-                );
+-}
+-#endif
+-#endif
+-
+-int __stdcall doSomeThingsBeforeJumpCompletedGamesListUpdate()
+-{
+-    PERF_FUNCTION();
+-#ifdef DISABLED_FAST
+-    static void *lastPanelPtr = (void*)0xFFFFFFFF;
+-
+-    // 1. 基础指针检查
+-    if (g_battleNetCustomJoinPanel == nullptr) return 0;
+-
+-    if (lastPanelPtr == nullptr) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"✅ [CheckJump] Panel就绪: 0x%p", g_battleNetCustomJoinPanel);
+-        lastPanelPtr = g_battleNetCustomJoinPanel;
+-    }
+-
+-    // 2. 逻辑检查
+-    if (g_gameListTargetRoomFound == false) return 0;
+-
+-    // 3. 状态检查
+-    uint8_t rawState = checkRoomStateAndLog();
+-    GameState state = static_cast<GameState>(rawState);
+-    if (state != GameState::NONE && state != GameState::FAKED) {
+-        WriteAsyncLogTo(g_wlogWar3HookPath, L"[Debug] 拦截加入: 当前状态 %d 不在允许列表", rawState);
+-        return 0;
+-    }
+-
+-    return setListBoxWar3(g_customGameRoomCount);
+-#else
+-    return 0;
+-#endif
+-}
+-#endif
+diff --git a/hooker/war3hook_lobby_list_host.cpp b/hooker/war3hook_lobby_list_host.cpp
+new file mode 100644
+index 0000000..dab3102
+--- /dev/null
++++ b/hooker/war3hook_lobby_list_host.cpp
+@@ -0,0 +1,751 @@
++// war3hook_lobby_list_host.cpp —— 战网大厅 Hook：建房/开主机/完成游戏列表（DISABLED_HOOK 守卫块）
++// 由 war3hook_lobby_list.cpp 按钩子拆分；共享声明见 war3hook_internal.h
++#include "war3hook_internal.h"
++#include "war3hook_internal_lobby.h"
++
++#ifndef DISABLED_HOOK
++// ============================================================================
++// GameCustomGameCreateRoom Hook 实现
++// ============================================================================
++
++static const LobbyInlineHookDesc kHookDesc_GameCustomGameCreateRoom = {
++    L"GameCustomGameCreateRoom",
++    "jumpWhenCallGameCustomGameCreateRoom",
++    (void*)jumpWhenCallGameCustomGameCreateRoom,
++    &g_offsetForGameCustomGameCreateRoom[0],
++    &g_offsetsForGameCustomGameCreateRoom[0],
++    &g_offsetForGameCustomGameCreateRoom[1],
++    &g_offsetsForGameCustomGameCreateRoom[1],
++    &g_signForGameCustomGameCreateRoom,
++    nullptr,
++    true,
++    g_originalBytesForCallGameCustomGameCreateRoom,
++    g_currentBytesForCallGameCustomGameCreateRoom,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameCustomGameCreateRoom,
++    sizeof(g_trampolinesForCallGameCustomGameCreateRoom) / sizeof(g_trampolinesForCallGameCustomGameCreateRoom[0]),
++    reinterpret_cast<void**>(&g_originalGameCustomGameCreateRoom),
++    &g_gameCustomGameCreateRoomReturnAddress,
++    reinterpret_cast<void**>(&g_originalGameCustomGameCreateRoomEx),
++    true,
++    nullptr,
++    true,
++    nullptr
++};
++
++bool hookGameCustomGameCreateRoom()
++{
++    PERF_FUNCTION();
++    return installLobbyInlineHook(kHookDesc_GameCustomGameCreateRoom);
++}
++
++bool unhookGameCustomGameCreateRoom()
++{
++    PERF_FUNCTION();
++    return uninstallLobbyInlineHook(kHookDesc_GameCustomGameCreateRoom);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameCustomGameCreateRoom() {
++    __asm {
++        pushad
++                pushfd
++
++                call doSomeThingsBeforeCallGameCustomGameCreateRoom
++
++                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
++
++                popfd
++                popad
++
++
++                jmp dword ptr [g_originalGameCustomGameCreateRoom]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameCustomGameCreateRoom() {
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
++
++                "popf\n\t"
++                "popa\n\t"
++
++
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameCustomGameCreateRoom),
++                "m"(g_gameCustomGameCreateRoomReturnValue),
++                "m"(g_originalGameCustomGameCreateRoom)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameCustomGameCreateRoom()
++{
++    PERF_FUNCTION();
++    return 0;
++}
++
++// ============================================================================
++// GameCustomGameEnableHost Hook 实现
++// ============================================================================
++
++static const LobbyInlineHookDesc kHookDesc_GameCustomGameEnableHost = {
++    L"GameCustomGameEnableHost",
++    "jumpWhenCallGameCustomGameEnableHost",
++    (void*)jumpWhenCallGameCustomGameEnableHost,
++    &g_offsetForGameCustomGameEnableHost[0],
++    &g_offsetsForGameCustomGameEnableHost[0],
++    &g_offsetForGameCustomGameEnableHost[1],
++    &g_offsetsForGameCustomGameEnableHost[1],
++    &g_signForGameCustomGameEnableHost,
++    nullptr,
++    true,
++    g_originalBytesForCallGameCustomGameEnableHost,
++    g_currentBytesForCallGameCustomGameEnableHost,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameCustomGameEnableHost,
++    sizeof(g_trampolinesForCallGameCustomGameEnableHost) / sizeof(g_trampolinesForCallGameCustomGameEnableHost[0]),
++    reinterpret_cast<void**>(&g_originalGameCustomGameEnableHost),
++    &g_gameCustomGameEnableHostReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
++bool hookGameCustomGameEnableHost()
++{
++    PERF_FUNCTION();
++    return installLobbyInlineHook(kHookDesc_GameCustomGameEnableHost);
++}
++
++bool unhookGameCustomGameEnableHost()
++{
++    PERF_FUNCTION();
++    return uninstallLobbyInlineHook(kHookDesc_GameCustomGameEnableHost);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameCustomGameEnableHost() {
++    __asm {
++        pushad
++                pushfd
++
++                push ecx
++
++                call doSomeThingsBeforeCallGameCustomGameEnableHost
++
++                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
++
++                popfd
++                popad
++
++
++                jmp dword ptr [g_originalGameCustomGameEnableHost]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameCustomGameEnableHost() {
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "pushl %%ecx\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
++
++                "popf\n\t"
++                "popa\n\t"
++
++
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameCustomGameEnableHost),
++                "m"(g_gameCustomGameEnableHostReturnValue),
++                "m"(g_originalGameCustomGameEnableHost)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameCustomGameEnableHost(void *netProviderBNET)
++{
++    PERF_FUNCTION();
++    // 1. 安全检查
++    if (!netProviderBNET || !isReadable(netProviderBNET, sizeof(void*))) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 非法指针");
++        return 0;
++    }
++
++    g_netProviderBNET = netProviderBNET;
++
++#ifdef SET_NET_ROUTER_TO_CLIENT
++    g_netProviderBNETDestructor = (void*)(*(DWORD*)g_netProviderBNET);
++#endif
++
++    DWORD *netClientObjectPtr = (DWORD*)(g_gameDllBaseAddress + g_offsetForGameNetClientGlobalObject);
++    g_gameNetClientGlobalObject = (void*)*netClientObjectPtr;
++
++    checkNetClientObject(g_gameNetClientGlobalObject, L"附加主机功能前");
++
++#ifdef SET_NET_ROUTER_LISTENER
++    g_setNetRouterListener = (void*)(g_gameDllBaseAddress + g_offsetForGameSetNetRouterListener[1]);
++    if (!g_setNetRouterListener || !isReadable(g_setNetRouterListener, sizeof(void*))) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 函数地址无效");
++        return 0;
++    }
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"✅ [EnableHost] SetNetRouterListener, 对象: 0x%p", g_setNetRouterListener);
++
++#if defined(_MSC_VER)
++    __asm {
++        pushad
++                pushfd
++
++                lea ebx, dword ptr [g_gameDllCurrentUserName]
++
++                lea edi, dword ptr [g_gameDllCurrentGameName]
++
++                mov esi, dword ptr [g_netProviderBNET]
++
++                xor edx, edx
++                mov dx, g_netRouterListenPort
++                lea eax, dword ptr [edx + 1]
++
++                push eax
++                mov ecx, esi
++
++                call g_setNetRouterListener
++
++                popfd
++                popad
++    }
++#elif defined(__GNUC__)
++
++    __asm__ __volatile__ (
++                "pusha                      \n\t"
++                "pushf                      \n\t"
++
++                "leal %3, %%ebx             \n\t"
++                "leal %4, %%edi             \n\t"
++
++                "movl %1, %%esi             \n\t"
++
++                "xorl %%edx, %%edx          \n\t"
++                "movw %w2, %%dx            \n\t"
++
++                "leal 1(%%edx), %%eax       \n\t"
++
++                "pushl %%eax                \n\t"
++                "movl %%esi, %%ecx          \n\t"
++
++                "call %0                   \n\t"
++
++                "popf                       \n\t"
++                "popa                       \n\t"
++                :
++                :
++                "m"(g_setNetRouterListener),
++                "m"(g_netProviderBNET),
++                "m"(g_netRouterListenPort),
++                "m"(g_gameDllCurrentUserName),
++                "m"(g_gameDllCurrentGameName)
++                : "eax", "ebx", "ecx", "edx", "esi", "edi", "memory"
++                );
++#endif
++#endif
++
++#if defined(INI_NET_ROUTER_TO_CLIENT) || defined(SET_NET_CLIENT_HOST_MODE)
++
++    DWORD *counterAddress = (DWORD*)(g_gameDllBaseAddress + g_offsetForGameCounterIDGlobalAddress + 0x18);
++    if (!counterAddress || !isReadable(counterAddress, sizeof(void*))) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 全局地址无效");
++        return 0;
++    }
++    g_gameCounter = *counterAddress + 1;
++
++#endif
++
++#ifdef INI_NET_ROUTER_TO_CLIENT
++
++    g_originalGameIniNetRouterToClient = (GameIniNetClientHostModeFunc*)((DWORD)g_gameDllBaseAddress + g_offsetForGameIniNetRouterToClient[1]);
++    if (!g_originalGameIniNetRouterToClient || !isReadable(g_originalGameIniNetRouterToClient, sizeof(void*))) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 非法指针");
++        return 0;
++    }
++
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ️ [EnableHost] %s执行 Host 模式 NetRouter 初始化", TREE_ITEM);
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ                %s%s函数地址:     0x%08X", TREE_LINE, TREE_ITEM, g_originalGameIniNetRouterToClient);
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ                %s%s计数地址:     0x%08X", TREE_LINE, TREE_ITEM, counterAddress);
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ                %s%s计数累加:     0x%08X", TREE_LINE, TREE_LAST, g_gameCounter);
++
++    g_gameTempStack.maxPlayers = g_gameMaxPlayers;
++    strncpy_s(g_gameTempStack.gameName, g_gameDllCurrentGameName, sizeof(g_gameTempStack.gameName) - 1);
++
++#if defined(_MSC_VER)
++    __asm {
++        pushad
++                pushfd
++
++                lea edx, dword ptr [g_gameNetAddress.unknown2]
++                push edx
++
++                lea eax, dword ptr [g_gameCounter]
++                push eax
++
++                push 0
++                push 0
++
++                mov eax, dword ptr [g_gameVersion]
++                push eax
++
++                push 0x57335850
++
++                lea eax, dword ptr [g_gameNetAddress]
++                push eax
++
++                lea edx, dword ptr [g_gameTempStack]
++                mov edi, edx
++
++                mov esi, dword ptr [g_netProviderBNET]
++                mov ecx, esi
++                call g_originalGameIniNetRouterToClient
++
++                popfd
++                popad
++    }
++#elif defined(__GNUC__)
++    __asm__ __volatile__ (
++                "pushal\n\t"
++                "pushfl\n\t"
++
++                "leal %1, %%edx\n\t"
++                "pushl %%edx\n\t"
++
++                "leal %2, %%eax\n\t"
++                "pushl %%eax\n\t"
++
++                "pushl $0\n\t"
++                "pushl $0\n\t"
++
++                "movl %3, %%eax\n\t"
++                "pushl %%eax\n\t"
++
++                "pushl $0x57335850\n\t"
++
++                "leal %4, %%eax\n\t"
++                "pushl %%eax\n\t"
++
++                "leal %5, %%edx\n\t"
++                "movl %%edx, %%edi\n\t"
++
++                "movl %6, %%esi\n\t"
++                "movl %%esi, %%ecx\n\t"
++
++                "call %0\n\t"
++
++                "popfl\n\t"
++                "popal\n\t"
++                :
++                : "m"(g_originalGameIniNetRouterToClient),
++                "m"(g_gameNetAddress.unknown2),
++                "m"(g_gameCounter),
++                "m"(g_gameVersion),
++                "m"(g_gameNetAddress),
++                "m"(g_gameTempStack),
++                "m"(g_netProviderBNET)
++                : "eax", "ebx", "ecx", "edx", "edi", "esi", "memory"
++                );
++#endif
++#endif
++
++#ifdef SET_NET_CLIENT_HOST_MODE
++
++    g_netProviderBNET2B4 = (void*)(*(DWORD*)((char*)netProviderBNET + 0x2B4));
++    if (!g_netProviderBNET2B4 || !isReadable(g_netProviderBNET2B4, sizeof(void*))) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 非法指针");
++        return 0;
++    }
++
++    g_originalGameSetNetClientHostMode = (GameSetNetClientHostModeFunc*)(*(DWORD*)(*(DWORD*)g_netProviderBNET2B4 + 0x8));
++    if (!g_originalGameSetNetClientHostMode || !isReadable(g_originalGameSetNetClientHostMode, sizeof(void*))) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 函数地址无效");
++        return 0;
++    }
++
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ️ [EnableHost] %s执行 Host 模式 NetClient 创建", TREE_ITEM);
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ                %s%s函数地址:     0x%08X", TREE_LINE, TREE_ITEM, g_originalGameSetNetClientHostMode);
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ️                %s%s全局端口:     0x%04X", TREE_LINE, TREE_ITEM, g_netRouterListenPort);
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"ℹ️                %s%s验证端口:     0x%04X", TREE_LINE, TREE_LAST, g_gameSocketAddress.sin_port);
++
++#if defined(_MSC_VER)
++    __asm {
++        pushad
++                pushfd
++
++                lea ebx, dword ptr [g_gameDllCurrentUserName]
++                push ebx
++
++                lea edi, dword ptr [g_gameDllCurrentGameName]
++                push edi
++
++                lea eax, dword ptr [g_gameIdentity]
++                push eax
++
++                push 0
++
++                push g_gameCounter
++
++                lea edx, dword ptr [g_gameSocketAddress]
++                push edx
++
++                mov esi, dword ptr [g_netProviderBNET]
++                push esi
++
++                mov eax, dword ptr [g_originalGameSetNetClientHostMode]
++                mov ecx, dword ptr [g_netProviderBNET2B4]
++
++                call g_originalGameSetNetClientHostMode
++
++                popfd
++                popad
++    }
++#elif defined(__GNUC__)
++    __asm__ __volatile__ (
++                "pushal\n\t"
++                "pushfl\n\t"
++
++                "leal %7, %%ebx\n\t"
++                "pushl %%ebx\n\t"
++
++                "leal %6, %%edi\n\t"
++                "pushl %%edi\n\t"
++
++                "leal %5, %%eax\n\t"
++                "pushl %%eax\n\t"
++
++                "pushl $0\n\t"
++
++                "pushl %4\n\t"
++
++                "leal %3, %%edx\n\t"
++                "pushl %%edx\n\t"
++
++                "movl %2, %%esi\n\t"
++                "pushl %%esi\n\t"
++
++                "movl %1, %%ecx\n\t"
++
++                "call %0\n\t"
++
++                "popfl\n\t"
++                "popal\n\t"
++                :
++                : "m"(g_originalGameSetNetClientHostMode),
++                "m"(g_netProviderBNET2B4),
++                "m"(g_netProviderBNET),
++                "m"(g_gameSocketAddress),
++                "m"(g_gameCounter),
++                "m"(g_gameIdentity),
++                "m"(g_gameDllCurrentGameName),
++                "m"(g_gameDllCurrentUserName)
++                : "eax", "ebx", "ecx", "edx", "edi", "esi", "memory"
++                );
++#endif
++#endif
++
++#ifdef SET_NET_ROUTER_TO_CLIENT
++    g_originalGameSetNetRouterToClient = (void*)(g_gameDllBaseAddress + g_offsetForGameSetNetRouterToClient[1]);
++    if (!g_originalGameSetNetRouterToClient || !isReadable(g_originalGameSetNetRouterToClient, sizeof(void*))) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [EnableHost] 函数地址无效");
++        return 0;
++    }
++
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"✅ [EnableHost] SetNetRouterToClient, 函数: 0x%p", g_originalGameSetNetRouterToClient);
++
++#if defined(_MSC_VER)
++    __asm {
++        pushad
++                pushfd
++
++                push 1
++
++                lea edi, dword ptr [g_gameDllCurrentUserName]
++                push edi
++
++                lea esi, dword ptr [g_gameDllCurrentGameName]
++                push esi
++
++                mov ecx, dword ptr [g_netProviderBNET]
++                lea ebp, dword ptr [g_gameDllCurrentMapPath]
++                mov edx, dword ptr [g_netProviderBNETDestructor]
++
++                mov eax, g_originalGameSetNetRouterToClient
++                mov ebx, 0
++
++                call eax
++
++                popfd
++                popad
++    }
++#elif defined(__GNUC__)
++    __asm__ __volatile__ (
++                "pushal                     \n\t"
++                "pushfl                     \n\t"
++
++                "movl %1, %%ecx             \n\t"
++                "leal %2, %%edi             \n\t"
++                "leal %3, %%esi             \n\t"
++                "leal %4, %%ebp             \n\t"
++                "movl %5, %%edx             \n\t"
++
++                "pushl $1                   \n\t"
++                "pushl %%edi                \n\t"
++                "pushl %%esi                \n\t"
++
++                "movl %0, %%eax             \n\t"
++                "movl $0, %%ebx             \n\t"
++
++                "call %0                   \n\t"
++
++                "popfl                      \n\t"
++                "popal                      \n\t"
++                :
++                : "m"(g_originalGameSetNetRouterToClient),
++                "m"(g_netProviderBNET),
++                "m"(g_gameDllCurrentUserName),
++                "m"(g_gameDllCurrentGameName),
++                "m"(g_gameDllCurrentMapPath),
++                "m"(g_netProviderBNETDestructor)
++                : "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "memory"
++                );
++#endif
++#endif
++
++#ifndef DISABLED_TEST
++    WriteAsyncLogTo(g_wlogWar3TestPath, L"%s[附加任务: 成员对象搜索中...]", TREE_LAST);
++    findW32OsTcpMembers();
++    findNetClientMembers();
++    findNetRouterMembers();
++    findNetProviderBNETMembers();
++#endif
++    checkNetClientObject(g_gameNetClientGlobalObject, L"附加主机功能后");
++    return 1;
++}
++
++// ============================================================================
++// CompletedGamesListUpdate Hook 实现
++// ============================================================================
++
++bool hookCompletedGamesListUpdate()
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"开始安装 game.dll CompletedGamesListUpdate Hook...");
++
++    if (g_gameDllBaseAddress == 0) g_gameDllBaseAddress = getModuleBaseAddress("game.dll");
++    if (g_offsetForCompletedGamesListUpdate == 0) g_offsetForCompletedGamesListUpdate = findVersionOffset(g_offsetsForCompletedGamesListUpdate, g_detectedWar3Version);
++
++    DWORD completedGamesListUpdateAddress = g_gameDllBaseAddress + g_offsetForCompletedGamesListUpdate;
++
++    if (!isReadable((void*)completedGamesListUpdateAddress)){
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"地址 0x%p 不可读取 基地址: 0x%08X 偏移: 0x%08X", completedGamesListUpdateAddress, g_gameDllBaseAddress, g_offsetForCompletedGamesListUpdate);
++        return false;
++    }
++
++    // 调用 installInlineHook 安装钩子
++    InlineHookResult inlineHookResult;
++    DWORD rva = g_offsetForCompletedGamesListUpdate;
++    bool success = installInlineHook(
++                "game.dll",
++                "game.dll",
++                "jumpWhenCallCompletedGamesListUpdate",
++                (void*)jumpWhenCallCompletedGamesListUpdate,
++                rva,
++                rva + 5,
++                0,
++                g_originalBytesForCodeCompletedGamesListUpdate,
++                g_currentBytesForCodeCompletedGamesListUpdate,
++                5,
++                HookType::Other,
++                g_trampolinesForCodeCompletedGamesListUpdate,
++                sizeof(g_trampolinesForCodeCompletedGamesListUpdate) / sizeof(g_trampolinesForCodeCompletedGamesListUpdate[0]),
++                inlineHookResult
++                );
++
++
++    if (success) {
++        if (isReadable((void*)inlineHookResult.trampolineAddress)) {
++            g_trampolineCompletedGamesListUpdate = (void*)inlineHookResult.trampolineAddress;
++        }
++        if (isReadable((void*)inlineHookResult.returnAddress, sizeof(void*))) {
++            g_completedGamesListUpdateReturnAddress = (void*)inlineHookResult.returnAddress;
++        }
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] CompletedGamesListUpdate 钩子安装成功。");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 修改地址: 0x%08X", completedGamesListUpdateAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 返回地址: 0x%08X", inlineHookResult.returnAddress);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"  - 跳板地址: 0x%08X", inlineHookResult.trampolineAddress);
++    } else {
++        // 如果安装失败，将指针置空以防误用
++        g_trampolineCompletedGamesListUpdate = nullptr;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[game.dll] CompletedGamesListUpdate 钩子安装失败！");
++        freeTrampolineAllocation(&inlineHookResult.trampolineAddress, L"CompletedGamesListUpdate");
++    }
++
++    return success;
++}
++
++bool unhookCompletedGamesListUpdate()
++{
++    PERF_FUNCTION();
++    return uninstallInlineHook(DWORD(g_completedGamesListUpdateReturnAddress) - 5, g_originalBytesForCodeCompletedGamesListUpdate, 5);
++}
++
++
++#ifdef DISABLED_FAST
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallCompletedGamesListUpdate() {
++    __asm {
++        pushad
++                pushfd
++
++                call doSomeThingsBeforeJumpCompletedGamesListUpdate
++
++                test eax, eax
++                jnz ExecuteJoinGame
++
++                popfd
++                popad
++
++                jmp dword ptr [g_trampolineCompletedGamesListUpdate]
++
++                ExecuteJoinGame:
++            popfd
++            popad
++
++            mov esi, g_battleNetCustomJoinPanel
++            push 0
++            mov ecx, esi
++
++            call g_originalGameCustomGameJoinMyRoomEx
++
++            mov eax, 1
++            jmp dword ptr [g_completedGamesListUpdateReturnAddress]
++    }
++    }
++  #elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallCompletedGamesListUpdate() {
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "call %0\n\t"
++
++                "testl %%eax, %%eax\n\t"
++                "jnz 1f\n\t"
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "jmp *%1\n\t"
++
++                "1:\n\t"
++                "popf\n\t"
++                "popa\n\t"
++
++                "movl %2, %%esi\n\t"
++                "pushl $0\n\t"
++                "movl %%esi, %%ecx\n\t"
++
++                "call *%3\n\t"
++
++                "movl $1, %%eax\n\t"
++                "jmp *%4\n\t"
++                :
++                : "m"(doSomeThingsBeforeJumpCompletedGamesListUpdate),
++                "m"(g_trampolineCompletedGamesListUpdate),
++                "m"(g_battleNetCustomJoinPanel),
++                "m"(g_originalGameCustomGameJoinMyRoomEx),
++                "m"(g_completedGamesListUpdateReturnAddress)
++                : "eax", "esi", "ecx", "memory"
++                );
++}
++#endif
++#else
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallCompletedGamesListUpdate() {
++    __asm {
++        pushad
++                pushfd
++
++                call doSomeThingsBeforeJumpCompletedGamesListUpdate
++
++                popfd
++                popad
++
++                jmp dword ptr [g_trampolineCompletedGamesListUpdate]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallCompletedGamesListUpdate() {
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "call %0\n\t"
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "jmp *%1\n\t"
++                :
++                : "m"(doSomeThingsBeforeJumpCompletedGamesListUpdate),
++                "m"(g_trampolineCompletedGamesListUpdate)
++                : "eax", "memory"
++                );
++}
++#endif
++#endif
++
++int __stdcall doSomeThingsBeforeJumpCompletedGamesListUpdate()
++{
++    PERF_FUNCTION();
++#ifdef DISABLED_FAST
++    static void *lastPanelPtr = (void*)0xFFFFFFFF;
++
++    // 1. 基础指针检查
++    if (g_battleNetCustomJoinPanel == nullptr) return 0;
++
++    if (lastPanelPtr == nullptr) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"✅ [CheckJump] Panel就绪: 0x%p", g_battleNetCustomJoinPanel);
++        lastPanelPtr = g_battleNetCustomJoinPanel;
++    }
++
++    // 2. 逻辑检查
++    if (g_gameListTargetRoomFound == false) return 0;
++
++    // 3. 状态检查
++    uint8_t rawState = checkRoomStateAndLog();
++    GameState state = static_cast<GameState>(rawState);
++    if (state != GameState::NONE && state != GameState::FAKED) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"[Debug] 拦截加入: 当前状态 %d 不在允许列表", rawState);
++        return 0;
++    }
++
++    return setListBoxWar3(g_customGameRoomCount);
++#else
++    return 0;
++#endif
++}
++#endif
+diff --git a/hooker/war3hook_lobby_list_rooms.cpp b/hooker/war3hook_lobby_list_rooms.cpp
+new file mode 100644
+index 0000000..ec40426
+--- /dev/null
++++ b/hooker/war3hook_lobby_list_rooms.cpp
+@@ -0,0 +1,793 @@
++// war3hook_lobby_list_rooms.cpp —— 战网大厅 Hook：房间列表填充/可见行/房间广告
++// 由 war3hook_lobby_list.cpp 按钩子拆分；共享声明见 war3hook_internal.h
++#include "war3hook_internal.h"
++#include "war3hook_internal_lobby.h"
++
++// ============================================================================
++// GameCustomGameJoinMyRoom Hook 实现
++// ============================================================================
++
++static const LobbyInlineHookDesc kHookDesc_GameCustomGameJoinMyRoom = {
++    L"GameCustomGameJoinMyRoom",
++    "jumpWhenCallGameCustomGameJoinMyRoom",
++    (void*)jumpWhenCallGameCustomGameJoinMyRoom,
++    &g_offsetForGameCustomGameJoinMyRoom[0],
++    &g_offsetsForGameCustomGameJoinMyRoom[0],
++    &g_offsetForGameCustomGameJoinMyRoom[1],
++    &g_offsetsForGameCustomGameJoinMyRoom[1],
++    &g_signForGameCustomGameJoinMyRoom,
++    nullptr,
++    true,
++    g_originalBytesForCallGameCustomGameJoinMyRoom,
++    g_currentBytesForCallGameCustomGameJoinMyRoom,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameCustomGameJoinMyRoom,
++    sizeof(g_trampolinesForCallGameCustomGameJoinMyRoom) / sizeof(g_trampolinesForCallGameCustomGameJoinMyRoom[0]),
++    reinterpret_cast<void**>(&g_originalGameCustomGameJoinMyRoom),
++    &g_gameCustomGameJoinMyRoomReturnAddress,
++    reinterpret_cast<void**>(&g_originalGameCustomGameJoinMyRoomEx),
++    true,
++    nullptr,
++    true,
++    nullptr
++};
++
++bool hookGameCustomGameJoinMyRoom()
++{
++    PERF_FUNCTION();
++    return installLobbyInlineHook(kHookDesc_GameCustomGameJoinMyRoom);
++}
++
++bool unhookGameCustomGameJoinMyRoom()
++{
++    PERF_FUNCTION();
++    return uninstallLobbyInlineHook(kHookDesc_GameCustomGameJoinMyRoom);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameCustomGameJoinMyRoom() {
++    __asm {
++        // DirectCall 钩在 call 位点：进入时 [esp]=bool 实参（无 retaddr）。
++        // pushad(+0x20)+pushfd(+0x4) 后实参在 [esp+0x24]（旧代码误读 [esp+0x20]=保存的 EAX）。
++        pushad
++                pushfd
++
++                push dword ptr [esp + 0x24]
++
++                call doSomeThingsBeforeCallGameCustomGameJoinMyRoom
++
++                mov dword ptr [g_gameCustomGameJoinMyRoomReturnValue], eax
++
++                popfd
++                popad
++
++                jmp dword ptr [g_originalGameCustomGameJoinMyRoom]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameCustomGameJoinMyRoom() {
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "pushl 0x24(%%esp)\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, %1\n\t"
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameCustomGameJoinMyRoom),
++                "m"(g_gameCustomGameJoinMyRoomReturnValue),
++                "m"(g_originalGameCustomGameJoinMyRoom)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameCustomGameJoinMyRoom(bool unknownParam)
++{
++    PERF_FUNCTION();
++    updateSceneState(SceneState::GameRoom);
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"┌── 🚪 [JoinMyRoom 触发] 参数: %d", unknownParam);
++
++    // --- 1. 房名获取与输入框探测 ---
++    std::wstring fromWhere = L"全局变量已有";
++    if (g_gameDllCurrentRoomName[0] == '\0') {
++        fromWhere = L"尝试从输入框捕获";
++        if (g_battleNetCustomJoinPanel != nullptr) {
++            void *editBox = *(void**)((uintptr_t)g_battleNetCustomJoinPanel + 0x204);
++            if (editBox && isReadable(editBox, sizeof(void*))) {
++                char *buffer = *(char**)((uintptr_t)editBox + 0x1E4);
++                if (buffer && isReadable(buffer, 1) && buffer[0] != '\0') {
++                    strncpy_s(g_gameDllCurrentRoomName, sizeof(g_gameDllCurrentRoomName), buffer, _TRUNCATE);
++                    fromWhere = L"成功从输入框捕获";
++                } else {
++                    fromWhere = L"输入框文本为空/不可读";
++                }
++            } else {
++                fromWhere = L"EditBox指针不可读(0x204)";
++            }
++        } else {
++            fromWhere = L"JoinPanel指针为空";
++        }
++    }
++
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 🏠 当前目标房名: [%hs] (来源: %ls)",
++                    g_gameDllCurrentRoomName[0] != '\0' ? g_gameDllCurrentRoomName : "(空)",
++                    fromWhere.c_str());
++
++    // --- 2. 共享内存路由表检索与诊断 ---
++    if (!g_pSharedData) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ [重定向失败] 共享内存 g_pSharedData 为空，无法执行重定向检索！");
++    } else if (g_gameDllCurrentRoomName[0] == '\0') {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ [重定向失败] 目标房名为空，无法在路由表中匹配！");
++    } else {
++        bool matchedLocalRoom = false;
++        int activeEntryCount = 0;
++
++        // 清洗魔兽可能残留的颜色代码 (|cxxxxxxxx, |r)
++        std::string cleanTargetRoom = purifyWar3ColoredString(g_gameDllCurrentRoomName);
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 🔍 [路由表检索开始] 清洗后纯净房名: [%hs]", cleanTargetRoom.c_str());
++
++        for (int i = 0; i < MAX_ROOM_REDIRECT_SIZE; ++i) {
++            const RoomRedirectEntry &entry = g_pSharedData->roomRedirectMap[i];
++
++            if (!entry.active) continue;
++            activeEntryCount++;
++
++            std::string cleanEntryRoom = purifyWar3ColoredString(entry.roomName);
++
++            // 使用 StrStrIA 进行不区分大小写的包含匹配
++            bool nameMatched = (StrStrIA(cleanTargetRoom.c_str(), cleanEntryRoom.c_str()) != nullptr) ||
++                               (StrStrIA(cleanEntryRoom.c_str(), cleanTargetRoom.c_str()) != nullptr);
++
++            WriteAsyncLogTo(g_wlogWar3HookPath,
++                L"│   │   ├─ 槽位[%02d] 房间:[%hs] | IP:[%hs:%u] | 本地:%hs | 匹配结果:%ls",
++                i, entry.roomName, entry.redirect_ip, entry.redirect_port,
++                entry.isLocal ? "是" : "否",
++                nameMatched ? (entry.isLocal ? L"✅ 命中(局域网)" : L"⚠ 房名对上但非局域网") : L"❌ 房名不匹配");
++
++            if (nameMatched && entry.isLocal) {
++                // 成功命中！临时激活连接重定向
++                g_pSharedData->enable_connect_redirect = true;
++                strcpy_s(g_pSharedData->redirect_ip, sizeof(g_pSharedData->redirect_ip), entry.redirect_ip);
++                g_pSharedData->redirect_ip_dword = entry.redirect_ip_dword;
++                g_pSharedData->redirect_port     = entry.redirect_port;
++
++                matchedLocalRoom = true;
++
++                WriteAsyncLogTo(g_wlogWar3HookPath,
++                    L"│   ├─ 🎯 [重定向激活成功] 槽位[%d] ➔ 目标内网: %hs:%u (DWORD: 0x%08X)",
++                    i, entry.redirect_ip, entry.redirect_port, entry.redirect_ip_dword);
++                break;
++            }
++        }
++
++        if (!matchedLocalRoom) {
++            g_pSharedData->enable_connect_redirect = false;
++            WriteAsyncLogTo(g_wlogWar3HookPath,
++                L"│   └─ 🌐 [未命中内网映射] 有效条目数:%d，已关闭重定向，走常规公网链路", activeEntryCount);
++        }
++    }
++
++    // --- 3. 后续业务流程 ---
++    resetFindRoomState(GameListFindState::WAITING, false);
++
++    auto itLoad = g_panelMap.find(g_loadingProgressPanelString);
++    if (itLoad != g_panelMap.end()) {
++        itLoad->second.visible = false;
++        restoreWindowNormalState(g_hWnd);
++    }
++
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"└── 🏁 [JoinMyRoom 处理完毕]");
++    return 1;
++}
++
++// ============================================================================
++// GameCustomGameFillMyList Hook 实现
++// ============================================================================
++
++static const LobbyInlineHookDesc kHookDesc_GameCustomGameFillMyList = {
++    L"GameCustomGameFillMyList",
++    "jumpWhenCallGameCustomGameFillMyList",
++    (void*)jumpWhenCallGameCustomGameFillMyList,
++    &g_offsetForGameCustomGameFillMyList[0],
++    &g_offsetsForGameCustomGameFillMyList[0],
++    &g_offsetForGameCustomGameFillMyList[1],
++    &g_offsetsForGameCustomGameFillMyList[1],
++    &g_signForGameCustomGameFillMyList,
++    nullptr,
++    true,
++    g_originalBytesForCallGameCustomGameFillMyList,
++    g_currentBytesForCallGameCustomGameFillMyList,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameCustomGameFillMyList,
++    sizeof(g_trampolinesForCallGameCustomGameFillMyList) / sizeof(g_trampolinesForCallGameCustomGameFillMyList[0]),
++    reinterpret_cast<void**>(&g_originalGameCustomGameFillMyList),
++    &g_gameCustomGameFillMyListReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
++bool hookGameCustomGameFillMyList()
++{
++    PERF_FUNCTION();
++    return installLobbyInlineHook(kHookDesc_GameCustomGameFillMyList);
++}
++
++bool unhookGameCustomGameFillMyList()
++{
++    PERF_FUNCTION();
++    return uninstallLobbyInlineHook(kHookDesc_GameCustomGameFillMyList);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameCustomGameFillMyList() {
++    __asm {
++        pushad
++        pushfd
++
++        cmp dword ptr [g_detectedWar3VersionFlag], 2
++        je Modern
++
++        mov eax, [esp + 0x20]
++        push eax
++        jmp Legacy
++
++    Modern:
++        mov eax, [esp + 0x24]
++        push eax
++
++    Legacy:
++        mov dword ptr [g_battleNetCustomJoinPanel], ecx
++        call doSomeThingsBeforeCallGameCustomGameFillMyList
++
++        mov dword ptr [g_gameCustomGameFillMyListReturnValue], eax
++
++        popfd
++        popad
++
++        jmp dword ptr [g_originalGameCustomGameFillMyList]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameCustomGameFillMyList() {
++    __asm__ __volatile__ (
++        "pusha\n\t"
++        "pushf\n\t"
++
++        "movl %3, %%eax\n\t"
++        "cmpl $2, %%eax\n\t"
++        "je 1f\n\t"
++
++        "movl 0x20(%%esp), %%eax\n\t"
++        "pushl %%eax\n\t"
++        "jmp 2f\n\t"
++
++    "1:\n\t"
++        "movl 0x24(%%esp), %%eax\n\t"
++        "pushl %%eax\n\t"
++
++    "2:\n\t"
++        "movl %%ecx, %2\n\t"
++        "call %0\n\t"
++
++        "movl %%eax, %1\n\t"
++
++        "popf\n\t"
++        "popa\n\t"
++
++        "jmp *%4\n\t"
++        :
++        : "m"(doSomeThingsBeforeCallGameCustomGameFillMyList),
++          "m"(g_gameCustomGameFillMyListReturnValue),
++          "m"(g_battleNetCustomJoinPanel),
++          "m"(g_detectedWar3VersionFlag),
++          "m"(g_originalGameCustomGameFillMyList)
++        : "eax", "memory", "cc"
++    );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameCustomGameFillMyList(void *roomDetail)
++{
++    PERF_FUNCTION();
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"📂 [FindRoom] 开始处理回调条目...");
++
++    // 1. 安全检查分支
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"├─ [1/5] 安全检查层级");
++    if (!roomDetail || !g_battleNetCustomJoinPanel
++            || !isReadable(roomDetail, sizeof(void*))
++            || !isReadable(g_battleNetCustomJoinPanel, sizeof(void*))) {
++
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 失败: 非法指针或内存不可读");
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│ │   ├─ roomDetail: 0x%p", roomDetail);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│ │   └─ joinPanel: 0x%p", g_battleNetCustomJoinPanel);
++        sendLaunchProgress(0, LSC_ERR_CUSTOM_GAME_FILL_MY_LIST_ADDRESS_READABLE, true);
++        resetFindRoomState();
++        return 0;
++    }
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ✅ 内存指针合法");
++
++    // 检查 Launcher 是否传来了目标房名
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"├─ [2/5] 目标房名校验");
++    if (g_gameDllCurrentRoomName[0] == '\0') {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ⚠ 警告: g_gameDllCurrentRoomName 为空，终止匹配");
++        sendLaunchProgress(0, LSC_ERR_CUSTOM_GAME_FILL_MY_LIST_ROOM_NAME_IS_EMPTY, true);
++        resetFindRoomState();
++        return 0;
++    }
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 🎯 目标房名: %hs", g_gameDllCurrentRoomName);
++
++    // 2. 状态初始化检查
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"├─ [3/5] 状态机检查");
++    if (g_gameListFindState == GameListFindState::WAITING || g_gameListFindState == GameListFindState::FINISHED) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 🔄 检测到新一轮遍历开始 (Reset Index)");
++        resetFindRoomState(GameListFindState::ITERATING);
++    } else {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ⏩ 维持当前遍历状态 (Index: %d)", g_gameListIterratingCount);
++    }
++
++    // 3. 数据读取
++    char *rawNameDataPtr = (char*)((uintptr_t)roomDetail + 0x20);
++    char *actualStringStart = rawNameDataPtr + 4;
++
++    if (!isReadable(actualStringStart, 1)) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 错误: 房名字符串内存不可读 @ 0x%p", actualStringStart);
++        sendLaunchProgress(0, LSC_ERR_CUSTOM_GAME_FILL_MY_LIST_ROOM_NAME_READABLE, true);
++        return 0;
++    }
++
++    std::wstring wRawContent = ansiToWide(actualStringStart);
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"├─ [4/5] 数据解析层级");
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 列表项房名: %ls", wRawContent.c_str());
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 目标匹配名: %hs", g_gameDllCurrentRoomName);
++
++    // 4. 匹配逻辑分支
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"├─ [5/5] 匹配逻辑判定");
++    bool isMatch = (_stricmp(actualStringStart, g_gameDllCurrentRoomName) == 0);
++
++    if (isMatch) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 🎉 [MATCHED] 命中目标！");
++        sendLaunchProgress(220, LSC_CUSTOM_GAME_TARGET_ROOM_FOUND, false);
++        g_gameGameListBoxWar3 = getListBoxWar3();
++        if (g_gameGameListBoxWar3 != nullptr) {
++            setJoinRoomEditBox(g_battleNetCustomJoinPanel, actualStringStart);
++            std::wstring wFullContent = ansiToWide(actualStringStart);
++            std::string utf8FullContent = wideToUtf8(wFullContent);
++            WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ⚡ [Direct] 发送完整房名到 IPC: %hs", utf8FullContent.c_str());
++            sendIpcBufferMessage(MSG_TYPE_ROOM_NAME_CHANGED, utf8FullContent.c_str(), utf8FullContent.length(), L"房间名称变更");
++            g_gameListTargetRoomFound = true;
++        }
++    } else {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ⏩ [SKIPPED] 不匹配，继续搜索...");
++    }
++
++    g_gameListIterratingCount++;
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ 🏁 索引 %d 处理结束\n", g_gameListIterratingCount);
++
++    return 0;
++}
++
++// ============================================================================
++// GameGetFirstVisibleIndex Hook 实现
++// ============================================================================
++
++static const LobbyInlineHookDesc kHookDesc_GameGetFirstVisibleIndex = {
++    L"GameGetFirstVisibleIndex",
++    "jumpWhenCallGameGetFirstVisibleIndex",
++    (void*)jumpWhenCallGameGetFirstVisibleIndex,
++    &g_offsetForGameGetFirstVisibleIndex[0],
++    &g_offsetsForGameGetFirstVisibleIndex[0],
++    &g_offsetForGameGetFirstVisibleIndex[1],
++    &g_offsetsForGameGetFirstVisibleIndex[1],
++    &g_signForGameGetFirstVisibleIndex,
++    nullptr,
++    true,
++    g_originalBytesForCallGameGetFirstVisibleIndex,
++    g_currentBytesForCallGameGetFirstVisibleIndex,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameGetFirstVisibleIndex,
++    sizeof(g_trampolinesForCallGameGetFirstVisibleIndex) / sizeof(g_trampolinesForCallGameGetFirstVisibleIndex[0]),
++    reinterpret_cast<void**>(&g_originalGameGetFirstVisibleIndex),
++    &g_gameGetFirstVisibleIndexReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
++bool hookGameGetFirstVisibleIndex()
++{
++    PERF_FUNCTION();
++    return installLobbyInlineHook(kHookDesc_GameGetFirstVisibleIndex);
++}
++
++bool unhookGameGetFirstVisibleIndex()
++{
++    PERF_FUNCTION();
++    return uninstallLobbyInlineHook(kHookDesc_GameGetFirstVisibleIndex);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameGetFirstVisibleIndex() {
++    __asm {
++        pushad
++                pushfd
++
++                mov dword ptr [g_gameCurrentPosListBoxWar3], ecx
++                call doSomeThingsBeforeCallGameGetFirstVisibleIndex
++
++                mov dword ptr [esp + 0x20], eax    // 写入 pushad 帧的 EAX 槽, popad 后 EAX 即为返回值 (不经全局变量, 线程安全)
++
++                popfd
++                popad
++
++
++                test eax, eax
++                je label_1
++
++                mov esi, dword ptr [g_battleNetCustomJoinPanel]
++                mov ecx, esi
++
++                push 0
++                call g_originalGameCustomGameJoinMyRoomEx
++                jmp dword ptr [g_gameGetFirstVisibleIndexReturnAddress]
++
++                label_1:
++            jmp dword ptr [g_originalGameGetFirstVisibleIndex]
++    }
++    }
++  #elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameGetFirstVisibleIndex() {
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "movl %%ecx, %5\n\t"
++                "call %0\n\t"
++
++                "movl %%eax, 0x20(%%esp)\n\t"    // pushad 帧 EAX 槽
++
++                "popf\n\t"
++                "popa\n\t"
++
++
++                "testl %%eax, %%eax \n\t"
++                "je 1f \n\t"
++
++                "movl %6, %%esi\n\t"
++                "movl %%esi, %%ecx\n\t"
++
++                "pushl $0\n\t"
++                "call *%3\n\t"
++                "jmp *%1\n\t"
++
++                "1: \n\t"
++                "jmp *%4\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameGetFirstVisibleIndex),
++                "m"(g_gameGetFirstVisibleIndexReturnAddress),
++                "m"(g_gameGetFirstVisibleIndexReturnValue),
++                "m"(g_originalGameCustomGameJoinMyRoomEx),
++                "m"(g_originalGameGetFirstVisibleIndex),
++                "m"(g_gameCurrentPosListBoxWar3),
++                "m"(g_battleNetCustomJoinPanel)
++                : "eax", "esi", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameGetFirstVisibleIndex()
++{
++    PERF_FUNCTION();
++    if (g_sceneState >= SceneState::GameLoaded) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"🛑 [GetFirstVisibleIndex] 游戏已经开始...");
++        return 0;
++    }
++
++    int result = 0;
++    static int loopCount = 0;
++    static int roomCount = 0;
++
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"📂 [GetFirstVisibleIndex] 开始前置检查...");
++
++    // --- 1. 基础环境与状态检查 (权限判定树) ---
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"├─ [1/3] 基础权限与指针校验");
++
++    if (g_battleNetCustomJoinPanel == nullptr || g_gameGameListBoxWar3 == nullptr) {
++        loopCount++;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 终止: 关键 UI 指针为空 (Panel:%p, ListBox:%p, LoopCount: %d, RoomCount: %d)",
++                        g_battleNetCustomJoinPanel, g_gameGameListBoxWar3, loopCount, roomCount);
++        if (roomCount != 0) {
++            sendLaunchProgress(0, LSC_ERR_GET_FIRST_VISIBLE_INDEX_ADDRESS_READABLE, true);
++        }
++        return 0;
++    }
++
++    if (g_gameCurrentPosListBoxWar3 == nullptr) {
++        loopCount++;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 终止: 当前上下文 ListBox 指针为空 (LoopCount: %d, RoomCount: %d)", loopCount, roomCount);
++        if (roomCount != 0) {
++            sendLaunchProgress(0, LSC_ERR_GET_FIRST_VISIBLE_INDEX_ADDRESS_READABLE, true);
++        }
++        return 0;
++    }
++
++    if (g_gameCurrentPosListBoxWar3 != g_gameGameListBoxWar3) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 🛑 终止: 对象不匹配! (Current:%p != Target:%p)",
++                        g_gameCurrentPosListBoxWar3, g_gameGameListBoxWar3);
++        sendLaunchProgress(0, LSC_ERR_GET_FIRST_VISIBLE_INDEX_OBJECT_NOT_MATCH, true);
++        return 0;
++    }
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ✅ 权限校验通过");
++
++    // --- 2. UI 渲染进度检查 ---
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"├─ [2/3] UI 与网络同步校验");
++
++    int *uiRoomCountPtr = (int*)((char*)g_gameGameListBoxWar3 + 0x1F0);
++    if (!isReadable(uiRoomCountPtr, 4)) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 错误: UI 计数地址 0x%p 不可读", uiRoomCountPtr);
++        sendLaunchProgress(0, LSC_ERR_CUSTOM_GAME_ROOM_COUNT_ADDRESS_READABLE, true);
++        return 0;
++    }
++
++    roomCount = *uiRoomCountPtr;
++    if (!g_gameListTargetRoomFound) {
++        loopCount++;
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ❌ 终止: 目标房间尚未找到 (LoopCount: %d, RoomCount: %d)", loopCount, roomCount);
++        if (loopCount > roomCount) {
++            sendLaunchProgress(0, LSC_ERR_CUSTOM_GAME_TARGET_ROOM_NOT_FOUND, true);
++        }
++        return 0;
++    }
++    loopCount = 0;
++
++    int networkRoomCount = g_customGameRoomCount;
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 数据快照: UI显示(%d) | 网络总数(%d)", roomCount, networkRoomCount);
++    if (networkRoomCount == 0 || networkRoomCount != roomCount) {
++        g_customGameRoomCount = roomCount;
++    }
++
++    // 判定逻辑分支
++    if (roomCount == 0) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ⏳ 等待: UI 列表目前为空，继续等待渲染...");
++        sendLaunchProgress(0, LSC_ERR_CUSTOM_GAME_ROOM_COUNT_IS_EMPTY, true);
++        return 0;
++    }
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ ✅ UI已就绪 (包含 %d 个房间)", roomCount);
++
++    // --- 3. 执行动作 ---
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"└─ [3/3] 执行注入动作");
++
++    g_gameListFindState = GameListFindState::FINISHED;
++    WriteAsyncLogTo(g_wlogWar3HookPath, L" │   ├─ ⚙ 调用 setListBoxWar3()...");
++    result = setListBoxWar3(roomCount);
++
++    if (result == 0) {
++        sendLaunchProgress(0, LSC_ERR_SET_CUSTOM_GAME_LIST_BOX_BUFFER, true);
++        WriteAsyncLogTo(g_wlogWar3HookPath, L" │   ├─ ❌ 结果: setListBoxWar3 返回失败 (0)");
++    } else {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L" │   ✅ 结果: setListBoxWar3 执行成功 (1)");
++        sendLaunchProgress(230, LSC_SET_CUSTOM_GAME_LIST_BOX_BUFFER, false);
++
++        // 耗时统计分支
++        if (g_hostCommandSendTime > 0) {
++            auto now = std::chrono::system_clock::now();
++            auto duration = now.time_since_epoch();
++            uint64_t currentTime = std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
++
++            if (currentTime >= g_hostCommandSendTime) {
++#ifdef  ENABLED_LOG
++                uint64_t elapsedMs = currentTime - g_hostCommandSendTime;
++                WriteAsyncLogTo(g_wlogWar3HookPath, L" │   └─ ⏱ 性能: 指令到加房耗时 %llu ms", elapsedMs);
++#endif
++            } else {
++                WriteAsyncLogTo(g_wlogWar3HookPath, L" │   └─ ⚠ 性能: 时间戳异常 (Current < SendTime)");
++            }
++        } else {
++            WriteAsyncLogTo(g_wlogWar3HookPath, L" │   └─ ℹ️ 性能: 无可用时间戳信息");
++        }
++    }
++
++    // 无论成功失败，重置状态
++    WriteAsyncLogTo(g_wlogWar3HookPath, L" │   └─ 🔄 生命周期结束，重置全局状态\n");
++    resetFindRoomState(GameListFindState::WAITING, true);
++
++    return result;
++}
++
++// ============================================================================
++// GameNetEventGetAdvListEx Hook 实现
++// ============================================================================
++
++static const LobbyInlineHookDesc kHookDesc_GameNetEventGetAdvListEx = {
++    L"GameNetEventGetAdvListEx",
++    "jumpWhenCallGameNetEventGetAdvListEx",
++    (void*)jumpWhenCallGameNetEventGetAdvListEx,
++    &g_offsetForGameNetEventGetAdvListEx[0],
++    &g_offsetsForGameNetEventGetAdvListEx[0],
++    &g_offsetForGameNetEventGetAdvListEx[1],
++    &g_offsetsForGameNetEventGetAdvListEx[1],
++    &g_signForGameNetEventGetAdvListEx,
++    nullptr,
++    true,
++    g_originalBytesForCallGameNetEventGetAdvListEx,
++    g_currentBytesForCallGameNetEventGetAdvListEx,
++    5,
++    HookType::DirectCall,
++    g_trampolinesForCallGameNetEventGetAdvListEx,
++    sizeof(g_trampolinesForCallGameNetEventGetAdvListEx) / sizeof(g_trampolinesForCallGameNetEventGetAdvListEx[0]),
++    reinterpret_cast<void**>(&g_originalGameNetEventGetAdvListEx),
++    &g_gameNetEventGetAdvListExReturnAddress,
++    nullptr,
++    false,
++    nullptr,
++    true,
++    nullptr
++};
++
++bool hookGameNetEventGetAdvListEx()
++{
++    PERF_FUNCTION();
++    return installLobbyInlineHook(kHookDesc_GameNetEventGetAdvListEx);
++}
++
++bool unhookGameNetEventGetAdvListEx()
++{
++    PERF_FUNCTION();
++    return uninstallLobbyInlineHook(kHookDesc_GameNetEventGetAdvListEx);
++}
++
++#if defined(_MSC_VER)
++__declspec(naked) void __stdcall jumpWhenCallGameNetEventGetAdvListEx() {
++    __asm {
++        pushad
++                pushfd
++
++                lea esi, [esp + 0x24]
++                push dword ptr [esi + 0x0C]
++                push dword ptr [esi + 0x08]
++                push dword ptr [esi + 0x04]
++                push dword ptr [esi + 0x00]
++
++                call doSomeThingsBeforeCallGameNetEventGetAdvListEx
++
++                mov dword ptr [g_gameNetEventGetAdvListExReturnValue], eax
++
++                popfd
++                popad
++
++                jmp dword ptr [g_originalGameNetEventGetAdvListEx]
++    }
++}
++#elif defined(__GNUC__)
++__attribute__((naked)) void __stdcall jumpWhenCallGameNetEventGetAdvListEx(){
++    __asm__ __volatile__ (
++                "pusha\n\t"
++                "pushf\n\t"
++
++                "leal 0x24(%%esp), %%esi\n\t"
++                "pushl 0x0C(%%esi)\n\t"
++                "pushl 0x08(%%esi)\n\t"
++                "pushl 0x04(%%esi)\n\t"
++                "pushl 0x00(%%esi)\n\t"
++
++                "call %0\n\t"
++
++                "movl %%eax, %1\n\t"
++
++                "popf\n\t"
++                "popa\n\t"
++
++                "jmp *%2\n\t"
++                :
++                : "m"(doSomeThingsBeforeCallGameNetEventGetAdvListEx),
++                "m"(g_gameNetEventGetAdvListExReturnValue),
++                "m"(g_originalGameNetEventGetAdvListEx)
++                : "eax", "memory"
++                );
++}
++#endif
++
++int __stdcall doSomeThingsBeforeCallGameNetEventGetAdvListEx(void *osTcp, void *pFrom, void *pPayload, int dataSize)
++{
++    PERF_FUNCTION();
++    // 1. 解析来源地址信息
++    if (!isReadable(osTcp, sizeof(void*))) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"⚠ [NetEventGetAdvListEx] 提示: osTcp 参数为空或地址不可读，跳过处理");
++    }
++
++    if (!isReadable(pFrom, 8)) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [NetEventGetAdvListEx] 错误: pFrom 参数地址不可读或无效 (8字节)");
++        sendLaunchProgress(0, LSC_NET_EVENT_GET_ADV_LIST_EX_ADDRESS_READABLE, true);
++        return 0;
++    }
++
++    if (!isReadable(pPayload, sizeof(void*))) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [NetEventGetAdvListEx] 错误: pPayload 参数地址不可读或无效");
++        sendLaunchProgress(0, LSC_NET_EVENT_GET_ADV_LIST_EX_ADDRESS_READABLE, true);
++        return 0;
++    }
++
++    if (dataSize <= 0) {
++        WriteAsyncLogTo(g_wlogWar3HookPath, L"❌ [NetEventGetAdvListEx] 错误: dataSize 无效 (值必须大于 0)");
++        sendLaunchProgress(0, LSC_NET_EVENT_GET_ADV_LIST_EX_ADDRESS_READABLE, true);
++        return 0;
++    }
++
++    if (dataSize >= static_cast<int>(sizeof(uint32_t)) && isReadable(pPayload, sizeof(uint32_t))) {
++        uint32_t responseCount = 0;
++        memcpy(&responseCount, pPayload, sizeof(responseCount));
++
++        uint32_t currentLimit = g_gameListRequestLimit.load();
++        if (responseCount == currentLimit) {
++            while (currentLimit <= 0xFFFFFFFFu - 20u) {
++                const uint32_t nextLimit = currentLimit + 20u;
++                if (g_gameListRequestLimit.compare_exchange_weak(currentLimit, nextLimit)) {
++                    WriteAsyncLogTo(
++                        g_wlogWar3HookPath,
++                        L"📈 [游戏列表分页] 本次返回 %u 个房间达到请求上限 %u，下次请求上限调整为 %u",
++                        responseCount,
++                        currentLimit,
++                        nextLimit);
++                    break;
++                }
++                if (responseCount != currentLimit) {
++                    break;
++                }
++            }
++        } else if (responseCount < currentLimit && currentLimit > 20u) {
++            while (responseCount < currentLimit && currentLimit > 20u) {
++                const uint32_t nextLimit = currentLimit - 20u;
++                if (g_gameListRequestLimit.compare_exchange_weak(currentLimit, nextLimit)) {
++                    WriteAsyncLogTo(
++                        g_wlogWar3HookPath,
++                        L"📉 [游戏列表分页] 本次返回 %u 个房间，少于请求上限 %u，下次请求上限调整为 %u",
++                        responseCount,
++                        currentLimit,
++                        nextLimit);
++                    break;
++                }
++            }
++        }
++    }
++
++#ifdef  ENABLED_LOG
++    unsigned char *from = (unsigned char*)pFrom;
++
++    // sockaddr_in 的前两字节是地址类型，端口在 +2，使用网络字节序。
++    unsigned short port = ntohs(*(unsigned short*)(from + 2));
++
++    // 提取 IP 并转换为字符串
++    unsigned char *ipBytes = from + 4;
++    char szIp[16];
++    snprintf(szIp, sizeof(szIp), "%d.%d.%d.%d", ipBytes[0], ipBytes[1], ipBytes[2], ipBytes[3]);
++
++    // 2. 记录来源日志
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"🌐 [BNET-Dispatcher] 收到游戏列表更新");
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   ├─ 🏠 来源服务器: %hs:%d", szIp, port);
++    WriteAsyncLogTo(g_wlogWar3HookPath, L"│   └─ 📦 载荷大小  : %d 字节", dataSize);
++    if (isSilentMode()) {
++        sendLaunchProgress(215, LSC_NET_EVENT_GETADVLISTEX, false);
++    }
++#endif
++    // 3. 触发 0x09 报文同步
++    syncPacketToLauncher(pPayload, dataSize, 0x09);
++
++    return 1;
++}
++
