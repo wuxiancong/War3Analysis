@@ -4,7 +4,7 @@
 - 时间：2026-12-19
 - 用户原话：「继续给 Gemini  和  Grok 安排下一批重构任务。」
 - 同时进行：Gemini 做 Batch 6p（War3Launcher `hooker/war3hook_lobby_list.cpp` 拆分，见 `gemini-refactor-batch6p.md`）。**同一个仓库**，文件不重叠：你只动 `managers/`，Gemini 只动 `hooker/`；`CMakeLists.txt` 各改各的块（你在主程序 `PROJECT_SOURCES`，Gemini 在 `War3Hook` 目标），补丁上下文 3 行，互不冲突。
-- 前一批：Grok 1n（`NetworkManager_Helpers.cpp` 拆 3 个文件）已合入 `cb8cddc`；房间测试全过，机器人标签日志与拆分前一致。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
+- 前一批：Grok Batch 1n（`NetworkManager_Helpers.cpp` 拆 3 个文件）已合入 `cb8cddc`；房间测试全过，机器人标签日志与拆分前一致。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
 - 编号：Grok 自己的序列（1a … 1n、**1o**）；Gemini 是 6x。提交标题会写「重构 Grok Batch 1o：…」。见 `refactor-batch-numbering.md`。
 - 风格同 1i … 1n：**纯机械搬移、零可见行为变化、每步编译校验**；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 

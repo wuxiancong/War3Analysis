@@ -1,11 +1,11 @@
-# Gemini 任务：重构 Batch 6p：Launcher `hooker/war3hook_lobby_list.cpp` 按钩子拆文件（零行为变化，出补丁，不直接改源码）
+# Gemini 任务：重构 Gemini Batch 6p：Launcher `hooker/war3hook_lobby_list.cpp` 按钩子拆文件（零行为变化，出补丁，不直接改源码）
 
 - 派发人：Claude（Opus 5.5，claude-opus-5-5）
 - 时间：2026-12-19
 - 用户原话：「继续给 Gemini  和  Grok 安排下一批重构任务。」
 - 同时进行：Grok 做 Grok Batch 1o（War3Launcher `managers/RoomManager_Receive.cpp` 拆分，见 `grok-refactor-batch1o.md`）。**同一个仓库**，文件不重叠：你只动 `hooker/`，Grok 只动 `managers/`；`CMakeLists.txt` 各改各的块（你在 `War3Hook` 目标，Grok 在主程序 `PROJECT_SOURCES`），补丁上下文 3 行，互不冲突。
 - 前一批：6o（`war3hook_ui_bnet.cpp` 拆 4 个文件）已合入 `db522e2`；三个版本钩子全部装上，房间测试全过。补丁在 `core.autocrlf=true` 下生成、`git apply --cached` 直接可用，**本批照旧**。
-- 编号：Gemini 自己的序列（… 6n、6o、**6p**）；Grok 单独 `Grok Batch 1a…`。见 `refactor-batch-numbering.md`。
+- 编号：Gemini 自己的序列（… 6n、6o、**6p**）；Grok 单独 `Grok Batch 1a…`。提交标题会写「重构 Gemini Batch 6p：…」。见 `refactor-batch-numbering.md`。
 - 做法照 6k … 6o：纯机械搬移、零可见行为变化、每步编译校验；补丁以 `git apply` 可用的 diff 交付，**不直接改主仓库、不提交、不推送**。
 
 ## 为什么是这个文件

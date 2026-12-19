@@ -25,7 +25,8 @@
 ## 以后
 
 - Gemini 下一批是 `6p`；Grok 下一批是 `1o`（6g … 6o、1f … 1n 已合入）。
-- 提交标题写「重构 Batch 6p：…」（Gemini）或「重构 Grok Batch 1o：…」（Grok）。
+- 提交标题两边都写上代理名：「重构 Gemini Batch 6p：…」、「重构 Grok Batch 1o：…」；提交说明里引用编号也写全「Gemini Batch 6p」「Grok Batch 1o」。
+- 2026-12-19 起统一（用户要求）。之前 War3Launcher 已推送的 Gemini 提交标题是「重构 Batch 6x：…」（没写 Gemini），保持原样不改写。
 
 ## 更早的同名目录
 
