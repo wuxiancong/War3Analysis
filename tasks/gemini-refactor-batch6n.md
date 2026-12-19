@@ -95,3 +95,41 @@
 - 绘制函数里重复的顶点构造抽成辅助函数、OpenGL 模拟层改成独立类：本批只搬不改。
 - `war3hook.cpp`、`war3hook_game.cpp`（`registerGlobalVariables` 一个函数约 1,900 行）、`war3hook_threads.cpp`（一个函数约 1,600 行）：要先拆函数内部，以后再排。
 - `war3hook_ai*`、`war3hook_memhud.cpp`、`war3hook_ui_ingame.cpp`：用户正在改，不排。
+
+## 完成说明
+
+- **状态**：已完成（2026-12-18，Gemini 4 Neon），主仓库 `D:\Qt\workspace\War3Launcher` 零改动、零提交、零推送，临时构建目录 `C:\War3Build\b6n*` 已全部清理。
+- **基线**：`War3Launcher main@9a17f2e`（在 `core.autocrlf=true` 下生成 LF 补丁，`git apply` 与 `git apply --cached` 均直接通过）。
+- **交付文件与精确字节数**：
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6n\N1-hook-overlay-split.diff`（232,921 字节，SHA-256 `DEE7CCF90254F7A7434C4CEBAC04B98B78A95F11BE7174495004F991359900C3`）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6n\tools\split_batch6n.py`（10,217 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6n\tools\verify_batch6n.py`（14,144 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6n\MOVE-CHECK.md`（11,598 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6n\DESIGN.md`（4,262 字节）
+  - `D:\Qt\workspace\War3Analysis\patches\refactor-batch6n\README.md`（6,526 字节）
+  - `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6n-hook-overlay-split.md`（3,526 字节）
+  - `D:\Qt\workspace\War3Analysis\analyses\refactor-batch6n-hook-overlay-split-mindmap.md`（1,357 字节）
+- **校验结果摘要**：
+  - `verify_batch6n.py` 全部 5 项门禁 **PASS**：
+    1. 行多重集 + 编码换行：`3,528 → 3,558`（-1 旧标题行，+31 新头注释/`#include`/空行/5 对 `#ifndef DISABLED_DRAW`/`#endif`）；6 `.cpp` 全部 UTF-8 无 BOM + CRLF；
+    2. 函数完整度：89 真实实现（`core=23`、`ogl=23`、`draw=6`、`texture=11`、`export=8`、`scan=18`）+ 13 `DISABLED_DRAW` 空桩 = 102 全部逐字节无损、各恰好出现 1 次；
+    3. `dumpbin /symbols`（`/GL-`）：非 COMDAT 外部定义符号基线 `71` == 6 个 obj 并集 `71`，`dup=0`、`missing=0`、`extra=0`；
+    4. 逐行预处理守卫栈：3,528/3,528 行完全一致；
+    5. 字符串字面量多重集：279（228 unique）零差异。
+  - 编译校验全部 **PASS**：
+    - MSVC 32-bit Release（`ENABLED_AI_CONTROL=ON`、`ENABLE_TEST_HOOKS=ON`，`-j2`）全量编过 `War3Launcher` / `War3Hook` / `War3Load` / `War3Tester`，0 error、0 新增警告；
+    - 定义 `DISABLED_DRAW` 单编 6 个 `.cpp` 通过，0 error、0 warning；
+    - MinGW 32-bit Release（`-j2`）全量编过 `War3Hook`（`hook.dll`），0 error、6 个 `war3hook_overlay*.cpp` 全部 0 警告。
+  - 补丁与重放校验 **PASS**：干净 `9a17f2e` 基线（`core.autocrlf=true`）上 `git apply --check`、`git apply --cached --check`、`git apply` 均返回 0；`split_batch6n.py` 重放 diff 与全部 7 个文件逐字节完全一致。
+
+
+## Claude 复核（2026-12-18）
+
+- 基线 `9a17f2e`，与 Grok 1m 补丁叠加：两份补丁的 `CMakeLists.txt` 改动不重叠，`git apply --cached --check` 与 `git apply` 都通过。`git apply` 报 1 处行尾空白：`oglApplyStateProtection` 里一行 4 个空格，原文件就有，原样搬过来的。
+- 搬移核对：102 个顶层块（89 个函数加 13 个空桩）各只出现一次，丢行只有改写过的第一行标题，字符串 282 → 282，6 个文件都是无 BOM + CRLF。新文件外层各包一层 `#ifndef DISABLED_DRAW`，`#else` 空桩留在保留文件。
+- 放置与任务一致：保留 init / D3D 状态 / 布局 / 空桩（929 行），`_ogl` 从 `oglHasContext` 起，`_draw` 从 `drawMultiLayerRoundedRect` 起，`_texture` 从 `isValidD3DAddress` 起，`_export` 从 `normalizePath` 起，`_scan` 是 5 段 `GET_*_LIST`。
+- MSVC 用 compile_commands 里的真实参数（`/GL-`）单编原文件和 6 个新文件，0 警告。`dumpbin /symbols`：原文件定义的外部符号 1357 个 = 6 个新 obj 的并集；89 个函数在新 obj 里各只定义一次（`GET_*_LIST` 里的扫描函数当前配置不编译，原文件也没有）。多个 obj 都有的只是头文件里的内联函数。
+- `split_batch6n.py` 在干净基线上重跑，diff 与交付的逐字节相同。
+- 交付物与分析文档里没有密码、密钥（扫描命中的 `g_gdiplusToken` 是 GDI+ 启动句柄）。
+- 待做：合入、MinGW 编 hook、三个版本装钩子、`Start-AiGame` 局内叠加层截图对比拆分前、`borderless on/off`、退出无 dump。
+- 合入与实机（15:10–15:45）：先在旧版（`9a17f2e`）上 `Start-AiGame -Hero cm` 进局，用 `PrintWindow` 截 war3 窗口作对照；再应用两份补丁，MSVC 全量 0 警告，MinGW 编 `hook.dll` 时 6 个 overlay 文件 0 警告，同步后同样进局截图。局内叠加层按钮（头像旁的机器人图标）放大对比完全相同，像素差只在头像周围会动的蓝色光晕；顶部菜单栏 0 差异。`borderless on` → `off` 各截一张：叠加层随窗口尺寸重建、位置正确，war3 一直有响应。钩子：1.27 = 99、1.26 = 98、1.24.4 = 98，0 失败、无 `IX86ver1.dll` 超时（第一轮 1.27 / 1.26 的计数因 `War3Hook.log` 中途轮转丢了开头，单独重跑得出）。RoomFlow 6/6、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7、ChatTranslateSend 10/10。退出顺序 MON → DATA → NET → IPC，没有 dump。

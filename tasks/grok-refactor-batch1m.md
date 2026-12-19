@@ -96,3 +96,31 @@
 - `NetworkManager_Chat.cpp`（一个函数约 1,150 行）、`NetworkManager_Ipc.cpp`（一个函数约 1,570 行）：要先拆函数内部，以后再排。
 - `SettingsManager.cpp`（最近一个月改过 11 次）、`NetworkManager.cpp`（26 次）：用户常改，先不排。
 - `AiControlManager.cpp`、`AiRemoteCommands.cpp`：用户正在改 AI，不排。
+
+## 完成说明
+
+已完成。基线 War3Launcher `main@9a17f2e`。主仓库没有改，没有提交，没有推送。
+
+交付：
+
+- `M1-launcher-netmgr-commands-split.diff` 92686
+- `tools/split_batch1m.py` 12167
+- `tools/verify_batch1m.py` 13237
+- `MOVE-CHECK.md` 3084
+- `DESIGN.md` 2971
+- `README.md` 5593
+
+分析文档：`analyses/refactor-batch1m-launcher-netmgr-commands-split.md` 1184，`analyses/refactor-batch1m-launcher-netmgr-commands-split-mindmap.md` 1006。
+
+校验摘要：基线 30 个 `NetworkManager::` 定义，拆分后数量不变，函数体差异 0，字符串字面量 248 条不变。`NetworkManager.h` 未改。MSVC 32-bit Release 编出 `War3Launcher.exe`，本批文件新增警告 0。四个动过的 `.cpp` 用 MinGW 编成 `.obj`，退出码 0。干净基线上 `git apply --check`、`git apply --cached --check` 和 `git apply` 都成功，重跑 `split_batch1m.py` 得到同一份 diff。实机清单在 `DESIGN.md`，留给审核人。
+
+## Claude 复核（2026-12-18）
+
+- 基线 `9a17f2e`，与 Gemini 6n 补丁叠加后 `git apply --cached --check` 与 `git apply` 都通过。`git apply` 报 3 处「new blank line at EOF」：3 个新文件末尾多一个空行，是任务里「切口处空行归前一段」造成的（原文件本身也以空行结尾），不影响编译和行为。
+- 搬移核对：30 个函数各只出现一次，没有丢行；多出来的只有 3 个新文件的说明注释、空行和 `#include`。字符串 248 → 248，4 个文件都是无 BOM + CRLF。
+- 放置与任务一致：保留 7 个（注册 / 心跳 / 通用指令），`_Room` 7 个，`_Shop` 8 个，`_Game` 8 个。没有新头文件，`NetworkManager.h` 未改。
+- MSVC 用 compile_commands 里的真实参数单编原文件和 4 个新文件，0 警告；原文件定义的外部符号 78 个 = 4 个新 obj 的并集，没有 `NetworkManager` 成员在两个文件里定义。
+- `split_batch1m.py` 在干净基线上重跑，diff 与交付的逐字节相同。
+- 交付物与分析文档里没有密码、密钥。
+- 待做：合入、MinGW 编译、注册 / 心跳、RoomFlow / RoomCommands / HoldSlot / ReadyColor、`Start-AiGame`、ChatTranslateSend、退出无 dump。
+- 合入与实机（15:10–15:45）：两份补丁一起应用，MSVC 全量 0 警告，MinGW 4 个 `.obj` 0 警告。启动后注册成功（3 个 SessionID）。RoomFlow 6/6、RoomCommands 25/25、HoldSlot 17/17、ReadyColor 7/7（房间 Ping、预进房、换位、指定动作、CRC、启动 War3）；`Start-AiGame -Hero cm` 两次进局（启动 / 读图进度、选英雄）；ChatTranslateSend 10/10（局内聊天、翻译消息）。退出无 dump。

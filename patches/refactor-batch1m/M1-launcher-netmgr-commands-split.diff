@@ -1,0 +1,2404 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1cb1b93..a30841b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -617,6 +617,9 @@ set(PROJECT_SOURCES
+     managers/NetworkManager_Responses_Message.cpp
+     managers/NetworkManager_Responses_Room.cpp
+     managers/NetworkManager_Commands.cpp
++    managers/NetworkManager_Commands_Game.cpp
++    managers/NetworkManager_Commands_Room.cpp
++    managers/NetworkManager_Commands_Shop.cpp
+     managers/NetworkManager_Receive.cpp
+     managers/NetworkManager_Timers.cpp
+     managers/NetworkManager_Helpers.cpp
+diff --git a/managers/NetworkManager_Commands.cpp b/managers/NetworkManager_Commands.cpp
+index 374070f..92afd7e 100644
+--- a/managers/NetworkManager_Commands.cpp
++++ b/managers/NetworkManager_Commands.cpp
+@@ -466,1113 +466,3 @@ void NetworkManager::sendCommandMessage(const QString &userName,
+   }
+ }
+ 
+-void NetworkManager::sendRoomPing(const QString &hostName,
+-                                  const QString &clientId, const QString &ip,
+-                                  quint16 port, const QString &roomName) {
+-  const QString logFile = "room_ping";
+-
+-  // 1. 线程安全重定向
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(this, "sendRoomPing", Qt::QueuedConnection,
+-                              Q_ARG(QString, hostName),
+-                              Q_ARG(QString, clientId), Q_ARG(QString, ip),
+-                              Q_ARG(quint16, port), Q_ARG(QString, roomName));
+-    return;
+-  }
+-
+-  // 2. 基础有效性校验
+-  const QHostAddress targetAddress = normalizedProbeAddress(QHostAddress(ip));
+-  if (ip.isEmpty() || targetAddress.isNull() || port == 0) {
+-    DebugHelper::recordTreeLog(logFile, "❌ 拦截探测: 目标 IP 或端口无效", 0,
+-                               true);
+-    return;
+-  }
+-
+-  if (!ensurePublicSocketCreated()) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "❌ 拦截探测: Public UDP Socket 初始化失败", 0, true);
+-    return;
+-  }
+-
+-  // 3. 清除过期请求并避免相同目标的在途探测堆积
+-  const PingHelper::TimePoint now = PingHelper::Clock::now();
+-  for (auto it = m_pendingRoomPingProbes.begin();
+-       it != m_pendingRoomPingProbes.end();) {
+-    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - it->sentAt)
+-            .count() > PingHelper::PROBE_TIMEOUT_MS) {
+-      PingHelper::instance().recordProbeResult(
+-          PingHelper::instance().makeRoomKey(it->roomName, it->hostName),
+-          false);
+-      it = m_pendingRoomPingProbes.erase(it);
+-    } else {
+-      ++it;
+-    }
+-  }
+-
+-  for (auto it = m_pendingRoomPingProbes.constBegin();
+-       it != m_pendingRoomPingProbes.constEnd(); ++it) {
+-    if (it->address == targetAddress && it->port == port &&
+-        it->roomName.compare(roomName, Qt::CaseInsensitive) == 0 &&
+-        it->hostName.compare(hostName, Qt::CaseInsensitive) == 0 &&
+-        it->clientId == clientId) {
+-      return;
+-    }
+-  }
+-
+-  constexpr int MAX_PENDING_ROOM_PINGS = 2048;
+-  if (m_pendingRoomPingProbes.size() >= MAX_PENDING_ROOM_PINGS) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "⚠ [RoomPing] 在途探测达到上限，跳过本次请求", 0, true);
+-    return;
+-  }
+-
+-  quint64 probeId = PingHelper::createProbeId();
+-  while (m_pendingRoomPingProbes.contains(probeId)) {
+-    probeId = PingHelper::createProbeId();
+-  }
+-
+-  // 4. 构建标准 CSRoomPingPacket；ID 在两端之间原样回显，不携带本地墙上时钟
+-  CSRoomPingPacket pkt;
+-  memset(&pkt, 0, sizeof(pkt));
+-  pkt.probeId = probeId;
+-
+-  // 安全拷贝房主名
+-  if (!hostName.isEmpty()) {
+-    QByteArray nameBytes = hostName.toUtf8();
+-    qstrncpy(pkt.targetHostName, nameBytes.constData(),
+-             sizeof(pkt.targetHostName));
+-  }
+-
+-  // 安全拷贝客户端 ClientId
+-  if (!clientId.isEmpty()) {
+-    QByteArray idBytes = clientId.toUtf8();
+-    qstrncpy(pkt.targetClientId, idBytes.constData(),
+-             sizeof(pkt.targetClientId));
+-  }
+-
+-  PendingRoomPingProbe pendingProbe;
+-  pendingProbe.address = targetAddress;
+-  pendingProbe.port = port;
+-  pendingProbe.roomName = roomName;
+-  pendingProbe.hostName = hostName;
+-  pendingProbe.clientId = clientId;
+-  pendingProbe.sentAt = PingHelper::Clock::now();
+-  m_pendingRoomPingProbes.insert(probeId, pendingProbe);
+-
+-  // 5. 封装协议头并使用统一的 sendUdpRaw 发送
+-  QByteArray packetData =
+-      preparePacket(PacketType::C_S_ROOM_PING, &pkt, sizeof(pkt));
+-  quint64 bytesSent = sendUdpRaw(packetData, targetAddress, port);
+-
+-  if (bytesSent > 0 && bytesSent != static_cast<quint64>(-1)) {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("📡 [RoomPing] UDP RTT 探测已发出 -> %1:%2 (房间: %3 | Host: "
+-                "%4 | CID: %5 | Probe: %6)")
+-            .arg(targetAddress.toString())
+-            .arg(port)
+-            .arg(roomName.isEmpty() ? "N/A" : roomName,
+-                 hostName.isEmpty() ? "N/A" : hostName,
+-                 clientId.isEmpty() ? "N/A" : clientId)
+-            .arg(probeId, 0, 16),
+-        0, true);
+-  } else {
+-    m_pendingRoomPingProbes.remove(probeId);
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("❌ [RoomPing] 探测发送失败: %1")
+-                                   .arg(m_publicSocket->errorString()),
+-                               0, true);
+-  }
+-}
+-
+-void NetworkManager::setExpectedHostRoomName(const QString &roomName) {
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(
+-        this, [this, roomName]() { setExpectedHostRoomName(roomName); },
+-        Qt::QueuedConnection);
+-    return;
+-  }
+-
+-  m_expectedHostRoomName = roomName.trimmed();
+-  DebugHelper::recordTreeLog("create_room",
+-                             "┌─ 📌 [创建校验] 已保存客户端预期房间信息", 0);
+-  DebugHelper::recordTreeLog("create_room",
+-                             QString("🏠 完整房名: [%1]")
+-                                 .arg(m_expectedHostRoomName.isEmpty()
+-                                          ? "空"
+-                                          : m_expectedHostRoomName),
+-                             1);
+-  DebugHelper::recordTreeLog("create_room",
+-                             QString("📏 UTF-8 长度: %1 字节")
+-                                 .arg(m_expectedHostRoomName.toUtf8().size()),
+-                             1);
+-  DebugHelper::recordTreeLog(
+-      "create_room",
+-      QString("🧵 NetworkManager 线程: %1")
+-          .arg(QThread::currentThread()->objectName().isEmpty()
+-                   ? QString::number(
+-                         reinterpret_cast<quintptr>(QThread::currentThread()),
+-                         16)
+-                   : QThread::currentThread()->objectName()),
+-      1, true);
+-}
+-
+-void NetworkManager::sendPreJoinRoom(
+-    const QString &userName, const QString &roomName, const QString &hostName,
+-    const QString &clientId, RoomManager::JoinSource joinSource,
+-    const QString &callFrom, const QString &passWord) {
+-  const QString logFile = "pre_join_room";
+-
+-  // 1. 线程重定向
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(
+-        this, "sendPreJoinRoom", Qt::QueuedConnection, Q_ARG(QString, userName),
+-        Q_ARG(QString, roomName), Q_ARG(QString, hostName),
+-        Q_ARG(QString, clientId), Q_ARG(RoomManager::JoinSource, joinSource),
+-        Q_ARG(QString, callFrom), Q_ARG(QString, passWord));
+-    return;
+-  }
+-
+-  // 2. 注册状态检查
+-  if (m_registrationState != Registered) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "❌ 未注册，无法发送 JoinRoomInfo (报备已拦截)", 0);
+-    emit unregisteredStateDetected();
+-    return;
+-  }
+-
+-  qint64 now = QDateTime::currentMSecsSinceEpoch();
+-  QString finalUserName =
+-      userName.isEmpty() ? GlobalConfig::instance().userName() : userName;
+-  QString finalRoomName =
+-      roomName.isEmpty() ? RoomManager::instance().roomName() : roomName;
+-
+-  // 判定是否为完全重复的申报
+-  bool isDuplicate =
+-      (finalUserName == m_lastPreJoinUser &&
+-       joinSource == m_lastPreJoinSource && now - m_lastPreJoinTime < 1000);
+-
+-  // 特殊处理：如果上次房名为空，这次有房名，则允许发送
+-  if (isDuplicate && !finalRoomName.isEmpty() && m_lastPreJoinRoom.isEmpty()) {
+-    isDuplicate = false;
+-  }
+-
+-  if (isDuplicate) {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("ℹ [身份申报] 拦截重复请求 (1秒内已申报过): %1")
+-            .arg(finalUserName),
+-        0);
+-    return;
+-  }
+-
+-  m_lastPreJoinUser = finalUserName;
+-  m_lastPreJoinRoom = finalRoomName;
+-  m_lastPreJoinSource = joinSource;
+-  m_lastPreJoinTime = now;
+-
+-  // 3. 构建数据包
+-  CSPreJoinRoomPacket pkt;
+-  memset(&pkt, 0, sizeof(pkt));
+-
+-  QString finalHostName =
+-      hostName.isEmpty() ? RoomManager::instance().hostName() : hostName;
+-  QString finalClientId =
+-      clientId.isEmpty() ? GlobalConfig::instance().clientId() : clientId;
+-
+-  qstrncpy(pkt.roomName, finalRoomName.toUtf8().constData(),
+-           sizeof(pkt.roomName));
+-  qstrncpy(pkt.hostName, finalHostName.toUtf8().constData(),
+-           sizeof(pkt.hostName));
+-  qstrncpy(pkt.clientId, finalClientId.toUtf8().constData(),
+-           sizeof(pkt.clientId));
+-  qstrncpy(pkt.userName, finalUserName.toUtf8().constData(),
+-           sizeof(pkt.userName));
+-  const QString finalPassWord =
+-      passWord.isEmpty() ? RoomManager::instance().sendPassword() : passWord;
+-  qstrncpy(pkt.passWord, finalPassWord.toUtf8().constData(),
+-           sizeof(pkt.passWord));
+-  pkt.joinSource = static_cast<quint8>(joinSource);
+-
+-  // 4. 树状日志记录
+-  QString sourceStr = (joinSource == RoomManager::War3Client)
+-                          ? "魔兽争霸3客户端"
+-                          : "平台客户端";
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("┌─ 📤 [身份申报] %1 发起 C_S_PREJOINROOM 请求").arg(callFrom),
+-      0);
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("├─ 🏠 房间: %1")
+-          .arg(finalRoomName.isEmpty() ? "(Empty)" : finalRoomName),
+-      1);
+-  DebugHelper::recordTreeLog(logFile,
+-                             QString("├─ 👤 玩家: %1").arg(finalUserName), 1);
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("├─ 🔐 密码: %1").arg(finalPassWord.isEmpty() ? "无" : "有"), 1);
+-  DebugHelper::recordTreeLog(logFile, QString("└─ 🕵 来源: %1").arg(sourceStr),
+-                             1, true);
+-
+-  // 5. TCP 发送
+-  sendTcpPacket(PacketType::C_S_PREJOINROOM, &pkt, sizeof(pkt));
+-}
+-
+-void NetworkManager::requestShop() {
+-  sendCommandMessage(GlobalConfig::instance().userName(), QString(), QStringLiteral("/shop"), QStringLiteral("sync"));
+-}
+-
+-void NetworkManager::rechargeShop(int amount) {
+-  const int credit = qBound(1, amount, 100000);
+-  sendCommandMessage(GlobalConfig::instance().userName(), QString(), QStringLiteral("/shop"),
+-                     QStringLiteral("recharge %1").arg(credit));
+-}
+-
+-void NetworkManager::buyShopItem(const QString &itemId, int quantity) {
+-  const int count = qBound(1, quantity, 99);
+-  sendCommandMessage(GlobalConfig::instance().userName(), QString(), QStringLiteral("/shop"),
+-                     QStringLiteral("buy %1 %2").arg(itemId.trimmed()).arg(count));
+-}
+-
+-void NetworkManager::useShopItem(const QString &itemId, const QString &argument) {
+-  QString payload = QStringLiteral("use ") + itemId.trimmed();
+-  const QString extra = argument.trimmed();
+-  if (!extra.isEmpty()) {
+-    payload += QLatin1Char(' ');
+-    payload += extra;
+-  }
+-  sendCommandMessage(GlobalConfig::instance().userName(), QString(), QStringLiteral("/shop"), payload);
+-}
+-
+-QString NetworkManager::prepareAvatarUpload(const QString &fileUrl) {
+-  const QString user = GlobalConfig::instance().userName().trimmed().toLower();
+-  QString safe = user;
+-  safe.remove(QRegularExpression(QStringLiteral("[^a-z0-9._-]")));
+-  if (safe.isEmpty()) {
+-    return QStringLiteral("请先登录后再上传头像");
+-  }
+-
+-  const QUrl url(fileUrl);
+-  const QString local = url.isLocalFile() ? url.toLocalFile() : fileUrl;
+-  const QFileInfo info(local);
+-  const QString suffix = info.suffix().toLower();
+-  if (suffix != QLatin1String("jpg") && suffix != QLatin1String("jpeg") && suffix != QLatin1String("png")) {
+-    return QStringLiteral("只接受 jpg 或 png 图片");
+-  }
+-  if (!info.exists() || !info.isFile()) {
+-    return QStringLiteral("找不到这张图片");
+-  }
+-  if (info.size() <= 0 || info.size() > 2 * 1024 * 1024) {
+-    return QStringLiteral("图片大小需在 2MB 以内");
+-  }
+-
+-  QImage image(local);
+-  if (image.isNull()) {
+-    return QStringLiteral("这张图片无法读取");
+-  }
+-  if (image.width() < 32 || image.height() < 32 || image.width() > 4096 || image.height() > 4096) {
+-    return QStringLiteral("图片尺寸需在 32 到 4096 之间");
+-  }
+-
+-  image = image.convertToFormat(QImage::Format_ARGB32);
+-  const int side = qMin(image.width(), image.height());
+-  QImage square = image.copy((image.width() - side) / 2, (image.height() - side) / 2, side, side);
+-  square = square.scaled(256, 256, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+-
+-  const QString dirPath = QStringLiteral("C:/War3Run/War3Bot/avatars");
+-  QDir dir(dirPath);
+-  if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) {
+-    return QStringLiteral("暂时无法保存头像");
+-  }
+-  const QString pending = dir.filePath(safe + QStringLiteral(".pending.png"));
+-  if (!square.save(pending, "PNG")) {
+-    return QStringLiteral("暂时无法保存头像");
+-  }
+-  return QString();
+-}
+-
+-void NetworkManager::enqueueMatch(const QString &mode) {
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(
+-        this, [this, mode]() { enqueueMatch(mode); }, Qt::QueuedConnection);
+-    return;
+-  }
+-
+-  const QString logFile = "match";
+-  if (m_registrationState != Registered || !m_tcpSocket ||
+-      m_tcpSocket->state() != QAbstractSocket::ConnectedState) {
+-    DebugHelper::recordTreeLog(logFile, "匹配入队失败：尚未连上控制服务器", 0,
+-                               true);
+-    emit matchCancelled(0, MATCH_CANCEL_NONE);
+-    return;
+-  }
+-
+-  CSMatchEnqueuePacket pkt;
+-  memset(&pkt, 0, sizeof(pkt));
+-  qstrncpy(pkt.clientId,
+-           GlobalConfig::instance().clientId().toUtf8().constData(),
+-           sizeof(pkt.clientId));
+-  qstrncpy(pkt.userName,
+-           GlobalConfig::instance().userName().toUtf8().constData(),
+-           sizeof(pkt.userName));
+-  qstrncpy(pkt.mode, mode.trimmed().toUtf8().constData(), sizeof(pkt.mode));
+-  pkt.partyId = 0;
+-  sendTcpPacket(PacketType::C_S_MATCH_ENQUEUE, &pkt, sizeof(pkt));
+-  DebugHelper::recordTreeLog(
+-      logFile, QString("已发送匹配入队，模式 %1").arg(mode), 0, true);
+-}
+-
+-void NetworkManager::cancelMatch() {
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(
+-        this, [this]() { cancelMatch(); }, Qt::QueuedConnection);
+-    return;
+-  }
+-  if (m_registrationState != Registered || !m_tcpSocket ||
+-      m_tcpSocket->state() != QAbstractSocket::ConnectedState) {
+-    return;
+-  }
+-  CSMatchCancelPacket pkt;
+-  memset(&pkt, 0, sizeof(pkt));
+-  qstrncpy(pkt.clientId,
+-           GlobalConfig::instance().clientId().toUtf8().constData(),
+-           sizeof(pkt.clientId));
+-  sendTcpPacket(PacketType::C_S_MATCH_CANCEL, &pkt, sizeof(pkt));
+-}
+-
+-void NetworkManager::acceptMatch(int matchId, bool accept) {
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(
+-        this, [this, matchId, accept]() { acceptMatch(matchId, accept); },
+-        Qt::QueuedConnection);
+-    return;
+-  }
+-  if (m_registrationState != Registered || !m_tcpSocket ||
+-      m_tcpSocket->state() != QAbstractSocket::ConnectedState) {
+-    return;
+-  }
+-  CSMatchAcceptPacket pkt;
+-  memset(&pkt, 0, sizeof(pkt));
+-  qstrncpy(pkt.clientId,
+-           GlobalConfig::instance().clientId().toUtf8().constData(),
+-           sizeof(pkt.clientId));
+-  pkt.matchId = quint32(matchId);
+-  pkt.accept = accept ? 1 : 0;
+-  sendTcpPacket(PacketType::C_S_MATCH_ACCEPT, &pkt, sizeof(pkt));
+-}
+-
+-void NetworkManager::sendReplaceSlot(const QString &userName,
+-                                     const QString &clientId) {
+-  const QString logFile = "replace_slot";
+-
+-  // 1. 线程重定向
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(this, "sendReplaceSlot", Qt::QueuedConnection,
+-                              Q_ARG(QString, userName),
+-                              Q_ARG(QString, clientId));
+-    return;
+-  }
+-
+-  // 2. 注册状态检查
+-  if (m_registrationState != Registered) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "❌ [REPLACE] 拦截槽位替换请求: 客户端未注册", 0, true);
+-    return;
+-  }
+-
+-  // 3. 构建专有的二进制数据包
+-  CSReplaceSlotPacket pkt;
+-  memset(&pkt, 0, sizeof(pkt));
+-
+-  QString finalName =
+-      userName.isEmpty() ? GlobalConfig::instance().userName() : userName;
+-  QString finalId =
+-      clientId.isEmpty() ? GlobalConfig::instance().clientId() : clientId;
+-
+-  qstrncpy(pkt.userName, finalName.toUtf8().constData(), sizeof(pkt.userName));
+-  qstrncpy(pkt.clientId, finalId.toUtf8().constData(), sizeof(pkt.clientId));
+-
+-  // 4. 树状日志记录
+-  DebugHelper::recordTreeLog(logFile, "┌─ 🔄 [状态接管] 发起 C_S_REPLACE_SLOT",
+-                             0);
+-  DebugHelper::recordTreeLog(logFile, QString("├─ 👤 玩家: %1").arg(finalName),
+-                             1);
+-  DebugHelper::recordTreeLog(logFile, QString("├─ 🆔 客户端: %1").arg(finalId),
+-                             1);
+-  DebugHelper::recordTreeLog(
+-      logFile, "└─ 🚀 状态: 真实魔兽争霸3已进场，申请物理替换虚拟槽位", 0,
+-      true);
+-
+-  // 5. TCP 发送
+-  sendTcpPacket(PacketType::C_S_REPLACE_SLOT, &pkt, sizeof(pkt));
+-}
+-
+-void NetworkManager::sendDesignatedAction(quint8 actionId,
+-                                          const QString &userName,
+-                                          const QString &data,
+-                                          quint32 dataSize) {
+-  const QString logFile = "designated_action";
+-
+-  // 1. 线程安全重定向
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(this, "sendDesignatedAction",
+-                              Qt::QueuedConnection, Q_ARG(quint8, actionId),
+-                              Q_ARG(QString, userName), Q_ARG(QString, data),
+-                              Q_ARG(quint32, dataSize));
+-    return;
+-  }
+-
+-  // 2. 状态检查
+-  if (m_registrationState != Registered) {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "❌ 拦截动作上报: 客户端未注册，放弃发送 C_S_DESIGNATED_ACTION", 0,
+-        true);
+-    return;
+-  }
+-
+-  // 3. 构建二进制数据包
+-  CSDesignatedActionPacket pkt;
+-  memset(&pkt, 0, sizeof(pkt));
+-
+-  pkt.actionType = actionId;
+-  pkt.dataSize = dataSize;
+-
+-  // 安全拷贝用户名 (32字节)
+-  QByteArray nameBytes = userName.toUtf8();
+-  qstrncpy(pkt.userName, nameBytes.constData(), sizeof(pkt.userName));
+-
+-  // 安全拷贝指令内容 (64字节)
+-  QByteArray contentBytes = data.toUtf8();
+-  qstrncpy(pkt.data, contentBytes.constData(), sizeof(pkt.data));
+-
+-  // 4. 树状日志记录
+-  QString actName =
+-      (actionId == 0x60) ? "CHAT" : (actionId == 0x6B ? "SYNC" : "OTHER");
+-
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("┌─ 📡 [动作上报] 发起 C_S_DESIGNATED_ACTION | 玩家: %1")
+-          .arg(userName),
+-      0);
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("├─ 🆔 动作类型: 0x%1 [%2]")
+-          .arg(QString::number(actionId, 16).toUpper(), actName),
+-      1);
+-  DebugHelper::recordTreeLog(
+-      logFile, QString("├─ 📝 指令内容: %1").arg(data.isEmpty() ? "空" : data),
+-      1);
+-  DebugHelper::recordTreeLog(
+-      logFile, QString("└─ 📏 载荷大小: %1 bytes").arg(dataSize), 0, true);
+-
+-  // 5. 执行物理发送
+-  sendTcpPacket(PacketType::C_S_DESIGNATED_ACTION, &pkt, sizeof(pkt));
+-}
+-
+-void NetworkManager::sendLaunchProgress(int progress, quint16 stateCode,
+-                                        bool isError, const QString &userName,
+-                                        const QString &roomName) {
+-  // 1. 线程安全重定向
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(this, "sendLaunchProgress", Qt::QueuedConnection,
+-                              Q_ARG(int, progress), Q_ARG(quint16, stateCode),
+-                              Q_ARG(bool, isError), Q_ARG(QString, userName),
+-                              Q_ARG(QString, roomName));
+-    return;
+-  }
+-
+-  const QString logFile = "launch_progress_local";
+-
+-  if (isError) {
+-    // 如果是本人的启动过程出错
+-    QString myName = GlobalConfig::instance().userName();
+-    if (userName.isEmpty() || userName == myName) {
+-      RoomManager::instance().setIsLaunchFailed(true,
+-                                                "IPC Progress Error Reported");
+-    }
+-  }
+-
+-  // 2. 启动状态检查
+-  if (!RoomManager::instance().isLaunching()) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "❌ [发送拦截] 当前处于非启动状态，丢弃同步信号", 0, true);
+-    return;
+-  }
+-
+-  // 判断是否为游戏启动进度码 (stateCode >= 500)
+-  if (stateCode >= 500) {
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("❌ [发送拦截] 当前不是游戏启动进度 "
+-                                       "(stateCode >= 500)，丢弃游戏进度"),
+-                               0, true);
+-    return;
+-  }
+-
+-  // 3. 注册状态检查
+-  if (m_registrationState != Registered) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "❌ [发送拦截] 客户端尚未注册，拦截同步信号", 0, true);
+-    return;
+-  }
+-
+-  // 4. 构建数据包
+-  QString finalUserName =
+-      userName.isEmpty() ? GlobalConfig::instance().userName() : userName;
+-  QString finalRoomName =
+-      roomName.isEmpty() ? RoomManager::instance().roomName() : roomName;
+-
+-  CSUpdateProgressPacket pkt;
+-  memset(&pkt, 0, sizeof(pkt));
+-
+-  QString hostName = RoomManager::instance().hostName();
+-  QString clientId = GlobalConfig::instance().clientId();
+-  qstrncpy(pkt.clientId, clientId.toUtf8().constData(), sizeof(pkt.clientId));
+-  qstrncpy(pkt.hostName, hostName.toUtf8().constData(), sizeof(pkt.hostName));
+-  qstrncpy(pkt.roomName, finalRoomName.toUtf8().constData(),
+-           sizeof(pkt.roomName));
+-  qstrncpy(pkt.userName, finalUserName.toUtf8().constData(),
+-           sizeof(pkt.userName));
+-
+-  pkt.progress = static_cast<quint8>(qBound(0, progress, 255));
+-  pkt.stateCode = stateCode;
+-  pkt.isError = isError ? 1 : 0;
+-
+-  // 5. 树状日志记录
+-  QString title =
+-      isError ? "┌─ 🚨 [启动报错] 发起启动进度异常上报 (C_S_UPDATE_PROGRESS)"
+-              : "┌─ 📊 [进度同步] 发起游戏启动进度上报 (C_S_UPDATE_PROGRESS)";
+-
+-  DebugHelper::recordTreeLog(logFile, title, 0);
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("├─ 👤 玩家: %1 | 🏠 房间: %2")
+-          .arg(finalUserName.isEmpty() ? "(Empty)" : finalUserName,
+-               finalRoomName.isEmpty() ? "(Empty)" : finalRoomName),
+-      1);
+-  DebugHelper::recordTreeLog(logFile,
+-                             QString("├─ 📈 进度: %1% | 🏷 状态码: %2 (0x%3)")
+-                                 .arg(pkt.progress)
+-                                 .arg(stateCode)
+-                                 .arg(stateCode, 4, 16, QLatin1Char('0'))
+-                                 .toUpper(),
+-                             1);
+-  DebugHelper::recordTreeLog(logFile,
+-                             QString("└─ 🎯 房主: %1 | 异常标记: %2")
+-                                 .arg(hostName.isEmpty() ? "(无)" : hostName,
+-                                      isError ? "true (异常)" : "false (正常)"),
+-                             0, true);
+-
+-  // 6. 通过 TCP 发送到服务端
+-  sendTcpPacket(PacketType::C_S_UPDATE_PROGRESS, &pkt, sizeof(pkt));
+-}
+-
+-void NetworkManager::sendMapLoadProgress(int progress, quint16 stateCode,
+-                                         bool isError, const QString &userName,
+-                                         const QString &roomName) {
+-  // 1. 线程安全重定向
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(this, "sendMapLoadProgress", Qt::QueuedConnection,
+-                              Q_ARG(int, progress), Q_ARG(quint16, stateCode),
+-                              Q_ARG(bool, isError), Q_ARG(QString, userName),
+-                              Q_ARG(QString, roomName));
+-    return;
+-  }
+-
+-  const QString logFile = "mapload_progress_local";
+-
+-  // 2. 启动状态检查
+-  if (!RoomManager::instance().isLaunching()) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "❌ [发送拦截] 当前处于非启动状态，丢弃同步信号", 0, true);
+-    return;
+-  }
+-
+-  // 判断是否为地图加载进度码 (stateCode < 500)
+-  if (stateCode < 500) {
+-    DebugHelper::recordTreeLog(logFile,
+-                               QString("❌ [发送拦截] 当前不是地图加载进度 "
+-                                       "(stateCode != 500)，丢弃地图进度"),
+-                               0, true);
+-    return;
+-  }
+-
+-  // 3. 注册状态检查
+-  if (m_registrationState != Registered) {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("❌ [发送拦截] 客户端尚未注册，状态=%1，玩家=%2，房间=%3")
+-            .arg(static_cast<int>(m_registrationState))
+-            .arg(userName.isEmpty() ? "(空)" : userName,
+-                 roomName.isEmpty() ? "(空)" : roomName),
+-        0, true);
+-    return;
+-  }
+-
+-  // 4. 构建数据包
+-  QString finalUserName =
+-      userName.isEmpty() ? GlobalConfig::instance().userName() : userName;
+-  QString finalRoomName =
+-      roomName.isEmpty() ? RoomManager::instance().roomName() : roomName;
+-
+-  CSUpdateProgressPacket pkt;
+-  memset(&pkt, 0, sizeof(pkt));
+-
+-  QString clientId = GlobalConfig::instance().clientId();
+-  QString hostName = RoomManager::instance().hostName();
+-  qstrncpy(pkt.clientId, clientId.toUtf8().constData(), sizeof(pkt.clientId));
+-  qstrncpy(pkt.hostName, hostName.toUtf8().constData(), sizeof(pkt.hostName));
+-  qstrncpy(pkt.roomName, finalRoomName.toUtf8().constData(),
+-           sizeof(pkt.roomName));
+-  qstrncpy(pkt.userName, finalUserName.toUtf8().constData(),
+-           sizeof(pkt.userName));
+-
+-  pkt.progress = static_cast<quint8>(qBound(0, progress, 100));
+-  pkt.stateCode = stateCode;
+-  pkt.isError = isError ? 1 : 0;
+-  pkt.protectionCountdown = 0;
+-
+-  // 5. 树状日志记录
+-  QString title =
+-      isError
+-          ? "┌─ 🚨 [地图加载报错] 发起异常中断上报 (C_S_UPDATE_PROGRESS)"
+-          : "┌─ 🗺 [地图进度同步] 发起地图加载进度上报 (C_S_UPDATE_PROGRESS)";
+-
+-  DebugHelper::recordTreeLog(logFile, title, 0);
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("├─ 👤 玩家: %1 | 🏠 房间: %2")
+-          .arg(finalUserName.isEmpty() ? "(Empty)" : finalUserName,
+-               finalRoomName.isEmpty() ? "(Empty)" : finalRoomName),
+-      1);
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("├─ 📈 加载进度: %1% | 🏷 状态码: %2 (0x%3)")
+-          .arg(pkt.progress)
+-          .arg(stateCode)
+-          .arg(stateCode, 4, 16, QLatin1Char('0'))
+-          .toUpper(),
+-      1);
+-  DebugHelper::recordTreeLog(logFile,
+-                             QString("└─ 🎯 房主: %1 | 异常标记: %2")
+-                                 .arg(hostName.isEmpty() ? "(无)" : hostName,
+-                                      isError ? "true (异常)" : "false (正常)"),
+-                             0, true);
+-
+-  // 6. 通过 TCP 发送到服务端
+-  const quint64 sentBytes =
+-      sendTcpPacket(PacketType::C_S_UPDATE_PROGRESS, &pkt, sizeof(pkt));
+-  const bool sendSucceeded =
+-      sentBytes != static_cast<quint64>(-1) && sentBytes > 0;
+-  const QString sendResult = sentBytes == static_cast<quint64>(-1)
+-                                 ? "失败(-1)"
+-                                 : QString("%1 字节").arg(sentBytes);
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("%1 [TCP发送] 玩家=%2 | ClientId=%3 | 房间=%4 | 房主=%5 | "
+-              "进度=%6%% | 状态码=%7")
+-          .arg(sendSucceeded ? "✅" : "❌",
+-               finalUserName.isEmpty() ? "(空)" : finalUserName,
+-               clientId.isEmpty() ? "(空)" : clientId,
+-               finalRoomName.isEmpty() ? "(空)" : finalRoomName,
+-               hostName.isEmpty() ? "(空)" : hostName)
+-          .arg(pkt.progress)
+-          .arg(pkt.stateCode),
+-      0, true);
+-  DebugHelper::recordTreeLog(
+-      logFile, QString("└─ TCP 写入结果: %1").arg(sendResult), 0, true);
+-}
+-
+-void NetworkManager::sendHeroPickPreview(int heroIndex) {
+-  // 1. 跨线程重定向处理
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(this, "sendHeroPickPreview", Qt::QueuedConnection,
+-                              Q_ARG(int, heroIndex));
+-    return;
+-  }
+-
+-  const QString logFile = "hero_pick";
+-
+-  // 2. 状态放宽校验：只要处于选人阶段或对局中即允许
+-  auto &game = GameManager::instance();
+-  auto &room = RoomManager::instance();
+-  bool isPickingOrGame =
+-      game.isHeroPicking() || game.isHeroWaiting() || room.isInGame();
+-
+-  if (!isPickingOrGame) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "[选人拦截] 当前没有有效对局，不发送预选请求", 0, true);
+-    return;
+-  }
+-
+-  if (game.isHeroPickCompleted()) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "[选人拦截] 已完成选择，不再发送预选请求", 0, true);
+-    return;
+-  }
+-
+-  if (!game.isHeroAllowedForLocalPlayer(heroIndex)) {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("[NM选人拦截] 预选阵营不匹配 | hero=%1 localTeam=%2 heroTeam=%3")
+-            .arg(heroIndex)
+-            .arg(game.getLocalPlayerTeam())
+-            .arg(game.getHeroTeam(heroIndex)),
+-        0, true);
+-    return;
+-  }
+-
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("┌─ 🎭 [英雄预选] 触发预选指令 (PREVIEW) | 英雄 ID: %1")
+-          .arg(heroIndex),
+-      0);
+-
+-  // 3. 构建载荷并推入 IPC 共享内存缓冲区
+-  HeroPickPayload payload;
+-  memset(&payload, 0, sizeof(payload));
+-  payload.heroIndex = static_cast<uint32_t>(heroIndex);
+-
+-  bool ok = sendIpcBufferMessage(MSG_TYPE_HERO_PICK_PREVIEW, &payload,
+-                                 sizeof(payload));
+-
+-  if (ok) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ ✅ 成功写入 IPC 缓冲区并唤醒 DLL 响应", 0, true);
+-  } else {
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ ❌ 发送失败: IPC 缓冲区可能已满或共享内存未就绪", 0, true);
+-  }
+-}
+-
+-void NetworkManager::sendHeroPickExecuted(int heroIndex) {
+-  // 1. 跨线程重定向处理
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(this, "sendHeroPickExecuted",
+-                              Qt::QueuedConnection, Q_ARG(int, heroIndex));
+-    return;
+-  }
+-
+-  const QString logFile = "hero_pick";
+-
+-  // 2. 状态放宽校验：信任 QML 已经通过 isPlayerTurn 的判断
+-  auto &game = GameManager::instance();
+-  auto &room = RoomManager::instance();
+-  bool isPickingOrGame =
+-      game.isHeroPicking() || game.isHeroWaiting() || room.isInGame();
+-
+-  if (!isPickingOrGame) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "[选人拦截] 当前没有有效对局，不发送确认请求", 0, true);
+-    return;
+-  }
+-
+-  // 选人阶段结束后（倒计时归零/号角吹响）完成标志会被统一置位，
+-  // 但 AP/NM 下没有英雄的玩家仍可随时进酒馆选人：此时交给 DLL
+-  // canLocalPlayerPickHeroNow 按模式与 K1 英雄句柄做最终判定。
+-  if (game.isHeroPickCompleted()) {
+-    if (game.isHeroPicking() || game.localPlayerHasHero()) {
+-      DebugHelper::recordTreeLog(
+-          logFile, "[选人拦截] 已完成选择，不再发送确认请求", 0, true);
+-      return;
+-    }
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        "[选人放行] 选人阶段已结束但本地玩家尚无英雄，交由 DLL 按模式判定", 0,
+-        true);
+-  }
+-
+-  if (!game.isHeroAllowedForLocalPlayer(heroIndex)) {
+-    DebugHelper::recordTreeLog(
+-        logFile,
+-        QString("[NM选人拦截] 确选阵营不匹配 | hero=%1 localTeam=%2 heroTeam=%3")
+-            .arg(heroIndex)
+-            .arg(game.getLocalPlayerTeam())
+-            .arg(game.getHeroTeam(heroIndex)),
+-        0, true);
+-    return;
+-  }
+-
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("┌─ 🎯 [英雄确选] 触发最终选人指令 (EXECUTED) | 英雄 ID: %1")
+-          .arg(heroIndex),
+-      0);
+-
+-  // 3. 构建载荷并推入 IPC 共享内存缓冲区
+-  HeroPickPayload payload;
+-  memset(&payload, 0, sizeof(payload));
+-  payload.heroIndex = static_cast<uint32_t>(heroIndex);
+-
+-  bool ok = sendIpcBufferMessage(MSG_TYPE_HERO_PICK_EXECUTED, &payload,
+-                                 sizeof(payload));
+-
+-  if (ok) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ ✅ 成功写入 IPC 缓冲区并唤醒 DLL 锁定英雄", 0, true);
+-  } else {
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ ❌ 发送失败: IPC 缓冲区可能已满或共享内存未就绪", 0, true);
+-  }
+-}
+-
+-bool NetworkManager::launcherRandomChatActionEnabled() const
+-{
+-#ifdef ENABLED_LAUNCHER_RANDOM_CHAT_ACTION
+-    return true;
+-#else
+-    return false;
+-#endif
+-}
+-
+-quint32 NetworkManager::resolveInGameChatRecipient(const QString &target) const
+-{
+-    const QString t = target.trimmed();
+-    if (t.isEmpty()
+-        || t == QStringLiteral("__anyone__")
+-        || t == QStringLiteral("任何人")
+-        || t.compare(QStringLiteral("anyone"), Qt::CaseInsensitive) == 0
+-        || t.compare(QStringLiteral("all"), Qt::CaseInsensitive) == 0) {
+-        return 0; // 任何人
+-    }
+-    if (t == QStringLiteral("__allies__")
+-        || t == QStringLiteral("盟军")
+-        || t.compare(QStringLiteral("allies"), Qt::CaseInsensitive) == 0
+-        || t.compare(QStringLiteral("ally"), Qt::CaseInsensitive) == 0) {
+-        return 1; // 盟军
+-    }
+-    if (t == QStringLiteral("__observers__")
+-        || t == QStringLiteral("观察者")
+-        || t.compare(QStringLiteral("observers"), Qt::CaseInsensitive) == 0
+-        || t.compare(QStringLiteral("observer"), Qt::CaseInsensitive) == 0) {
+-        return 2; // 观察者
+-    }
+-
+-    // 玩家名 → 逻辑楼层 → 与 Fn 喊话相同的私聊 recipient
+-    // 注意：不可用变量名 slots（Qt 宏）
+-    RoomManager &room = RoomManager::instance();
+-    const QVariantList gameSlots = room.getGameSlots();
+-    for (int i = 0; i < gameSlots.size(); ++i) {
+-        const QVariantMap slotMap = gameSlots.at(i).toMap();
+-        const int pid = slotMap.value(QStringLiteral("pid")).toInt();
+-        if (pid <= 0)
+-            continue;
+-        const QString name = room.getPlayerName(pid);
+-        if (name.isEmpty() || name.compare(t, Qt::CaseInsensitive) != 0)
+-            continue;
+-        const int floor = room.getPlayerSlot(pid);
+-        if (floor <= 0)
+-            break;
+-        // 与 war3hook.cpp Shout 一致：楼层 n → (n<=5 ? n+3 : n+4)；10 楼 = 0xE
+-        if (floor == 10)
+-            return 0x0Eu;
+-        return static_cast<quint32>((floor <= 5) ? (floor + 3) : (floor + 4));
+-    }
+-    return 0;
+-}
+-
+-bool NetworkManager::sendInGameChat(const QString &message, const QString &target)
+-{
+-    const QString logFile = QStringLiteral("ingame_chat_sync");
+-    const QString text = message.trimmed();
+-    if (text.isEmpty())
+-        return false;
+-
+-    if (thread() != QThread::currentThread()) {
+-        QMetaObject::invokeMethod(this, "sendInGameChat", Qt::QueuedConnection,
+-                                  Q_ARG(QString, text),
+-                                  Q_ARG(QString, target));
+-        return true;
+-    }
+-
+-    InGameChatPayload payload;
+-    memset(&payload, 0, sizeof(payload));
+-    // GENERAL → 游戏线程 chatSendGeneral；ACTION(-random) → 0x60
+-    payload.injectMode = INGAME_CHAT_INJECT_GENERAL;
+-    payload.recipient = static_cast<uint8_t>(resolveInGameChatRecipient(target));
+-
+-    const QString mode = RoomManager::instance().effectiveMode().trimmed().toUpper();
+-    const bool isApOrNm = mode.startsWith(QStringLiteral("AP")) || mode.startsWith(QStringLiteral("NM"))
+-            || mode.isEmpty();
+-    const QString low = text.toLower();
+-
+-    // AP/NM：-random|/random 走 0x60 动作包（与 AiControl pickRandom 一致）
+-    if (isApOrNm
+-        && (low == QLatin1String("-random") || low == QLatin1String("/random"))) {
+-        payload.injectMode = INGAME_CHAT_INJECT_ACTION;
+-        qstrncpy(payload.message, "-random", sizeof(payload.message) - 1);
+-    }
+-
+-    const QByteArray utf8 = text.toUtf8();
+-    qstrncpy(payload.message, utf8.constData(), sizeof(payload.message) - 1);
+-
+-    const bool ok = sendIpcBufferMessage(MSG_TYPE_INGAME_CHAT_TO_GAME, &payload, sizeof(payload));
+-    DebugHelper::recordTreeLog(
+-                logFile,
+-                QStringLiteral("┌─ 💬 [Launcher→游戏] \"%1\" | target=%2 | recipient=0x%3 | mode=%4 | tag=%5 | ok=%6")
+-                    .arg(text,
+-                         target.isEmpty() ? QStringLiteral("任何人") : target,
+-                         QString::number(payload.recipient, 16).toUpper(),
+-                         RoomManager::instance().effectiveMode())
+-                    .arg(payload.injectMode == INGAME_CHAT_INJECT_ACTION
+-                         ? QStringLiteral("ACTION")
+-                         : QStringLiteral("GENERAL"))
+-                    .arg(ok ? QStringLiteral("是") : QStringLiteral("否")),
+-                0, true);
+-    return ok;
+-}
+-
+-void NetworkManager::sendCheckCRCMessage(const QString &crcHex) {
+-  const QString logFile = "map_crc";
+-
+-  // 1. 线程重定向
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(this, "sendCheckCRCMessage", Qt::QueuedConnection,
+-                              Q_ARG(QString, crcHex));
+-    return;
+-  }
+-
+-  // 2. 状态检查
+-  if (m_registrationState != Registered) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "❌ 拦截 CRC 校验: 客户端未注册，无法发送 C_S_CHECKMAPCRC", 0,
+-        true);
+-    emit unregisteredStateDetected();
+-    return;
+-  }
+-
+-  // 3. 构建数据包
+-  CSCheckMapCRCPacket pkt;
+-  memset(&pkt, 0, sizeof(pkt));
+-
+-  qstrncpy(pkt.crcHex, crcHex.toUtf8().constData(), sizeof(pkt.crcHex));
+-
+-  // 4. 树状日志记录
+-  DebugHelper::recordTreeLog(
+-      logFile, "┌─ 🛡 [地图校验] 发起 C_S_CHECKMAPCRC (UDP 模式)", 0);
+-  DebugHelper::recordTreeLog(logFile,
+-                             QString("├─ 🔑 校验码 (CRC Hex): %1")
+-                                 .arg(crcHex.isEmpty() ? "空" : crcHex),
+-                             1);
+-  DebugHelper::recordTreeLog(logFile, "└─ 🚀 校验数据报已提交至 UDP 传输层", 0,
+-                             true);
+-
+-  // 5. 执行物理发送
+-  sendUdpPacket(PacketType::C_S_CHECKMAPCRC, &pkt, sizeof(pkt));
+-}
+-
+-void NetworkManager::sendStartWar3(const QString &roomName) {
+-  const QString logFile = "start_war3";
+-
+-  // 1. 线程重定向
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(this, "sendStartWar3", Qt::QueuedConnection,
+-                              Q_ARG(QString, roomName));
+-    return;
+-  }
+-
+-  // 2. 状态检查
+-  if (m_registrationState != Registered) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "❌ 拦截启动申请: 客户端未注册，无法发起 War3 准入申请", 0,
+-        true);
+-    emit unregisteredStateDetected();
+-    return;
+-  }
+-
+-  // 3. 基础参数校验
+-  if (roomName.isEmpty()) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "⚠ 拦截启动申请: 目标房间名为空，放弃发送准入请求", 0, true);
+-    return;
+-  }
+-
+-  // 4. 构建数据包
+-  CSStartWar3Packet pkt;
+-  memset(&pkt, 0, sizeof(pkt));
+-
+-  const QString &clientId = GlobalConfig::instance().clientId();
+-  const QString &userName = GlobalConfig::instance().userName();
+-
+-  qstrncpy(pkt.clientId, clientId.toUtf8().constData(), sizeof(pkt.clientId));
+-  qstrncpy(pkt.userName, userName.toUtf8().constData(), sizeof(pkt.userName));
+-  qstrncpy(pkt.roomName, roomName.toUtf8().constData(), sizeof(pkt.roomName));
+-
+-  // 5. 树状日志记录
+-  DebugHelper::recordTreeLog(
+-      logFile, "┌─ ⚔ [游戏启动] 发起 War3 准入申请 (C_S_START_WAR3 via TCP)",
+-      0);
+-  DebugHelper::recordTreeLog(logFile,
+-                             QString("├─ 🏠 目标房间: %1").arg(roomName), 1);
+-  DebugHelper::recordTreeLog(logFile,
+-                             QString("├─ 👤 玩家名称: %1").arg(userName), 1);
+-  DebugHelper::recordTreeLog(
+-      logFile, QString("└─ 🆔 客户端ID: %1").arg(clientId), 0, true);
+-
+-  // 6. 执行 TCP 发送
+-  sendTcpPacket(PacketType::C_S_START_WAR3, &pkt, sizeof(pkt));
+-}
+-
+-void NetworkManager::sendTranslatedMessage(quint32 pid, quint32 flag,
+-                                           quint32 extraScope,
+-                                           const QString &translatedMessage) {
+-  // 1. 线程重定向
+-  if (thread() != QThread::currentThread()) {
+-    QMetaObject::invokeMethod(this, "sendTranslatedMessage",
+-                              Qt::QueuedConnection, Q_ARG(quint32, pid),
+-                              Q_ARG(quint32, flag), Q_ARG(quint32, extraScope),
+-                              Q_ARG(QString, translatedMessage));
+-    return;
+-  }
+-
+-  const QString logFile = "chat_translate";
+-  DebugHelper::recordTreeLog(
+-      logFile, "┌─ 📤 [TCP] 准备向服务器同步译文 (C_S_TRANSLATED_MESSAGE)", 0);
+-
+-  // 2. 状态检查
+-  if (m_registrationState != Registered) {
+-    DebugHelper::recordTreeLog(
+-        logFile, "└─ ❌ 发送失败: 客户端未注册到服务器，拦截同步请求", 0, true);
+-    emit unregisteredStateDetected();
+-    return;
+-  }
+-
+-  // 3. 基础参数校验
+-  if (translatedMessage.isEmpty()) {
+-    DebugHelper::recordTreeLog(logFile, "└─ ⚠️ 发送中止: 译文内容为空", 0, true);
+-    return;
+-  }
+-
+-  // 4. 构建数据包
+-  CSTranslatedMessagePacket pkt;
+-  memset(&pkt, 0, sizeof(pkt));
+-  pkt.pid = pid;
+-  pkt.flag = flag;
+-  pkt.extraScope = extraScope;
+-
+-  QByteArray ba = translatedMessage.toUtf8();
+-  qstrncpy(pkt.message, ba.constData(), sizeof(pkt.message));
+-
+-  // 5. 树状详细字段展开
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("├─ 👤 来源 PID: %1 | 标识: 0x%2 | 广播范围: %3")
+-          .arg(pid)
+-          .arg(flag, 0, 16)
+-          .arg(extraScope),
+-      1);
+-  DebugHelper::recordTreeLog(
+-      logFile, QString("├─ 📝 译文内容: %1").arg(translatedMessage), 1);
+-  DebugHelper::recordTreeLog(
+-      logFile,
+-      QString("├─ 📦 封包详情: 指令=0x25 | 载荷长度=%1 字节").arg(ba.size()),
+-      1);
+-
+-  // 6. 执行 TCP 发送
+-  sendTcpPacket(PacketType::C_S_TRANSLATED_MESSAGE, &pkt, sizeof(pkt));
+-
+-  DebugHelper::recordTreeLog(logFile, "└─ ✅ 译文数据包已物理写入网络缓冲区", 0,
+-                             true);
+-}
+-
+diff --git a/managers/NetworkManager_Commands_Game.cpp b/managers/NetworkManager_Commands_Game.cpp
+new file mode 100644
+index 0000000..9140962
+--- /dev/null
++++ b/managers/NetworkManager_Commands_Game.cpp
+@@ -0,0 +1,562 @@
++// 由 NetworkManager_Commands.cpp 按职责切分。函数体保持原样。
++#include "../managers/NetworkManager.h"
++#include "../PerformanceProbe.h"
++#include "../helpers/DebugHelper.h"
++#include "../helpers/FileHelper.h"
++#include "../helpers/KeyboardHelper.h"
++#include "../helpers/ProcessHelper.h"
++#include "../managers/ChatManager.h"
++#include "../managers/ClientManager.h"
++#include "../managers/GameManager.h"
++#include "../managers/IpcManager.h"
++#include "../managers/ReplayManager.h"
++#include "../managers/SettingsManager.h"
++#include "../shared/Timeouts.h"
++#include "../managers/ThreadManager.h"
++#include "../managers/TranslateManager.h"
++#include "../shared/SharedMemory.h"
++#include "../shared/DotaActiveItemAbbrev.h"
++#include "../shared/DotaHeroAbbrev.h"
++#include "../shared/DotaTavernAbbrev.h"
++#include "../monitors/DataMonitor.h"
++#include "../helpers/DotaHeroHelper.h"
++#include <QCoreApplication>
++#include <functional>
++#include <QCryptographicHash>
++#include <QDataStream>
++#include <QDateTime>
++#include <QDir>
++#include <QFileInfo>
++#include <QImage>
++#include <QUrl>
++#include <QElapsedTimer>
++#include <QHostInfo>
++#include <QNetworkDatagram>
++#include <QNetworkInterface>
++#include <QNetworkProxy>
++#include <QPointer>
++#include <QRandomGenerator>
++#include <QRegularExpression>
++#include <QSettings>
++#include <QStandardPaths>
++#include <QThread>
++#include <QtConcurrentRun>
++#include <QtEndian>
++#include <cstddef>
++#include <limits>
++#include <vector>
++
++void NetworkManager::sendLaunchProgress(int progress, quint16 stateCode,
++                                        bool isError, const QString &userName,
++                                        const QString &roomName) {
++  // 1. 线程安全重定向
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(this, "sendLaunchProgress", Qt::QueuedConnection,
++                              Q_ARG(int, progress), Q_ARG(quint16, stateCode),
++                              Q_ARG(bool, isError), Q_ARG(QString, userName),
++                              Q_ARG(QString, roomName));
++    return;
++  }
++
++  const QString logFile = "launch_progress_local";
++
++  if (isError) {
++    // 如果是本人的启动过程出错
++    QString myName = GlobalConfig::instance().userName();
++    if (userName.isEmpty() || userName == myName) {
++      RoomManager::instance().setIsLaunchFailed(true,
++                                                "IPC Progress Error Reported");
++    }
++  }
++
++  // 2. 启动状态检查
++  if (!RoomManager::instance().isLaunching()) {
++    DebugHelper::recordTreeLog(
++        logFile, "❌ [发送拦截] 当前处于非启动状态，丢弃同步信号", 0, true);
++    return;
++  }
++
++  // 判断是否为游戏启动进度码 (stateCode >= 500)
++  if (stateCode >= 500) {
++    DebugHelper::recordTreeLog(logFile,
++                               QString("❌ [发送拦截] 当前不是游戏启动进度 "
++                                       "(stateCode >= 500)，丢弃游戏进度"),
++                               0, true);
++    return;
++  }
++
++  // 3. 注册状态检查
++  if (m_registrationState != Registered) {
++    DebugHelper::recordTreeLog(
++        logFile, "❌ [发送拦截] 客户端尚未注册，拦截同步信号", 0, true);
++    return;
++  }
++
++  // 4. 构建数据包
++  QString finalUserName =
++      userName.isEmpty() ? GlobalConfig::instance().userName() : userName;
++  QString finalRoomName =
++      roomName.isEmpty() ? RoomManager::instance().roomName() : roomName;
++
++  CSUpdateProgressPacket pkt;
++  memset(&pkt, 0, sizeof(pkt));
++
++  QString hostName = RoomManager::instance().hostName();
++  QString clientId = GlobalConfig::instance().clientId();
++  qstrncpy(pkt.clientId, clientId.toUtf8().constData(), sizeof(pkt.clientId));
++  qstrncpy(pkt.hostName, hostName.toUtf8().constData(), sizeof(pkt.hostName));
++  qstrncpy(pkt.roomName, finalRoomName.toUtf8().constData(),
++           sizeof(pkt.roomName));
++  qstrncpy(pkt.userName, finalUserName.toUtf8().constData(),
++           sizeof(pkt.userName));
++
++  pkt.progress = static_cast<quint8>(qBound(0, progress, 255));
++  pkt.stateCode = stateCode;
++  pkt.isError = isError ? 1 : 0;
++
++  // 5. 树状日志记录
++  QString title =
++      isError ? "┌─ 🚨 [启动报错] 发起启动进度异常上报 (C_S_UPDATE_PROGRESS)"
++              : "┌─ 📊 [进度同步] 发起游戏启动进度上报 (C_S_UPDATE_PROGRESS)";
++
++  DebugHelper::recordTreeLog(logFile, title, 0);
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("├─ 👤 玩家: %1 | 🏠 房间: %2")
++          .arg(finalUserName.isEmpty() ? "(Empty)" : finalUserName,
++               finalRoomName.isEmpty() ? "(Empty)" : finalRoomName),
++      1);
++  DebugHelper::recordTreeLog(logFile,
++                             QString("├─ 📈 进度: %1% | 🏷 状态码: %2 (0x%3)")
++                                 .arg(pkt.progress)
++                                 .arg(stateCode)
++                                 .arg(stateCode, 4, 16, QLatin1Char('0'))
++                                 .toUpper(),
++                             1);
++  DebugHelper::recordTreeLog(logFile,
++                             QString("└─ 🎯 房主: %1 | 异常标记: %2")
++                                 .arg(hostName.isEmpty() ? "(无)" : hostName,
++                                      isError ? "true (异常)" : "false (正常)"),
++                             0, true);
++
++  // 6. 通过 TCP 发送到服务端
++  sendTcpPacket(PacketType::C_S_UPDATE_PROGRESS, &pkt, sizeof(pkt));
++}
++
++void NetworkManager::sendMapLoadProgress(int progress, quint16 stateCode,
++                                         bool isError, const QString &userName,
++                                         const QString &roomName) {
++  // 1. 线程安全重定向
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(this, "sendMapLoadProgress", Qt::QueuedConnection,
++                              Q_ARG(int, progress), Q_ARG(quint16, stateCode),
++                              Q_ARG(bool, isError), Q_ARG(QString, userName),
++                              Q_ARG(QString, roomName));
++    return;
++  }
++
++  const QString logFile = "mapload_progress_local";
++
++  // 2. 启动状态检查
++  if (!RoomManager::instance().isLaunching()) {
++    DebugHelper::recordTreeLog(
++        logFile, "❌ [发送拦截] 当前处于非启动状态，丢弃同步信号", 0, true);
++    return;
++  }
++
++  // 判断是否为地图加载进度码 (stateCode < 500)
++  if (stateCode < 500) {
++    DebugHelper::recordTreeLog(logFile,
++                               QString("❌ [发送拦截] 当前不是地图加载进度 "
++                                       "(stateCode != 500)，丢弃地图进度"),
++                               0, true);
++    return;
++  }
++
++  // 3. 注册状态检查
++  if (m_registrationState != Registered) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("❌ [发送拦截] 客户端尚未注册，状态=%1，玩家=%2，房间=%3")
++            .arg(static_cast<int>(m_registrationState))
++            .arg(userName.isEmpty() ? "(空)" : userName,
++                 roomName.isEmpty() ? "(空)" : roomName),
++        0, true);
++    return;
++  }
++
++  // 4. 构建数据包
++  QString finalUserName =
++      userName.isEmpty() ? GlobalConfig::instance().userName() : userName;
++  QString finalRoomName =
++      roomName.isEmpty() ? RoomManager::instance().roomName() : roomName;
++
++  CSUpdateProgressPacket pkt;
++  memset(&pkt, 0, sizeof(pkt));
++
++  QString clientId = GlobalConfig::instance().clientId();
++  QString hostName = RoomManager::instance().hostName();
++  qstrncpy(pkt.clientId, clientId.toUtf8().constData(), sizeof(pkt.clientId));
++  qstrncpy(pkt.hostName, hostName.toUtf8().constData(), sizeof(pkt.hostName));
++  qstrncpy(pkt.roomName, finalRoomName.toUtf8().constData(),
++           sizeof(pkt.roomName));
++  qstrncpy(pkt.userName, finalUserName.toUtf8().constData(),
++           sizeof(pkt.userName));
++
++  pkt.progress = static_cast<quint8>(qBound(0, progress, 100));
++  pkt.stateCode = stateCode;
++  pkt.isError = isError ? 1 : 0;
++  pkt.protectionCountdown = 0;
++
++  // 5. 树状日志记录
++  QString title =
++      isError
++          ? "┌─ 🚨 [地图加载报错] 发起异常中断上报 (C_S_UPDATE_PROGRESS)"
++          : "┌─ 🗺 [地图进度同步] 发起地图加载进度上报 (C_S_UPDATE_PROGRESS)";
++
++  DebugHelper::recordTreeLog(logFile, title, 0);
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("├─ 👤 玩家: %1 | 🏠 房间: %2")
++          .arg(finalUserName.isEmpty() ? "(Empty)" : finalUserName,
++               finalRoomName.isEmpty() ? "(Empty)" : finalRoomName),
++      1);
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("├─ 📈 加载进度: %1% | 🏷 状态码: %2 (0x%3)")
++          .arg(pkt.progress)
++          .arg(stateCode)
++          .arg(stateCode, 4, 16, QLatin1Char('0'))
++          .toUpper(),
++      1);
++  DebugHelper::recordTreeLog(logFile,
++                             QString("└─ 🎯 房主: %1 | 异常标记: %2")
++                                 .arg(hostName.isEmpty() ? "(无)" : hostName,
++                                      isError ? "true (异常)" : "false (正常)"),
++                             0, true);
++
++  // 6. 通过 TCP 发送到服务端
++  const quint64 sentBytes =
++      sendTcpPacket(PacketType::C_S_UPDATE_PROGRESS, &pkt, sizeof(pkt));
++  const bool sendSucceeded =
++      sentBytes != static_cast<quint64>(-1) && sentBytes > 0;
++  const QString sendResult = sentBytes == static_cast<quint64>(-1)
++                                 ? "失败(-1)"
++                                 : QString("%1 字节").arg(sentBytes);
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("%1 [TCP发送] 玩家=%2 | ClientId=%3 | 房间=%4 | 房主=%5 | "
++              "进度=%6%% | 状态码=%7")
++          .arg(sendSucceeded ? "✅" : "❌",
++               finalUserName.isEmpty() ? "(空)" : finalUserName,
++               clientId.isEmpty() ? "(空)" : clientId,
++               finalRoomName.isEmpty() ? "(空)" : finalRoomName,
++               hostName.isEmpty() ? "(空)" : hostName)
++          .arg(pkt.progress)
++          .arg(pkt.stateCode),
++      0, true);
++  DebugHelper::recordTreeLog(
++      logFile, QString("└─ TCP 写入结果: %1").arg(sendResult), 0, true);
++}
++
++void NetworkManager::sendHeroPickPreview(int heroIndex) {
++  // 1. 跨线程重定向处理
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(this, "sendHeroPickPreview", Qt::QueuedConnection,
++                              Q_ARG(int, heroIndex));
++    return;
++  }
++
++  const QString logFile = "hero_pick";
++
++  // 2. 状态放宽校验：只要处于选人阶段或对局中即允许
++  auto &game = GameManager::instance();
++  auto &room = RoomManager::instance();
++  bool isPickingOrGame =
++      game.isHeroPicking() || game.isHeroWaiting() || room.isInGame();
++
++  if (!isPickingOrGame) {
++    DebugHelper::recordTreeLog(
++        logFile, "[选人拦截] 当前没有有效对局，不发送预选请求", 0, true);
++    return;
++  }
++
++  if (game.isHeroPickCompleted()) {
++    DebugHelper::recordTreeLog(
++        logFile, "[选人拦截] 已完成选择，不再发送预选请求", 0, true);
++    return;
++  }
++
++  if (!game.isHeroAllowedForLocalPlayer(heroIndex)) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("[NM选人拦截] 预选阵营不匹配 | hero=%1 localTeam=%2 heroTeam=%3")
++            .arg(heroIndex)
++            .arg(game.getLocalPlayerTeam())
++            .arg(game.getHeroTeam(heroIndex)),
++        0, true);
++    return;
++  }
++
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("┌─ 🎭 [英雄预选] 触发预选指令 (PREVIEW) | 英雄 ID: %1")
++          .arg(heroIndex),
++      0);
++
++  // 3. 构建载荷并推入 IPC 共享内存缓冲区
++  HeroPickPayload payload;
++  memset(&payload, 0, sizeof(payload));
++  payload.heroIndex = static_cast<uint32_t>(heroIndex);
++
++  bool ok = sendIpcBufferMessage(MSG_TYPE_HERO_PICK_PREVIEW, &payload,
++                                 sizeof(payload));
++
++  if (ok) {
++    DebugHelper::recordTreeLog(
++        logFile, "└─ ✅ 成功写入 IPC 缓冲区并唤醒 DLL 响应", 0, true);
++  } else {
++    DebugHelper::recordTreeLog(
++        logFile, "└─ ❌ 发送失败: IPC 缓冲区可能已满或共享内存未就绪", 0, true);
++  }
++}
++
++void NetworkManager::sendHeroPickExecuted(int heroIndex) {
++  // 1. 跨线程重定向处理
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(this, "sendHeroPickExecuted",
++                              Qt::QueuedConnection, Q_ARG(int, heroIndex));
++    return;
++  }
++
++  const QString logFile = "hero_pick";
++
++  // 2. 状态放宽校验：信任 QML 已经通过 isPlayerTurn 的判断
++  auto &game = GameManager::instance();
++  auto &room = RoomManager::instance();
++  bool isPickingOrGame =
++      game.isHeroPicking() || game.isHeroWaiting() || room.isInGame();
++
++  if (!isPickingOrGame) {
++    DebugHelper::recordTreeLog(
++        logFile, "[选人拦截] 当前没有有效对局，不发送确认请求", 0, true);
++    return;
++  }
++
++  // 选人阶段结束后（倒计时归零/号角吹响）完成标志会被统一置位，
++  // 但 AP/NM 下没有英雄的玩家仍可随时进酒馆选人：此时交给 DLL
++  // canLocalPlayerPickHeroNow 按模式与 K1 英雄句柄做最终判定。
++  if (game.isHeroPickCompleted()) {
++    if (game.isHeroPicking() || game.localPlayerHasHero()) {
++      DebugHelper::recordTreeLog(
++          logFile, "[选人拦截] 已完成选择，不再发送确认请求", 0, true);
++      return;
++    }
++    DebugHelper::recordTreeLog(
++        logFile,
++        "[选人放行] 选人阶段已结束但本地玩家尚无英雄，交由 DLL 按模式判定", 0,
++        true);
++  }
++
++  if (!game.isHeroAllowedForLocalPlayer(heroIndex)) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("[NM选人拦截] 确选阵营不匹配 | hero=%1 localTeam=%2 heroTeam=%3")
++            .arg(heroIndex)
++            .arg(game.getLocalPlayerTeam())
++            .arg(game.getHeroTeam(heroIndex)),
++        0, true);
++    return;
++  }
++
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("┌─ 🎯 [英雄确选] 触发最终选人指令 (EXECUTED) | 英雄 ID: %1")
++          .arg(heroIndex),
++      0);
++
++  // 3. 构建载荷并推入 IPC 共享内存缓冲区
++  HeroPickPayload payload;
++  memset(&payload, 0, sizeof(payload));
++  payload.heroIndex = static_cast<uint32_t>(heroIndex);
++
++  bool ok = sendIpcBufferMessage(MSG_TYPE_HERO_PICK_EXECUTED, &payload,
++                                 sizeof(payload));
++
++  if (ok) {
++    DebugHelper::recordTreeLog(
++        logFile, "└─ ✅ 成功写入 IPC 缓冲区并唤醒 DLL 锁定英雄", 0, true);
++  } else {
++    DebugHelper::recordTreeLog(
++        logFile, "└─ ❌ 发送失败: IPC 缓冲区可能已满或共享内存未就绪", 0, true);
++  }
++}
++
++bool NetworkManager::launcherRandomChatActionEnabled() const
++{
++#ifdef ENABLED_LAUNCHER_RANDOM_CHAT_ACTION
++    return true;
++#else
++    return false;
++#endif
++}
++
++quint32 NetworkManager::resolveInGameChatRecipient(const QString &target) const
++{
++    const QString t = target.trimmed();
++    if (t.isEmpty()
++        || t == QStringLiteral("__anyone__")
++        || t == QStringLiteral("任何人")
++        || t.compare(QStringLiteral("anyone"), Qt::CaseInsensitive) == 0
++        || t.compare(QStringLiteral("all"), Qt::CaseInsensitive) == 0) {
++        return 0; // 任何人
++    }
++    if (t == QStringLiteral("__allies__")
++        || t == QStringLiteral("盟军")
++        || t.compare(QStringLiteral("allies"), Qt::CaseInsensitive) == 0
++        || t.compare(QStringLiteral("ally"), Qt::CaseInsensitive) == 0) {
++        return 1; // 盟军
++    }
++    if (t == QStringLiteral("__observers__")
++        || t == QStringLiteral("观察者")
++        || t.compare(QStringLiteral("observers"), Qt::CaseInsensitive) == 0
++        || t.compare(QStringLiteral("observer"), Qt::CaseInsensitive) == 0) {
++        return 2; // 观察者
++    }
++
++    // 玩家名 → 逻辑楼层 → 与 Fn 喊话相同的私聊 recipient
++    // 注意：不可用变量名 slots（Qt 宏）
++    RoomManager &room = RoomManager::instance();
++    const QVariantList gameSlots = room.getGameSlots();
++    for (int i = 0; i < gameSlots.size(); ++i) {
++        const QVariantMap slotMap = gameSlots.at(i).toMap();
++        const int pid = slotMap.value(QStringLiteral("pid")).toInt();
++        if (pid <= 0)
++            continue;
++        const QString name = room.getPlayerName(pid);
++        if (name.isEmpty() || name.compare(t, Qt::CaseInsensitive) != 0)
++            continue;
++        const int floor = room.getPlayerSlot(pid);
++        if (floor <= 0)
++            break;
++        // 与 war3hook.cpp Shout 一致：楼层 n → (n<=5 ? n+3 : n+4)；10 楼 = 0xE
++        if (floor == 10)
++            return 0x0Eu;
++        return static_cast<quint32>((floor <= 5) ? (floor + 3) : (floor + 4));
++    }
++    return 0;
++}
++
++bool NetworkManager::sendInGameChat(const QString &message, const QString &target)
++{
++    const QString logFile = QStringLiteral("ingame_chat_sync");
++    const QString text = message.trimmed();
++    if (text.isEmpty())
++        return false;
++
++    if (thread() != QThread::currentThread()) {
++        QMetaObject::invokeMethod(this, "sendInGameChat", Qt::QueuedConnection,
++                                  Q_ARG(QString, text),
++                                  Q_ARG(QString, target));
++        return true;
++    }
++
++    InGameChatPayload payload;
++    memset(&payload, 0, sizeof(payload));
++    // GENERAL → 游戏线程 chatSendGeneral；ACTION(-random) → 0x60
++    payload.injectMode = INGAME_CHAT_INJECT_GENERAL;
++    payload.recipient = static_cast<uint8_t>(resolveInGameChatRecipient(target));
++
++    const QString mode = RoomManager::instance().effectiveMode().trimmed().toUpper();
++    const bool isApOrNm = mode.startsWith(QStringLiteral("AP")) || mode.startsWith(QStringLiteral("NM"))
++            || mode.isEmpty();
++    const QString low = text.toLower();
++
++    // AP/NM：-random|/random 走 0x60 动作包（与 AiControl pickRandom 一致）
++    if (isApOrNm
++        && (low == QLatin1String("-random") || low == QLatin1String("/random"))) {
++        payload.injectMode = INGAME_CHAT_INJECT_ACTION;
++        qstrncpy(payload.message, "-random", sizeof(payload.message) - 1);
++    }
++
++    const QByteArray utf8 = text.toUtf8();
++    qstrncpy(payload.message, utf8.constData(), sizeof(payload.message) - 1);
++
++    const bool ok = sendIpcBufferMessage(MSG_TYPE_INGAME_CHAT_TO_GAME, &payload, sizeof(payload));
++    DebugHelper::recordTreeLog(
++                logFile,
++                QStringLiteral("┌─ 💬 [Launcher→游戏] \"%1\" | target=%2 | recipient=0x%3 | mode=%4 | tag=%5 | ok=%6")
++                    .arg(text,
++                         target.isEmpty() ? QStringLiteral("任何人") : target,
++                         QString::number(payload.recipient, 16).toUpper(),
++                         RoomManager::instance().effectiveMode())
++                    .arg(payload.injectMode == INGAME_CHAT_INJECT_ACTION
++                         ? QStringLiteral("ACTION")
++                         : QStringLiteral("GENERAL"))
++                    .arg(ok ? QStringLiteral("是") : QStringLiteral("否")),
++                0, true);
++    return ok;
++}
++
++void NetworkManager::sendTranslatedMessage(quint32 pid, quint32 flag,
++                                           quint32 extraScope,
++                                           const QString &translatedMessage) {
++  // 1. 线程重定向
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(this, "sendTranslatedMessage",
++                              Qt::QueuedConnection, Q_ARG(quint32, pid),
++                              Q_ARG(quint32, flag), Q_ARG(quint32, extraScope),
++                              Q_ARG(QString, translatedMessage));
++    return;
++  }
++
++  const QString logFile = "chat_translate";
++  DebugHelper::recordTreeLog(
++      logFile, "┌─ 📤 [TCP] 准备向服务器同步译文 (C_S_TRANSLATED_MESSAGE)", 0);
++
++  // 2. 状态检查
++  if (m_registrationState != Registered) {
++    DebugHelper::recordTreeLog(
++        logFile, "└─ ❌ 发送失败: 客户端未注册到服务器，拦截同步请求", 0, true);
++    emit unregisteredStateDetected();
++    return;
++  }
++
++  // 3. 基础参数校验
++  if (translatedMessage.isEmpty()) {
++    DebugHelper::recordTreeLog(logFile, "└─ ⚠️ 发送中止: 译文内容为空", 0, true);
++    return;
++  }
++
++  // 4. 构建数据包
++  CSTranslatedMessagePacket pkt;
++  memset(&pkt, 0, sizeof(pkt));
++  pkt.pid = pid;
++  pkt.flag = flag;
++  pkt.extraScope = extraScope;
++
++  QByteArray ba = translatedMessage.toUtf8();
++  qstrncpy(pkt.message, ba.constData(), sizeof(pkt.message));
++
++  // 5. 树状详细字段展开
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("├─ 👤 来源 PID: %1 | 标识: 0x%2 | 广播范围: %3")
++          .arg(pid)
++          .arg(flag, 0, 16)
++          .arg(extraScope),
++      1);
++  DebugHelper::recordTreeLog(
++      logFile, QString("├─ 📝 译文内容: %1").arg(translatedMessage), 1);
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("├─ 📦 封包详情: 指令=0x25 | 载荷长度=%1 字节").arg(ba.size()),
++      1);
++
++  // 6. 执行 TCP 发送
++  sendTcpPacket(PacketType::C_S_TRANSLATED_MESSAGE, &pkt, sizeof(pkt));
++
++  DebugHelper::recordTreeLog(logFile, "└─ ✅ 译文数据包已物理写入网络缓冲区", 0,
++                             true);
++}
++
+diff --git a/managers/NetworkManager_Commands_Room.cpp b/managers/NetworkManager_Commands_Room.cpp
+new file mode 100644
+index 0000000..ee6daad
+--- /dev/null
++++ b/managers/NetworkManager_Commands_Room.cpp
+@@ -0,0 +1,501 @@
++// 由 NetworkManager_Commands.cpp 按职责切分。函数体保持原样。
++#include "../managers/NetworkManager.h"
++#include "../PerformanceProbe.h"
++#include "../helpers/DebugHelper.h"
++#include "../helpers/FileHelper.h"
++#include "../helpers/KeyboardHelper.h"
++#include "../helpers/ProcessHelper.h"
++#include "../managers/ChatManager.h"
++#include "../managers/ClientManager.h"
++#include "../managers/GameManager.h"
++#include "../managers/IpcManager.h"
++#include "../managers/ReplayManager.h"
++#include "../managers/SettingsManager.h"
++#include "../shared/Timeouts.h"
++#include "../managers/ThreadManager.h"
++#include "../managers/TranslateManager.h"
++#include "../shared/SharedMemory.h"
++#include "../shared/DotaActiveItemAbbrev.h"
++#include "../shared/DotaHeroAbbrev.h"
++#include "../shared/DotaTavernAbbrev.h"
++#include "../monitors/DataMonitor.h"
++#include "../helpers/DotaHeroHelper.h"
++#include <QCoreApplication>
++#include <functional>
++#include <QCryptographicHash>
++#include <QDataStream>
++#include <QDateTime>
++#include <QDir>
++#include <QFileInfo>
++#include <QImage>
++#include <QUrl>
++#include <QElapsedTimer>
++#include <QHostInfo>
++#include <QNetworkDatagram>
++#include <QNetworkInterface>
++#include <QNetworkProxy>
++#include <QPointer>
++#include <QRandomGenerator>
++#include <QRegularExpression>
++#include <QSettings>
++#include <QStandardPaths>
++#include <QThread>
++#include <QtConcurrentRun>
++#include <QtEndian>
++#include <cstddef>
++#include <limits>
++#include <vector>
++
++void NetworkManager::sendRoomPing(const QString &hostName,
++                                  const QString &clientId, const QString &ip,
++                                  quint16 port, const QString &roomName) {
++  const QString logFile = "room_ping";
++
++  // 1. 线程安全重定向
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(this, "sendRoomPing", Qt::QueuedConnection,
++                              Q_ARG(QString, hostName),
++                              Q_ARG(QString, clientId), Q_ARG(QString, ip),
++                              Q_ARG(quint16, port), Q_ARG(QString, roomName));
++    return;
++  }
++
++  // 2. 基础有效性校验
++  const QHostAddress targetAddress = normalizedProbeAddress(QHostAddress(ip));
++  if (ip.isEmpty() || targetAddress.isNull() || port == 0) {
++    DebugHelper::recordTreeLog(logFile, "❌ 拦截探测: 目标 IP 或端口无效", 0,
++                               true);
++    return;
++  }
++
++  if (!ensurePublicSocketCreated()) {
++    DebugHelper::recordTreeLog(
++        logFile, "❌ 拦截探测: Public UDP Socket 初始化失败", 0, true);
++    return;
++  }
++
++  // 3. 清除过期请求并避免相同目标的在途探测堆积
++  const PingHelper::TimePoint now = PingHelper::Clock::now();
++  for (auto it = m_pendingRoomPingProbes.begin();
++       it != m_pendingRoomPingProbes.end();) {
++    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - it->sentAt)
++            .count() > PingHelper::PROBE_TIMEOUT_MS) {
++      PingHelper::instance().recordProbeResult(
++          PingHelper::instance().makeRoomKey(it->roomName, it->hostName),
++          false);
++      it = m_pendingRoomPingProbes.erase(it);
++    } else {
++      ++it;
++    }
++  }
++
++  for (auto it = m_pendingRoomPingProbes.constBegin();
++       it != m_pendingRoomPingProbes.constEnd(); ++it) {
++    if (it->address == targetAddress && it->port == port &&
++        it->roomName.compare(roomName, Qt::CaseInsensitive) == 0 &&
++        it->hostName.compare(hostName, Qt::CaseInsensitive) == 0 &&
++        it->clientId == clientId) {
++      return;
++    }
++  }
++
++  constexpr int MAX_PENDING_ROOM_PINGS = 2048;
++  if (m_pendingRoomPingProbes.size() >= MAX_PENDING_ROOM_PINGS) {
++    DebugHelper::recordTreeLog(
++        logFile, "⚠ [RoomPing] 在途探测达到上限，跳过本次请求", 0, true);
++    return;
++  }
++
++  quint64 probeId = PingHelper::createProbeId();
++  while (m_pendingRoomPingProbes.contains(probeId)) {
++    probeId = PingHelper::createProbeId();
++  }
++
++  // 4. 构建标准 CSRoomPingPacket；ID 在两端之间原样回显，不携带本地墙上时钟
++  CSRoomPingPacket pkt;
++  memset(&pkt, 0, sizeof(pkt));
++  pkt.probeId = probeId;
++
++  // 安全拷贝房主名
++  if (!hostName.isEmpty()) {
++    QByteArray nameBytes = hostName.toUtf8();
++    qstrncpy(pkt.targetHostName, nameBytes.constData(),
++             sizeof(pkt.targetHostName));
++  }
++
++  // 安全拷贝客户端 ClientId
++  if (!clientId.isEmpty()) {
++    QByteArray idBytes = clientId.toUtf8();
++    qstrncpy(pkt.targetClientId, idBytes.constData(),
++             sizeof(pkt.targetClientId));
++  }
++
++  PendingRoomPingProbe pendingProbe;
++  pendingProbe.address = targetAddress;
++  pendingProbe.port = port;
++  pendingProbe.roomName = roomName;
++  pendingProbe.hostName = hostName;
++  pendingProbe.clientId = clientId;
++  pendingProbe.sentAt = PingHelper::Clock::now();
++  m_pendingRoomPingProbes.insert(probeId, pendingProbe);
++
++  // 5. 封装协议头并使用统一的 sendUdpRaw 发送
++  QByteArray packetData =
++      preparePacket(PacketType::C_S_ROOM_PING, &pkt, sizeof(pkt));
++  quint64 bytesSent = sendUdpRaw(packetData, targetAddress, port);
++
++  if (bytesSent > 0 && bytesSent != static_cast<quint64>(-1)) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("📡 [RoomPing] UDP RTT 探测已发出 -> %1:%2 (房间: %3 | Host: "
++                "%4 | CID: %5 | Probe: %6)")
++            .arg(targetAddress.toString())
++            .arg(port)
++            .arg(roomName.isEmpty() ? "N/A" : roomName,
++                 hostName.isEmpty() ? "N/A" : hostName,
++                 clientId.isEmpty() ? "N/A" : clientId)
++            .arg(probeId, 0, 16),
++        0, true);
++  } else {
++    m_pendingRoomPingProbes.remove(probeId);
++    DebugHelper::recordTreeLog(logFile,
++                               QString("❌ [RoomPing] 探测发送失败: %1")
++                                   .arg(m_publicSocket->errorString()),
++                               0, true);
++  }
++}
++
++void NetworkManager::setExpectedHostRoomName(const QString &roomName) {
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(
++        this, [this, roomName]() { setExpectedHostRoomName(roomName); },
++        Qt::QueuedConnection);
++    return;
++  }
++
++  m_expectedHostRoomName = roomName.trimmed();
++  DebugHelper::recordTreeLog("create_room",
++                             "┌─ 📌 [创建校验] 已保存客户端预期房间信息", 0);
++  DebugHelper::recordTreeLog("create_room",
++                             QString("🏠 完整房名: [%1]")
++                                 .arg(m_expectedHostRoomName.isEmpty()
++                                          ? "空"
++                                          : m_expectedHostRoomName),
++                             1);
++  DebugHelper::recordTreeLog("create_room",
++                             QString("📏 UTF-8 长度: %1 字节")
++                                 .arg(m_expectedHostRoomName.toUtf8().size()),
++                             1);
++  DebugHelper::recordTreeLog(
++      "create_room",
++      QString("🧵 NetworkManager 线程: %1")
++          .arg(QThread::currentThread()->objectName().isEmpty()
++                   ? QString::number(
++                         reinterpret_cast<quintptr>(QThread::currentThread()),
++                         16)
++                   : QThread::currentThread()->objectName()),
++      1, true);
++}
++
++void NetworkManager::sendPreJoinRoom(
++    const QString &userName, const QString &roomName, const QString &hostName,
++    const QString &clientId, RoomManager::JoinSource joinSource,
++    const QString &callFrom, const QString &passWord) {
++  const QString logFile = "pre_join_room";
++
++  // 1. 线程重定向
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(
++        this, "sendPreJoinRoom", Qt::QueuedConnection, Q_ARG(QString, userName),
++        Q_ARG(QString, roomName), Q_ARG(QString, hostName),
++        Q_ARG(QString, clientId), Q_ARG(RoomManager::JoinSource, joinSource),
++        Q_ARG(QString, callFrom), Q_ARG(QString, passWord));
++    return;
++  }
++
++  // 2. 注册状态检查
++  if (m_registrationState != Registered) {
++    DebugHelper::recordTreeLog(
++        logFile, "❌ 未注册，无法发送 JoinRoomInfo (报备已拦截)", 0);
++    emit unregisteredStateDetected();
++    return;
++  }
++
++  qint64 now = QDateTime::currentMSecsSinceEpoch();
++  QString finalUserName =
++      userName.isEmpty() ? GlobalConfig::instance().userName() : userName;
++  QString finalRoomName =
++      roomName.isEmpty() ? RoomManager::instance().roomName() : roomName;
++
++  // 判定是否为完全重复的申报
++  bool isDuplicate =
++      (finalUserName == m_lastPreJoinUser &&
++       joinSource == m_lastPreJoinSource && now - m_lastPreJoinTime < 1000);
++
++  // 特殊处理：如果上次房名为空，这次有房名，则允许发送
++  if (isDuplicate && !finalRoomName.isEmpty() && m_lastPreJoinRoom.isEmpty()) {
++    isDuplicate = false;
++  }
++
++  if (isDuplicate) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        QString("ℹ [身份申报] 拦截重复请求 (1秒内已申报过): %1")
++            .arg(finalUserName),
++        0);
++    return;
++  }
++
++  m_lastPreJoinUser = finalUserName;
++  m_lastPreJoinRoom = finalRoomName;
++  m_lastPreJoinSource = joinSource;
++  m_lastPreJoinTime = now;
++
++  // 3. 构建数据包
++  CSPreJoinRoomPacket pkt;
++  memset(&pkt, 0, sizeof(pkt));
++
++  QString finalHostName =
++      hostName.isEmpty() ? RoomManager::instance().hostName() : hostName;
++  QString finalClientId =
++      clientId.isEmpty() ? GlobalConfig::instance().clientId() : clientId;
++
++  qstrncpy(pkt.roomName, finalRoomName.toUtf8().constData(),
++           sizeof(pkt.roomName));
++  qstrncpy(pkt.hostName, finalHostName.toUtf8().constData(),
++           sizeof(pkt.hostName));
++  qstrncpy(pkt.clientId, finalClientId.toUtf8().constData(),
++           sizeof(pkt.clientId));
++  qstrncpy(pkt.userName, finalUserName.toUtf8().constData(),
++           sizeof(pkt.userName));
++  const QString finalPassWord =
++      passWord.isEmpty() ? RoomManager::instance().sendPassword() : passWord;
++  qstrncpy(pkt.passWord, finalPassWord.toUtf8().constData(),
++           sizeof(pkt.passWord));
++  pkt.joinSource = static_cast<quint8>(joinSource);
++
++  // 4. 树状日志记录
++  QString sourceStr = (joinSource == RoomManager::War3Client)
++                          ? "魔兽争霸3客户端"
++                          : "平台客户端";
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("┌─ 📤 [身份申报] %1 发起 C_S_PREJOINROOM 请求").arg(callFrom),
++      0);
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("├─ 🏠 房间: %1")
++          .arg(finalRoomName.isEmpty() ? "(Empty)" : finalRoomName),
++      1);
++  DebugHelper::recordTreeLog(logFile,
++                             QString("├─ 👤 玩家: %1").arg(finalUserName), 1);
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("├─ 🔐 密码: %1").arg(finalPassWord.isEmpty() ? "无" : "有"), 1);
++  DebugHelper::recordTreeLog(logFile, QString("└─ 🕵 来源: %1").arg(sourceStr),
++                             1, true);
++
++  // 5. TCP 发送
++  sendTcpPacket(PacketType::C_S_PREJOINROOM, &pkt, sizeof(pkt));
++}
++
++void NetworkManager::sendReplaceSlot(const QString &userName,
++                                     const QString &clientId) {
++  const QString logFile = "replace_slot";
++
++  // 1. 线程重定向
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(this, "sendReplaceSlot", Qt::QueuedConnection,
++                              Q_ARG(QString, userName),
++                              Q_ARG(QString, clientId));
++    return;
++  }
++
++  // 2. 注册状态检查
++  if (m_registrationState != Registered) {
++    DebugHelper::recordTreeLog(
++        logFile, "❌ [REPLACE] 拦截槽位替换请求: 客户端未注册", 0, true);
++    return;
++  }
++
++  // 3. 构建专有的二进制数据包
++  CSReplaceSlotPacket pkt;
++  memset(&pkt, 0, sizeof(pkt));
++
++  QString finalName =
++      userName.isEmpty() ? GlobalConfig::instance().userName() : userName;
++  QString finalId =
++      clientId.isEmpty() ? GlobalConfig::instance().clientId() : clientId;
++
++  qstrncpy(pkt.userName, finalName.toUtf8().constData(), sizeof(pkt.userName));
++  qstrncpy(pkt.clientId, finalId.toUtf8().constData(), sizeof(pkt.clientId));
++
++  // 4. 树状日志记录
++  DebugHelper::recordTreeLog(logFile, "┌─ 🔄 [状态接管] 发起 C_S_REPLACE_SLOT",
++                             0);
++  DebugHelper::recordTreeLog(logFile, QString("├─ 👤 玩家: %1").arg(finalName),
++                             1);
++  DebugHelper::recordTreeLog(logFile, QString("├─ 🆔 客户端: %1").arg(finalId),
++                             1);
++  DebugHelper::recordTreeLog(
++      logFile, "└─ 🚀 状态: 真实魔兽争霸3已进场，申请物理替换虚拟槽位", 0,
++      true);
++
++  // 5. TCP 发送
++  sendTcpPacket(PacketType::C_S_REPLACE_SLOT, &pkt, sizeof(pkt));
++}
++
++void NetworkManager::sendDesignatedAction(quint8 actionId,
++                                          const QString &userName,
++                                          const QString &data,
++                                          quint32 dataSize) {
++  const QString logFile = "designated_action";
++
++  // 1. 线程安全重定向
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(this, "sendDesignatedAction",
++                              Qt::QueuedConnection, Q_ARG(quint8, actionId),
++                              Q_ARG(QString, userName), Q_ARG(QString, data),
++                              Q_ARG(quint32, dataSize));
++    return;
++  }
++
++  // 2. 状态检查
++  if (m_registrationState != Registered) {
++    DebugHelper::recordTreeLog(
++        logFile,
++        "❌ 拦截动作上报: 客户端未注册，放弃发送 C_S_DESIGNATED_ACTION", 0,
++        true);
++    return;
++  }
++
++  // 3. 构建二进制数据包
++  CSDesignatedActionPacket pkt;
++  memset(&pkt, 0, sizeof(pkt));
++
++  pkt.actionType = actionId;
++  pkt.dataSize = dataSize;
++
++  // 安全拷贝用户名 (32字节)
++  QByteArray nameBytes = userName.toUtf8();
++  qstrncpy(pkt.userName, nameBytes.constData(), sizeof(pkt.userName));
++
++  // 安全拷贝指令内容 (64字节)
++  QByteArray contentBytes = data.toUtf8();
++  qstrncpy(pkt.data, contentBytes.constData(), sizeof(pkt.data));
++
++  // 4. 树状日志记录
++  QString actName =
++      (actionId == 0x60) ? "CHAT" : (actionId == 0x6B ? "SYNC" : "OTHER");
++
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("┌─ 📡 [动作上报] 发起 C_S_DESIGNATED_ACTION | 玩家: %1")
++          .arg(userName),
++      0);
++  DebugHelper::recordTreeLog(
++      logFile,
++      QString("├─ 🆔 动作类型: 0x%1 [%2]")
++          .arg(QString::number(actionId, 16).toUpper(), actName),
++      1);
++  DebugHelper::recordTreeLog(
++      logFile, QString("├─ 📝 指令内容: %1").arg(data.isEmpty() ? "空" : data),
++      1);
++  DebugHelper::recordTreeLog(
++      logFile, QString("└─ 📏 载荷大小: %1 bytes").arg(dataSize), 0, true);
++
++  // 5. 执行物理发送
++  sendTcpPacket(PacketType::C_S_DESIGNATED_ACTION, &pkt, sizeof(pkt));
++}
++
++void NetworkManager::sendCheckCRCMessage(const QString &crcHex) {
++  const QString logFile = "map_crc";
++
++  // 1. 线程重定向
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(this, "sendCheckCRCMessage", Qt::QueuedConnection,
++                              Q_ARG(QString, crcHex));
++    return;
++  }
++
++  // 2. 状态检查
++  if (m_registrationState != Registered) {
++    DebugHelper::recordTreeLog(
++        logFile, "❌ 拦截 CRC 校验: 客户端未注册，无法发送 C_S_CHECKMAPCRC", 0,
++        true);
++    emit unregisteredStateDetected();
++    return;
++  }
++
++  // 3. 构建数据包
++  CSCheckMapCRCPacket pkt;
++  memset(&pkt, 0, sizeof(pkt));
++
++  qstrncpy(pkt.crcHex, crcHex.toUtf8().constData(), sizeof(pkt.crcHex));
++
++  // 4. 树状日志记录
++  DebugHelper::recordTreeLog(
++      logFile, "┌─ 🛡 [地图校验] 发起 C_S_CHECKMAPCRC (UDP 模式)", 0);
++  DebugHelper::recordTreeLog(logFile,
++                             QString("├─ 🔑 校验码 (CRC Hex): %1")
++                                 .arg(crcHex.isEmpty() ? "空" : crcHex),
++                             1);
++  DebugHelper::recordTreeLog(logFile, "└─ 🚀 校验数据报已提交至 UDP 传输层", 0,
++                             true);
++
++  // 5. 执行物理发送
++  sendUdpPacket(PacketType::C_S_CHECKMAPCRC, &pkt, sizeof(pkt));
++}
++
++void NetworkManager::sendStartWar3(const QString &roomName) {
++  const QString logFile = "start_war3";
++
++  // 1. 线程重定向
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(this, "sendStartWar3", Qt::QueuedConnection,
++                              Q_ARG(QString, roomName));
++    return;
++  }
++
++  // 2. 状态检查
++  if (m_registrationState != Registered) {
++    DebugHelper::recordTreeLog(
++        logFile, "❌ 拦截启动申请: 客户端未注册，无法发起 War3 准入申请", 0,
++        true);
++    emit unregisteredStateDetected();
++    return;
++  }
++
++  // 3. 基础参数校验
++  if (roomName.isEmpty()) {
++    DebugHelper::recordTreeLog(
++        logFile, "⚠ 拦截启动申请: 目标房间名为空，放弃发送准入请求", 0, true);
++    return;
++  }
++
++  // 4. 构建数据包
++  CSStartWar3Packet pkt;
++  memset(&pkt, 0, sizeof(pkt));
++
++  const QString &clientId = GlobalConfig::instance().clientId();
++  const QString &userName = GlobalConfig::instance().userName();
++
++  qstrncpy(pkt.clientId, clientId.toUtf8().constData(), sizeof(pkt.clientId));
++  qstrncpy(pkt.userName, userName.toUtf8().constData(), sizeof(pkt.userName));
++  qstrncpy(pkt.roomName, roomName.toUtf8().constData(), sizeof(pkt.roomName));
++
++  // 5. 树状日志记录
++  DebugHelper::recordTreeLog(
++      logFile, "┌─ ⚔ [游戏启动] 发起 War3 准入申请 (C_S_START_WAR3 via TCP)",
++      0);
++  DebugHelper::recordTreeLog(logFile,
++                             QString("├─ 🏠 目标房间: %1").arg(roomName), 1);
++  DebugHelper::recordTreeLog(logFile,
++                             QString("├─ 👤 玩家名称: %1").arg(userName), 1);
++  DebugHelper::recordTreeLog(
++      logFile, QString("└─ 🆔 客户端ID: %1").arg(clientId), 0, true);
++
++  // 6. 执行 TCP 发送
++  sendTcpPacket(PacketType::C_S_START_WAR3, &pkt, sizeof(pkt));
++}
++
+diff --git a/managers/NetworkManager_Commands_Shop.cpp b/managers/NetworkManager_Commands_Shop.cpp
+new file mode 100644
+index 0000000..527732b
+--- /dev/null
++++ b/managers/NetworkManager_Commands_Shop.cpp
+@@ -0,0 +1,191 @@
++// 由 NetworkManager_Commands.cpp 按职责切分。函数体保持原样。
++#include "../managers/NetworkManager.h"
++#include "../PerformanceProbe.h"
++#include "../helpers/DebugHelper.h"
++#include "../helpers/FileHelper.h"
++#include "../helpers/KeyboardHelper.h"
++#include "../helpers/ProcessHelper.h"
++#include "../managers/ChatManager.h"
++#include "../managers/ClientManager.h"
++#include "../managers/GameManager.h"
++#include "../managers/IpcManager.h"
++#include "../managers/ReplayManager.h"
++#include "../managers/SettingsManager.h"
++#include "../shared/Timeouts.h"
++#include "../managers/ThreadManager.h"
++#include "../managers/TranslateManager.h"
++#include "../shared/SharedMemory.h"
++#include "../shared/DotaActiveItemAbbrev.h"
++#include "../shared/DotaHeroAbbrev.h"
++#include "../shared/DotaTavernAbbrev.h"
++#include "../monitors/DataMonitor.h"
++#include "../helpers/DotaHeroHelper.h"
++#include <QCoreApplication>
++#include <functional>
++#include <QCryptographicHash>
++#include <QDataStream>
++#include <QDateTime>
++#include <QDir>
++#include <QFileInfo>
++#include <QImage>
++#include <QUrl>
++#include <QElapsedTimer>
++#include <QHostInfo>
++#include <QNetworkDatagram>
++#include <QNetworkInterface>
++#include <QNetworkProxy>
++#include <QPointer>
++#include <QRandomGenerator>
++#include <QRegularExpression>
++#include <QSettings>
++#include <QStandardPaths>
++#include <QThread>
++#include <QtConcurrentRun>
++#include <QtEndian>
++#include <cstddef>
++#include <limits>
++#include <vector>
++
++void NetworkManager::requestShop() {
++  sendCommandMessage(GlobalConfig::instance().userName(), QString(), QStringLiteral("/shop"), QStringLiteral("sync"));
++}
++
++void NetworkManager::rechargeShop(int amount) {
++  const int credit = qBound(1, amount, 100000);
++  sendCommandMessage(GlobalConfig::instance().userName(), QString(), QStringLiteral("/shop"),
++                     QStringLiteral("recharge %1").arg(credit));
++}
++
++void NetworkManager::buyShopItem(const QString &itemId, int quantity) {
++  const int count = qBound(1, quantity, 99);
++  sendCommandMessage(GlobalConfig::instance().userName(), QString(), QStringLiteral("/shop"),
++                     QStringLiteral("buy %1 %2").arg(itemId.trimmed()).arg(count));
++}
++
++void NetworkManager::useShopItem(const QString &itemId, const QString &argument) {
++  QString payload = QStringLiteral("use ") + itemId.trimmed();
++  const QString extra = argument.trimmed();
++  if (!extra.isEmpty()) {
++    payload += QLatin1Char(' ');
++    payload += extra;
++  }
++  sendCommandMessage(GlobalConfig::instance().userName(), QString(), QStringLiteral("/shop"), payload);
++}
++
++QString NetworkManager::prepareAvatarUpload(const QString &fileUrl) {
++  const QString user = GlobalConfig::instance().userName().trimmed().toLower();
++  QString safe = user;
++  safe.remove(QRegularExpression(QStringLiteral("[^a-z0-9._-]")));
++  if (safe.isEmpty()) {
++    return QStringLiteral("请先登录后再上传头像");
++  }
++
++  const QUrl url(fileUrl);
++  const QString local = url.isLocalFile() ? url.toLocalFile() : fileUrl;
++  const QFileInfo info(local);
++  const QString suffix = info.suffix().toLower();
++  if (suffix != QLatin1String("jpg") && suffix != QLatin1String("jpeg") && suffix != QLatin1String("png")) {
++    return QStringLiteral("只接受 jpg 或 png 图片");
++  }
++  if (!info.exists() || !info.isFile()) {
++    return QStringLiteral("找不到这张图片");
++  }
++  if (info.size() <= 0 || info.size() > 2 * 1024 * 1024) {
++    return QStringLiteral("图片大小需在 2MB 以内");
++  }
++
++  QImage image(local);
++  if (image.isNull()) {
++    return QStringLiteral("这张图片无法读取");
++  }
++  if (image.width() < 32 || image.height() < 32 || image.width() > 4096 || image.height() > 4096) {
++    return QStringLiteral("图片尺寸需在 32 到 4096 之间");
++  }
++
++  image = image.convertToFormat(QImage::Format_ARGB32);
++  const int side = qMin(image.width(), image.height());
++  QImage square = image.copy((image.width() - side) / 2, (image.height() - side) / 2, side, side);
++  square = square.scaled(256, 256, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
++
++  const QString dirPath = QStringLiteral("C:/War3Run/War3Bot/avatars");
++  QDir dir(dirPath);
++  if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) {
++    return QStringLiteral("暂时无法保存头像");
++  }
++  const QString pending = dir.filePath(safe + QStringLiteral(".pending.png"));
++  if (!square.save(pending, "PNG")) {
++    return QStringLiteral("暂时无法保存头像");
++  }
++  return QString();
++}
++
++void NetworkManager::enqueueMatch(const QString &mode) {
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(
++        this, [this, mode]() { enqueueMatch(mode); }, Qt::QueuedConnection);
++    return;
++  }
++
++  const QString logFile = "match";
++  if (m_registrationState != Registered || !m_tcpSocket ||
++      m_tcpSocket->state() != QAbstractSocket::ConnectedState) {
++    DebugHelper::recordTreeLog(logFile, "匹配入队失败：尚未连上控制服务器", 0,
++                               true);
++    emit matchCancelled(0, MATCH_CANCEL_NONE);
++    return;
++  }
++
++  CSMatchEnqueuePacket pkt;
++  memset(&pkt, 0, sizeof(pkt));
++  qstrncpy(pkt.clientId,
++           GlobalConfig::instance().clientId().toUtf8().constData(),
++           sizeof(pkt.clientId));
++  qstrncpy(pkt.userName,
++           GlobalConfig::instance().userName().toUtf8().constData(),
++           sizeof(pkt.userName));
++  qstrncpy(pkt.mode, mode.trimmed().toUtf8().constData(), sizeof(pkt.mode));
++  pkt.partyId = 0;
++  sendTcpPacket(PacketType::C_S_MATCH_ENQUEUE, &pkt, sizeof(pkt));
++  DebugHelper::recordTreeLog(
++      logFile, QString("已发送匹配入队，模式 %1").arg(mode), 0, true);
++}
++
++void NetworkManager::cancelMatch() {
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(
++        this, [this]() { cancelMatch(); }, Qt::QueuedConnection);
++    return;
++  }
++  if (m_registrationState != Registered || !m_tcpSocket ||
++      m_tcpSocket->state() != QAbstractSocket::ConnectedState) {
++    return;
++  }
++  CSMatchCancelPacket pkt;
++  memset(&pkt, 0, sizeof(pkt));
++  qstrncpy(pkt.clientId,
++           GlobalConfig::instance().clientId().toUtf8().constData(),
++           sizeof(pkt.clientId));
++  sendTcpPacket(PacketType::C_S_MATCH_CANCEL, &pkt, sizeof(pkt));
++}
++
++void NetworkManager::acceptMatch(int matchId, bool accept) {
++  if (thread() != QThread::currentThread()) {
++    QMetaObject::invokeMethod(
++        this, [this, matchId, accept]() { acceptMatch(matchId, accept); },
++        Qt::QueuedConnection);
++    return;
++  }
++  if (m_registrationState != Registered || !m_tcpSocket ||
++      m_tcpSocket->state() != QAbstractSocket::ConnectedState) {
++    return;
++  }
++  CSMatchAcceptPacket pkt;
++  memset(&pkt, 0, sizeof(pkt));
++  qstrncpy(pkt.clientId,
++           GlobalConfig::instance().clientId().toUtf8().constData(),
++           sizeof(pkt.clientId));
++  pkt.matchId = quint32(matchId);
++  pkt.accept = accept ? 1 : 0;
++  sendTcpPacket(PacketType::C_S_MATCH_ACCEPT, &pkt, sizeof(pkt));
++}
++
